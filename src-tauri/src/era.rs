@@ -11,25 +11,14 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct EraCandidate {
     pub id: String,
-    pub label: String,
     pub relative_path: String,
     pub arch: Option<String>,
-    pub notes: String,
+    pub recommended: bool,
 }
 
-const KNOWN: &[(&str, &str, &str, &str)] = &[
-    (
-        "Emuera_LazyLoadingV3.0_x64.exe",
-        "eratw-lazyloading-x64",
-        "x64",
-        "x64 懒加载版",
-    ),
-    (
-        "Emuera_LazyLoadingV3.0_x86.exe",
-        "eratw-lazyloading-x86",
-        "x86",
-        "x86 懒加载版",
-    ),
+const KNOWN: &[(&str, &str, &str, bool)] = &[
+    ("Emuera_LazyLoadingV3.0_x64.exe", "eratw-lazyloading-x64", "x64", true),
+    ("Emuera_LazyLoadingV3.0_x86.exe", "eratw-lazyloading-x86", "x86", false),
 ];
 
 fn arch_of(name: &str) -> Option<&'static str> {
@@ -86,15 +75,14 @@ pub fn baka_era_probe(dir: String) -> Result<Vec<EraCandidate>, String> {
     let mut out: Vec<EraCandidate> = Vec::new();
     let mut claimed: Vec<String> = Vec::new();
 
-    for (file, id, arch, label) in KNOWN {
+    for (file, id, arch, recommended) in KNOWN {
         if let Some(hit) = names.iter().find(|n| n.eq_ignore_ascii_case(file)) {
             claimed.push(hit.to_ascii_lowercase());
             out.push(EraCandidate {
                 id: id.to_string(),
-                label: format!("{label}（推荐）"),
                 relative_path: hit.clone(),
                 arch: Some(arch.to_string()),
-                notes: "引擎命名家族内的已知档位。".to_string(),
+                recommended: *recommended,
             });
         }
     }
@@ -112,12 +100,12 @@ pub fn baka_era_probe(dir: String) -> Result<Vec<EraCandidate>, String> {
         }
         out.push(EraCandidate {
             id,
-            label: name.clone(),
             relative_path: name.clone(),
             arch: arch_of(&name).map(str::to_string),
-            notes: "命名家族命中，档位未经验证。".to_string(),
+            recommended: false,
         });
     }
 
     Ok(out)
 }
+

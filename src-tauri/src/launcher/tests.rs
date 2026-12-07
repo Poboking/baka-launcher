@@ -1470,7 +1470,10 @@ fn smoke_real_eratw_launch() {
     let candidates = crate::era::baka_era_probe(dir.clone()).expect("探测失败");
     assert!(!candidates.is_empty(), "根层没有 Emuera*.exe");
     let candidate = &candidates[0];
-    eprintln!("候选：{} → {}", candidate.label, candidate.relative_path);
+    eprintln!(
+        "候选：{}（推荐={}）",
+        candidate.relative_path, candidate.recommended
+    );
 
     let request = super::commands::CreateInstanceRequest {
         name: "eratw-smoke".to_string(),

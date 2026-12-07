@@ -4,10 +4,9 @@ import { copy, errorText, f } from './copy';
 
 interface EraCandidate {
   id: string;
-  label: string;
   relativePath: string;
   arch: string | null;
-  notes: string;
+  recommended: boolean;
 }
 
 interface StoredExecutable {
@@ -292,8 +291,8 @@ export default function App() {
                   className="option"
                   onClick={() => void createInstance(pending.dir, candidate)}
                 >
-                  <span>{candidate.label}</span>
-                  <small>{candidate.relativePath}</small>
+                  <span>{candidate.relativePath}</span>
+                  {candidate.recommended && <small>{copy.candidates.recommended}</small>}
                 </button>
               ))}
             </div>

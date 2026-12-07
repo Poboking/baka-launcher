@@ -33,6 +33,9 @@
     "pickFolderTitle": "选择游戏目录",
     "chooseExecutable": "选择游戏程序"
   },
+  "candidates": {
+    "recommended": "推荐"
+  },
   "confirm": {
     "remove": "移除「{name}」？游戏文件不会被删除。"
   },
