@@ -142,6 +142,16 @@ button.ghost {
   border-color: var(--danger);
 }
 
+.state.incomplete {
+  color: var(--danger);
+  border-color: var(--danger);
+}
+
+.task {
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .meta {
   display: flex;
   gap: 18px;

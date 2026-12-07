@@ -61,6 +61,20 @@ interface TaskEvent {
   error?: LauncherError | null;
 }
 
+interface TaskDto {
+  instanceId: string | null;
+  state: string;
+  progress?: { messageKey?: string } | null;
+}
+
+function taskText(task: TaskDto | undefined): string | null {
+  if (!task) return null;
+  const key = task.progress?.messageKey;
+  return key && key in copy.task
+    ? copy.task[key as keyof typeof copy.task]
+    : null;
+}
+
 function errorOf(err: unknown): LauncherError {
   if (typeof err === 'object' && err !== null) {
     return err as LauncherError;
@@ -80,6 +94,7 @@ function folderName(path: string): string {
 export default function App() {
   const [instances, setInstances] = useState<InstanceDto[]>([]);
   const [statuses, setStatuses] = useState<Record<string, ProcessStatus>>({});
+  const [tasks, setTasks] = useState<Record<string, TaskDto>>({});
   const [error, setError] = useState<LauncherError | null>(null);
   const [pending, setPending] = useState<{ dir: string; candidates: EraCandidate[] } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -87,12 +102,24 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [list, running] = await Promise.all([
+      const [list, running, taskList] = await Promise.all([
         invoke<InstanceDto[]>('launcher_instance_list'),
         invoke<ProcessStatus[]>('launcher_process_list'),
+        invoke<TaskDto[]>('launcher_task_list'),
       ]);
       setInstances(list);
       setStatuses(Object.fromEntries(running.map((item) => [item.instanceId, item])));
+      const active: Record<string, TaskDto> = {};
+      for (const task of taskList) {
+        if (
+          task.instanceId &&
+          (task.state === 'queued' || task.state === 'running') &&
+          !active[task.instanceId]
+        ) {
+          active[task.instanceId] = task;
+        }
+      }
+      setTasks(active);
     } catch (err) {
       setError(errorOf(err));
     }
@@ -288,6 +315,9 @@ export default function App() {
                 <span>{f(copy.list.launchCount, { count: item.launchCount })}</span>
                 {status?.pid ? <span>{f(copy.list.pid, { pid: status.pid })}</span> : null}
               </div>
+              {taskText(tasks[item.id]) && (
+                <div className="task">{taskText(tasks[item.id])}</div>
+              )}
 
               <div className="actions">
                 {running ? (

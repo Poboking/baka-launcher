@@ -43,6 +43,15 @@
   "misc": {
     "details": "技术详情"
   },
+  "task": {
+    "overlayImporting": "正在导入游戏文件",
+    "overlayPreparing": "正在准备实例文件",
+    "overlayDone": "准备完成",
+    "overlayCancelled": "已取消",
+    "copyRunning": "正在复制文件",
+    "copyDone": "复制完成",
+    "copyCancelled": "已取消"
+  },
   "errors": {
     "generic": "操作失败。",
     "noExecutable": "未找到游戏程序。",

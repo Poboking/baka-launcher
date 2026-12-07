@@ -30,6 +30,8 @@ pub struct TaskProgressDto {
     pub total: u64,
     pub unit: String,
     pub message: String,
+    /// 玩家可见文案的稳定键；`message` 只作日志/兼容，不直接展示。
+    pub message_key: String,
 }
 
 /// 任务（`LauncherTask` 同形）。
@@ -159,12 +161,20 @@ fn collect_files(source: &Path, skip_roots: &[PathBuf]) -> Vec<(PathBuf, u64)> {
     files
 }
 
-fn update_progress(host: &LauncherHost, dto: &mut TaskDto, done: u64, total: u64, message: &str) {
+fn update_progress(
+    host: &LauncherHost,
+    dto: &mut TaskDto,
+    done: u64,
+    total: u64,
+    message: &str,
+    message_key: &str,
+) {
     dto.progress = Some(TaskProgressDto {
         done,
         total,
         unit: "bytes".to_string(),
         message: message.to_string(),
+        message_key: message_key.to_string(),
     });
     host.tasks
         .lock()
@@ -303,6 +313,13 @@ fn run_overlay(
     };
     dto.state = "running".to_string();
     dto.started_at = Some(iso_now());
+    dto.progress = Some(TaskProgressDto {
+        done: 0,
+        total: 0,
+        unit: "files".to_string(),
+        message: "正在导入游戏文件".to_string(),
+        message_key: "overlayImporting".to_string(),
+    });
     store_task(&host, dto.clone());
 
     let result: LauncherResult<()> = (|| {
@@ -326,6 +343,14 @@ fn run_overlay(
                 "已取消",
             ));
         }
+        dto.progress = Some(TaskProgressDto {
+            done: 0,
+            total: 0,
+            unit: "files".to_string(),
+            message: "正在准备实例文件".to_string(),
+            message_key: "overlayPreparing".to_string(),
+        });
+        emit_task(&host, &dto);
         let base_files = host.layout.base_files_dir(&game_id, &base_id)?;
         let report = overlay::materialize(&host.layout, &instance_id, &base_files)?;
         if cancel.load(Ordering::SeqCst) {
@@ -367,6 +392,7 @@ fn run_overlay(
                 total: 0,
                 unit: "files".to_string(),
                 message: "已取消，半成品已清理".to_string(),
+                message_key: "overlayCancelled".to_string(),
             });
         } else {
             dto.state = "failed".to_string();
@@ -384,6 +410,7 @@ fn run_overlay(
         total: 0,
         unit: "files".to_string(),
         message: "准备完成".to_string(),
+        message_key: "overlayDone".to_string(),
     });
     dto.result = Some(json!({ "instanceId": instance_id }));
     store_task(&host, dto);
@@ -442,7 +469,7 @@ fn run_copy(
         }
         done = done.saturating_add(*size);
         if last_emit.elapsed().as_millis() >= PROGRESS_INTERVAL_MS {
-            update_progress(&host, &mut dto, done, total, "正在复制游戏目录");
+            update_progress(&host, &mut dto, done, total, "正在复制游戏目录", "copyRunning");
             emit_task(&host, &dto);
             last_emit = std::time::Instant::now();
         }
@@ -457,6 +484,7 @@ fn run_copy(
             total,
             unit: "bytes".to_string(),
             message: "已取消，半成品实例已清理".to_string(),
+            message_key: "copyCancelled".to_string(),
         });
         store_task(&host, dto);
         return;
@@ -500,6 +528,7 @@ fn run_copy(
         total,
         unit: "bytes".to_string(),
         message: "复制完成".to_string(),
+        message_key: "copyDone".to_string(),
     });
     dto.result = Some(json!({ "instanceId": instance_id }));
     store_task(&host, dto);
@@ -571,7 +600,7 @@ pub fn report_progress(
     total: u64,
     message: &str,
 ) {
-    update_progress(host, dto, done, total, message);
+    update_progress(host, dto, done, total, message, "");
     emit_task(host, dto);
 }
 
