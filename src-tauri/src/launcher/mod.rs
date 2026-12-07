@@ -14,12 +14,14 @@
 //! 线程模型（`process.rs`）：命令本身都是 `async`（`CreateProcessW` 实测阻塞 280~375 ms，
 //! 必须放工作线程）；进程拉起后由**两条日志泵线程 + 一条监视线程**接管，命令立即返回。
 
-pub mod commands;
+pub mod base;
 pub mod catalog;
+pub mod commands;
 pub mod content;
 pub mod error;
 pub mod job;
 pub mod logs;
+pub mod overlay;
 pub mod paths;
 pub mod process;
 pub mod saves;

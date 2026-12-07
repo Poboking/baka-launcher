@@ -109,7 +109,15 @@ export default function App() {
           windowMode: 'auto',
         },
         cwdRelative: '.',
-        saveRoots: [],
+        saveRoots: [
+          {
+            id: 'saves',
+            label: 'sav',
+            relativePath: 'sav',
+            format: 'emuera',
+            writableInShared: false,
+          },
+        ],
         contentRoots: [],
         warnings: [],
       };
@@ -119,7 +127,7 @@ export default function App() {
         adapterId: 'eratw',
         gameId: 'eratw',
         candidateId: candidate.id,
-        isolation: 'shared',
+        isolation: 'overlay',
         includeSaves: false,
       };
       await invoke('launcher_instance_create', { request, profile });

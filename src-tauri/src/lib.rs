@@ -16,7 +16,8 @@ pub fn run() {
                 .map_err(|err| format!("取应用数据目录失败：{err}"))?;
             std::fs::create_dir_all(&app_dir)?;
 
-            let host = launcher::LauncherHost::new(&app_dir, launcher::app_emitter(app.handle().clone()));
+            let host =
+                launcher::LauncherHost::new(&app_dir, launcher::app_emitter(app.handle().clone()));
             host.layout
                 .ensure_root()
                 .map_err(|err| format!("初始化启动器目录失败：{}", err.message))?;
@@ -32,6 +33,7 @@ pub fn run() {
             launcher::commands::launcher_pick_write_root,
             launcher::commands::launcher_instance_list,
             launcher::commands::launcher_instance_get,
+            launcher::commands::launcher_instance_verify,
             launcher::commands::launcher_instance_create,
             launcher::commands::launcher_instance_update,
             launcher::commands::launcher_instance_remove,
@@ -67,4 +69,3 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("Baka Launcher 启动失败");
 }
-

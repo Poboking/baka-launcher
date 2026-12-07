@@ -19,15 +19,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::core::schema::{
-    migrate_approvals, migrate_instance, migrate_lock, migrate_registry, SchemaError,
+    migrate_approvals, migrate_base, migrate_instance, migrate_lock, migrate_registry, SchemaError,
 };
 
 use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::process;
 
+pub use crate::core::base::BaseInstall;
 pub use crate::core::model::{ContentLock, RuntimeRef};
-pub use crate::core::schema::{INSTANCE_SCHEMA_VERSION, SCHEMA_VERSION};
+pub use crate::core::schema::{BASE_SCHEMA_VERSION, INSTANCE_SCHEMA_VERSION, SCHEMA_VERSION};
 
 /* ------------------------------- 原子写 ------------------------------- */
 
@@ -379,6 +380,39 @@ pub fn save_instance(layout: &LauncherLayout, instance: &StoredInstance) -> Laun
         .map_err(|err| internal("实例清单序列化失败").detail(err.to_string()))?;
     if let Some(map) = value.as_object_mut() {
         map.insert("schemaVersion".to_string(), json!(INSTANCE_SCHEMA_VERSION));
+    }
+    write_json(&path, &value)
+}
+
+pub fn load_base(
+    layout: &LauncherLayout,
+    game_id: &str,
+    base_id: &str,
+) -> LauncherResult<BaseInstall> {
+    let path = layout.base_meta_file(game_id, base_id)?;
+    let Some(raw) = read_json::<Value>(&path, "游戏基座")? else {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::InstanceNotReady, "找不到游戏基座")
+                .detail(format!("game={game_id} base={base_id}")),
+        );
+    };
+    let base: BaseInstall =
+        decode_migrated(raw, migrate_base, "游戏基座", BASE_SCHEMA_VERSION, &path)?;
+    if base.id != base_id || base.game_id != game_id {
+        return Err(internal("基座清单的 id 与目录不一致").detail(format!(
+            "目录={game_id}/{base_id} 清单={}/{}",
+            base.game_id, base.id
+        )));
+    }
+    Ok(base)
+}
+
+pub fn save_base(layout: &LauncherLayout, base: &BaseInstall) -> LauncherResult<()> {
+    let path = layout.base_meta_file(&base.game_id, &base.id)?;
+    let mut value = serde_json::to_value(base)
+        .map_err(|err| internal("基座清单序列化失败").detail(err.to_string()))?;
+    if let Some(map) = value.as_object_mut() {
+        map.insert("schemaVersion".to_string(), json!(BASE_SCHEMA_VERSION));
     }
     write_json(&path, &value)
 }

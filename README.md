@@ -6,7 +6,7 @@ era 系游戏启动器：把公开的发布链接变成可启动、可校验、�
 
 ## 状态
 
-开发中。已有：实例宿主、eraTW 探测与启动、进程/日志/存档宿主命令、wiki 目录清单解析。已完成 P0（schema v2、`core` 边界、迁移骨架）；正在施工 P1（Base/Instance、overlay）。
+开发中。已有：实例宿主、eraTW 探测与启动、进程/日志/存档宿主命令、wiki 目录清单解析。P0（schema v2、`core` 边界、迁移）与 P1（Base/Instance、overlay 硬链接、原目录零写入）已完成；P2 已落地 manifest v2、BLAKE3 树身份与只读校验命令。当前建实例仍同步物化，下一步转后台任务。
 
 ## 环境
 

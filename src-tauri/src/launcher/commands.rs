@@ -17,13 +17,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tauri::State;
 
+use super::base;
 use super::catalog::{self, CatalogPageDto};
 use super::content::{
     self, ContentPlanDto, DiagnosisDto, FileRefDto, InstalledContentDto, PlanOptionsDto,
     ResolutionDto,
 };
-use super::error::{internal, platform_unsupported, ErrorCode, LauncherErrorDto, LauncherResult};
+use super::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::logs::{self, LogPageDto, LogQuery, LogSessionDto};
+use super::overlay;
 use super::paths::{self, LauncherLayout};
 use super::process::{self, ProcessStatusDto};
 use super::saves::{
@@ -34,6 +36,7 @@ use super::store::{self, StoredExecutable, StoredInstance};
 use super::tasks::{self, TaskDto};
 use super::trust;
 use super::{iso_now, LauncherHost};
+use crate::core::manifest::{Finding, Manifest};
 
 type HostState<'a> = State<'a, Arc<LauncherHost>>;
 
@@ -108,6 +111,18 @@ pub struct InspectionDto {
     pub paths: PathsDto,
     pub disk_usage_bytes: u64,
     pub warnings: Vec<String>,
+}
+
+/// 基座只读校验结果。`ok` 只表示「清单内文件全部匹配且无额外文件」，不触发修复。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifyDto {
+    pub ok: bool,
+    pub identity: String,
+    pub recorded_identity: String,
+    pub identity_matches: bool,
+    pub checked_at: String,
+    pub findings: Vec<Finding>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -227,7 +242,7 @@ fn is_unc(path: &Path) -> bool {
 }
 
 /// 实例 id：宿主生成的 UUID 形态（由时间 + pid + 计数器混合，`splitmix64` 打散）。
-fn new_instance_id() -> String {
+pub(crate) fn new_instance_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     fn splitmix(mut x: u64) -> u64 {
         x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -530,6 +545,55 @@ pub async fn launcher_instance_get(
     .await
 }
 
+/// `launcher_instance_verify`：按持久化清单只读校验基座，不修复、不覆盖。
+///
+/// 玩家不需要决定「要不要校验」：UI 在实例详情里自动调用，发现差异只展示可执行动作。
+#[tauri::command]
+pub async fn launcher_instance_verify(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<VerifyDto> {
+    let host = state.inner().clone();
+    block("launcher_instance_verify", move || {
+        verify_instance(&host, &instance_id)
+    })
+    .await
+}
+
+pub(crate) fn verify_instance(host: &LauncherHost, instance_id: &str) -> LauncherResult<VerifyDto> {
+    let layout = host.layout.clone();
+    let instance = store::load_instance(&layout, instance_id)?;
+    let base_id = instance.base_id.clone().ok_or_else(|| {
+        LauncherErrorDto::new(
+            ErrorCode::InstanceNotReady,
+            "该实例未使用基座，无法校验文件",
+        )
+    })?;
+    let base = store::load_base(&layout, &instance.game_id, &base_id)?;
+    let manifest_path = layout.base_manifest_file(&instance.game_id, &base_id)?;
+    let bytes = std::fs::read(&manifest_path).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::InstanceNotReady, "基座清单缺失")
+            .detail(format!("{}：{err}", manifest_path.display()))
+    })?;
+    let manifest = Manifest::decode(&bytes).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::InstanceNotReady, "基座清单不可读").detail(err.to_string())
+    })?;
+    let files_dir = layout.base_files_dir(&instance.game_id, &base_id)?;
+    let findings = manifest.verify(&files_dir).map_err(|err| {
+        internal("校验基座失败").detail(format!("{}：{err}", files_dir.display()))
+    })?;
+    let identity = manifest.identity();
+    let identity_matches = base.identity.is_empty() || base.identity == identity;
+    Ok(VerifyDto {
+        ok: findings.is_empty() && identity_matches,
+        identity,
+        recorded_identity: base.identity,
+        identity_matches,
+        checked_at: now(),
+        findings,
+    })
+}
+
 /// `launcher_instance_create({ request, profile })`：宿主不认识 adapter，profile 由 TS 编译。
 #[tauri::command]
 pub async fn launcher_instance_create(
@@ -551,12 +615,9 @@ pub(crate) fn create_instance(
 ) -> LauncherResult<CreationDto> {
     host.layout.ensure_root()?;
     let name = clamp_name(&request.name)?;
-    let isolation = request.isolation.as_str();
-    match isolation {
-        "shared" | "copy" => {}
-        "overlay" => {
-            return Err(platform_unsupported("覆盖层实例").detail("overlay 隔离属 P2"));
-        }
+    let isolation = request.isolation.clone();
+    match isolation.as_str() {
+        "shared" | "copy" | "overlay" => {}
         other => {
             return Err(internal("未知的隔离模式").detail(other.to_string()));
         }
@@ -589,6 +650,10 @@ pub(crate) fn create_instance(
                 ),
             ),
         );
+    }
+
+    if isolation == "overlay" {
+        return create_overlay_instance(host, request, profile, canonical_source, name);
     }
 
     let id = new_instance_id();
@@ -691,6 +756,110 @@ pub(crate) fn create_instance(
     Ok(CreationDto {
         instance: instance_dto(&host.layout, &instance)?,
         task,
+    })
+}
+
+/// 新建 overlay 实例：源根 → 只读基座 → 硬链接 overlay。
+///
+/// 基座导入是一次性复制；失败时实例目录与基座都清掉，不留半成品。
+fn create_overlay_instance(
+    host: &Arc<LauncherHost>,
+    request: CreateInstanceRequest,
+    profile: LaunchProfileDto,
+    source: PathBuf,
+    name: String,
+) -> LauncherResult<CreationDto> {
+    let layout = host.layout.clone();
+    let skip = profile
+        .save_roots
+        .iter()
+        .filter_map(store::root_spec_relative_path)
+        .filter_map(|rel| paths::resolve_relative(&source, rel).ok())
+        .collect::<Vec<_>>();
+    let base = base::import_source(&layout, &request.game_id, &source, &skip, &now())?;
+    let base = store::load_base(&layout, &base.game_id, &base.id)?;
+
+    let id = new_instance_id();
+    let timestamp = now();
+    let mut instance = StoredInstance {
+        schema_version: store::INSTANCE_SCHEMA_VERSION,
+        id: id.clone(),
+        name,
+        adapter_id: request.adapter_id.clone(),
+        game_id: request.game_id.clone(),
+        created_at: timestamp.clone(),
+        updated_at: timestamp,
+        source_root: Some(source.to_string_lossy().to_string()),
+        isolation: "overlay".to_string(),
+        state: "preparing".to_string(),
+        base_id: Some(base.id.clone()),
+        overlay_mode: "hardlink".to_string(),
+        save_policy: "overlay".to_string(),
+        executable: StoredExecutable {
+            relative_path: profile.executable.relative_path.clone(),
+            args: profile.executable.args.clone(),
+            env: profile.executable.env.clone(),
+            window_mode: profile.executable.window_mode.clone(),
+            sha256: None,
+        },
+        runtime: request.runtime_id.clone().map(store::RuntimeRef::from_id),
+        content: Default::default(),
+        locale: profile.locale.clone().or_else(|| request.locale.clone()),
+        encoding: profile
+            .encoding
+            .clone()
+            .or_else(|| request.encoding.clone()),
+        save_roots: profile.save_roots.clone(),
+        content_roots: profile.content_roots.clone(),
+        executable_trust: None,
+        launch_count: 0,
+        last_launched_at: None,
+        last_exit: None,
+        notes: request.notes.clone(),
+        tags: None,
+    };
+
+    let result = (|| -> LauncherResult<()> {
+        host.layout.ensure_instance_dirs(&id)?;
+        let base_files = layout.base_files_dir(&base.game_id, &base.id)?;
+        let report = overlay::materialize(&layout, &id, &base_files)?;
+        if report.copied > 0 {
+            // 跨卷回退：如实记录，不假装仍是硬链接。
+            instance.overlay_mode = "copy".to_string();
+        }
+        let root = instance.game_root(&layout)?;
+        let target = process::resolve_executable(&instance, &root)?;
+        let digest = trust::sha256_file(&target)?;
+        instance.executable.sha256 = Some(digest.sha256.clone());
+        instance.executable_trust = Some(trust::make_auto_trust(&digest, &now()));
+        instance.state = "ready".to_string();
+        instance.updated_at = now();
+        store::save_instance(&layout, &instance)?;
+        let mut registry = store::load_registry(&layout)?;
+        registry.upsert(instance.registry_entry());
+        store::save_registry(&layout, &mut registry)?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        if let Ok(root) = layout.instance_root(&id) {
+            if paths::path_has_prefix(&layout.instances_dir(), &root) {
+                let _ = std::fs::remove_dir_all(root);
+            }
+        }
+        base::remove_unreferenced(&layout, &base);
+        if let Ok(mut registry) = store::load_registry(&layout) {
+            if registry.remove(&id) {
+                let _ = store::save_registry(&layout, &mut registry);
+            }
+        }
+        return Err(err);
+    }
+
+    host.emit_instance_change("created", &id);
+    Ok(CreationDto {
+        instance: instance_dto(&layout, &instance)?,
+        task: None,
     })
 }
 
@@ -868,7 +1037,7 @@ pub async fn launcher_instance_duplicate(
     .await
 }
 
-fn duplicate_instance(
+pub(crate) fn duplicate_instance(
     host: &Arc<LauncherHost>,
     instance_id: &str,
     name: Option<String>,
@@ -880,6 +1049,9 @@ fn duplicate_instance(
         Some(raw) => clamp_name(&raw)?,
         None => clamp_name(&format!("{} 副本", source.name))?,
     };
+    if source.isolation == "overlay" {
+        return duplicate_overlay_instance(host, &source, target_name);
+    }
     let id = new_instance_id();
     let timestamp = now();
     let mut instance = StoredInstance {
@@ -949,6 +1121,69 @@ fn duplicate_instance(
     Ok(CreationDto {
         instance: instance_dto(&host.layout, &instance)?,
         task,
+    })
+}
+
+/// overlay 实例复制：复用只读基座，只为新实例重新物化 overlay，不复制游戏本体。
+fn duplicate_overlay_instance(
+    host: &Arc<LauncherHost>,
+    source: &StoredInstance,
+    name: String,
+) -> LauncherResult<CreationDto> {
+    let base_id = source
+        .base_id
+        .as_deref()
+        .ok_or_else(|| internal("overlay 实例缺少 baseId").detail(source.id.clone()))?;
+    let base = store::load_base(&host.layout, &source.game_id, base_id)?;
+    let base_files = host.layout.base_files_dir(&base.game_id, &base.id)?;
+
+    let id = new_instance_id();
+    let timestamp = now();
+    let mut instance = source.clone();
+    instance.id = id.clone();
+    instance.name = name;
+    instance.created_at = timestamp.clone();
+    instance.updated_at = timestamp;
+    instance.state = "preparing".to_string();
+    instance.executable.sha256 = None;
+    instance.executable_trust = None;
+    instance.launch_count = 0;
+    instance.last_launched_at = None;
+    instance.last_exit = None;
+
+    let result = (|| -> LauncherResult<()> {
+        host.layout.ensure_instance_dirs(&id)?;
+        let report = overlay::materialize(&host.layout, &id, &base_files)?;
+        if report.copied > 0 {
+            instance.overlay_mode = "copy".to_string();
+        }
+        let root = instance.game_root(&host.layout)?;
+        let target = process::resolve_executable(&instance, &root)?;
+        let digest = trust::sha256_file(&target)?;
+        instance.executable.sha256 = Some(digest.sha256.clone());
+        instance.executable_trust = Some(trust::make_auto_trust(&digest, &now()));
+        instance.state = "ready".to_string();
+        instance.updated_at = now();
+        store::save_instance(&host.layout, &instance)?;
+        let mut registry = store::load_registry(&host.layout)?;
+        registry.upsert(instance.registry_entry());
+        store::save_registry(&host.layout, &mut registry)?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        if let Ok(root) = host.layout.instance_root(&id) {
+            if paths::path_has_prefix(&host.layout.instances_dir(), &root) {
+                let _ = std::fs::remove_dir_all(root);
+            }
+        }
+        return Err(err);
+    }
+
+    host.emit_instance_change("created", &id);
+    Ok(CreationDto {
+        instance: instance_dto(&host.layout, &instance)?,
+        task: None,
     })
 }
 
@@ -1359,13 +1594,14 @@ pub async fn launcher_save_export(
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：少登记一条就红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 36] = [
+pub const COMMAND_NAMES: [&str; 37] = [
     "launcher_pick_source_root",
     "launcher_catalog_touhou",
     "launcher_pick_write_root",
     "launcher_pick_archive",
     "launcher_instance_list",
     "launcher_instance_get",
+    "launcher_instance_verify",
     "launcher_instance_create",
     "launcher_instance_update",
     "launcher_instance_remove",
@@ -1397,4 +1633,3 @@ pub const COMMAND_NAMES: [&str; 36] = [
     "launcher_task_list",
     "launcher_task_cancel",
 ];
-

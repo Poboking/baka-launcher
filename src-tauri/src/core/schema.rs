@@ -11,6 +11,8 @@ use serde_json::{json, Map, Value};
 pub const SCHEMA_VERSION: u32 = 2;
 /// 实例清单的结构版本（与注册表独立演进）。
 pub const INSTANCE_SCHEMA_VERSION: u32 = 2;
+/// 基座清单的结构版本。
+pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaError {
@@ -83,6 +85,34 @@ pub fn migrate_registry(value: Value) -> Result<Value, SchemaError> {
     map.entry("rev")
         .or_insert_with(|| Value::Number(0u64.into()));
     map.insert("schemaVersion".to_string(), json!(SCHEMA_VERSION));
+    Ok(Value::Object(map))
+}
+
+/// v1 基座 → v2。P1 只接受 `schemaVersion=2`；P0 没有旧基座，此处是未来升级的入口。
+pub fn migrate_base(value: Value) -> Result<Value, SchemaError> {
+    let mut map = as_object(value, "游戏基座")?;
+    let from = read_version(&map)?;
+    reject_too_new(from, BASE_SCHEMA_VERSION)?;
+    if from == 0 {
+        return Err(SchemaError::Malformed("schemaVersion 不能为 0".to_string()));
+    }
+    match map.get("id") {
+        Some(Value::String(id)) if !id.is_empty() => {}
+        _ => return Err(SchemaError::Malformed("base.id 应为非空字符串".to_string())),
+    }
+    match map.get("gameId") {
+        Some(Value::String(id)) if !id.is_empty() => {}
+        _ => {
+            return Err(SchemaError::Malformed(
+                "base.gameId 应为非空字符串".to_string(),
+            ))
+        }
+    }
+    map.entry("identity").or_insert_with(|| json!(""));
+    map.entry("version").or_insert_with(|| json!("imported"));
+    map.entry("source")
+        .or_insert_with(|| json!({ "kind": "import", "url": null }));
+    map.insert("schemaVersion".to_string(), json!(BASE_SCHEMA_VERSION));
     Ok(Value::Object(map))
 }
 

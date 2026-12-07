@@ -390,6 +390,12 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 测量：`tracing` span + `BAKA_PERF=1` JSON；criterion 基准；`tools/perf.ps1` 冷启动 20 次取 P50/P95。预算不设 CI 门禁，按发布前读数验收。
 
+本机实测（2026-12-08，Windows/Defender 开启，D: 机械盘 603 MB / 16120 文件）：
+
+- 清单构建 18.2 s；并行只读校验 15.7 s（I/O 约 38 MB/s）。
+- overlay 物化 5000 文件 5.0 s（`CreateHardLinkW` 约 1 ms/文件，Defender 实时扫描主导）。
+- 结论：逐文件硬链接在杀软开启时达不到 300 ms；建实例必须异步化并在界面显示进度，全量校验只走惰性/崩溃后触发。
+
 ---
 
 ## 14. 安全与信任
@@ -404,7 +410,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 ## 15. 从 v1 迁移
 
-当前代码是单 crate + `launcher/` 宿主 + 36 条命令 + JSON registry；不回退、不重写。
+当前代码是单 crate + `launcher/` 宿主 + 37 条命令 + JSON registry；不回退、不重写。
 
 1. `schemaVersion=2`：新增 `baseId`、`runtime`、`content`、`overlayMode`；老 `instance.json` 迁移为 `legacy`。
 2. `legacy` 实例继续原地启动；首次装 Mod/更新时自动建立 Base + overlay，迁移存档并保留原目录。

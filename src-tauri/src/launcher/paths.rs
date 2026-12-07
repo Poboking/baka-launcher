@@ -24,6 +24,11 @@ pub const APPROVALS_FILE: &str = "approvals.json";
 pub const INSTANCE_MANIFEST: &str = "instance.json";
 pub const LOCK_FILE: &str = "running.lock";
 pub const INSTANCES_DIR: &str = "instances";
+pub const GAMES_DIR: &str = "games";
+pub const BASE_META_FILE: &str = "base.json";
+pub const BASE_MANIFEST_FILE: &str = "manifest.bin";
+pub const BASE_FILES_SUBDIR: &str = "files";
+pub const OVERLAY_SUBDIR: &str = "overlay";
 pub const RUNTIME_DIR: &str = "runtime";
 pub const TRASH_DIR: &str = "trash";
 /// 插件源码项目解包暂存（`launcher/project-staging/{id}/`；§7.2 `launcher_project_extract`）。
@@ -311,6 +316,7 @@ impl LauncherLayout {
         for dir in [
             self.root.clone(),
             self.instances_dir(),
+            self.games_dir(),
             self.runtime_dir(),
             self.project_staging_root(),
         ] {
@@ -330,6 +336,42 @@ impl LauncherLayout {
 
     pub fn instances_dir(&self) -> PathBuf {
         self.root.join(INSTANCES_DIR)
+    }
+
+    pub fn games_dir(&self) -> PathBuf {
+        self.root.join(GAMES_DIR)
+    }
+
+    /// `games/{gameId}/{baseId}/`。两段都先过形状闸，绝对不接用户整段路径。
+    pub fn base_dir(&self, game_id: &str, base_id: &str) -> LauncherResult<PathBuf> {
+        if !valid_component(game_id) {
+            return Err(escape("游戏 id 形状非法", format!("gameId={game_id}")));
+        }
+        if !valid_component(base_id) {
+            return Err(escape("基座 id 形状非法", format!("baseId={base_id}")));
+        }
+        Ok(self.games_dir().join(game_id).join(base_id))
+    }
+
+    pub fn base_files_dir(&self, game_id: &str, base_id: &str) -> LauncherResult<PathBuf> {
+        Ok(self.base_dir(game_id, base_id)?.join(BASE_FILES_SUBDIR))
+    }
+
+    pub fn base_meta_file(&self, game_id: &str, base_id: &str) -> LauncherResult<PathBuf> {
+        Ok(self.base_dir(game_id, base_id)?.join(BASE_META_FILE))
+    }
+
+    pub fn base_manifest_file(&self, game_id: &str, base_id: &str) -> LauncherResult<PathBuf> {
+        Ok(self.base_dir(game_id, base_id)?.join(BASE_MANIFEST_FILE))
+    }
+
+    /// 实例的实际运行根。只允许由实例 id 拼，不接受包/用户路径。
+    pub fn overlay_dir(&self, id: &str) -> LauncherResult<PathBuf> {
+        Ok(self.instance_root(id)?.join(OVERLAY_SUBDIR))
+    }
+
+    pub fn overlay_staging_dir(&self, id: &str) -> LauncherResult<PathBuf> {
+        Ok(self.instance_root(id)?.join(".overlay.staging"))
     }
 
     pub fn runtime_dir(&self) -> PathBuf {
@@ -440,16 +482,19 @@ impl LauncherLayout {
         Ok(root)
     }
 
-    /// 实例的"游戏根"：`shared` = 用户批准的源根；`copy` = 实例内 `game/`。
+    /// 实例的"游戏根"：`overlay` = 实例内 `overlay/`；`copy` = 实例内 `game/`；
+    /// `shared` = 用户批准的源根（legacy）。
     ///
-    /// `overlay` 是 P2，宿主按 `shared` 的形态回答（不假装支持合并视图），调用方必须
-    /// 在看 `isolation` 的地方自己拒——本函数只回答"路径在哪"。
+    /// 本函数只回答"路径在哪"；调用方必须按 `isolation` 决定是否允许启动/写入。
     pub fn game_root(
         &self,
         id: &str,
         isolation: &str,
         source_root: Option<&str>,
     ) -> LauncherResult<PathBuf> {
+        if isolation == "overlay" {
+            return self.overlay_dir(id);
+        }
         if isolation == "copy" {
             return self.game_dir(id);
         }

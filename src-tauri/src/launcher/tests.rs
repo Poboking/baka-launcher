@@ -21,6 +21,7 @@ use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredExecutable, StoredInstance, StoredLock, StoredTrust};
 use super::trust;
 use super::{EmitFn, LauncherHost};
+use crate::core::manifest::Manifest;
 
 const ROLE_ENV: &str = "KOJO_LAUNCHER_ROLE";
 const DIR_ENV: &str = "KOJO_LAUNCHER_DIR";
@@ -31,12 +32,12 @@ const FIXTURE_NAME: &str = "launcher::tests::fixture_entry";
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-struct TestDir {
+pub(crate) struct TestDir {
     path: PathBuf,
 }
 
 impl TestDir {
-    fn new(tag: &str) -> Self {
+    pub(crate) fn new(tag: &str) -> Self {
         let unique = SEQ.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!(
             "kojo-launcher-{tag}-{}-{unique}",
@@ -46,11 +47,11 @@ impl TestDir {
         Self { path }
     }
 
-    fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
-    fn join(&self, name: &str) -> PathBuf {
+    pub(crate) fn join(&self, name: &str) -> PathBuf {
         self.path.join(name)
     }
 }
@@ -560,6 +561,110 @@ fn instance_v1_migrates_on_load_and_writes_v2() {
             .unwrap()
             .schema_version,
         2
+    );
+}
+
+#[test]
+fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
+    // 风险：建实例时把 sav 抄进基座/overlay 硬链接，启动后写存档会改坏基座。
+    let app = TestDir::new("overlay-create");
+    let source = TestDir::new("overlay-create-src");
+    std::fs::create_dir_all(source.join("ERB")).unwrap();
+    std::fs::create_dir_all(source.join("sav")).unwrap();
+    std::fs::write(source.join("ERB").join("main.ERB"), b"print 1").unwrap();
+    std::fs::write(source.join("sav").join("slot1.dat"), b"save").unwrap();
+    std::fs::write(source.join("Emuera.exe"), b"not-a-real-exe").unwrap();
+
+    let host = test_host(app.path()).0;
+    approve_once(&host, source.path());
+    let request = super::commands::CreateInstanceRequest {
+        name: "overlay".to_string(),
+        source_root: source.path().to_string_lossy().to_string(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: String::new(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = super::commands::LaunchProfileDto {
+        candidate_id: String::new(),
+        executable: super::commands::ExecutableInputDto {
+            relative_path: "Emuera.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: vec![serde_json::json!({
+            "id": "saves",
+            "label": "sav",
+            "relativePath": "sav",
+            "format": "emuera",
+            "writableInShared": false
+        })],
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let created = super::commands::create_instance(&host, request, profile).expect("建实例");
+    let instance = created.instance.instance;
+
+    assert_eq!(instance.isolation, "overlay");
+    assert_eq!(instance.state, "ready");
+    assert!(instance.base_id.is_some());
+    assert_eq!(instance.overlay_mode, "hardlink");
+    let base = store::load_base(
+        &host.layout,
+        &instance.game_id,
+        instance.base_id.as_deref().unwrap(),
+    )
+    .unwrap();
+    let base_files = host.layout.base_files_dir(&base.game_id, &base.id).unwrap();
+    assert!(base_files.join("ERB").join("main.ERB").is_file());
+    assert!(!base_files.join("sav").exists(), "存档根进了基座");
+
+    let overlay = host.layout.overlay_dir(&instance.id).unwrap();
+    assert!(overlay.join("ERB").join("main.ERB").is_file());
+    assert!(!overlay.join("sav").exists(), "存档根进了 overlay");
+    assert_eq!(
+        std::fs::read(source.join("sav").join("slot1.dat")).unwrap(),
+        b"save",
+        "源根被写"
+    );
+
+    let dup = super::commands::duplicate_instance(&host, &instance.id, Some("副本".into()))
+        .expect("复制 overlay 实例");
+    assert_eq!(dup.instance.instance.base_id, instance.base_id);
+    assert_eq!(dup.instance.instance.isolation, "overlay");
+    assert_eq!(dup.instance.instance.state, "ready");
+    assert!(host
+        .layout
+        .overlay_dir(&dup.instance.instance.id)
+        .unwrap()
+        .join("ERB")
+        .join("main.ERB")
+        .is_file());
+
+    let report = super::commands::verify_instance(&host, &instance.id).expect("校验基座");
+    assert!(report.ok, "{:?}", report.findings);
+    assert!(report.identity_matches);
+
+    std::fs::remove_file(base_files.join("ERB").join("main.ERB")).unwrap();
+    let broken = super::commands::verify_instance(&host, &instance.id).expect("校验损坏基座");
+    assert!(!broken.ok);
+    assert!(broken
+        .findings
+        .iter()
+        .any(|finding| finding.path == "ERB/main.ERB"));
+    assert!(
+        !base_files.join("ERB").join("main.ERB").exists(),
+        "校验不得静默修复或覆盖"
     );
 }
 
@@ -1522,6 +1627,53 @@ fn copy_instance_task_completes_and_marks_ready() {
 
 /* ---------------------------- 真实语料冒烟 ---------------------------- */
 
+#[test]
+#[ignore = "真实语料读盘基准：需设置 BAKA_SMOKE_GAME"]
+fn perf_real_eratw_manifest() {
+    let Ok(dir) = std::env::var("BAKA_SMOKE_GAME") else {
+        return;
+    };
+    let game = PathBuf::from(dir);
+    let start = Instant::now();
+    let manifest = Manifest::build(&game).expect("建清单");
+    eprintln!(
+        "清单：{} 文件，{:.1} MB，耗时 {} ms",
+        manifest.files.len(),
+        manifest.files.iter().map(|f| f.size).sum::<u64>() as f64 / 1_048_576.0,
+        start.elapsed().as_millis()
+    );
+    let start = Instant::now();
+    let findings = manifest.verify(&game).expect("校验");
+    eprintln!(
+        "校验：{} 项差异，耗时 {} ms",
+        findings.len(),
+        start.elapsed().as_millis()
+    );
+}
+
+#[test]
+#[ignore = "性能基准：5000 文件 overlay 物化"]
+fn perf_overlay_materialize_5000_files() {
+    let app = TestDir::new("overlay-perf");
+    let base = TestDir::new("overlay-perf-base");
+    for i in 0..5000 {
+        let dir = base.join(&format!("d{}", i % 50));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(&format!("f{i}.ERB")), b"print 1").unwrap();
+    }
+    let layout = LauncherLayout::new(app.path());
+    layout.ensure_root().unwrap();
+    let start = Instant::now();
+    let report = super::overlay::materialize(&layout, "perf", base.path()).expect("物化");
+    eprintln!(
+        "5000 文件：linked={} copied={} 耗时 {} ms",
+        report.linked,
+        report.copied,
+        start.elapsed().as_millis()
+    );
+    assert_eq!(report.linked + report.copied, 5000);
+}
+
 /// 真机冒烟（默认忽略）：`BAKA_SMOKE_GAME` 指向 eraTW 根目录。
 ///
 /// 走与 UI 相同的宿主路径：授权源根 → 探测候选 → 建共享实例 → 写信任 → 启动 → 停止。
@@ -1539,6 +1691,7 @@ fn smoke_real_eratw_launch() {
     let app = TestDir::new("smoke");
     let (host, events) = test_host(app.path());
     store::approve_source_root(&host.layout, &game, "2026-12-07T00:00:00Z").unwrap();
+    let source_before = Manifest::build(&game).expect("建源目录清单");
 
     let candidates = crate::era::baka_era_probe(dir.clone()).expect("探测失败");
     assert!(!candidates.is_empty(), "根层没有 Emuera*.exe");
@@ -1554,7 +1707,7 @@ fn smoke_real_eratw_launch() {
         adapter_id: "eratw".to_string(),
         game_id: "eratw".to_string(),
         candidate_id: candidate.id.clone(),
-        isolation: "shared".to_string(),
+        isolation: "overlay".to_string(),
         include_saves: false,
         runtime_id: None,
         locale: None,
@@ -1573,7 +1726,13 @@ fn smoke_real_eratw_launch() {
         runtime: None,
         locale: None,
         encoding: None,
-        save_roots: Vec::new(),
+        save_roots: vec![serde_json::json!({
+            "id": "saves",
+            "label": "sav",
+            "relativePath": "sav",
+            "format": "emuera",
+            "writableInShared": false
+        })],
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
@@ -1581,10 +1740,13 @@ fn smoke_real_eratw_launch() {
     let created = super::commands::create_instance(&host, request, profile).expect("建实例失败");
     let id = created.instance.instance.id.clone();
     assert_eq!(created.instance.instance.state, "ready");
+    assert_eq!(created.instance.instance.isolation, "overlay");
 
-    let mut instance = store::load_instance(&host.layout, &id).unwrap();
-    let target = super::process::resolve_executable(&instance, &game).unwrap();
+    let instance = store::load_instance(&host.layout, &id).unwrap();
+    let root = instance.game_root(&host.layout).unwrap();
+    let target = super::process::resolve_executable(&instance, &root).unwrap();
     let digest = trust::sha256_file(&target).unwrap();
+    let mut instance = instance;
     instance.executable_trust = Some(trust::make_auto_trust(&digest, "2026-12-07T00:00:00Z"));
     store::save_instance(&host.layout, &instance).unwrap();
 
@@ -1592,13 +1754,19 @@ fn smoke_real_eratw_launch() {
     assert_eq!(started.state, "running", "{started:?}");
     std::thread::sleep(Duration::from_secs(4));
     let status = super::process::status(&host, &id);
-    eprintln!("运行读数：{} pid={:?} elapsed={}ms", status.state, status.pid, status.elapsed_ms);
+    eprintln!(
+        "运行读数：{} pid={:?} elapsed={}ms",
+        status.state, status.pid, status.elapsed_ms
+    );
     assert_eq!(status.state, "running", "{status:?}");
 
     let stopped = super::process::stop_blocking(&host, &id, false, Some(5000)).expect("停止失败");
-    eprintln!("停止读数：{} reason={:?}", stopped.state, stopped.exit_reason);
+    eprintln!(
+        "停止读数：{} reason={:?}",
+        stopped.state, stopped.exit_reason
+    );
     assert!(!host.running_map().contains_key(&id), "进程表没有清空");
+    let findings = source_before.verify(&game).expect("校验源目录");
+    assert!(findings.is_empty(), "源目录被写：{findings:?}");
     eprintln!("事件条数：{}", events.lock().unwrap().len());
 }
-
-
