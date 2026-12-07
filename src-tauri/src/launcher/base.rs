@@ -84,6 +84,7 @@ fn copy_tree(source: &Path, dest: &Path, skip_roots: &[PathBuf]) -> LauncherResu
 }
 
 /// 从源根导入一份基座。调用方负责保证 `source` 已获批准。
+#[cfg(test)]
 pub fn import_source(
     layout: &LauncherLayout,
     game_id: &str,

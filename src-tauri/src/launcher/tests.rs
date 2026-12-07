@@ -697,6 +697,22 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
 }
 
 #[test]
+fn interrupted_preparing_is_marked_incomplete() {
+    // 风险：大目录导入中途退出，实例永远停在「准备中」。
+    let app = TestDir::new("recover");
+    let witness = TestDir::new("recover-witness");
+    let (host, _events) = test_host(app.path());
+    make_launch_instance(&host, "id-recover", "sleep", witness.path()).unwrap();
+    let mut instance = store::load_instance(&host.layout, "id-recover").unwrap();
+    instance.state = "preparing".to_string();
+    store::save_instance(&host.layout, &instance).unwrap();
+
+    host.recover_interrupted().unwrap();
+    let recovered = store::load_instance(&host.layout, "id-recover").unwrap();
+    assert_eq!(recovered.state, "incomplete");
+}
+
+#[test]
 fn stale_lock_uses_pid_and_start_time() {
     let _dir = TestDir::new("lock");
     let pid = std::process::id();

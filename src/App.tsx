@@ -266,6 +266,7 @@ export default function App() {
           const status = statuses[item.id];
           const state = status?.state ?? item.state;
           const running = state === 'running' || state === 'starting';
+          const canStart = item.state === 'ready';
           return (
             <article className="card" key={item.id}>
               <div className="card-head">
@@ -291,7 +292,7 @@ export default function App() {
                   <button
                     className="primary"
                     onClick={() => void start(item.id)}
-                    disabled={busy === item.id}
+                    disabled={busy === item.id || !canStart}
                   >
                     {copy.actions.start}
                   </button>
