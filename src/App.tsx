@@ -317,6 +317,7 @@ export default function App() {
           const running = state === 'running' || state === 'starting';
           const canStart = item.state === 'ready';
           const canRemove = item.state !== 'preparing';
+          const task = taskText(tasks[item.id]);
           return (
             <article className="card" key={item.id}>
               <div className="card-head">
@@ -332,9 +333,7 @@ export default function App() {
                 <span>{f(copy.list.launchCount, { count: item.launchCount })}</span>
                 {status?.pid ? <span>{f(copy.list.pid, { pid: status.pid })}</span> : null}
               </div>
-              {taskText(tasks[item.id]) && (
-                <div className="task">{taskText(tasks[item.id])}</div>
-              )}
+              {task && <div className="task">{task}</div>}
 
               <div className="actions">
                 {running ? (
