@@ -24,6 +24,7 @@
   "state": {
     "idle": "未启动",
     "preparing": "准备中",
+    "incomplete": "准备未完成",
     "starting": "启动中",
     "running": "运行中",
     "exited": "已退出",

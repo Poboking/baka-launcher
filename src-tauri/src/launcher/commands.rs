@@ -484,13 +484,8 @@ pub async fn launcher_instance_get(
             (Some(trust), Some(digest)) => trust.sha256 == digest.sha256,
             _ => false,
         };
-        if instance.executable_trust.is_none() {
-            warnings.push("尚未信任可执行文件（首次启动前需确认）".to_string());
-        } else if exists && !trusted {
-            warnings.push("可执行文件已变化，需要重新信任".to_string());
-        }
         if instance.runtime.is_some() {
-            warnings.push("运行时管理属 P1，本版不会解析运行时".to_string());
+            warnings.push("该实例声明了运行时，本版尚未接入运行时驱动".to_string());
         }
         if instance.state != "ready" {
             warnings.push(format!("实例当前状态：{}", instance.state));
@@ -759,9 +754,9 @@ pub(crate) fn create_instance(
     })
 }
 
-/// 新建 overlay 实例：源根 → 只读基座 → 硬链接 overlay。
+/// 新建 overlay 实例：先落 `preparing` 清单并返回后台任务，由任务导入基座、物化 overlay。
 ///
-/// 基座导入是一次性复制；失败时实例目录与基座都清掉，不留半成品。
+/// 建实例命令不复制文件；失败/取消的清理在 `tasks::run_overlay`。
 fn create_overlay_instance(
     host: &Arc<LauncherHost>,
     request: CreateInstanceRequest,
@@ -776,12 +771,10 @@ fn create_overlay_instance(
         .filter_map(store::root_spec_relative_path)
         .filter_map(|rel| paths::resolve_relative(&source, rel).ok())
         .collect::<Vec<_>>();
-    let base = base::import_source(&layout, &request.game_id, &source, &skip, &now())?;
-    let base = store::load_base(&layout, &base.game_id, &base.id)?;
-
+    let base_id = base::new_base_id();
     let id = new_instance_id();
     let timestamp = now();
-    let mut instance = StoredInstance {
+    let instance = StoredInstance {
         schema_version: store::INSTANCE_SCHEMA_VERSION,
         id: id.clone(),
         name,
@@ -792,7 +785,7 @@ fn create_overlay_instance(
         source_root: Some(source.to_string_lossy().to_string()),
         isolation: "overlay".to_string(),
         state: "preparing".to_string(),
-        base_id: Some(base.id.clone()),
+        base_id: Some(base_id.clone()),
         overlay_mode: "hardlink".to_string(),
         save_policy: "overlay".to_string(),
         executable: StoredExecutable {
@@ -819,35 +812,24 @@ fn create_overlay_instance(
         tags: None,
     };
 
+    // 先在只读源根上确认 exe 路径合法；真正登记信任要等 overlay 物化后再算。
+    process::resolve_executable(&instance, &source)?;
+
     let result = (|| -> LauncherResult<()> {
-        host.layout.ensure_instance_dirs(&id)?;
-        let base_files = layout.base_files_dir(&base.game_id, &base.id)?;
-        let report = overlay::materialize(&layout, &id, &base_files)?;
-        if report.copied > 0 {
-            // 跨卷回退：如实记录，不假装仍是硬链接。
-            instance.overlay_mode = "copy".to_string();
-        }
-        let root = instance.game_root(&layout)?;
-        let target = process::resolve_executable(&instance, &root)?;
-        let digest = trust::sha256_file(&target)?;
-        instance.executable.sha256 = Some(digest.sha256.clone());
-        instance.executable_trust = Some(trust::make_auto_trust(&digest, &now()));
-        instance.state = "ready".to_string();
-        instance.updated_at = now();
+        layout.ensure_instance_dirs(&id)?;
         store::save_instance(&layout, &instance)?;
         let mut registry = store::load_registry(&layout)?;
         registry.upsert(instance.registry_entry());
         store::save_registry(&layout, &mut registry)?;
         Ok(())
     })();
-
     if let Err(err) = result {
         if let Ok(root) = layout.instance_root(&id) {
             if paths::path_has_prefix(&layout.instances_dir(), &root) {
                 let _ = std::fs::remove_dir_all(root);
             }
         }
-        base::remove_unreferenced(&layout, &base);
+        base::remove_dir(&layout, &instance.game_id, &base_id);
         if let Ok(mut registry) = store::load_registry(&layout) {
             if registry.remove(&id) {
                 let _ = store::save_registry(&layout, &mut registry);
@@ -855,11 +837,12 @@ fn create_overlay_instance(
         }
         return Err(err);
     }
-
     host.emit_instance_change("created", &id);
+
+    let task = tasks::enqueue_overlay(host, &id, &instance.game_id, &base_id, source, skip);
     Ok(CreationDto {
         instance: instance_dto(&layout, &instance)?,
-        task: None,
+        task: Some(task),
     })
 }
 
@@ -1010,6 +993,18 @@ pub(crate) fn remove_instance(
         let mut registry = store::load_registry(&layout)?;
         registry.remove(instance_id);
         store::save_registry(&layout, &mut registry)?;
+    }
+    if let Some(base_id) = instance.base_id.as_deref() {
+        // 基座只被这个实例引用时才回收；读不出全量实例就保守保留。
+        let still_used = store::load_all_instances(&layout)
+            .map(|all| {
+                all.iter()
+                    .any(|item| item.base_id.as_deref() == Some(base_id))
+            })
+            .unwrap_or(true);
+        if !still_used {
+            base::remove_dir(&layout, &instance.game_id, base_id);
+        }
     }
     host.emit_instance_change("removed", instance_id);
     eprintln!(

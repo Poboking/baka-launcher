@@ -150,6 +150,30 @@ impl LauncherHost {
         })
     }
 
+    /// 启动时收口上次中断的「准备中」实例：没有任务线程能跨进程存活，状态必须落地。
+    ///
+    /// 只改状态，不删文件；基座/overlay 的清理交给用户移除实例或后续 GC。
+    pub fn recover_interrupted(&self) -> LauncherResult<()> {
+        let mut instances = store::load_all_instances(&self.layout)?;
+        let mut changed = false;
+        for instance in &mut instances {
+            if instance.state == "preparing" {
+                instance.state = "incomplete".to_string();
+                instance.updated_at = iso_now();
+                store::save_instance(&self.layout, instance)?;
+                changed = true;
+            }
+        }
+        if changed {
+            let mut registry = store::load_registry(&self.layout)?;
+            for instance in &instances {
+                registry.upsert(instance.registry_entry());
+            }
+            store::save_registry(&self.layout, &mut registry)?;
+        }
+        Ok(())
+    }
+
     /// 严格递增的事件序号（UI 去重用；每个事件都自带）。
     pub fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1

@@ -187,6 +187,11 @@ impl Manifest {
                 manifest.algo
             )));
         }
+        // 清单自身可被本地篡改：树哈希必须能由条目重算出来。
+        let recomputed = tree_hash(&manifest.files);
+        if manifest.tree != recomputed {
+            return Err(ManifestError::Decode("树哈希与文件条目不一致".to_string()));
+        }
         Ok(manifest)
     }
 
@@ -275,7 +280,10 @@ mod tests {
                 SEQ.fetch_add(1, Ordering::Relaxed)
             ));
             std::fs::create_dir_all(path.join("ERB")).unwrap();
+            std::fs::create_dir_all(path.join("CSV")).unwrap();
             std::fs::write(path.join("ERB").join("main.ERB"), b"print 1").unwrap();
+            std::fs::write(path.join("CSV").join("a.csv"), b"a").unwrap();
+            std::fs::write(path.join("CSV").join("b.csv"), b"b").unwrap();
             std::fs::write(path.join("emuera.config"), b"config").unwrap();
             Self { path }
         }
@@ -297,10 +305,14 @@ mod tests {
         let a = Manifest::build(dir.path()).unwrap();
         let b = Manifest::build(dir.path()).unwrap();
         assert_eq!(a, b);
-        assert_eq!(a.files.len(), 2);
+        assert_eq!(a.files.len(), 4);
         assert!(a.identity().starts_with("blake3:"));
         let bytes = a.encode().unwrap();
         assert_eq!(Manifest::decode(&bytes).unwrap(), a);
+
+        let mut tampered = a.clone();
+        tampered.tree = "0".repeat(64);
+        assert!(Manifest::decode(&tampered.encode().unwrap()).is_err());
     }
 
     #[test]
@@ -309,6 +321,8 @@ mod tests {
         let dir = TempTree::new();
         let manifest = Manifest::build(dir.path()).unwrap();
         std::fs::remove_file(dir.path().join("ERB").join("main.ERB")).unwrap();
+        std::fs::remove_file(dir.path().join("CSV").join("a.csv")).unwrap();
+        std::fs::remove_file(dir.path().join("CSV").join("b.csv")).unwrap();
         std::fs::write(dir.path().join("emuera.config"), b"changed").unwrap();
         std::fs::write(dir.path().join("extra.txt"), b"extra").unwrap();
 
@@ -316,6 +330,8 @@ mod tests {
         let kinds: Vec<(FindingKind, &str)> =
             findings.iter().map(|f| (f.kind, f.path.as_str())).collect();
         assert!(kinds.contains(&(FindingKind::Missing, "ERB/main.ERB")));
+        assert!(kinds.contains(&(FindingKind::Missing, "CSV/a.csv")));
+        assert!(kinds.contains(&(FindingKind::Missing, "CSV/b.csv")));
         assert!(kinds.contains(&(FindingKind::SizeChanged, "emuera.config")));
         assert!(kinds.contains(&(FindingKind::Extra, "extra.txt")));
     }

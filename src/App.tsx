@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { copy, errorText, f } from './copy';
 
 interface EraCandidate {
@@ -55,6 +56,11 @@ interface LauncherError {
   detail?: string;
 }
 
+interface TaskEvent {
+  state: string;
+  error?: LauncherError | null;
+}
+
 function errorOf(err: unknown): LauncherError {
   if (typeof err === 'object' && err !== null) {
     return err as LauncherError;
@@ -93,8 +99,22 @@ export default function App() {
 
   useEffect(() => {
     void refresh();
-    const timer = window.setInterval(() => void refresh(), 1500);
-    return () => window.clearInterval(timer);
+    const unlisten = Promise.all([
+      listen('kojo:launcher-instance', () => void refresh()),
+      listen('kojo:launcher-process', () => void refresh()),
+      listen<TaskEvent>('kojo:launcher-task', (event) => {
+        if (event.payload.state === 'failed' && event.payload.error) {
+          setError(event.payload.error);
+        }
+        void refresh();
+      }),
+    ]);
+    const onFocus = () => void refresh();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      void unlisten.then((items) => items.forEach((off) => off()));
+    };
   }, [refresh]);
 
   const createInstance = async (dir: string, candidate: EraCandidate) => {

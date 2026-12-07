@@ -613,7 +613,15 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
         warnings: Vec::new(),
     };
     let created = super::commands::create_instance(&host, request, profile).expect("建实例");
-    let instance = created.instance.instance;
+    let instance_id = created.instance.instance.id.clone();
+    assert!(created.task.is_some(), "overlay 创建必须返回后台任务");
+    assert!(wait_until(
+        || store::load_instance(&host.layout, &instance_id)
+            .map(|item| item.state == "ready")
+            .unwrap_or(false),
+        Duration::from_secs(15)
+    ));
+    let instance = store::load_instance(&host.layout, &instance_id).unwrap();
 
     assert_eq!(instance.isolation, "overlay");
     assert_eq!(instance.state, "ready");
@@ -665,6 +673,26 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
     assert!(
         !base_files.join("ERB").join("main.ERB").exists(),
         "校验不得静默修复或覆盖"
+    );
+
+    // 基座回收：只剩一个引用时保留，最后一个引用移除后删目录。
+    super::commands::remove_instance(&host, &instance.id, true, false).expect("移除原实例");
+    assert!(
+        host.layout
+            .base_dir(&base.game_id, &base.id)
+            .unwrap()
+            .is_dir(),
+        "副本还在引用基座"
+    );
+    super::commands::remove_instance(&host, &dup.instance.instance.id, true, false)
+        .expect("移除副本");
+    assert!(
+        !host
+            .layout
+            .base_dir(&base.game_id, &base.id)
+            .unwrap()
+            .exists(),
+        "无人引用的基座未回收"
     );
 }
 
@@ -1739,10 +1767,19 @@ fn smoke_real_eratw_launch() {
 
     let created = super::commands::create_instance(&host, request, profile).expect("建实例失败");
     let id = created.instance.instance.id.clone();
-    assert_eq!(created.instance.instance.state, "ready");
-    assert_eq!(created.instance.instance.isolation, "overlay");
+    assert!(created.task.is_some(), "overlay 创建必须返回后台任务");
+    assert!(
+        wait_until(
+            || store::load_instance(&host.layout, &id)
+                .map(|item| item.state == "ready")
+                .unwrap_or(false),
+            Duration::from_secs(600)
+        ),
+        "overlay 创建超时"
+    );
 
     let instance = store::load_instance(&host.layout, &id).unwrap();
+    assert_eq!(instance.isolation, "overlay");
     let root = instance.game_root(&host.layout).unwrap();
     let target = super::process::resolve_executable(&instance, &root).unwrap();
     let digest = trust::sha256_file(&target).unwrap();

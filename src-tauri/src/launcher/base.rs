@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use super::error::{internal, io_failure, LauncherResult};
@@ -45,6 +46,8 @@ fn should_skip(path: &Path, source: &Path, skip_roots: &[PathBuf]) -> bool {
 }
 
 fn copy_tree(source: &Path, dest: &Path, skip_roots: &[PathBuf]) -> LauncherResult<()> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     for entry in WalkDir::new(source).follow_links(false) {
         let entry = entry.map_err(|err| {
             internal("遍历源目录失败").detail(format!("{}：{err}", source.display()))
@@ -61,21 +64,23 @@ fn copy_tree(source: &Path, dest: &Path, skip_roots: &[PathBuf]) -> LauncherResu
             .map_err(|_| internal("源路径无法相对化").detail(path.display().to_string()))?;
         let target = dest.join(rel);
         if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&target)
-                .map_err(|err| io_failure("创建基座目录", &target, &err))?;
+            dirs.push(target);
             continue;
         }
         if !entry.file_type().is_file() {
             // 符号链接 / 设备文件不进入基座：基座必须是可复现的普通文件树。
             continue;
         }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| io_failure("创建基座目录", parent, &err))?;
-        }
-        std::fs::copy(path, &target).map_err(|err| io_failure("复制基座文件", &target, &err))?;
+        files.push((path.to_path_buf(), target));
     }
-    Ok(())
+
+    for dir in &dirs {
+        std::fs::create_dir_all(dir).map_err(|err| io_failure("创建基座目录", dir, &err))?;
+    }
+    files.par_iter().try_for_each(|(from, to)| {
+        std::fs::copy(from, to).map_err(|err| io_failure("复制基座文件", to, &err))?;
+        Ok(())
+    })
 }
 
 /// 从源根导入一份基座。调用方负责保证 `source` 已获批准。
@@ -87,9 +92,21 @@ pub fn import_source(
     now: &str,
 ) -> LauncherResult<BaseInstall> {
     let base_id = new_base_id();
-    let base_dir = layout.base_dir(game_id, &base_id)?;
+    import_into(layout, game_id, &base_id, source, skip_roots, now)
+}
+
+/// 导入到**指定** baseId：后台任务先登记实例，再按已知 id 建基座。
+pub fn import_into(
+    layout: &LauncherLayout,
+    game_id: &str,
+    base_id: &str,
+    source: &Path,
+    skip_roots: &[PathBuf],
+    now: &str,
+) -> LauncherResult<BaseInstall> {
+    let base_dir = layout.base_dir(game_id, base_id)?;
     let staging = base_dir.join("files.staging");
-    let files = layout.base_files_dir(game_id, &base_id)?;
+    let files = layout.base_files_dir(game_id, base_id)?;
 
     let result = (|| -> LauncherResult<()> {
         if base_dir.exists() {
@@ -122,7 +139,7 @@ pub fn import_source(
             return Err(internal("编码基座清单失败").detail(err.to_string()));
         }
     };
-    let manifest_file = layout.base_manifest_file(game_id, &base_id)?;
+    let manifest_file = layout.base_manifest_file(game_id, base_id)?;
     if let Err(err) = store::atomic_write(&manifest_file, &encoded) {
         let _ = std::fs::remove_dir_all(&base_dir);
         return Err(err);
@@ -138,9 +155,9 @@ pub fn import_source(
     Ok(base)
 }
 
-/// 删除尚未被任何实例引用的基座；调用方负责引用检查。
-pub fn remove_unreferenced(layout: &LauncherLayout, base: &BaseInstall) {
-    if let Ok(dir) = layout.base_dir(&base.game_id, &base.id) {
+/// 按 id 删除基座目录，落点复核在 `games/` 内。失败静默：清理不能盖住原始错误。
+pub fn remove_dir(layout: &LauncherLayout, game_id: &str, base_id: &str) {
+    if let Ok(dir) = layout.base_dir(game_id, base_id) {
         if paths::path_has_prefix(&layout.games_dir(), &dir) {
             let _ = std::fs::remove_dir_all(dir);
         }

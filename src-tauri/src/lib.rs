@@ -21,6 +21,9 @@ pub fn run() {
             host.layout
                 .ensure_root()
                 .map_err(|err| format!("初始化启动器目录失败：{}", err.message))?;
+            if let Err(err) = host.recover_interrupted() {
+                eprintln!("[setup] 收口未完成实例失败：{}", err.message);
+            }
             if !app.manage(host) {
                 eprintln!("[setup] 启动器宿主重复登记");
             }

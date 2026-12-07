@@ -19,6 +19,7 @@ use walkdir::WalkDir;
 
 use super::error::{internal, LauncherErrorDto, LauncherResult};
 use super::store;
+use super::{base, overlay, process, trust};
 use super::{iso_now, LauncherHost, EVENT_TASK};
 
 /// 任务进度（`LauncherTask.progress` 同形）。
@@ -224,6 +225,170 @@ pub fn enqueue_copy(
     task
 }
 
+/// 起一个「导入基座 → 物化 overlay → 登记可执行文件」的后台任务。
+///
+/// 建实例命令只落 `state=preparing` 的清单并立即返回任务，不让 600 MB / 1.6 万文件的
+/// 复制与硬链接占住 IPC 线程；失败/取消同时删实例与刚建的基座，不留半成品。
+pub fn enqueue_overlay(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    game_id: &str,
+    base_id: &str,
+    source: PathBuf,
+    skip_roots: Vec<PathBuf>,
+) -> TaskDto {
+    let task = TaskDto {
+        id: new_task_id(host),
+        kind: "instance-overlay".to_string(),
+        instance_id: Some(instance_id.to_string()),
+        state: "queued".to_string(),
+        progress: None,
+        created_at: iso_now(),
+        started_at: None,
+        ended_at: None,
+        error: None,
+        result: None,
+        cancellable: true,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        task.id.clone(),
+        TaskSlot {
+            dto: task.clone(),
+            cancel: cancel.clone(),
+        },
+    );
+    emit_task(host, &task);
+
+    let host_worker = host.clone();
+    let task_id = task.id.clone();
+    let instance_worker = instance_id.to_string();
+    let game_worker = game_id.to_string();
+    let base_worker = base_id.to_string();
+    std::thread::Builder::new()
+        .name("launcher-task-overlay".to_string())
+        .spawn(move || {
+            run_overlay(
+                host_worker,
+                task_id,
+                instance_worker,
+                game_worker,
+                base_worker,
+                source,
+                skip_roots,
+                cancel,
+            )
+        })
+        .expect("任务线程必须起得来");
+    task
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_overlay(
+    host: Arc<LauncherHost>,
+    task_id: String,
+    instance_id: String,
+    game_id: String,
+    base_id: String,
+    source: PathBuf,
+    skip_roots: Vec<PathBuf>,
+    cancel: Arc<AtomicBool>,
+) {
+    let mut dto = {
+        let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        match tasks.get(&task_id) {
+            Some(slot) => slot.dto.clone(),
+            None => return,
+        }
+    };
+    dto.state = "running".to_string();
+    dto.started_at = Some(iso_now());
+    store_task(&host, dto.clone());
+
+    let result: LauncherResult<()> = (|| {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LauncherErrorDto::new(
+                super::error::ErrorCode::TaskCancelled,
+                "已取消",
+            ));
+        }
+        base::import_into(
+            &host.layout,
+            &game_id,
+            &base_id,
+            &source,
+            &skip_roots,
+            &iso_now(),
+        )?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LauncherErrorDto::new(
+                super::error::ErrorCode::TaskCancelled,
+                "已取消",
+            ));
+        }
+        let base_files = host.layout.base_files_dir(&game_id, &base_id)?;
+        let report = overlay::materialize(&host.layout, &instance_id, &base_files)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LauncherErrorDto::new(
+                super::error::ErrorCode::TaskCancelled,
+                "已取消",
+            ));
+        }
+
+        host.with_manifest(|layout| {
+            let mut instance = store::load_instance(layout, &instance_id)?;
+            if report.copied > 0 {
+                instance.overlay_mode = "copy".to_string();
+            }
+            let root = instance.game_root(layout)?;
+            let target = process::resolve_executable(&instance, &root)?;
+            let digest = trust::sha256_file(&target)?;
+            instance.executable.sha256 = Some(digest.sha256.clone());
+            instance.executable_trust = Some(trust::make_auto_trust(&digest, &iso_now()));
+            instance.state = "ready".to_string();
+            instance.updated_at = iso_now();
+            store::save_instance(layout, &instance)?;
+            let mut registry = store::load_registry(layout)?;
+            registry.upsert(instance.registry_entry());
+            store::save_registry(layout, &mut registry)?;
+            Ok(())
+        })?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        rollback_instance(&host, &instance_id);
+        base::remove_dir(&host.layout, &game_id, &base_id);
+        dto.ended_at = Some(iso_now());
+        if cancel.load(Ordering::SeqCst) {
+            dto.state = "cancelled".to_string();
+            dto.progress = Some(TaskProgressDto {
+                done: 0,
+                total: 0,
+                unit: "files".to_string(),
+                message: "已取消，半成品已清理".to_string(),
+            });
+        } else {
+            dto.state = "failed".to_string();
+            dto.error = Some(err);
+        }
+        store_task(&host, dto);
+        return;
+    }
+
+    host.emit_instance_change("state", &instance_id);
+    dto.state = "succeeded".to_string();
+    dto.ended_at = Some(iso_now());
+    dto.progress = Some(TaskProgressDto {
+        done: 0,
+        total: 0,
+        unit: "files".to_string(),
+        message: "准备完成".to_string(),
+    });
+    dto.result = Some(json!({ "instanceId": instance_id }));
+    store_task(&host, dto);
+}
+
 fn run_copy(
     host: Arc<LauncherHost>,
     task_id: String,
@@ -399,7 +564,13 @@ pub fn begin(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> Task
 }
 
 /// 进度（只在检查点调用；`done`/`total` 单位由调用方给）。
-pub fn report_progress(host: &LauncherHost, dto: &mut TaskDto, done: u64, total: u64, message: &str) {
+pub fn report_progress(
+    host: &LauncherHost,
+    dto: &mut TaskDto,
+    done: u64,
+    total: u64,
+    message: &str,
+) {
     update_progress(host, dto, done, total, message);
     emit_task(host, dto);
 }
