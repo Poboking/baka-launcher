@@ -46,7 +46,7 @@
   "errors": {
     "generic": "操作失败。",
     "noExecutable": "未找到游戏程序。",
-    "LAUNCHER_INSTANCE_BUSY": "游戏正在运行。",
+    "LAUNCHER_INSTANCE_BUSY": "实例正在忙。",
     "LAUNCHER_INSTANCE_NOT_FOUND": "实例不存在。",
     "LAUNCHER_INSTANCE_NOT_READY": "实例尚未就绪。",
     "LAUNCHER_SOURCE_NOT_APPROVED": "目录不可用。",

@@ -959,6 +959,13 @@ pub(crate) fn remove_instance(
         );
     }
     let instance = store::load_instance(&layout, instance_id)?;
+    if instance.state == "preparing" {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::InstanceBusy, "实例正在准备，稍后再移除").detail(
+                format!("instance={instance_id} state=preparing"),
+            ),
+        );
+    }
     if delete_files {
         let root = layout.instance_root(instance_id)?;
         if keep_backups {

@@ -272,6 +272,7 @@ export default function App() {
           const state = status?.state ?? item.state;
           const running = state === 'running' || state === 'starting';
           const canStart = item.state === 'ready';
+          const canRemove = item.state !== 'preparing';
           return (
             <article className="card" key={item.id}>
               <div className="card-head">
@@ -305,7 +306,7 @@ export default function App() {
                 <button className="ghost" onClick={() => void openFolder(item.id)}>
                   {copy.actions.openFolder}
                 </button>
-                <button className="ghost" onClick={() => void remove(item)}>
+                <button className="ghost" onClick={() => void remove(item)} disabled={!canRemove}>
                   {copy.actions.remove}
                 </button>
               </div>

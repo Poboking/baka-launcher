@@ -707,6 +707,9 @@ fn interrupted_preparing_is_marked_incomplete() {
     instance.state = "preparing".to_string();
     store::save_instance(&host.layout, &instance).unwrap();
 
+    let err = super::commands::remove_instance(&host, "id-recover", true, false).unwrap_err();
+    assert_eq!(err.code, "LAUNCHER_INSTANCE_BUSY");
+
     host.recover_interrupted().unwrap();
     let recovered = store::load_instance(&host.layout, "id-recover").unwrap();
     assert_eq!(recovered.state, "incomplete");
