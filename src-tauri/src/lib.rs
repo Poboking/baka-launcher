@@ -27,6 +27,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             era::baka_era_probe,
             launcher::commands::launcher_pick_source_root,
+            launcher::commands::launcher_catalog_touhou,
             launcher::commands::launcher_pick_write_root,
             launcher::commands::launcher_instance_list,
             launcher::commands::launcher_instance_get,
@@ -65,3 +66,4 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("Baka Launcher 启动失败");
 }
+

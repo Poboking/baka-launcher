@@ -17,6 +17,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tauri::State;
 
+use super::catalog::{self, CatalogPageDto};
 use super::content::{
     self, ContentPlanDto, DiagnosisDto, FileRefDto, InstalledContentDto, PlanOptionsDto,
     ResolutionDto,
@@ -295,6 +296,19 @@ fn dir_size(root: &Path) -> u64 {
         }
     }
     total
+}
+
+/* ------------------------------- 目录清单 ------------------------------- */
+
+/// `launcher_catalog_touhou`：东方向 wiki 清单（有缓存先用缓存，`force` 才联网）。
+#[tauri::command]
+pub async fn launcher_catalog_touhou(
+    state: HostState<'_>,
+    force: Option<bool>,
+) -> LauncherResult<CatalogPageDto> {
+    let host = state.inner().clone();
+    catalog::ensure_root(&host.layout)?;
+    catalog::page(&host.layout, force.unwrap_or(false)).await
 }
 
 /* ------------------------------- 选择对话框 ------------------------------- */
@@ -1318,8 +1332,9 @@ pub async fn launcher_save_export(
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：少登记一条就红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 35] = [
+pub const COMMAND_NAMES: [&str; 36] = [
     "launcher_pick_source_root",
+    "launcher_catalog_touhou",
     "launcher_pick_write_root",
     "launcher_pick_archive",
     "launcher_instance_list",
@@ -1355,3 +1370,4 @@ pub const COMMAND_NAMES: [&str; 35] = [
     "launcher_task_list",
     "launcher_task_cancel",
 ];
+

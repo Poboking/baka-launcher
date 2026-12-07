@@ -15,6 +15,7 @@
 //! 必须放工作线程）；进程拉起后由**两条日志泵线程 + 一条监视线程**接管，命令立即返回。
 
 pub mod commands;
+pub mod catalog;
 pub mod content;
 pub mod error;
 pub mod job;
