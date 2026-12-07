@@ -1,260 +1,454 @@
-# BaKa 启动器 · 技术栈与概念设计
+# Baka Launcher · 施工设计 v2.0
 
-> 设计稿 v1.1 · 2026-12-07（技术栈已对齐当日 npm / crates.io 最新稳定版，见 §3.1）· 执行入口见 §9
-> 一句话：**wiki 是后端，极狐 hub 是分发层，BaKa 是把"链接"变成"能跑的游戏 + 可回滚的存档 + 能定位的报错"的执行端。**
-
----
-
-## 1. 名字与基调
-
-BaKa（ばか）——把玩家最容易踩的坑做成一次点击。名字轻，界面必须稳：玩不了的时候，它是唯一给出确定下一步的东西。
-
-视觉基调：**书库**，不是管家软件。封面网格承担 90% 的视觉重量，界面其余部分退到背景里。强调色只有一枚，只出现在"能跑 / 坏了"和主按钮上。
+> 2026-12-07 · 取代 v1.1；本文件是施工唯一依据，旧版 §7 workspace 拆分、Node 26/Vite 8 基线不再执行。
+> 一句话：**把 wiki 的链接变成可启动、可校验、可回滚的本地实例；首发 eraTW，接口按工坊、多游戏、Kotera 的最终形态定死。**
 
 ---
 
-## 2. 边界
+## 0. 阶段与原则
+
+首发只交付 `eraTW + Emuera + 官方 wiki 索引`。但以下四件事从第一天就按最终形态建模，后期只加适配器：
+
+1. 创意工坊（内容包、依赖、签名、索引）。
+2. 更多 era 游戏（GameDefinition 数据驱动）。
+3. 向原版 eraTW 注入 Mod（分层 overlay + 事务回滚）。
+4. Kotera 或其他 era 运行时（RuntimeDriver 注册表）。
+
+原则：**接口与数据模型一次定死，实现分阶段；不为未验证的规模写代码，但不再改边界。** 每个持久化对象带 `schemaVersion`，迁移代码与字段同时落地。
+
+---
+
+## 1. 产品边界
 
 | 做 | 不做 |
 |---|---|
-| 索引 era 宇宙 wiki 的 release 链接（catalog） | 托管、镜像、二次分发游戏本体 |
-| 三载体安装 + 内容身份校验 | 内置浏览器 / 网盘客户端 |
-| 四级自愈，A 级静默、D 级给步骤 | 成就系统 / 社区动态 / 好友 |
-| 多实例并存 + 存档时间线 | 替玩家改系统语言、自动加杀软白名单 |
-| 启动、进程树、日志、可玩判据 | 赌"启动成功"而不验证 |
-| 报错定位并深链到 kojo-editor | 在启动器里重写一个 ERB 分析器 |
+| 索引公开 release 链接，安装到本地 | 托管、镜像、二次分发游戏本体 |
+| Base / Instance 分层隔离与回滚 | OS 级容器、VHDX、Hyper-V 沙箱 |
+| 启动、进程树、日志、可玩判据 | 账号体系、社区动态、内嵌浏览器 |
+| 官方索引 + 签名内容包 | 无签名包静默直装 |
+| 存档时间线与游戏文件回滚 | 把回滚存档和回滚游戏文件混成一个动作 |
+| 多运行时：Emuera / Kotera / 第三方 | 在启动器里重写 ERB 解释器 |
 
-**一条产品铁律**：所有自动化都必须"能证明自己修好了"，不能证明的就不做，改成给玩家一条确定的指引。
+产品铁律：自动化必须能证明自己修好了；证明不了，就给一条确定指引。玩家不承担信任裁决，凡是启动器能兜底的都不弹窗。
 
 ---
 
-## 3. 技术栈（定版）
+## 2. 核心决策
 
-| 层 | 选型（2026-12-07 实测最新） | 理由 / 禁则 |
+| 决策 | 选择 | 理由 |
 |---|---|---|
-| 壳 | Tauri **2.13.0**（crate + CLI + API 同版）+ tauri-build **2.8.0** | WebView2 随系统；不引 Electron |
-| 运行时 | Rust **stable 最新**（本机 1.99.0，开工前 `rustup update stable`），edition 2024 | 不钉死小版本，钉 channel |
-| UI | React **19.3.1** + TypeScript **7.0.2** + Vite **8.4.1** + @vitejs/plugin-react **6.3.1** | 不引重型组件库；照 kojo 的语义 token 纪律自绘 |
-| 状态 | SQLite（rusqlite **0.43**，bundled）+ 单写者 | 写只在 Rust 侧；前端只做查询 + 命令，**不碰文件系统** |
-| HTTP | reqwest **0.13.5** + tokio **1.54** + Range / ETag | 断点、条件请求、多源回退 |
-| Git | gix **0.91**（纯 Rust，只读） | 差分更新的主载体；不引 libgit2（C 依赖 + 交叉编译痛） |
-| 归档 | zip **9.9** + sevenz-rust **0.6** | era 包 7z 极常见，嵌套包装要能剥 |
-| 哈希 | blake3 **1.8** | 大目录树；与 SHA 一样可信，速度高一个量级 |
-| 进程 | windows **0.101** | Job Object 管进程树、EnumWindows 认窗口、ShellExecuteW runas 提权 |
-| 监视 | notify **9.0** | 存档目录变更 → 触发快照 |
-| 基础 | serde **1.0.229** / serde_json **1.0.157** / thiserror **2.0.21** | — |
-| 测试 | Vitest **5.1.2**（前端）+ cargo test（Rust） | 契约测试 = JSON Schema 快照，schema 变了必须显式改测试 |
-| 发布 | tauri-action + @tauri-apps/plugin-updater **2.14.1** | 启动器自更新；签名公钥为必选项（否则本体必被误报） |
-| 工具链 | Node **26.14.0 LTS（Lithium）** + pnpm **12.26.0** | Node 26 是当前 LTS；pnpm 由 `packageManager` 字段钉在仓库里 |
-
-**不引入**：Node 运行时、任何需要常驻后台的服务、任何云端账号体系。BaKa 是纯本地的，断网也必须能启动已装实例。
-
-### 3.1 版本基线与复核
-
-上表是 2026-12-07 当场查 npm / crates.io 得到的，不是记忆。版本会漂，开工第一步先复核：
-
-```powershell
-foreach($p in '@tauri-apps/cli','@tauri-apps/api','@tauri-apps/plugin-updater','react','react-dom','typescript','vite','vitest','@vitejs/plugin-react'){ "$p = " + (npm view $p version) }
-foreach($p in 'tauri','tauri-build','rusqlite','reqwest','gix','sevenz-rust','blake3','windows','notify','tokio','thiserror','zip','serde_json'){ "$p = " + (Invoke-RestMethod "https://crates.io/api/v1/crates/$p").crate.max_stable_version }
-```
-
-本机现状与基线的差距（不补齐第一条命令就会红）：
-
-| 项 | 本机 | 基线 | 动作 |
-|---|---|---|---|
-| Node | 22.23.2 | 26.14.0 LTS（Lithium） | 装 26，用 `.nvmrc` + `packageManager` 钉住 |
-| pnpm | 11.22.0 | 12.26.0 | `corepack use pnpm@12.26.0` |
-| Rust | 1.99.0 | stable 最新 | `rustup update stable` |
-
-**同代大版本一起跳**（Vite 8 / Vitest 5 / plugin-react 6 / TS 7）意味着 breaking 叠加，所以 R1 的第一条判据不是业务代码，而是空工程跑通 `tsc --noEmit` + `vitest run` + `tauri build` 三件事。跑不通先修工具链，别往里搬代码。
+| 壳 | Tauri 2 + React 19 | 迭代速度；性能靠预算与事件驱动，不靠换原生 |
+| Rust 结构 | 单 crate，`core/engine/host/platform` 目录边界 | 编译快；不为好看拆 workspace |
+| 实例模型 | `BaseInstall`（只读）+ `Instance`（可启动配置） | 支持多 Mod 配置、回滚、工坊，不改 UI 路由 |
+| 隔离 | 目录级分层，硬链接优先 | 主流启动器做法；OS 容器成本高一个数量级 |
+| 内部哈希 | BLAKE3 | 大目录树快一个量级 |
+| 外部校验 | SHA-1（wiki 提供时） | 只用于下载包来源核对 |
+| 清单 | `postcard` 二进制 | 万级文件毫秒解析 |
+| 工坊索引 | SQLite（bundled）+ WAL + FTS5 | 搜索/依赖/版本查询；仅作缓存，可真重建 |
+| 包签名 | Ed25519 + JCS 规范化 JSON | 来源认证不能后补 |
+| 运行时 | RuntimeDriver + `runtime.json` | Emuera 只是其中一种 |
+| Kotera | JDK 17 `jlink` + `kotera-host.jar` | 玩家不装 Java；erbc 预编译 mmap |
+| 下载 | reqwest + rustls；单流优先，Range 自适应 | 不为了并行而并行 |
+| 观测 | tracing + `BAKA_PERF` JSON | 每阶段有数，性能不回退靠读数 |
 
 ---
 
-## 4. 领域模型与不变量
+## 3. 领域模型与不变量
 
 ```
-Release   { id, 名称, 系列, 版本标签, 发布日, 来源URL, 载体kind, identity, 引擎要求, 体积, 标签[] }
-Artifact  { releaseId, url, kind(git|http|pan|local), size, etag, 可用性, 检测时间 }
-Instance  { id, path, releaseId?, identity, 引擎版本, 状态, 最后启动, 备注 }
-Snapshot  { id, instanceId, 时间, 目录, 方式(hardlink), 注释, sessionId? }
-Session   { id, instanceId, pid, 起止, 退出码, 日志摘录, snapshotId? }
-Finding   { id, instanceId, ruleId, severity, evidence, remedies[] }
-Remedy    { kind, params, requires(none|confirm|elevate), reversible, impact }
+GameDefinition 1 ── n BaseInstall
+BaseInstall    1 ── n Instance
+Instance       1 ── 1 RuntimeRef
+Instance       1 ── 1 ContentLock
+Instance       1 ── n Session
+Instance       1 ── n Snapshot
+Instance       1 ── n Transaction
 ```
 
-不变量（写测试钉住，不是靠自觉）：
+- `GameDefinition`：游戏事实（探测、布局、目录源、兼容运行时），数据驱动。
+- `BaseInstall`：不可变游戏文件 + 清单 + 身份；来源可以是托管安装或外部导入。
+- `Instance`：玩家看到的“实例”，实际是**可启动配置**；持有 `baseId`、overlay、saves、runtime、content lock。
+- `Session`：一次进程运行。
+- `Snapshot`：存档快照。
+- `Transaction`：overlay 变更事务，用于回滚。
 
-1. `Release.identity` 唯一；版本标签允许重复（同名不同内容就是这个世界的常态）
-2. `Instance.identity` 必须**能从磁盘重算**——算不出来就不许入库
-3. 每条 `Remedy` 必须声明 `requires` 与 `reversible`；`reversible=false` 的必须在 UI 上显式加红
-4. `Snapshot` 与 `Instance` 必须同卷（跨卷没有硬链接，退化为复制，必须提前拦）
-5. A 级 `Remedy` 执行前必须有快照；执行后必须跑验证；失败自动回滚
+不变量（测试钉住）：
+
+1. `baseId` 的内容不可变；任何写操作只能落 `overlay/`、`saves/`、`compiled/`、`logs/`。
+2. 覆盖基座硬链接前必须先 unlink，再写新文件；禁止在硬链接上原地写。
+3. 回滚游戏文件不得触碰 `saves/`；回滚存档不得触碰 `overlay/`。
+4. 每条自动修复必须声明 `requires`、`reversible`、验证方式；验证失败自动回滚。
+5. 每个持久化 JSON 必带 `schemaVersion`，迁移幂等。
+6. 命令面不接受任意目标路径；写域外只走原生对话框 + 同命令写盘。
 
 ---
 
-## 5. 关键机制
+## 4. 存储布局与 schema
 
-### 5.1 catalog ingest
+```
+data/
+  games/<gameId>/<baseId>/
+    base.json
+    manifest.bin
+    files/...
+  instances/<instanceId>/
+    instance.json
+    content.lock.json
+    overlay/                 # 实际运行根
+    saves/
+    compiled/<runtimeId>/<compiler>/<sourceHash>/
+    launch.json
+    logs/
+    snapshots/
+    transactions/<txn>/
+  packages/<blake3>.zip
+  workshop/index.db
+  runtimes/<runtimeId>/<version>/
+  catalog/
+  tmp/
+```
 
-`抓取 → 解析 → 归一化 → 去重 → 落库`，每一步都可单独重跑。
+`instance.json`（schemaVersion=2）：
 
-- 输入优先级：`api.erag.eu.org`（若活）> wiki 页面 > 人工 `overrides.json`
-- 解析器对表格结构**必须容错**：列漂移、合并单元格、链接藏在纯文本里都要能捞；捞不出来的行进 `unparsed[]`，不许静默丢弃
-- **抓取结果只当"清单"，不当"内容"**：所有链接在安装时再验活，catalog 里存的可用性带检测时间用于展示
-- `overrides.json` 是正式机制：不改代码就能修一条解析错
-- 每次 ingest 存一份快照（时间戳 + 来源 etag），可回看"某天 wiki 长什么样"
+```json
+{
+  "schemaVersion": 2,
+  "id": "inst_xxx",
+  "baseId": "base_xxx",
+  "name": "eraTW",
+  "runtime": { "id": "emuera", "version": "lazyloading-v3", "channel": "bundled" },
+  "overlayMode": "hardlink",
+  "savePolicy": "overlay",
+  "content": { "packages": [], "loadOrder": [] },
+  "executable": {
+    "relativePath": "Emuera_LazyLoadingV3.0_x64.exe",
+    "args": [], "env": {}, "windowMode": "auto"
+  },
+  "createdAt": "...",
+  "updatedAt": "..."
+}
+```
 
-### 5.2 三载体安装
+`base.json`：
 
-| 载体 | 身份 | 流程 |
+```json
+{
+  "schemaVersion": 2,
+  "id": "base_xxx",
+  "gameId": "eratw",
+  "version": "4.980-260326",
+  "root": "games/eratw/base_xxx/files",
+  "identity": "blake3:...",
+  "source": { "kind": "wiki", "url": "..." },
+  "createdAt": "..."
+}
+```
+
+`manifest.bin` 用 postcard 编码，逻辑结构：
+
+```json
+{
+  "schema": 2,
+  "algo": "blake3",
+  "tree": "...",
+  "files": [{ "path": "ERB/foo.ERB", "size": 1234, "hash": "..." }]
+}
+```
+
+`content.lock.json`：`packages[{id,version,hash}] + loadOrder + resolvedAt`，保证同一配置可复现。
+
+---
+
+## 5. 分层与模块
+
+```
+src-tauri/src/
+  core/        # 纯领域：model、manifest、hash、catalog 解析、schema、迁移
+  engine/      # I/O：下载、安装、overlay、启动、校验、快照、任务
+  host/        # Tauri commands、state、events，只做适配
+  platform/    # Job Object、长路径、卷检测、硬链接、窗口探测
+  games/       # 内置 GameDefinition 与可选 adapter
+```
+
+依赖只允许 `UI → host → engine → core`；`core` 不 import `tauri`、`rfd`、`windows-sys`。现有 `launcher/` 逐步迁入 `host/` 与 `engine/`，命令名保持稳定。
+
+命令面新增但保持粒度：
+
+- `launcher_base_*`：导入、版本列表、删除。
+- `launcher_instance_*`：保持现有 36 条语义，新增 `baseId`。
+- `launcher_content_*`：包安装、卸载、诊断。
+- `launcher_workshop_*`：源、索引、搜索、包详情。
+- `launcher_runtime_*`：探测、准备、版本。
+- `launcher_catalog_*`：已有。
+
+---
+
+## 6. 身份、清单与哈希
+
+- 外部下载包：SHA-1 校验（wiki 有则校验）；无 SHA-1 时记录来源但不承诺。
+- 内部身份：BLAKE3 逐文件 + 排序路径树哈希。
+- 安装时边解压边算哈希，写完即入清单；不为建清单二次读盘。
+- 导入目录：Rayon 并行遍历 + 哈希，进度事件 10 Hz；中断保留已完成分片。
+- 启动只校验 exe：先比 `size + mtime`，变了才重算 4 MB 哈希；不扫全树。
+- 完整校验惰性：用户手动、崩溃后、或距上次 >7 天的空闲低优先级扫描。
+- 校验两段式：先比 size，只有缺失/不符才读哈希。
+- 用户手改文件（当前哈希 ≠ 清单哈希）不覆盖，记 Finding。
+
+---
+
+## 7. 安装流水线
+
+```
+resolve → fetch → verify → stage(extract) → flatten → probe → manifest → commit
+```
+
+- 全程写 `tmp/install-<id>/`，与最终目录同卷；最后原子 rename。
+- 下载：256 KB 缓冲；>32 MB 且服务端支持 Range 才开 4 段，基准证明 >20% 收益才保留。
+- 断点：`.part` + `.part.json`（ETag/Last-Modified/完成区间）；源变化则重下。
+- 解压：单线程 deflate；现有 `archive_guard` 负责 zip slip、体积、文件数闸。
+- 剥单层包装；剔 `__MACOSX`、`.DS_Store`；根层探测 `Emuera*.exe`，多候选才让玩家选一次。
+- 崩溃恢复：启动后台 GC 超过 24h 的 staging，不弹窗。
+- 失败：staging 隔离，不产生半个实例；错误码 + 一条动作。
+
+---
+
+## 8. 实例隔离与回滚（逻辑容器，不做 OS 容器）
+
+### 8.1 分层
+
+- `BaseInstall`：只读，版本化。
+- `Instance.overlay/`：完整运行根；基座文件硬链接进来，Mod 覆盖与用户改动只在这里。
+- `Instance.saves/`：独立存档。
+- `compiled/`：Kotera erbc 缓存；`logs/`、`snapshots/`、`transactions/`。
+
+Emuera 的 `emuera.config` 只认 exe 同目录，所以隔离必须是完整根目录，不能只重定向 `sav/`。
+
+### 8.2 overlay 物化
+
+1. 新建空 `overlay.staging/`。
+2. 基座每个文件 `CreateHardLinkW`；跨卷失败回退 `CopyFileEx`。
+3. 按 `content.lock.json` 加载顺序覆盖：目标存在且是硬链接 → 先 unlink，再写包内文件。
+4. 写 lockfile，`overlay.staging` 原子换成 `overlay/`。
+5. `saves/` 独立，不参与替换。
+
+同卷 500 MB / 5k 文件目标 ≤ 300 ms；跨卷 SSD ≤ 2 s。启动不复制。
+
+### 8.3 回滚
+
+- **基座版本**：更新生成新 `baseId`，旧基座保留最近 3 份；实例切 `baseId` 即回滚版本。
+- **overlay 事务**：装/卸 Mod、切基座前建 `transactions/<txn>/`，备份将被覆盖的文件；失败原子恢复。
+- **存档快照**：启动前异步快照 `sav/` + `emuera.config`；失败只警告，不阻断启动。
+- **保留**：最近 3 基座、10 次事务、10 份存档快照 + 每日 7 份。
+- UI 两个动作分开：“切换版本”“恢复上次正常状态”；不出现 overlay/事务等词。
+
+### 8.4 不做的隔离
+
+| 方案 | 成本 | 结论 |
 |---|---|---|
-| git | commit | `gix` 只读 clone/fetch → checkout 到 `staging/` → 校验 → 原子 rename |
-| http | 文件清单 tree hash | Range + ETag 差分 → `staging/` → 逐文件校验 → rename |
-| 手动/网盘 | 解出来的 tree hash | 拖入 → 剥单层包装 → 解到 `staging/` → 算身份 → 认领 |
-
-- 一律 `staging/` 打底，**绝不直接往 `instances/` 里写**
-- 路径预检：全路径 >250 字符、含中文、在 OneDrive 同步目录内 —— 安装前就给结论，别等解压炸
-- 安装完立刻算身份，和 catalog 对不上就是"来源被改了"，拒绝入库并留证
-
-### 5.3 四级自愈
-
-| 级 | 处理 | 判定 |
-|---|---|---|
-| A 静默自动 | 直接做，做完给 diff | 后果完全可预期、可逆 |
-| B 确认后自动 | 弹计划 + 影响面 | 有副作用（迁移目录、装运行时） |
-| C 提权 | 走 UAC | 系统级（HKLM、杀软白名单） |
-| D 只能引导 | 给可复制的步骤 | 技术或政策上不能替玩家做 |
-
-A 级清单（只列真能自动的）：
-
-| 项 | 判据 | 动作 | 验证 |
-|---|---|---|---|
-| config 与 CSV 不一致 | CSV 表头/`GAMEBASE` 行 vs `emuera.config` 键 | 备份后重写对应键 | 启动无 CSV 相关报错 |
-| 缺文件 | catalog 清单 vs 实盘 | 补下载 | 身份重算一致 |
-| 只读 / ACL 不对 | 试写 `tmp` | `icacls` 授当前用户 | 写成功 |
-| 残留锁 / 半存档 | `*.lock`、残文件 | 移入 `trash/` | 启动成功 |
-| 存档目录不可写 | 试写 `sav/` | 建目录 + ACL | 写成功 |
-| 引擎版本不符 | exe 版本资源 vs release 要求 | 切随包引擎 | 进程存活 |
-| 字体缺失 | config 指定字体 vs 系统 | 装到用户字体目录 | 启动无缺字 |
-| BOM / 编码漂移 | 抽样 ERB 头 3 字节 | 去 BOM（先备份） | 解析一致 |
-
-B/C 级（必须显式确认）：迁移到短路径、装 .NET 运行时、切换 DPI 兼容（HKCU 可不提权，但仍给 diff）、杀软排除（必须看到路径）。
-D 级（只给步骤）：系统"非 Unicode 程序语言"改日语（需重启且影响全系统）。
-
-**两条红线**：不静默修改影响游戏语义的配置（`UseERG`、mod 加载开关一律显示 diff）；不自动把游戏加入杀软白名单。
-
-### 5.4 运行与"可玩"判据
-
-可玩 = 以下全部成立，否则一律算失败：
-
-```
-创建进程（cwd = 实例目录）→ 置入 Job Object → 进程存活 ≥ 8s
-→ EnumWindows 能匹配到该 pid 的可见窗口
-→ 日志里无已知致命模式（规则包）
-→ 实例目录下的存档路径可写
-```
-
-失败产出**诊断包**（身份 + 命中规则 + 日志尾 + 配置 diff + 运行环境快照），玩家可直接贴到论坛/issue。这份东西会长成社区支持资产。
-
-### 5.5 存档时间线
-
-- `sav/` 每次启动前做硬链接快照；差异靠 `mtime + size` 判定，只补新增
-- 回滚 = 两次原子 rename（旧存档进 `trash/`，快照出位），**不做逐文件删除**
-- 快照带注释与所属 session，可回看"这一档是什么时候、在哪个版本下产生的"
-- 与版本谱系关联：换版后能不能读这个档，用引擎/版本关系给一个概率，不给承诺
-
-### 5.6 与 kojo 的接缝
-
-- 单向依赖：BaKa 通过 `kojo://open?path=<abs>&line=<n>` 深链跳转；**启动器不依赖 kojo 二进制**，缺了只是少一个按钮
-- 报错解析在本侧完成（函数名/行号/错误码），只把"要看的那个位置"交出去
-- 反向不做（不在启动器里实现 ERB 索引）；真要静态体检，后续调 kojo 的 CLI，别重写
+| OS 容器 / Windows Sandbox | 秒级启动、数百 MB–数 GB、常需管理员/Hyper-V | 不做 |
+| 每实例 VHDX | 挂载/驱动/权限，杀软兼容差 | 不做 |
+| ProjFS 虚拟覆盖 | 需启用 Windows 可选组件，实现复杂 | 未来评估，不进首发 |
+| 每实例完整复制 | 91 MB/实例，可接受但浪费 | 仅跨卷回退时使用 |
 
 ---
 
-## 6. 首批契约文件（schema 先行）
+## 9. 启动与运行时
 
-```
-schemas/catalog.schema.json     # Release / Artifact
-schemas/instance.schema.json    # Instance / Snapshot / Session
-schemas/finding.schema.json     # Finding / Remedy（含 requires/reversible 枚举）
+```rust
+struct RuntimeRef { id: String, version: String, channel: String }
+
+trait RuntimeDriver {
+    fn probe(&self, base: &BaseInstall, instance: &Instance) -> Vec<Finding>;
+    fn prepare(&self, ctx: &PrepareContext) -> Result<LaunchSpec>;
+    fn spawn(&self, spec: &LaunchSpec) -> Result<Child>;
+    fn capabilities(&self) -> RuntimeCapabilities;
+}
 ```
 
-契约先行的理由很实在：这四个对象是 catalog、安装器、自愈、存档四条线的公共面，任何一处字段含义漂移都会让另外三处返工。schema 定完，模块之间就只剩实现问题。
+`LaunchSpec` 是纯数据：program、args、cwd、env、stdio、窗口模式、Job Object 策略。宿主不认识具体游戏。
+
+### 9.1 EmueraDriver
+
+- exe 来自 `instance.executable.relativePath`，cwd = `overlay/`。
+- 预检：exe 存在、`sav/` 可写、config 可读。
+- 不扫全树、不联网；点击启动应用侧 ≤60 ms。
+- 可玩判据：进程存活 ≥8 s + 可见窗口 + 日志无致命模式 + 存档可写。
+
+### 9.2 KoteraDriver
+
+Kotera 是纯 JVM 的 `core-vm + render + mod-api`，需要 JDK 17+；ERB 构建期编译成 `.erbc`，运行时 mmap 零解析。当前仓库的成品壳是 Android 的 eratw-pocket，**桌面宿主 `kotera-host` 是外部前置**。
+
+- 运行时分发：`jlink` 裁剪 JRE + `kotera-host.jar`，按平台签名、哈希固定。
+- 启动参数模板：
+
+```text
+java -jar kotera-host.jar --game <baseRoot> --profile <overlay> \
+  --mods <content.lock.json> --erbc-cache <compiledDir> --window
+```
+
+- 编译缓存：`compiled/kotera/<erbcc版本>/<源树哈希>/`；装包/更新时后台编译，启动只 mmap。
+- 能力位：`nativeMods`、`sidecarSaves`、`displayList`。
+- 备选模式 `KoteraDisplayList`：headless 引擎输出 `RT2SCREENS/1`，启动器 WebView 渲染；接口先留，不进首发。
+
+### 9.3 ExternalRuntimeDriver
+
+第三方运行时提供签名的 `runtime.json`：id、版本、kind、入口、参数模板、能力、哈希。启动器只按模板拼参数，不接受任意 shell；未签名运行时必须由玩家添加一次来源信任。
 
 ---
 
-## 7. 仓库结构
+## 10. 内容与创意工坊
 
+### 10.1 包格式
+
+ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 规范化 JSON）：
+
+```json
+{
+  "schema": 1,
+  "id": "author.package",
+  "version": "1.2.0",
+  "game": { "id": "eratw", "range": ">=4.980" },
+  "runtime": { "kinds": ["emuera", "kotera"], "range": ">=0.4" },
+  "dependencies": [{ "id": "author.base", "range": "^1.0" }],
+  "conflicts": ["author.old"],
+  "loadOrder": 100,
+  "files": [{ "path": "ERB/foo.ERB", "size": 1234, "hash": "..." }],
+  "kotera": { "patch": "patch/foo.erbc", "modId": "foo" }
+}
 ```
-BaKa/
-├─ crates/
-│  ├─ baka-core/      # 领域模型 + sqlite + 迁移 + 不变量测试（无 Tauri 依赖）
-│  ├─ baka-catalog/   # ingest + 解析 + override + 快照
-│  ├─ baka-install/   # git / http / manual 三载体
-│  ├─ baka-repair/    # 规则引擎 + 四级执行 + 沙箱预演
-│  ├─ baka-runtime/   # spawn / Job Object / 窗口探测 / 日志
-│  ├─ baka-archive/   # 硬链接快照 + 回滚
-│  └─ baka-era/       # 游戏知识适配器（eraTW 起步，eraFL 等后加）
-├─ apps/desktop/      # Tauri 壳 + React UI
-├─ rules/             # 自愈规则包（JSON，可热更新）
-└─ schemas/
+
+- 仅允许声明过的内容类型：ERB、CSV、资源、erbc 补丁；拒绝 exe/dll。
+- 路径必须相对、无 `..`、无符号链接；沿用 `archive_guard` 闸门。
+- 依赖用 semver；冲突在安装前解析，不把问题留到启动。
+
+### 10.2 索引与来源
+
+- 官方索引：签名 JSON 快照；客户端 SQLite FTS5 建本地缓存。
+- `WorkshopSource` trait：HTTPS / Git / 本地目录；源的公钥添加一次，不逐包弹窗。
+- SQLite 仅作缓存：`sources`、`packages`、`versions`、`deps`、`conflicts`、`versions_fts`；删除后可重建。
+- 1 万包搜索目标 <10 ms；DB 懒打开，启动不加载。
+
+### 10.3 安装到实例
+
+- 解析依赖 → 冲突检查 → 写 `content.lock.json` → 重建 overlay。
+- Kotera 原生 Mod 不物化，补丁容器交给运行时。
+- 更新只写差异；`saves/` 永不触碰；用户手改文件不覆盖，记冲突。
+- 卸载按 lockfile 重算目标态，不做逐文件删除。
+
+---
+
+## 11. 多游戏：GameDefinition
+
+`games/eratw.json` 示例：
+
+```json
+{
+  "schema": 1,
+  "id": "eratw",
+  "name": "eraTW",
+  "detect": { "exe": ["Emuera*.exe"], "markers": ["ERB", "CSV"] },
+  "layout": { "saveRoots": ["sav"], "config": "emuera.config" },
+  "catalog": { "kind": "erag-wiki", "url": "https://erag.eu.org/touhou/" },
+  "runtimes": ["emuera", "kotera"],
+  "content": { "erbRoots": ["ERB"], "csvRoots": ["CSV"] }
+}
 ```
 
-`baka-era` 单独一层的意义：游戏知识（`emuera.config` 键名、`sav` 布局、CSV 语义）必须能换掉；将来加 era 系其它作品时只动这一层。
+新增游戏 = 新增定义 + 可选 `games/<id>/adapter.rs`；宿主、UI、工坊不改。只有特殊启动参数/存档格式才写代码。
 
 ---
 
-## 8. 迭代脊线（按依赖排序，每轮都留可验证读数）
+## 12. 并发、IPC、UI
 
-| 轮 | 产出 | 判据 |
-|---|---|---|
-| R1 | workspace 骨架 + schema + sqlite 迁移 + Tauri 窗口能开 | `cargo test` 绿；`pnpm tauri build` 出 exe |
-| R2 | catalog ingest 跑真实页面，产出真实清单 | 对真页面产出 ≥N 条 release；重复跑幂等；`unparsed[]` 有账 |
-| R3 | http 载体全量安装 + 身份校验 | 装一个真包，身份可从磁盘重算且与 catalog 一致 |
-| R4 | 启动 + 可玩判据 + Job Object | 能启动真游戏；退出后进程树干净，无残留 |
-| R5 | 自愈 A 级前 6 条 + 沙箱预演 | 人为造 6 个坏例，全部修好并通过验证；撤销后回到原状 |
-| R6 | 存档快照 / 回滚 | 100 次快照的磁盘增量远小于全量；回滚后游戏能读档 |
-| R7 | 差分更新（gix / 清单）+ kojo 深链 | 跨版更新传输量 <10% 体积；报错行能跳到 kojo 对应行 |
-
-顺序不能换的理由：身份（R3）是自愈（R5）和差分（R7）的前提；可玩判据（R4）是自愈"验证"环节的前提。
+- 任务调度器三条优先级：Interactive（启动/停止）、UserVisible（安装/更新/修复）、Background（校验/快照/GC）。
+- 闸门：网络 4、磁盘写 2、哈希 `cores-1`、解压 1、快照 1；禁止裸 `spawn` 无限开线程。
+- 进度 10 Hz 合并；取消在块边界生效。
+- IPC 单次 ≤256 KB；实例列表只回摘要；日志在 Rust 侧解码（UTF-8 优先，GBK 回退），64 KB 文本页，不用 base64。
+- 事件驱动，不做 1.5 s 全局轮询；窗口聚焦时 reconcile 一次。
+- React 三个外部 store：library/process/task；selector 订阅；进度只重渲染任务条与对应卡片。
+- 实例 >60 才虚拟列表；卡片固定尺寸 + `content-visibility: auto`；封面懒加载。
+- 路由级 `React.lazy`；主包 ≤250 KB raw / ≤90 KB gzip。
+- 启动窗口 `visible:false`，首帧后 show，Rust 1 s 兜底；先读磁盘缓存，不等网络。
 
 ---
 
-## 9. 新会话启动包
+## 13. 性能预算
 
-**第一步：抓一个真实 release 页面，改模型。** 在写任何 Rust 之前，先确认三件事：
-
-1. 极狐 hub 上的 release 是 **Git 仓库 / Release 附件 zip / 只是指向网盘的链接**
-2. `api.erag.eu.org` 是否还活着（活着就直接吃 JSON，别抓 HTML）
-3. wiki 页面里 release 条目的字段到底有哪几列
-
-这三条决定了 §5.2 的载体优先级，写错了后面全返工。
-
-**第二步：按 §7 建 workspace**，先只落 `baka-core` 的四个模型 + schema + 迁移，跑通 `cargo test`。
-
-**第三步：R2 的 ingest**——写死一个源，抓一次，把真实清单打印出来，和手抄的条目对数。
-
-**验收三件套**（每轮都要）：`cargo test`、`pnpm typecheck`、一次真机启动（不是单元测试里 mock 的进程）。
-
----
-
-## 10. 风险与红线
-
-| 风险 | 应对 |
+| 场景 | 上限 |
 |---|---|
-| wiki 结构变动 / 链接失效 | override 层 + 可用性字段 + 多源回退 |
-| 极狐 403 / 防盗链 | UA/Referer/Range 试探；失败降级到"打开网页手动下" |
-| 7z 嵌套包装 | 剥单层、剔 `__MACOSX`/`.DS_Store`，剥不动就问人（进 `unparsed`） |
-| 杀软误报（启动器自身） | 代码签名证书，必须项 |
-| 自更新被中间人劫持 | updater 公钥签名，禁用 `dangerousInsecureTransportProtocol` |
-| 内容合规 | 只索引公开链接 + 本地文件操作；不缓存、不镜像、不转存 |
+| 冷启动可交互 | 400 ms P95（P50 250 ms），不联网、不扫盘 |
+| 实例库首屏 | JS 启动后 120 ms；200 实例 60 fps |
+| 点击启动 → CreateProcess 调用 | 应用侧 60 ms；Windows 280–375 ms 单列 |
+| 安装 91 MB | 100 Mbps ≤12 s；1 Gbps ≤5 s；CPU 侧 ≤1.2 s |
+| 建实例 500 MB（同卷硬链接） | ≤300 ms；跨卷 SSD ≤2 s |
+| 切基座版本（重建 overlay） | ≤1 s |
+| 应用 1000 文件 Mod | ≤500 ms（只写差异） |
+| 校验 1 GB | 热 ≤1.5 s；冷 ≤3 s |
+| 工坊搜索 1 万包 | ≤10 ms |
+| Kotera 冷启动 | ≤1.5 s；热 ≤1 s |
+| 常驻内存 | ≤200 MB；空闲 CPU <0.5% |
 
-**红线**：不做静默写系统级配置；不做未验证的"修复成功"；不因为"方便"绕开授权与确认。
+测量：`tracing` span + `BAKA_PERF=1` JSON；criterion 基准；`tools/perf.ps1` 冷启动 20 次取 P50/P95。预算不设 CI 门禁，按发布前读数验收。
 
 ---
 
-## 11. 仍待拍板
+## 14. 安全与信任
 
-1. 极狐载体形态（决定差分是 git 原生还是自制清单）
-2. 是否吃 `api.erag.eu.org`（决定 ingest 是 JSON 还是 HTML 解析）
-3. 要不要做反向（作者发布流水线 + 链接体检回馈 wiki）——建议做，但排在 R7 之后
+- 官方索引与运行时签名密钥内置；第三方源添加一次公钥，之后自动校验。
+- 包内拒绝可执行文件；ZIP 路径/体积/文件数闸门复用 `archive_guard`。
+- 运行时二进制哈希固定；`runtime.json` 入口必须落在运行时目录内。
+- 启动器自身代码签名；更新器公钥固定，禁用不安全传输。
+- 玩家不做逐文件信任裁决；实例创建与启动时由宿主自动登记 exe 哈希，变化时后台重算并记录。
+
+---
+
+## 15. 从 v1 迁移
+
+当前代码是单 crate + `launcher/` 宿主 + 36 条命令 + JSON registry；不回退、不重写。
+
+1. `schemaVersion=2`：新增 `baseId`、`runtime`、`content`、`overlayMode`；老 `instance.json` 迁移为 `legacy`。
+2. `legacy` 实例继续原地启动；首次装 Mod/更新时自动建立 Base + overlay，迁移存档并保留原目录。
+3. 信任记录：旧 SHA-256 可读；下次启动升级为 BLAKE3，兼容期内双读。
+4. 清单：老实例无 manifest，首次校验/更新后台补建；启动不阻塞。
+5. 命令名不变；`launcher_instance_*` 的 id 仍为 `instanceId`，内部多一个 `baseId`。
+6. catalog 现有 JSON 缓存保留；新 schema 加 `schemaVersion`，读旧写新。
+
+---
+
+## 16. 施工顺序与验收
+
+| 阶段 | 产出 | 验收 |
+|---|---|---|
+| P0 | 本文件、schema v2、`core` 目录、迁移骨架 | `cargo test` 全绿；schema 快照测试通过 |
+| P1 | Base/Instance 拆分 + overlay 物化 | 新建实例后原目录零写入；覆盖文件前 unlink；同卷 5k 文件 ≤300 ms |
+| P2 | manifest v2 + BLAKE3 + 校验 | 1 GB 校验 ≤1.5 s 热；删 3 个文件能定位；用户改文件不被覆盖 |
+| P3 | 安装流水线（HTTP） | 91 MB 一键装完；中断续传；失败无半实例；哈希不符隔离 |
+| P4 | 回滚（基座版本 + overlay 事务 + 存档快照） | 装 Mod 后回滚原状；切基座 Mod/存档不丢；存档回滚不动 overlay |
+| P5 | 工坊包格式 + SQLite 索引 + 本地源 | 1 万包搜索 ≤10 ms；依赖/冲突预检；签名校验 |
+| P6 | RuntimeDriver + Emuera 驱动；Kotera 接口 | Emuera 真机启动；Kotera 缺宿主时给出确定状态 |
+| P7 | UI：库 / 实例详情 / 工坊 / 任务 | 冷启动 ≤400 ms；无全局轮询；文案全部走表 |
+
+P0 现在就能开工；P1/P2 是地基，P3 之后才接 UI 大改。
+
+---
+
+## 17. 外部前置与风险
+
+- **Kotera 桌面宿主**：需要 Kotera 仓补 `kotera-host`（JavaFX/Swing 或 Compose），暴露上述参数；启动器不内嵌 JVM。没有宿主时 Kotera 运行时标记 unavailable，不伪造成功。
+- **Kotera 版本/字节码兼容**：`erbcc` 版本与 `core-vm` 版本绑定；编译缓存键必须含编译器版本，旧产物不允许配新引擎。
+- **工坊服务端未定**：客户端先按签名静态索引实现；以后换 API 只换 `WorkshopSource`，不动包格式与 UI 模型。
+- **杀软/Defender**：exe 首启扫描是外部成本，应用侧预算单列；不自动加白名单。
+- **跨卷硬链接失败**：回退复制并记录 `overlayMode=copy`，不阻断安装。
+
+---
+
+## 18. 不做清单
+
+- 不做 OS 容器、VHDX、Windows Sandbox。
+- 不做每实例全量复制（跨卷回退除外）。
+- 不做启动全量校验。
+- 不做并行解压。
+- 不做无签名工坊直装。
+- 不做中心化服务端耦合。
+- 不在启动器里重写 ERB 解释器。
+- 不把回滚存档做成回滚游戏文件的副作用。
