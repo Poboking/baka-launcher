@@ -57,13 +57,13 @@ interface LauncherError {
 }
 
 interface TaskEvent {
-  state: string;
-  error?: LauncherError | null;
+  task?: TaskDto;
 }
 
 interface TaskDto {
   instanceId: string | null;
   state: string;
+  error?: LauncherError | null;
   progress?: { messageKey?: string } | null;
 }
 
@@ -131,10 +131,23 @@ export default function App() {
       listen('kojo:launcher-instance', () => void refresh()),
       listen('kojo:launcher-process', () => void refresh()),
       listen<TaskEvent>('kojo:launcher-task', (event) => {
-        if (event.payload.state === 'failed' && event.payload.error) {
-          setError(event.payload.error);
+        const task = event.payload.task;
+        if (!task) return;
+        if (task.instanceId) {
+          setTasks((prev) => {
+            const next = { ...prev };
+            if (task.state === 'queued' || task.state === 'running') {
+              next[task.instanceId as string] = task;
+            } else {
+              delete next[task.instanceId as string];
+            }
+            return next;
+          });
         }
-        void refresh();
+        if (task.state === 'failed' && task.error) {
+          setError(task.error);
+        }
+        if (task.state !== 'running') void refresh();
       }),
     ]);
     const onFocus = () => void refresh();
