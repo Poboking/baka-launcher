@@ -148,6 +148,9 @@ fn make_launch_instance(
         source_root: Some(root.to_string_lossy().to_string()),
         isolation: "shared".to_string(),
         state: "ready".to_string(),
+        base_id: None,
+        overlay_mode: "legacy".to_string(),
+        save_policy: "legacy".to_string(),
         executable: StoredExecutable {
             relative_path: fixture_exe_name(),
             args: fixture_args(),
@@ -155,7 +158,8 @@ fn make_launch_instance(
             window_mode: "hidden".to_string(),
             sha256: None,
         },
-        runtime_id: None,
+        runtime: None,
+        content: Default::default(),
         locale: None,
         encoding: None,
         save_roots: Vec::new(),
@@ -495,6 +499,71 @@ fn registry_roundtrip_and_fail_closed_on_corruption() {
 }
 
 #[test]
+fn instance_v1_migrates_on_load_and_writes_v2() {
+    // 风险：v1 实例迁移时丢掉 runtime / content，或下一次保存仍写回 v1。
+    let app = TestDir::new("instance-v1");
+    let host = test_host(app.path()).0;
+    host.layout.ensure_root().unwrap();
+    host.layout.ensure_instance_dirs("id-v1").unwrap();
+
+    let v1 = serde_json::json!({
+        "schemaVersion": 1,
+        "id": "id-v1",
+        "name": "旧实例",
+        "adapterId": "eratw",
+        "gameId": "eratw",
+        "createdAt": "2026-01-01T00:00:00Z",
+        "updatedAt": "2026-01-01T00:00:00Z",
+        "sourceRoot": "D:\\Game\\eratw",
+        "isolation": "shared",
+        "state": "ready",
+        "executable": {
+            "relativePath": "Emuera.exe",
+            "args": [],
+            "env": {},
+            "windowMode": "auto"
+        },
+        "runtimeId": "emuera"
+    });
+    std::fs::write(
+        host.layout.manifest_file("id-v1").unwrap(),
+        serde_json::to_vec_pretty(&v1).unwrap(),
+    )
+    .unwrap();
+
+    let loaded = store::load_instance(&host.layout, "id-v1").unwrap();
+    assert_eq!(loaded.schema_version, store::INSTANCE_SCHEMA_VERSION);
+    assert_eq!(loaded.runtime_id(), Some("emuera"));
+    assert_eq!(loaded.base_id, None);
+    assert_eq!(loaded.overlay_mode, "legacy");
+    assert_eq!(loaded.save_policy, "legacy");
+    assert_eq!(loaded.content, Default::default());
+
+    store::save_instance(&host.layout, &loaded).unwrap();
+    let written: Value = serde_json::from_slice(
+        &std::fs::read(host.layout.manifest_file("id-v1").unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(written["schemaVersion"], 2);
+    assert!(written.get("runtimeId").is_none());
+    assert_eq!(
+        written["runtime"],
+        serde_json::json!({ "id": "emuera", "version": "", "channel": "bundled" })
+    );
+    assert_eq!(
+        written["content"],
+        serde_json::json!({ "packages": [], "loadOrder": [] })
+    );
+    assert!(written.get("baseId").is_some());
+    assert_eq!(
+        store::load_instance(&host.layout, "id-v1")
+            .unwrap()
+            .schema_version,
+        2
+    );
+}
+
+#[test]
 fn stale_lock_uses_pid_and_start_time() {
     let _dir = TestDir::new("lock");
     let pid = std::process::id();
@@ -623,8 +692,12 @@ fn log_export_bytes_carry_streams_and_hide_absolute_paths() {
         source_root: Some(app.path().to_string_lossy().to_string()),
         isolation: "shared".to_string(),
         state: "ready".to_string(),
+        base_id: None,
+        overlay_mode: "legacy".to_string(),
+        save_policy: "legacy".to_string(),
         executable: StoredExecutable::default(),
-        runtime_id: None,
+        runtime: None,
+        content: Default::default(),
         locale: None,
         encoding: None,
         save_roots: Vec::new(),

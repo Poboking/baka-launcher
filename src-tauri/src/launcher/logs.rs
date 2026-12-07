@@ -382,7 +382,7 @@ pub fn export_bytes(
             "state": instance.state,
             "executableRelativePath": instance.executable.relative_path,
             "executableSha256": instance.executable.sha256,
-            "runtimeId": instance.runtime_id,
+            "runtimeId": instance.runtime_id(),
             "launchCount": instance.launch_count,
             "exit": session.exit_code,
             "stdoutBytes": session.stdout_bytes,

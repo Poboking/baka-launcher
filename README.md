@@ -6,7 +6,7 @@ era 系游戏启动器：把公开的发布链接变成可启动、可校验、�
 
 ## 状态
 
-开发中。已有：实例宿主、eraTW 探测与启动、进程/日志/存档宿主命令、wiki 目录清单解析。正在施工：`DESIGN.md` v2.0 的 P0/P1（schema v2、Base/Instance、overlay）。
+开发中。已有：实例宿主、eraTW 探测与启动、进程/日志/存档宿主命令、wiki 目录清单解析。已完成 P0（schema v2、`core` 边界、迁移骨架）；正在施工 P1（Base/Instance、overlay）。
 
 ## 环境
 

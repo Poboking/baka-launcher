@@ -1,4 +1,5 @@
 mod archive_guard;
+mod core;
 mod era;
 mod launcher;
 mod shell;

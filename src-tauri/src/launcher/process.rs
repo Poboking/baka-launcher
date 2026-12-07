@@ -489,7 +489,7 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
         host.emit_instance_change("updated", &instance.id);
     }
     // 已按当前哈希登记，无需再向玩家要一次确认。
-    if let Some(runtime_id) = instance.runtime_id.as_deref() {
+    if let Some(runtime_id) = instance.runtime_id() {
         // 运行时解析是 P1（`launcher_runtime_*` 一组命令尚未落地）：**fail-closed**，
         // 不假装已解析——否则就是"看起来能跑"的静默降级。
         return Err(LauncherErrorDto::new(

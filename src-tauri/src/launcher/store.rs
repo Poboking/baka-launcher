@@ -16,11 +16,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use crate::core::schema::{
+    migrate_approvals, migrate_instance, migrate_lock, migrate_registry, SchemaError,
+};
 
 use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::process;
+
+pub use crate::core::model::{ContentLock, RuntimeRef};
+pub use crate::core::schema::{INSTANCE_SCHEMA_VERSION, SCHEMA_VERSION};
 
 /* ------------------------------- 原子写 ------------------------------- */
 
@@ -98,11 +105,6 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> LauncherResult<()> {
 
 /* ------------------------------- 注册表 ------------------------------- */
 
-/// 注册表结构版本。升高 = 旧版应用读新库必须报 `LAUNCHER_SCHEMA_UNSUPPORTED`。
-pub const SCHEMA_VERSION: u32 = 1;
-/// 实例清单结构版本（与注册表版本各自独立演进）。
-pub const INSTANCE_SCHEMA_VERSION: u32 = 1;
-
 /// 注册表里的索引条目：**派生缓存**，权威是每个实例目录里的 `instance.json`。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -134,27 +136,38 @@ impl Default for Registry {
     }
 }
 
-pub fn load_registry(layout: &LauncherLayout) -> LauncherResult<Registry> {
-    let path = layout.registry_file();
-    let Some(mut registry) = read_json::<Registry>(&path, "实例注册表")? else {
-        return Ok(Registry::default());
-    };
-    if registry.schema_version > SCHEMA_VERSION {
-        return Err(LauncherErrorDto::new(
+fn decode_migrated<T: DeserializeOwned>(
+    value: Value,
+    migrate: fn(Value) -> Result<Value, SchemaError>,
+    what: &str,
+    supported: u32,
+    path: &Path,
+) -> LauncherResult<T> {
+    let value = migrate(value).map_err(|err| match err {
+        SchemaError::Unsupported(version) => LauncherErrorDto::new(
             ErrorCode::SchemaUnsupported,
-            "实例注册表版本高于本应用支持的版本，请升级应用",
+            format!("{what}版本高于本应用支持的版本，请升级应用"),
         )
         .detail(format!(
             "{}：schemaVersion={}（本机支持 {}）",
             path.display(),
-            registry.schema_version,
-            SCHEMA_VERSION
-        )));
-    }
-    if registry.schema_version < SCHEMA_VERSION {
-        // v1 是首版：低版本只可能是外部手改的残片，不静默"迁移"成空表
-        registry.schema_version = SCHEMA_VERSION;
-    }
+            version,
+            supported
+        )),
+        other => internal(format!("{what}无法迁移")).detail(format!("{}：{other}", path.display())),
+    })?;
+    serde_json::from_value(value).map_err(|err| {
+        internal(format!("{what}迁移后无法解析")).detail(format!("{}：{err}", path.display()))
+    })
+}
+
+pub fn load_registry(layout: &LauncherLayout) -> LauncherResult<Registry> {
+    let path = layout.registry_file();
+    let Some(raw) = read_json::<Value>(&path, "实例注册表")? else {
+        return Ok(Registry::default());
+    };
+    let registry: Registry =
+        decode_migrated(raw, migrate_registry, "实例注册表", SCHEMA_VERSION, &path)?;
     Ok(registry)
 }
 
@@ -208,6 +221,14 @@ fn default_window_mode() -> String {
     "auto".to_string()
 }
 
+fn default_overlay_mode() -> String {
+    "legacy".to_string()
+}
+
+fn default_save_policy() -> String {
+    "legacy".to_string()
+}
+
 impl Default for StoredExecutable {
     fn default() -> Self {
         Self {
@@ -254,9 +275,19 @@ pub struct StoredInstance {
     pub source_root: Option<String>,
     pub isolation: String,
     pub state: String,
-    pub executable: StoredExecutable,
+    /// P1 建立 BaseInstall 后写入；v1 迁移实例为 `null`，继续原地启动。
     #[serde(default)]
-    pub runtime_id: Option<String>,
+    pub base_id: Option<String>,
+    #[serde(default = "default_overlay_mode")]
+    pub overlay_mode: String,
+    #[serde(default = "default_save_policy")]
+    pub save_policy: String,
+    pub executable: StoredExecutable,
+    /// 运行时声明。旧 `runtimeId` 在迁移时折叠进这里，不再单独落盘。
+    #[serde(default)]
+    pub runtime: Option<RuntimeRef>,
+    #[serde(default)]
+    pub content: ContentLock,
     #[serde(default)]
     pub locale: Option<Value>,
     #[serde(default)]
@@ -296,6 +327,11 @@ impl StoredInstance {
         layout.game_root(&self.id, &self.isolation, self.source_root.as_deref())
     }
 
+    /// 旧调用点只关心“是否声明了运行时 / 它的 id”，不复制 `runtimeId` 字段。
+    pub fn runtime_id(&self) -> Option<&str> {
+        self.runtime.as_ref().map(|runtime| runtime.id.as_str())
+    }
+
     /// 在存档根 / 内容根里按 `rootId` 找声明（宿主不解释语义，只读相对路径）。
     pub fn root_spec(&self, root_id: &str) -> Option<&Value> {
         self.content_roots
@@ -316,32 +352,35 @@ pub fn root_spec_relative_path(spec: &Value) -> Option<&str> {
 
 pub fn load_instance(layout: &LauncherLayout, id: &str) -> LauncherResult<StoredInstance> {
     let path = layout.manifest_file(id)?;
-    let Some(instance) = read_json::<StoredInstance>(&path, "实例清单")? else {
+    let Some(raw) = read_json::<Value>(&path, "实例清单")? else {
         return Err(
             LauncherErrorDto::new(ErrorCode::InstanceNotFound, "找不到这个实例")
                 .detail(format!("id={id}")),
         );
     };
+    let instance: StoredInstance = decode_migrated(
+        raw,
+        migrate_instance,
+        "实例清单",
+        INSTANCE_SCHEMA_VERSION,
+        &path,
+    )?;
     if instance.id != id {
         return Err(internal("实例清单的 id 与目录名不一致")
             .detail(format!("目录={id} 清单={}", instance.id)));
-    }
-    if instance.schema_version > INSTANCE_SCHEMA_VERSION {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::SchemaUnsupported,
-            "实例清单版本高于本应用支持的版本，请升级应用",
-        )
-        .detail(format!(
-            "instance={id} schemaVersion={}（本机支持 {}）",
-            instance.schema_version, INSTANCE_SCHEMA_VERSION
-        )));
     }
     Ok(instance)
 }
 
 pub fn save_instance(layout: &LauncherLayout, instance: &StoredInstance) -> LauncherResult<()> {
     let path = layout.manifest_file(&instance.id)?;
-    write_json(&path, instance)
+    // 写路径统一盖当前版本，避免调用方漏改结构体字段后把旧版本写回去。
+    let mut value = serde_json::to_value(instance)
+        .map_err(|err| internal("实例清单序列化失败").detail(err.to_string()))?;
+    if let Some(map) = value.as_object_mut() {
+        map.insert("schemaVersion".to_string(), json!(INSTANCE_SCHEMA_VERSION));
+    }
+    write_json(&path, &value)
 }
 
 /// 按注册表顺序读全部实例清单（**读不出任何一份就报错**，不静默跳过）。
@@ -421,14 +460,17 @@ impl Default for Approvals {
 }
 
 pub fn load_approvals(layout: &LauncherLayout) -> LauncherResult<Approvals> {
-    let mut approvals =
-        read_json::<Approvals>(&layout.approvals_file(), "启动器批准表")?.unwrap_or_default();
-    approvals.schema_version = SCHEMA_VERSION;
-    Ok(approvals)
+    let path = layout.approvals_file();
+    let Some(raw) = read_json::<Value>(&path, "启动器批准表")? else {
+        return Ok(Approvals::default());
+    };
+    decode_migrated(raw, migrate_approvals, "启动器批准表", SCHEMA_VERSION, &path)
 }
 
 fn save_approvals(layout: &LauncherLayout, approvals: &Approvals) -> LauncherResult<()> {
-    write_json(&layout.approvals_file(), approvals)
+    let mut approvals = approvals.clone();
+    approvals.schema_version = SCHEMA_VERSION;
+    write_json(&layout.approvals_file(), &approvals)
 }
 
 /// 路径是否已被批准为来源根（规范化后逐组件比；大小写按平台口径）。
@@ -519,11 +561,17 @@ pub struct StoredLock {
 }
 
 pub fn read_lock(layout: &LauncherLayout, id: &str) -> LauncherResult<Option<StoredLock>> {
-    read_json::<StoredLock>(&layout.lock_file(id)?, "运行锁")
+    let path = layout.lock_file(id)?;
+    let Some(raw) = read_json::<Value>(&path, "运行锁")? else {
+        return Ok(None);
+    };
+    decode_migrated(raw, migrate_lock, "运行锁", SCHEMA_VERSION, &path).map(Some)
 }
 
 pub fn write_lock(layout: &LauncherLayout, lock: &StoredLock) -> LauncherResult<()> {
-    write_json(&layout.lock_file(&lock.instance_id)?, lock)
+    let mut lock = lock.clone();
+    lock.schema_version = SCHEMA_VERSION;
+    write_json(&layout.lock_file(&lock.instance_id)?, &lock)
 }
 
 /// 只删属于该会话的锁（避免把下一场会话刚写的锁删掉）。

@@ -474,7 +474,7 @@ pub async fn launcher_instance_get(
         } else if exists && !trusted {
             warnings.push("可执行文件已变化，需要重新信任".to_string());
         }
-        if instance.runtime_id.is_some() {
+        if instance.runtime.is_some() {
             warnings.push("运行时管理属 P1，本版不会解析运行时".to_string());
         }
         if instance.state != "ready" {
@@ -608,6 +608,18 @@ pub(crate) fn create_instance(
         } else {
             "ready".to_string()
         },
+        // P1 才建立 BaseInstall；在此之前 shared 实例保持 legacy 原地启动，不谎报 hardlink。
+        base_id: None,
+        overlay_mode: if isolation == "copy" {
+            "copy".to_string()
+        } else {
+            "legacy".to_string()
+        },
+        save_policy: if isolation == "copy" {
+            "copy".to_string()
+        } else {
+            "legacy".to_string()
+        },
         executable: StoredExecutable {
             relative_path: profile.executable.relative_path.clone(),
             args: profile.executable.args.clone(),
@@ -616,7 +628,8 @@ pub(crate) fn create_instance(
             // 哈希由宿主算；JS 传的值根本进不来
             sha256: None,
         },
-        runtime_id: request.runtime_id.clone(),
+        runtime: request.runtime_id.clone().map(store::RuntimeRef::from_id),
+        content: Default::default(),
         locale: profile.locale.clone().or_else(|| request.locale.clone()),
         encoding: profile
             .encoding
@@ -712,7 +725,17 @@ pub async fn launcher_instance_update(
             instance.encoding = Some(encoding);
         }
         if let Some(runtime_id) = patch.runtime_id {
-            instance.runtime_id = runtime_id;
+            match runtime_id {
+                Some(id) => {
+                    let mut runtime = instance
+                        .runtime
+                        .take()
+                        .unwrap_or_else(|| store::RuntimeRef::from_id(id.clone()));
+                    runtime.id = id;
+                    instance.runtime = Some(runtime);
+                }
+                None => instance.runtime = None,
+            }
         }
         if patch.notes.is_some() {
             instance.notes = patch.notes;
@@ -874,8 +897,12 @@ fn duplicate_instance(
         } else {
             "ready".to_string()
         },
+        base_id: source.base_id.clone(),
+        overlay_mode: source.overlay_mode.clone(),
+        save_policy: source.save_policy.clone(),
         executable: source.executable.clone(),
-        runtime_id: source.runtime_id.clone(),
+        runtime: source.runtime.clone(),
+        content: source.content.clone(),
         locale: source.locale.clone(),
         encoding: source.encoding.clone(),
         save_roots: source.save_roots.clone(),
