@@ -324,5 +324,24 @@ mod tests {
     fn empty_page_is_an_error() {
         assert!(parse("<html><body>没有条目</body></html>").is_err());
     }
+
+    /// 真网络冒烟（默认不跑）：`cargo test --lib live_wiki -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_wiki_fetch_and_cache() {
+        let root = std::env::temp_dir().join(format!("baka-catalog-{}", std::process::id()));
+        let layout = LauncherLayout::new(&root);
+        ensure_root(&layout).unwrap();
+
+        let first = tauri::async_runtime::block_on(page(&layout, true)).expect("抓取 wiki");
+        assert_eq!(first.entries.len(), 16);
+        assert!(first.entries.iter().any(|entry| entry.name == "eraThe World"));
+
+        let cached = tauri::async_runtime::block_on(page(&layout, false)).expect("读缓存");
+        assert_eq!(cached.entries.len(), first.entries.len());
+        assert_eq!(cached.fetched_at, first.fetched_at);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
 
