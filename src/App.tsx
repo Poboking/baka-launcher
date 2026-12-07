@@ -64,15 +64,19 @@ interface TaskDto {
   instanceId: string | null;
   state: string;
   error?: LauncherError | null;
-  progress?: { messageKey?: string } | null;
+  progress?: { messageKey?: string; done?: number; total?: number } | null;
 }
 
 function taskText(task: TaskDto | undefined): string | null {
   if (!task) return null;
   const key = task.progress?.messageKey;
-  return key && key in copy.task
-    ? copy.task[key as keyof typeof copy.task]
-    : null;
+  if (!key || !(key in copy.task)) return null;
+  const text = copy.task[key as keyof typeof copy.task];
+  const done = task.progress?.done ?? 0;
+  const total = task.progress?.total ?? 0;
+  if (total <= 0) return text;
+  const percent = Math.min(99, Math.floor((done / total) * 100));
+  return `${text} ${percent}%`;
 }
 
 function errorOf(err: unknown): LauncherError {

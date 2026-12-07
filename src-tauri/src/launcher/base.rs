@@ -4,6 +4,7 @@
 //! `launcher/games/<gameId>/<baseId>/` 内。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rayon::prelude::*;
 use walkdir::WalkDir;
@@ -45,9 +46,17 @@ fn should_skip(path: &Path, source: &Path, skip_roots: &[PathBuf]) -> bool {
         .unwrap_or(true)
 }
 
-fn copy_tree(source: &Path, dest: &Path, skip_roots: &[PathBuf]) -> LauncherResult<()> {
+fn copy_tree<F>(
+    source: &Path,
+    dest: &Path,
+    skip_roots: &[PathBuf],
+    progress: &F,
+) -> LauncherResult<()>
+where
+    F: Fn(u64, u64) + Sync,
+{
     let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut files: Vec<(PathBuf, PathBuf, u64)> = Vec::new();
     for entry in WalkDir::new(source).follow_links(false) {
         let entry = entry.map_err(|err| {
             internal("遍历源目录失败").detail(format!("{}：{err}", source.display()))
@@ -71,14 +80,20 @@ fn copy_tree(source: &Path, dest: &Path, skip_roots: &[PathBuf]) -> LauncherResu
             // 符号链接 / 设备文件不进入基座：基座必须是可复现的普通文件树。
             continue;
         }
-        files.push((path.to_path_buf(), target));
+        let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+        files.push((path.to_path_buf(), target, size));
     }
 
     for dir in &dirs {
         std::fs::create_dir_all(dir).map_err(|err| io_failure("创建基座目录", dir, &err))?;
     }
-    files.par_iter().try_for_each(|(from, to)| {
+    let total: u64 = files.iter().map(|(_, _, size)| *size).sum();
+    let done = AtomicU64::new(0);
+    progress(0, total);
+    files.par_iter().try_for_each(|(from, to, size)| {
         std::fs::copy(from, to).map_err(|err| io_failure("复制基座文件", to, &err))?;
+        let copied = done.fetch_add(*size, Ordering::Relaxed) + *size;
+        progress(copied, total);
         Ok(())
     })
 }
@@ -96,7 +111,8 @@ pub fn import_source(
     import_into(layout, game_id, &base_id, source, skip_roots, now)
 }
 
-/// 导入到**指定** baseId：后台任务先登记实例，再按已知 id 建基座。
+/// 导入到**指定** baseId（无进度回调；测试与一次性导入使用）。
+#[cfg(test)]
 pub fn import_into(
     layout: &LauncherLayout,
     game_id: &str,
@@ -105,6 +121,22 @@ pub fn import_into(
     skip_roots: &[PathBuf],
     now: &str,
 ) -> LauncherResult<BaseInstall> {
+    import_into_with(layout, game_id, base_id, source, skip_roots, now, |_, _| {})
+}
+
+/// 带字节进度（0..total）的导入；回调在复制线程池里调用，必须轻量且可重入。
+pub fn import_into_with<F>(
+    layout: &LauncherLayout,
+    game_id: &str,
+    base_id: &str,
+    source: &Path,
+    skip_roots: &[PathBuf],
+    now: &str,
+    progress: F,
+) -> LauncherResult<BaseInstall>
+where
+    F: Fn(u64, u64) + Sync,
+{
     let base_dir = layout.base_dir(game_id, base_id)?;
     let staging = base_dir.join("files.staging");
     let files = layout.base_files_dir(game_id, base_id)?;
@@ -115,7 +147,7 @@ pub fn import_into(
         }
         std::fs::create_dir_all(&base_dir)
             .map_err(|err| io_failure("创建基座目录", &base_dir, &err))?;
-        copy_tree(source, &staging, skip_roots)?;
+        copy_tree(source, &staging, skip_roots, &progress)?;
         std::fs::rename(&staging, &files)
             .map_err(|err| io_failure("提交基座文件", &files, &err))?;
         Ok(())

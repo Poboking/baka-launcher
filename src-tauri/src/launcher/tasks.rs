@@ -11,7 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -322,6 +322,32 @@ fn run_overlay(
     });
     store_task(&host, dto.clone());
 
+    let progress_task = Arc::new(Mutex::new(dto.clone()));
+    let progress_last = Mutex::new(std::time::Instant::now());
+    let progress_host = host.clone();
+    let progress = |done: u64, total: u64| {
+        let now = std::time::Instant::now();
+        {
+            let mut last = progress_last.lock().unwrap_or_else(|e| e.into_inner());
+            if now.duration_since(*last).as_millis() < 100 {
+                return;
+            }
+            *last = now;
+        }
+        let snapshot = {
+            let mut task = progress_task.lock().unwrap_or_else(|e| e.into_inner());
+            task.progress = Some(TaskProgressDto {
+                done,
+                total,
+                unit: "bytes".to_string(),
+                message: "正在导入游戏文件".to_string(),
+                message_key: "overlayImporting".to_string(),
+            });
+            task.clone()
+        };
+        store_task(&progress_host, snapshot);
+    };
+
     let result: LauncherResult<()> = (|| {
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(
@@ -329,13 +355,14 @@ fn run_overlay(
                 "已取消",
             ));
         }
-        base::import_into(
+        base::import_into_with(
             &host.layout,
             &game_id,
             &base_id,
             &source,
             &skip_roots,
             &iso_now(),
+            progress,
         )?;
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(
