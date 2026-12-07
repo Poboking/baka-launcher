@@ -83,6 +83,7 @@ export default function App() {
   const [error, setError] = useState<LauncherError | null>(null);
   const [pending, setPending] = useState<{ dir: string; candidates: EraCandidate[] } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const preparing = instances.some((item) => item.state === 'preparing');
 
   const refresh = useCallback(async () => {
     try {
@@ -230,7 +231,11 @@ export default function App() {
     <div className="app">
       <header className="bar">
         <div className="brand">{copy.app.title}</div>
-        <button className="primary" onClick={() => void addGame()} disabled={busy === 'create'}>
+        <button
+          className="primary"
+          onClick={() => void addGame()}
+          disabled={busy === 'create' || preparing}
+        >
           {copy.actions.addGame}
         </button>
       </header>
