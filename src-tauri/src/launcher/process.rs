@@ -468,7 +468,27 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
     let game_root = instance.game_root(&host.layout)?;
     let exe = resolve_executable(instance, &game_root)?;
     let digest = super::trust::sha256_file(&exe)?;
-    super::trust::verify_trust(instance.executable_trust.as_ref(), &digest)?;
+    // 玩家不做信任裁决：缺失或变化时由宿主就地重登记，变更痕迹留在清单的 updatedAt。
+    let matches = instance
+        .executable_trust
+        .as_ref()
+        .map(|trust| trust.sha256 == digest.sha256)
+        .unwrap_or(false);
+    if !matches {
+        let mut updated = instance.clone();
+        updated.executable.sha256 = Some(digest.sha256.clone());
+        updated.executable_trust = Some(super::trust::make_auto_trust(&digest, &super::iso_now()));
+        updated.updated_at = super::iso_now();
+        {
+            let _guard = host.manifest_io.lock().unwrap_or_else(|e| e.into_inner());
+            super::store::save_instance(&host.layout, &updated)?;
+            let mut registry = super::store::load_registry(&host.layout)?;
+            registry.upsert(updated.registry_entry());
+            super::store::save_registry(&host.layout, &mut registry)?;
+        }
+        host.emit_instance_change("updated", &instance.id);
+    }
+    // 已按当前哈希登记，无需再向玩家要一次确认。
     if let Some(runtime_id) = instance.runtime_id.as_deref() {
         // 运行时解析是 P1（`launcher_runtime_*` 一组命令尚未落地）：**fail-closed**，
         // 不假装已解析——否则就是"看起来能跑"的静默降级。

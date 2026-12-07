@@ -1,0 +1,57 @@
+{
+  "meta": {
+    "locale": "zh-CN",
+    "tone": "官方、正式、简洁、易懂"
+  },
+  "app": {
+    "title": "Baka Launcher"
+  },
+  "actions": {
+    "addGame": "添加游戏",
+    "chooseFolder": "选择目录",
+    "start": "启动",
+    "stop": "停止",
+    "openFolder": "目录",
+    "remove": "移除",
+    "cancel": "取消",
+    "close": "关闭"
+  },
+  "list": {
+    "empty": "未添加游戏",
+    "launchCount": "启动 {count} 次",
+    "pid": "PID {pid}"
+  },
+  "state": {
+    "idle": "未启动",
+    "preparing": "准备中",
+    "starting": "启动中",
+    "running": "运行中",
+    "exited": "已退出",
+    "failed": "启动失败"
+  },
+  "dialog": {
+    "pickFolderTitle": "选择游戏目录",
+    "chooseExecutable": "选择游戏程序"
+  },
+  "confirm": {
+    "remove": "移除「{name}」？游戏文件不会被删除。"
+  },
+  "misc": {
+    "details": "技术详情"
+  },
+  "errors": {
+    "generic": "操作失败。",
+    "noExecutable": "未找到游戏程序。",
+    "LAUNCHER_INSTANCE_BUSY": "游戏正在运行。",
+    "LAUNCHER_INSTANCE_NOT_FOUND": "实例不存在。",
+    "LAUNCHER_INSTANCE_NOT_READY": "实例尚未就绪。",
+    "LAUNCHER_SOURCE_NOT_APPROVED": "目录不可用。",
+    "LAUNCHER_EXECUTABLE_INVALID": "游戏程序无效。",
+    "LAUNCHER_TRUST_REQUIRED": "游戏程序校验未通过。",
+    "LAUNCHER_TRUST_CHANGED": "游戏程序已变更。",
+    "LAUNCHER_RUNTIME_MISSING": "缺少运行环境。",
+    "LAUNCHER_PATH_ESCAPE": "路径不合法。",
+    "LAUNCHER_PLATFORM_UNSUPPORTED": "当前系统不受支持。",
+    "LAUNCHER_INTERNAL": "内部错误。"
+  }
+}

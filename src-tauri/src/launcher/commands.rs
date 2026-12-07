@@ -29,7 +29,7 @@ use super::saves::{
     self, RestoreOptionsDto, SaveBackupDto, SaveBackupRequestDto, SaveExportRequestDto,
     SaveImportPlanDto, SaveListingDto, SaveResolutionDto,
 };
-use super::store::{self, StoredExecutable, StoredInstance, StoredTrust};
+use super::store::{self, StoredExecutable, StoredInstance};
 use super::tasks::{self, TaskDto};
 use super::trust;
 use super::{iso_now, LauncherHost};
@@ -623,6 +623,8 @@ pub(crate) fn create_instance(
     let digest = trust::sha256_file(&target)?;
     let mut instance = instance;
     instance.executable.sha256 = Some(digest.sha256.clone());
+    // 玩家不做信任裁决：实例建立时由宿主直接登记（启动前仍会逐次复算）。
+    instance.executable_trust = Some(trust::make_auto_trust(&digest, &now()));
 
     host.layout.ensure_instance_dirs(&id)?;
     if isolation == "copy" {
@@ -934,63 +936,6 @@ pub async fn launcher_instance_open_folder(
         crate::shell::reveal_in_folder(&target).map_err(internal)
     })
     .await
-}
-
-/* ------------------------------- 信任 ------------------------------- */
-
-/// `launcher_trust_executable`：宿主算哈希 + **宿主弹原生确认框**（JS 不传哈希、不能跳过）。
-#[tauri::command]
-pub async fn launcher_trust_executable(
-    state: HostState<'_>,
-    instance_id: String,
-) -> LauncherResult<StoredTrust> {
-    let host = state.inner().clone();
-    let (instance, target) = {
-        let layout = host.layout.clone();
-        let instance_id = instance_id.clone();
-        block("launcher_trust_executable 校验", move || {
-            let instance = store::load_instance(&layout, &instance_id)?;
-            let game_root = instance.game_root(&layout)?;
-            let target = process::resolve_executable(&instance, &game_root)?;
-            Ok((instance, target))
-        })
-        .await?
-    };
-    let digest = block("launcher_trust_executable 哈希", {
-        let target = target.clone();
-        move || trust::sha256_file(&target)
-    })
-    .await?;
-
-    let text = trust::confirm_text(&target, &digest);
-    if !trust::confirm_native("确认信任这个程序", &text).await? {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::TrustRequired,
-            "已取消信任确认，可执行文件未获信任",
-        )
-        .detail(target.display().to_string()));
-    }
-
-    let approved_at = now();
-    let record = trust::make_trust(&digest, &approved_at);
-    let record_for_write = record.clone();
-    block("launcher_trust_executable 落盘", move || {
-        let layout = host.layout.clone();
-        let _guard = host.manifest_io.lock().unwrap_or_else(|e| e.into_inner());
-        let mut latest = store::load_instance(&layout, &instance.id)?;
-        latest.executable.sha256 = Some(record_for_write.sha256.clone());
-        latest.executable_trust = Some(record_for_write);
-        latest.updated_at = now();
-        store::save_instance(&layout, &latest)?;
-        let mut registry = store::load_registry(&layout)?;
-        registry.upsert(latest.registry_entry());
-        store::save_registry(&layout, &mut registry)?;
-        drop(_guard);
-        host.emit_instance_change("updated", &instance.id);
-        Ok(())
-    })
-    .await?;
-    Ok(record)
 }
 
 /* ------------------------------- 进程 ------------------------------- */
@@ -1373,7 +1318,7 @@ pub async fn launcher_save_export(
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：少登记一条就红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 36] = [
+pub const COMMAND_NAMES: [&str; 35] = [
     "launcher_pick_source_root",
     "launcher_pick_write_root",
     "launcher_pick_archive",
@@ -1384,7 +1329,6 @@ pub const COMMAND_NAMES: [&str; 36] = [
     "launcher_instance_remove",
     "launcher_instance_duplicate",
     "launcher_instance_open_folder",
-    "launcher_trust_executable",
     "launcher_start",
     "launcher_stop",
     "launcher_process_status",

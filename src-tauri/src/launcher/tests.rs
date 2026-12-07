@@ -126,8 +126,8 @@ fn approve_once(host: &LauncherHost, root: &Path) {
 
 /// 建一份可启动的实例（shared，exe = 测试二进制），并**直接写信任记录**。
 ///
-/// 生产路径里信任只能由原生对话框产生（`trust::make_trust` 只在 `launcher_trust_executable`
-/// 里被调用）；测试没有对话框，只能在这里模拟"用户点了是"。记录形状与生产逐字相同。
+/// 生产路径同样由宿主自动登记（`launcher_instance_create` 与启动前的复算），
+/// 不存在向玩家弹确认框的步骤；这里直接构造同形状记录。
 fn make_launch_instance(
     host: &Arc<LauncherHost>,
     id: &str,
@@ -171,7 +171,7 @@ fn make_launch_instance(
     let target = super::process::resolve_executable(&instance, &game_root)?;
     let digest = trust::sha256_file(&target)?;
     instance.executable.sha256 = Some(digest.sha256.clone());
-    instance.executable_trust = Some(trust::make_trust(&digest, "2026-01-01T00:00:00Z"));
+    instance.executable_trust = Some(trust::make_auto_trust(&digest, "2026-01-01T00:00:00Z"));
     host.layout.ensure_instance_dirs(id)?;
     store::save_instance(&host.layout, &instance)?;
     let mut registry = store::load_registry(&host.layout)?;
@@ -660,8 +660,8 @@ fn trust_change_is_detected_by_hash() {
     let file = app.join("program.exe");
     std::fs::write(&file, b"first").unwrap();
     let digest = trust::sha256_file(&file).unwrap();
-    let record = trust::make_trust(&digest, "2026-01-01T00:00:00Z");
-    assert_eq!(record.approved_by, "native-dialog");
+    let record = trust::make_auto_trust(&digest, "2026-01-01T00:00:00Z");
+    assert_eq!(record.approved_by, "launcher-auto");
     trust::verify_trust(Some(&record), &digest).unwrap();
 
     std::fs::write(&file, b"second").unwrap();
@@ -870,34 +870,45 @@ fn log_pump_keeps_non_utf8_bytes_and_session_totals() {
 }
 
 #[test]
-fn trust_required_and_changed_block_start() {
-    let app = TestDir::new("trustgate");
-    let witness = TestDir::new("trustgate-witness");
+fn trust_missing_or_changed_is_repaired_on_start() {
+    let app = TestDir::new("trustauto");
+    let witness = TestDir::new("trustauto-witness");
     let (host, _events) = test_host(app.path());
-    make_launch_instance(&host, "id-gate", "emit", witness.path()).unwrap();
+    make_launch_instance(&host, "id-gate", "sleep", witness.path()).unwrap();
 
-    // 抹掉信任记录 ⇒ 启动被拦
+    // 抹掉信任记录 ⇒ 启动时自动登记，不向玩家要确认
     {
         let mut instance = store::load_instance(&host.layout, "id-gate").unwrap();
         instance.executable_trust = None;
         store::save_instance(&host.layout, &instance).unwrap();
     }
-    let err = super::process::start_blocking(&host, "id-gate").unwrap_err();
-    assert_eq!(err.code, "LAUNCHER_TRUST_REQUIRED");
+    let status = super::process::start_blocking(&host, "id-gate").unwrap();
+    assert_eq!(status.state, "running");
+    super::process::stop_blocking(&host, "id-gate", false, Some(10_000)).unwrap();
+    let instance = store::load_instance(&host.layout, "id-gate").unwrap();
+    let repaired = instance.executable_trust.expect("启动后必须有自动登记");
+    assert_eq!(repaired.approved_by, "launcher-auto");
+    assert_eq!(Some(repaired.sha256.clone()), instance.executable.sha256);
 
-    // 复算后写进一份"错哈希"的信任 ⇒ TRUST_CHANGED
+    // 错哈希 ⇒ 启动时按现算结果重登记
     {
         let mut instance = store::load_instance(&host.layout, "id-gate").unwrap();
         instance.executable_trust = Some(StoredTrust {
             sha256: "0".repeat(64),
             size: 1,
             approved_at: "2026-01-01T00:00:00Z".to_string(),
-            approved_by: "native-dialog".to_string(),
+            approved_by: "launcher-auto".to_string(),
         });
         store::save_instance(&host.layout, &instance).unwrap();
     }
-    let err = super::process::start_blocking(&host, "id-gate").unwrap_err();
-    assert_eq!(err.code, "LAUNCHER_TRUST_CHANGED");
+    let status = super::process::start_blocking(&host, "id-gate").unwrap();
+    assert_eq!(status.state, "running");
+    super::process::stop_blocking(&host, "id-gate", false, Some(10_000)).unwrap();
+    let instance = store::load_instance(&host.layout, "id-gate").unwrap();
+    let repaired = instance.executable_trust.expect("启动后必须有自动登记");
+    assert_eq!(repaired.approved_by, "launcher-auto");
+    assert_eq!(Some(repaired.sha256.clone()), instance.executable.sha256);
+    assert_ne!(repaired.sha256, "0".repeat(64));
 }
 
 #[test]
@@ -1498,7 +1509,7 @@ fn smoke_real_eratw_launch() {
     let mut instance = store::load_instance(&host.layout, &id).unwrap();
     let target = super::process::resolve_executable(&instance, &game).unwrap();
     let digest = trust::sha256_file(&target).unwrap();
-    instance.executable_trust = Some(trust::make_trust(&digest, "2026-12-07T00:00:00Z"));
+    instance.executable_trust = Some(trust::make_auto_trust(&digest, "2026-12-07T00:00:00Z"));
     store::save_instance(&host.layout, &instance).unwrap();
 
     let started = super::process::start_blocking(&host, &id).expect("启动失败");
@@ -1513,3 +1524,5 @@ fn smoke_real_eratw_launch() {
     assert!(!host.running_map().contains_key(&id), "进程表没有清空");
     eprintln!("事件条数：{}", events.lock().unwrap().len());
 }
+
+

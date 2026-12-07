@@ -35,7 +35,6 @@ pub fn run() {
             launcher::commands::launcher_instance_remove,
             launcher::commands::launcher_instance_duplicate,
             launcher::commands::launcher_instance_open_folder,
-            launcher::commands::launcher_trust_executable,
             launcher::commands::launcher_start,
             launcher::commands::launcher_stop,
             launcher::commands::launcher_process_status,

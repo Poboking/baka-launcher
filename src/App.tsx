@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { copy, errorText, f } from './copy';
 
 interface EraCandidate {
   id: string;
@@ -63,20 +64,7 @@ function errorOf(err: unknown): LauncherError {
 }
 
 function stateLabel(state: string): string {
-  switch (state) {
-    case 'running':
-      return '运行中';
-    case 'starting':
-      return '启动中';
-    case 'exited':
-      return '已退出';
-    case 'failed':
-      return '启动失败';
-    case 'idle':
-      return '未启动';
-    default:
-      return state;
-  }
+  return state in copy.state ? copy.state[state as keyof typeof copy.state] : state;
 }
 
 function folderName(path: string): string {
@@ -149,11 +137,13 @@ export default function App() {
   const addGame = async () => {
     setError(null);
     try {
-      const dir = await invoke<string | null>('launcher_pick_source_root', { title: '选择游戏目录' });
+      const dir = await invoke<string | null>('launcher_pick_source_root', {
+        title: copy.dialog.pickFolderTitle,
+      });
       if (!dir) return;
       const candidates = await invoke<EraCandidate[]>('baka_era_probe', { dir });
       if (candidates.length === 0) {
-        setError({ message: '目录根层未发现 Emuera*.exe' });
+        setError({ code: 'noExecutable' });
         return;
       }
       if (candidates.length > 1) {
@@ -169,20 +159,10 @@ export default function App() {
   const start = async (id: string) => {
     setBusy(id);
     setError(null);
-    const run = () => invoke<ProcessStatus>('launcher_start', { instanceId: id });
     try {
-      await run();
+      await invoke<ProcessStatus>('launcher_start', { instanceId: id });
     } catch (err) {
-      if (errorOf(err).code === 'LAUNCHER_TRUST_REQUIRED') {
-        try {
-          await invoke('launcher_trust_executable', { instanceId: id });
-          await run();
-        } catch (inner) {
-          setError(errorOf(inner));
-        }
-      } else {
-        setError(errorOf(err));
-      }
+      setError(errorOf(err));
     } finally {
       setBusy(null);
       await refresh();
@@ -202,7 +182,7 @@ export default function App() {
   };
 
   const remove = async (item: InstanceDto) => {
-    if (!window.confirm(`删除实例「${item.name}」？共享模式不会删除源目录。`)) return;
+    if (!window.confirm(f(copy.confirm.remove, { name: item.name }))) return;
     try {
       await invoke('launcher_instance_remove', { instanceId: item.id });
       await refresh();
@@ -222,28 +202,35 @@ export default function App() {
   return (
     <div className="app">
       <header className="bar">
-        <div className="brand">Baka Launcher</div>
+        <div className="brand">{copy.app.title}</div>
         <button className="primary" onClick={() => void addGame()} disabled={busy === 'create'}>
-          添加游戏
+          {copy.actions.addGame}
         </button>
       </header>
 
       {error && (
         <div className="error" role="alert">
-          <div>{error.message ?? '操作失败'}</div>
-          {error.detail && <pre>{error.detail}</pre>}
-          <button className="ghost" onClick={() => setError(null)}>
-            关闭
-          </button>
+          <div className="error-line">
+            <span>{errorText(error.code)}</span>
+            <button className="ghost" onClick={() => setError(null)}>
+              {copy.actions.close}
+            </button>
+          </div>
+          {(error.detail || error.message) && (
+            <details className="detail">
+              <summary>{copy.misc.details}</summary>
+              <pre>{error.detail ?? error.message}</pre>
+            </details>
+          )}
         </div>
       )}
 
       <main className="list">
         {instances.length === 0 && (
           <div className="empty">
-            <div>未添加游戏</div>
+            <div>{copy.list.empty}</div>
             <button className="primary" onClick={() => void addGame()}>
-              选择目录
+              {copy.actions.chooseFolder}
             </button>
           </div>
         )}
@@ -264,25 +251,29 @@ export default function App() {
 
               <div className="meta">
                 <span>{item.executable.relativePath}</span>
-                <span>启动 {item.launchCount} 次</span>
-                {status?.pid ? <span>PID {status.pid}</span> : null}
+                <span>{f(copy.list.launchCount, { count: item.launchCount })}</span>
+                {status?.pid ? <span>{f(copy.list.pid, { pid: status.pid })}</span> : null}
               </div>
 
               <div className="actions">
                 {running ? (
                   <button onClick={() => void stop(item.id)} disabled={busy === item.id}>
-                    停止
+                    {copy.actions.stop}
                   </button>
                 ) : (
-                  <button className="primary" onClick={() => void start(item.id)} disabled={busy === item.id}>
-                    启动
+                  <button
+                    className="primary"
+                    onClick={() => void start(item.id)}
+                    disabled={busy === item.id}
+                  >
+                    {copy.actions.start}
                   </button>
                 )}
                 <button className="ghost" onClick={() => void openFolder(item.id)}>
-                  目录
+                  {copy.actions.openFolder}
                 </button>
                 <button className="ghost" onClick={() => void remove(item)}>
-                  移除
+                  {copy.actions.remove}
                 </button>
               </div>
             </article>
@@ -293,7 +284,7 @@ export default function App() {
       {pending && (
         <div className="overlay">
           <div className="dialog">
-            <h2>选择可执行文件</h2>
+            <h2>{copy.dialog.chooseExecutable}</h2>
             <div className="options">
               {pending.candidates.map((candidate) => (
                 <button
@@ -307,7 +298,7 @@ export default function App() {
               ))}
             </div>
             <button className="ghost" onClick={() => setPending(null)}>
-              取消
+              {copy.actions.cancel}
             </button>
           </div>
         </div>

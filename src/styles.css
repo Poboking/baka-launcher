@@ -171,6 +171,32 @@ button.ghost {
   font-size: 12px;
 }
 
+.error-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.detail summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  list-style: none;
+}
+
+.detail summary::-webkit-details-marker {
+  display: none;
+}
+
+.detail summary::before {
+  content: "▸ ";
+}
+
+.detail[open] summary::before {
+  content: "▾ ";
+}
+
 .error button {
   justify-self: start;
 }
