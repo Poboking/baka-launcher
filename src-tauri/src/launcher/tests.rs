@@ -1826,3 +1826,142 @@ fn smoke_real_eratw_launch() {
     assert!(findings.is_empty(), "源目录被写：{findings:?}");
     eprintln!("事件条数：{}", events.lock().unwrap().len());
 }
+
+fn zip_with_game() -> Vec<u8> {
+    use std::io::Write;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("eraTW/Emuera_LazyLoadingV3.0_x64.exe", options)
+            .unwrap();
+        zip.write_all(b"fake exe").unwrap();
+        zip.add_directory("eraTW/sav/", options).unwrap();
+        zip.start_file("eraTW/sav/keep.sav", options).unwrap();
+        zip.write_all(b"sav").unwrap();
+        zip.finish().unwrap();
+    }
+    cursor.into_inner()
+}
+
+fn serve_zip(listener: std::net::TcpListener, bytes: Vec<u8>) {
+    use std::io::{Read, Write};
+    let (mut socket, _) = listener.accept().unwrap();
+    let mut buffer = [0u8; 4096];
+    let _ = socket.read(&mut buffer);
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+        bytes.len()
+    );
+    socket.write_all(header.as_bytes()).unwrap();
+    socket.write_all(&bytes).unwrap();
+}
+
+#[test]
+fn catalog_install_downloads_and_creates_ready_instance() {
+    use sha1::{Digest, Sha1};
+
+    let dir = TestDir::new("catalog-install");
+    let app_data = dir.join("appdata");
+    std::fs::create_dir_all(&app_data).unwrap();
+    let (host, _events) = test_host(&app_data);
+    host.layout.ensure_root().unwrap();
+
+    let zip = zip_with_game();
+    let mut hasher = Sha1::new();
+    hasher.update(&zip);
+    let sha1 = format!("{:x}", hasher.finalize());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let served = zip.clone();
+    let server = std::thread::spawn(move || serve_zip(listener, served));
+
+    let entry = super::catalog::CatalogEntryDto {
+        id: "eratw".to_string(),
+        name: "eraThe World".to_string(),
+        version: None,
+        author: None,
+        description: String::new(),
+        file_name: Some("eraTheWorld.zip".to_string()),
+        size: Some("1 KB".to_string()),
+        updated_at: None,
+        download_url: Some(format!("http://{addr}/eraTheWorld.zip")),
+        sha1: Some(sha1),
+        commit_url: None,
+    };
+    let request = super::commands::CreateInstanceRequest {
+        name: String::new(),
+        source_root: String::new(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: "eratw".to_string(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = super::commands::LaunchProfileDto {
+        candidate_id: "eratw".to_string(),
+        executable: super::commands::ExecutableInputDto {
+            relative_path: "Emuera_LazyLoadingV3.0_x64.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: vec![serde_json::json!({
+            "id": "saves",
+            "label": "sav",
+            "relativePath": "sav",
+            "format": "emuera",
+            "writableInShared": false
+        })],
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    let task = super::tasks::enqueue_install(&host, entry, request, profile);
+    assert_eq!(task.kind, "install");
+    assert_eq!(task.instance_id, None);
+
+    let ready = wait_until(
+        || {
+            let registry = store::load_registry(&host.layout).unwrap_or_default();
+            registry
+                .instances
+                .first()
+                .map(|entry| entry.state == "ready")
+                .unwrap_or(false)
+        },
+        Duration::from_secs(20),
+    );
+    server.join().unwrap();
+    assert!(ready, "下载安装没有把实例推进到 ready");
+
+    let registry = store::load_registry(&host.layout).unwrap();
+    assert_eq!(registry.instances.len(), 1);
+    let instance = store::load_instance(&host.layout, &registry.instances[0].id).unwrap();
+    assert_eq!(instance.name, "eraThe World");
+    assert_eq!(
+        instance.executable.relative_path,
+        "Emuera_LazyLoadingV3.0_x64.exe"
+    );
+    let root = instance.game_root(&host.layout).unwrap();
+    assert_eq!(
+        std::fs::read(root.join("Emuera_LazyLoadingV3.0_x64.exe")).unwrap(),
+        b"fake exe"
+    );
+
+    // overlay 成功后安装暂存必须消失，不能把 88 MB 包留在 launcher/install 下。
+    let settled = wait_until(
+        || std::fs::read_dir(host.layout.install_root()).unwrap().next().is_none(),
+        Duration::from_secs(5),
+    );
+    assert!(settled, "安装暂存没有被清理");
+}

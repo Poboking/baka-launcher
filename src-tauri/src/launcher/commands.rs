@@ -326,6 +326,36 @@ pub async fn launcher_catalog_touhou(
     catalog::page(&host.layout, force.unwrap_or(false)).await
 }
 
+/// `launcher_catalog_install`：把清单条目变成在线安装任务。
+///
+/// 只接受清单里的 `entryId`，不接受前端拼出来的下载地址；URL/SHA-1 都从缓存清单取。
+#[tauri::command]
+pub async fn launcher_catalog_install(
+    state: HostState<'_>,
+    entry_id: String,
+    request: CreateInstanceRequest,
+    profile: LaunchProfileDto,
+) -> LauncherResult<TaskDto> {
+    let host = state.inner().clone();
+    catalog::ensure_root(&host.layout)?;
+    let page = catalog::page(&host.layout, false).await?;
+    let entry = page
+        .entries
+        .into_iter()
+        .find(|entry| entry.id == entry_id)
+        .ok_or_else(|| {
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "清单中没有这个游戏")
+                .with_retryable(true)
+        })?;
+    if entry.download_url.is_none() {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "该条目缺少下载地址")
+                .with_retryable(true),
+        );
+    }
+    Ok(tasks::enqueue_install(&host, entry, request, profile))
+}
+
 /* ------------------------------- 选择对话框 ------------------------------- */
 
 /// `launcher_pick_source_root`：原生目录对话框 + **同一命令内**登记来源根批准表。
@@ -757,13 +787,13 @@ pub(crate) fn create_instance(
 /// 新建 overlay 实例：先落 `preparing` 清单并返回后台任务，由任务导入基座、物化 overlay。
 ///
 /// 建实例命令不复制文件；失败/取消的清理在 `tasks::run_overlay`。
-fn create_overlay_instance(
+pub(crate) fn register_overlay_instance(
     host: &Arc<LauncherHost>,
     request: CreateInstanceRequest,
     profile: LaunchProfileDto,
     source: PathBuf,
     name: String,
-) -> LauncherResult<CreationDto> {
+) -> LauncherResult<(StoredInstance, String, Vec<PathBuf>)> {
     let layout = host.layout.clone();
     let skip = profile
         .save_roots
@@ -838,10 +868,29 @@ fn create_overlay_instance(
         return Err(err);
     }
     host.emit_instance_change("created", &id);
+    Ok((instance, base_id, skip))
+}
 
-    let task = tasks::enqueue_overlay(host, &id, &instance.game_id, &base_id, source, skip);
+fn create_overlay_instance(
+    host: &Arc<LauncherHost>,
+    request: CreateInstanceRequest,
+    profile: LaunchProfileDto,
+    source: PathBuf,
+    name: String,
+) -> LauncherResult<CreationDto> {
+    let (instance, base_id, skip) =
+        register_overlay_instance(host, request, profile, source.clone(), name)?;
+    let task = tasks::enqueue_overlay(
+        host,
+        &instance.id,
+        &instance.game_id,
+        &base_id,
+        source,
+        skip,
+        None,
+    );
     Ok(CreationDto {
-        instance: instance_dto(&layout, &instance)?,
+        instance: instance_dto(&host.layout, &instance)?,
         task: Some(task),
     })
 }

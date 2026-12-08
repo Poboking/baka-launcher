@@ -152,6 +152,16 @@ button.ghost {
   font-size: 12px;
 }
 
+.install-banner {
+  margin: 16px 24px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .meta {
   display: flex;
   gap: 18px;

@@ -34,6 +34,9 @@ pub const TRASH_DIR: &str = "trash";
 /// 插件源码项目解包暂存（`launcher/project-staging/{id}/`；§7.2 `launcher_project_extract`）。
 /// 与实例暂存（`instances/{id}/staging/`）分开：那是内容包计划，这是**不带实例**的项目提取。
 pub const PROJECT_STAGING_DIR: &str = "project-staging";
+/// 在线安装暂存（`launcher/install/{taskId}/`）：下载包与解压源都在这里，
+/// 基座提交后由 overlay 任务整个删掉；失败/取消也删，不产生半个实例。
+pub const INSTALL_DIR: &str = "install";
 
 pub const GAME_SUBDIR: &str = "game";
 pub const LOGS_SUBDIR: &str = "logs";
@@ -319,6 +322,7 @@ impl LauncherLayout {
             self.games_dir(),
             self.runtime_dir(),
             self.project_staging_root(),
+            self.install_root(),
         ] {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| super::error::io_failure("创建启动器目录", &dir, &e))?;
@@ -393,6 +397,19 @@ impl LauncherLayout {
             return Err(escape("暂存 id 形状非法", format!("id={id}")));
         }
         Ok(self.project_staging_root().join(id))
+    }
+
+    /// 在线安装暂存根：`launcher/install/`。
+    pub fn install_root(&self) -> PathBuf {
+        self.root.join(INSTALL_DIR)
+    }
+
+    /// 一次在线安装的暂存目录：`install/{taskId}/`（taskId 先过单段名字闸）。
+    pub fn install_task_dir(&self, task_id: &str) -> LauncherResult<PathBuf> {
+        if !valid_component(task_id) {
+            return Err(escape("安装任务 id 形状非法", format!("taskId={task_id}")));
+        }
+        Ok(self.install_root().join(task_id))
     }
 
     /// 实例根。**id 必须先过形状闸**——这是"用户输入不参与拼路径"的唯一执行点。

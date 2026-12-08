@@ -202,13 +202,13 @@ src-tauri/src/
 resolve → fetch → verify → stage(extract) → flatten → probe → manifest → commit
 ```
 
-- 全程写 `tmp/install-<id>/`，与最终目录同卷；最后原子 rename。
-- 下载：256 KB 缓冲；>32 MB 且服务端支持 Range 才开 4 段，基准证明 >20% 收益才保留。
-- 断点：`.part` + `.part.json`（ETag/Last-Modified/完成区间）；源变化则重下。
-- 解压：单线程 deflate；现有 `archive_guard` 负责 zip slip、体积、文件数闸。
-- 剥单层包装；剔 `__MACOSX`、`.DS_Store`；根层探测 `Emuera*.exe`，多候选才让玩家选一次。
-- 崩溃恢复：启动后台 GC 超过 24h 的 staging，不弹窗。
-- 失败：staging 隔离，不产生半个实例；错误码 + 一条动作。
+- 全程写 `launcher/install/<taskId>/`，与最终目录同卷；基座提交后由 overlay 任务整个删除。
+- 下载：单流 64 KB 缓冲；Range 断点优先。多段下载未实现，先由基准证明收益再开。
+- 断点：`.part` + `.part.json`（ETag/Last-Modified/总长）；源变化或 206 起点不符则从头重下。
+- 解压：游戏发行包普遍带 `dir/` 条目，由安装器自己的逃逸闸 + 条目数/深度/解压字节硬上限解包；内容包仍走 `archive_guard` 的严格文件条目契约。
+- 剥单层包装；剔 `__MACOSX`、`.DS_Store`；根层与一层包装内探测 `Emuera*.exe`，优先 x64 / LazyLoading。
+- 崩溃恢复：`install/` 下超过 24h 的暂存由启动 GC 清理（P4，当前未实现，残留不影响实例）。
+- 失败：暂存隔离并清理，不产生半个实例；错误码 + 一条动作。
 
 ---
 
@@ -411,7 +411,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 ## 15. 从 v1 迁移
 
-当前代码是单 crate + `launcher/` 宿主 + 37 条命令 + JSON registry；不回退、不重写。
+当前代码是单 crate + `launcher/` 宿主 + 38 条命令 + JSON registry；不回退、不重写。
 
 1. `schemaVersion=2`：新增 `baseId`、`runtime`、`content`、`overlayMode`；老 `instance.json` 迁移为 `legacy`。
 2. `legacy` 实例继续原地启动；首次装 Mod/更新时自动建立 Base + overlay，迁移存档并保留原目录。

@@ -17,9 +17,10 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use walkdir::WalkDir;
 
-use super::error::{internal, LauncherErrorDto, LauncherResult};
+use super::catalog::CatalogEntryDto;
+use super::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::store;
-use super::{base, overlay, process, trust};
+use super::{base, download, install, overlay, process, trust};
 use super::{iso_now, LauncherHost, EVENT_TASK};
 
 /// 任务进度（`LauncherTask.progress` 同形）。
@@ -246,6 +247,7 @@ pub fn enqueue_overlay(
     base_id: &str,
     source: PathBuf,
     skip_roots: Vec<PathBuf>,
+    cleanup_staging: Option<PathBuf>,
 ) -> TaskDto {
     let task = TaskDto {
         id: new_task_id(host),
@@ -287,8 +289,51 @@ pub fn enqueue_overlay(
                 source,
                 skip_roots,
                 cancel,
+                cleanup_staging,
             )
         })
+        .expect("任务线程必须起得来");
+    task
+}
+
+/// 起一个「下载 → 校验 → 解包 → 建实例」的在线安装任务。
+///
+/// 实例在解包完成后才登记，所以任务本身没有 `instanceId`；前端用全局任务条展示
+/// 下载/解包进度，登记后由紧随其后的 overlay 任务接管实例卡片。
+pub fn enqueue_install(
+    host: &Arc<LauncherHost>,
+    entry: CatalogEntryDto,
+    request: super::commands::CreateInstanceRequest,
+    profile: super::commands::LaunchProfileDto,
+) -> TaskDto {
+    let task = TaskDto {
+        id: new_task_id(host),
+        kind: "install".to_string(),
+        instance_id: None,
+        state: "queued".to_string(),
+        progress: None,
+        created_at: iso_now(),
+        started_at: None,
+        ended_at: None,
+        error: None,
+        result: None,
+        cancellable: true,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        task.id.clone(),
+        TaskSlot {
+            dto: task.clone(),
+            cancel: cancel.clone(),
+        },
+    );
+    emit_task(host, &task);
+
+    let host_worker = host.clone();
+    let task_id = task.id.clone();
+    std::thread::Builder::new()
+        .name("launcher-task-install".to_string())
+        .spawn(move || run_install(host_worker, task_id, entry, request, profile, cancel))
         .expect("任务线程必须起得来");
     task
 }
@@ -303,6 +348,7 @@ fn run_overlay(
     source: PathBuf,
     skip_roots: Vec<PathBuf>,
     cancel: Arc<AtomicBool>,
+    cleanup_staging: Option<PathBuf>,
 ) {
     let mut dto = {
         let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
@@ -426,6 +472,7 @@ fn run_overlay(
             dto.error = Some(err);
         }
         store_task(&host, dto);
+        cleanup_install_staging(&host, cleanup_staging.as_deref());
         return;
     }
 
@@ -441,6 +488,233 @@ fn run_overlay(
     });
     dto.result = Some(json!({ "instanceId": instance_id }));
     store_task(&host, dto);
+    cleanup_install_staging(&host, cleanup_staging.as_deref());
+}
+
+fn cleanup_install_staging(host: &LauncherHost, path: Option<&Path>) {
+    let Some(path) = path else {
+        return;
+    };
+    if let Err(err) = install::cleanup_staging(&host.layout, path) {
+        // 暂存残留不影响实例可用性，留给启动 GC；不把已成功的任务翻成失败。
+        eprintln!("[launcher] 清理安装暂存失败：{}", err.detail.unwrap_or(err.message));
+    }
+}
+
+fn run_install(
+    host: Arc<LauncherHost>,
+    task_id: String,
+    entry: CatalogEntryDto,
+    request: super::commands::CreateInstanceRequest,
+    mut profile: super::commands::LaunchProfileDto,
+    cancel: Arc<AtomicBool>,
+) {
+    let mut dto = {
+        let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        match tasks.get(&task_id) {
+            Some(slot) => slot.dto.clone(),
+            None => return,
+        }
+    };
+    dto.state = "running".to_string();
+    dto.started_at = Some(iso_now());
+    dto.progress = Some(TaskProgressDto {
+        done: 0,
+        total: 0,
+        unit: "bytes".to_string(),
+        message: "正在下载安装包".to_string(),
+        message_key: "installDownloading".to_string(),
+    });
+    store_task(&host, dto.clone());
+
+    let staging = match host.layout.install_task_dir(&task_id) {
+        Ok(path) => path,
+        Err(err) => {
+            finish_install_error(&host, dto, err, &cancel, None);
+            return;
+        }
+    };
+    let result: LauncherResult<(String, String)> = (|| {
+        std::fs::create_dir_all(&staging).map_err(|err| {
+            super::error::io_failure("创建安装暂存目录", &staging, &err)
+        })?;
+        let url = entry
+            .download_url
+            .clone()
+            .ok_or_else(|| internal("该条目缺少下载地址"))?;
+        let archive = staging.join("package.zip");
+        let client = install::client()?;
+        let progress_task = Arc::new(Mutex::new(dto.clone()));
+        let progress_last = Mutex::new(std::time::Instant::now());
+        let progress_host = host.clone();
+        let progress = |done: u64, total: u64| {
+            report_bounded_progress(
+                &progress_host,
+                &progress_task,
+                &progress_last,
+                done,
+                total,
+                "installDownloading",
+                "正在下载安装包",
+            );
+        };
+        tauri::async_runtime::block_on(download::download(
+            &client,
+            &url,
+            &archive,
+            entry.sha1.as_deref(),
+            &cancel,
+            &progress,
+        ))?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+
+        dto.progress = Some(TaskProgressDto {
+            done: 0,
+            total: 0,
+            unit: "files".to_string(),
+            message: "正在校验安装包".to_string(),
+            message_key: "installVerifying".to_string(),
+        });
+        emit_task(&host, &dto);
+
+        let extracted = install::extract(&staging)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        dto.progress = Some(TaskProgressDto {
+            done: 0,
+            total: 0,
+            unit: "files".to_string(),
+            message: "正在准备游戏文件".to_string(),
+            message_key: "installPreparing".to_string(),
+        });
+        emit_task(&host, &dto);
+
+        let root = install::strip_single_wrapper(&extracted)?;
+        let relative = profile.executable.relative_path.trim().to_string();
+        let target_ok = super::paths::resolve_relative(&root, &relative)
+            .map(|path| path.is_file())
+            .unwrap_or(false);
+        if !target_ok {
+            let probed = install::probe_executable(&root).ok_or_else(|| {
+                LauncherErrorDto::new(ErrorCode::ExecutableInvalid, "安装包中没有找到游戏程序")
+                    .detail(root.display().to_string())
+            })?;
+            profile.executable.relative_path = probed;
+        }
+
+        let name = if request.name.trim().is_empty() {
+            entry.name.clone()
+        } else {
+            request.name.clone()
+        };
+        let (instance, base_id, skip) = super::commands::register_overlay_instance(
+            &host, request, profile, root, name,
+        )?;
+        if cancel.load(Ordering::SeqCst) {
+            rollback_instance(&host, &instance.id);
+            base::remove_dir(&host.layout, &instance.game_id, &base_id);
+            return Err(cancelled());
+        }
+        let overlay = enqueue_overlay(
+            &host,
+            &instance.id,
+            &instance.game_id,
+            &base_id,
+            instance
+                .source_root
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            skip,
+            Some(staging.clone()),
+        );
+        Ok((instance.id, overlay.id))
+    })();
+
+    match result {
+        Ok((instance_id, overlay_task_id)) => {
+            dto.state = "succeeded".to_string();
+            dto.ended_at = Some(iso_now());
+            dto.progress = Some(TaskProgressDto {
+                done: 0,
+                total: 0,
+                unit: "files".to_string(),
+                message: "安装包已就绪".to_string(),
+                message_key: "installDone".to_string(),
+            });
+            dto.result = Some(json!({
+                "instanceId": instance_id,
+                "taskId": overlay_task_id,
+            }));
+            store_task(&host, dto);
+        }
+        Err(err) => finish_install_error(&host, dto, err, &cancel, Some(&staging)),
+    }
+}
+
+fn finish_install_error(
+    host: &LauncherHost,
+    mut dto: TaskDto,
+    err: LauncherErrorDto,
+    cancel: &AtomicBool,
+    staging: Option<&Path>,
+) {
+    if let Some(path) = staging {
+        cleanup_install_staging(host, Some(path));
+    }
+    dto.ended_at = Some(iso_now());
+    if cancel.load(Ordering::SeqCst) {
+        dto.state = "cancelled".to_string();
+        dto.progress = Some(TaskProgressDto {
+            done: 0,
+            total: 0,
+            unit: "files".to_string(),
+            message: "已取消，安装暂存已清理".to_string(),
+            message_key: "installCancelled".to_string(),
+        });
+    } else {
+        dto.state = "failed".to_string();
+        dto.error = Some(err);
+    }
+    store_task(host, dto);
+}
+
+fn cancelled() -> LauncherErrorDto {
+    LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消")
+}
+
+fn report_bounded_progress(
+    host: &LauncherHost,
+    task: &Mutex<TaskDto>,
+    last: &Mutex<std::time::Instant>,
+    done: u64,
+    total: u64,
+    message_key: &str,
+    message: &str,
+) {
+    let now = std::time::Instant::now();
+    {
+        let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+        if now.duration_since(*last).as_millis() < 100 {
+            return;
+        }
+        *last = now;
+    }
+    let snapshot = {
+        let mut task = task.lock().unwrap_or_else(|e| e.into_inner());
+        task.progress = Some(TaskProgressDto {
+            done,
+            total,
+            unit: "bytes".to_string(),
+            message: message.to_string(),
+            message_key: message_key.to_string(),
+        });
+        task.clone()
+    };
+    store_task(host, snapshot);
 }
 
 fn run_copy(

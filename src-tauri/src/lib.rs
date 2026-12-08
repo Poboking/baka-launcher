@@ -33,6 +33,7 @@ pub fn run() {
             era::baka_era_probe,
             launcher::commands::launcher_pick_source_root,
             launcher::commands::launcher_catalog_touhou,
+            launcher::commands::launcher_catalog_install,
             launcher::commands::launcher_pick_write_root,
             launcher::commands::launcher_instance_list,
             launcher::commands::launcher_instance_get,

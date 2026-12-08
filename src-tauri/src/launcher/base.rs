@@ -84,6 +84,8 @@ where
         files.push((path.to_path_buf(), target, size));
     }
 
+    std::fs::create_dir_all(dest)
+        .map_err(|err| io_failure("创建基座根目录", dest, &err))?;
     for dir in &dirs {
         std::fs::create_dir_all(dir).map_err(|err| io_failure("创建基座目录", dir, &err))?;
     }

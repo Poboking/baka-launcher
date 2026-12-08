@@ -8,6 +8,7 @@
   },
   "actions": {
     "addGame": "添加游戏",
+    "installOnline": "在线安装",
     "chooseFolder": "选择目录",
     "start": "启动",
     "stop": "停止",
@@ -44,6 +45,11 @@
     "details": "技术详情"
   },
   "task": {
+    "installDownloading": "正在下载安装包",
+    "installVerifying": "正在校验安装包",
+    "installPreparing": "正在准备游戏文件",
+    "installDone": "安装包已就绪",
+    "installCancelled": "已取消",
     "overlayImporting": "正在导入游戏文件",
     "overlayPreparing": "正在准备实例文件",
     "overlayDone": "准备完成",
@@ -55,6 +61,9 @@
   "errors": {
     "generic": "操作失败。",
     "noExecutable": "未找到游戏程序。",
+    "noCatalogEntry": "清单中没有可安装的游戏。",
+    "LAUNCHER_ARCHIVE_INVALID": "安装包无效。",
+    "LAUNCHER_ARCHIVE_LIMIT": "安装包超出限制。",
     "LAUNCHER_INSTANCE_BUSY": "实例正在忙。",
     "LAUNCHER_INSTANCE_NOT_FOUND": "实例不存在。",
     "LAUNCHER_INSTANCE_NOT_READY": "实例尚未就绪。",

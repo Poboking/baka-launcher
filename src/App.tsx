@@ -61,10 +61,24 @@ interface TaskEvent {
 }
 
 interface TaskDto {
+  id: string;
+  kind: string;
   instanceId: string | null;
   state: string;
   error?: LauncherError | null;
   progress?: { messageKey?: string; done?: number; total?: number } | null;
+}
+
+interface CatalogEntry {
+  id: string;
+  name: string;
+  fileName: string | null;
+  downloadUrl: string | null;
+  sha1: string | null;
+}
+
+interface CatalogPage {
+  entries: CatalogEntry[];
 }
 
 function taskText(task: TaskDto | undefined): string | null {
@@ -95,6 +109,42 @@ function folderName(path: string): string {
   return parts[parts.length - 1] ?? 'era';
 }
 
+function eraProfile(relativePath: string) {
+  return {
+    candidateId: 'eratw',
+    executable: {
+      relativePath,
+      args: [],
+      env: {},
+      windowMode: 'auto',
+    },
+    cwdRelative: '.',
+    saveRoots: [
+      {
+        id: 'saves',
+        label: 'sav',
+        relativePath: 'sav',
+        format: 'emuera',
+        writableInShared: false,
+      },
+    ],
+    contentRoots: [],
+    warnings: [],
+  };
+}
+
+function eraRequest(name: string, sourceRoot: string) {
+  return {
+    name,
+    sourceRoot,
+    adapterId: 'eratw',
+    gameId: 'eratw',
+    candidateId: 'eratw',
+    isolation: 'overlay',
+    includeSaves: false,
+  };
+}
+
 export default function App() {
   const [instances, setInstances] = useState<InstanceDto[]>([]);
   const [statuses, setStatuses] = useState<Record<string, ProcessStatus>>({});
@@ -102,7 +152,9 @@ export default function App() {
   const [error, setError] = useState<LauncherError | null>(null);
   const [pending, setPending] = useState<{ dir: string; candidates: EraCandidate[] } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [installTask, setInstallTask] = useState<TaskDto | null>(null);
   const preparing = instances.some((item) => item.state === 'preparing');
+  const installing = installTask !== null;
 
   const refresh = useCallback(async () => {
     try {
@@ -124,6 +176,13 @@ export default function App() {
         }
       }
       setTasks(active);
+      setInstallTask(
+        taskList.find(
+          (task) =>
+            task.kind === 'install' &&
+            (task.state === 'queued' || task.state === 'running'),
+        ) ?? null,
+      );
     } catch (err) {
       setError(errorOf(err));
     }
@@ -137,6 +196,11 @@ export default function App() {
       listen<TaskEvent>('kojo:launcher-task', (event) => {
         const task = event.payload.task;
         if (!task) return;
+        if (task.kind === 'install') {
+          setInstallTask(
+            task.state === 'queued' || task.state === 'running' ? task : null,
+          );
+        }
         if (task.instanceId) {
           setTasks((prev) => {
             const next = { ...prev };
@@ -165,36 +229,8 @@ export default function App() {
   const createInstance = async (dir: string, candidate: EraCandidate) => {
     setBusy('create');
     try {
-      const profile = {
-        candidateId: candidate.id,
-        executable: {
-          relativePath: candidate.relativePath,
-          args: [],
-          env: {},
-          windowMode: 'auto',
-        },
-        cwdRelative: '.',
-        saveRoots: [
-          {
-            id: 'saves',
-            label: 'sav',
-            relativePath: 'sav',
-            format: 'emuera',
-            writableInShared: false,
-          },
-        ],
-        contentRoots: [],
-        warnings: [],
-      };
-      const request = {
-        name: folderName(dir),
-        sourceRoot: dir,
-        adapterId: 'eratw',
-        gameId: 'eratw',
-        candidateId: candidate.id,
-        isolation: 'overlay',
-        includeSaves: false,
-      };
+      const profile = eraProfile(candidate.relativePath);
+      const request = eraRequest(folderName(dir), dir);
       await invoke('launcher_instance_create', { request, profile });
       setPending(null);
       setError(null);
@@ -225,6 +261,36 @@ export default function App() {
       await createInstance(dir, candidates[0]);
     } catch (err) {
       setError(errorOf(err));
+    }
+  };
+
+  const installOnline = async () => {
+    setBusy('install');
+    setError(null);
+    try {
+      const page = await invoke<CatalogPage>('launcher_catalog_touhou', {
+        force: false,
+      });
+      const entry = page.entries.find(
+        (item) =>
+          item.fileName?.toLowerCase() === 'eratheworld.zip' &&
+          item.downloadUrl &&
+          item.sha1,
+      );
+      if (!entry) {
+        setError({ code: 'noCatalogEntry' });
+        return;
+      }
+      const task = await invoke<TaskDto>('launcher_catalog_install', {
+        entryId: entry.id,
+        request: eraRequest(entry.name, ''),
+        profile: eraProfile('Emuera_LazyLoadingV3.0_x64.exe'),
+      });
+      setInstallTask(task);
+    } catch (err) {
+      setError(errorOf(err));
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -278,7 +344,7 @@ export default function App() {
         <button
           className="primary"
           onClick={() => void addGame()}
-          disabled={busy === 'create' || preparing}
+          disabled={busy === 'create' || busy === 'install' || preparing || installing}
         >
           {copy.actions.addGame}
         </button>
@@ -301,11 +367,22 @@ export default function App() {
         </div>
       )}
 
+      {installTask && taskText(installTask) && (
+        <div className="install-banner">{taskText(installTask)}</div>
+      )}
+
       <main className="list">
         {instances.length === 0 && (
           <div className="empty">
             <div>{copy.list.empty}</div>
-            <button className="primary" onClick={() => void addGame()}>
+            <button
+              className="primary"
+              onClick={() => void installOnline()}
+              disabled={busy !== null || installing}
+            >
+              {copy.actions.installOnline}
+            </button>
+            <button className="ghost" onClick={() => void addGame()} disabled={installing}>
               {copy.actions.chooseFolder}
             </button>
           </div>
