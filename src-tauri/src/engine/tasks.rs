@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use walkdir::WalkDir;
 
@@ -26,7 +26,7 @@ use super::{base, download, install, overlay, process, trust};
 use super::{iso_now, LauncherHost, EVENT_TASK};
 
 /// 任务进度（`LauncherTask.progress` 同形）。
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskProgressDto {
     pub done: u64,
@@ -38,7 +38,7 @@ pub struct TaskProgressDto {
 }
 
 /// 任务（`LauncherTask` 同形）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskDto {
     pub id: String,
@@ -63,6 +63,53 @@ pub struct TaskSlot {
 
 /// 进度事件的合并间隔（契约：≥100 ms）。
 const PROGRESS_INTERVAL_MS: u128 = 100;
+
+/// 终态任务留多少条（够玩家回看上一次装了什么，也不让文件长起来）。
+const HISTORY_KEEP: usize = 40;
+const HISTORY_FILE: &str = "task-history.json";
+
+fn history_path(layout: &super::paths::LauncherLayout) -> std::path::PathBuf {
+    layout.root().join(HISTORY_FILE)
+}
+
+/// 只记终态：正在跑的任务不落盘，重启后也就不会被「复活」成永远 running。
+fn record_history(host: &LauncherHost, task: &TaskDto) {
+    if !matches!(task.state.as_str(), "succeeded" | "failed" | "cancelled") {
+        return;
+    }
+    let path = history_path(&host.layout);
+    let mut items = super::store::read_json::<Vec<TaskDto>>(&path, "任务历史")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    items.retain(|item| item.id != task.id);
+    items.push(task.clone());
+    items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+    items.truncate(HISTORY_KEEP);
+    // 历史是给人看的小账本，写不出来不该把任务本身弄失败。
+    if let Err(err) = super::store::write_json(&path, &items) {
+        eprintln!("[launcher] 任务历史写不进去：{}", err.message);
+    }
+}
+
+/// 启动时把上轮的终态任务接回任务中心（不动 `queued`/`running`）。
+pub fn load_history(host: &LauncherHost) {
+    let path = history_path(&host.layout);
+    let Ok(Some(items)) = super::store::read_json::<Vec<TaskDto>>(&path, "任务历史") else {
+        return;
+    };
+    let mut tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    for dto in items {
+        if !matches!(dto.state.as_str(), "succeeded" | "failed" | "cancelled") {
+            continue;
+        }
+        tasks.entry(dto.id.clone()).or_insert(TaskSlot {
+            dto,
+            cancel: Arc::new(AtomicBool::new(false)),
+            last_emit: Instant::now(),
+        });
+    }
+}
 
 pub fn new_task_id(host: &LauncherHost) -> String {
     format!(
@@ -95,6 +142,7 @@ fn store_task(host: &LauncherHost, task: TaskDto) {
         },
     );
     emit_task(host, &task);
+    record_history(host, &task);
 }
 
 pub fn list(host: &LauncherHost) -> Vec<TaskDto> {

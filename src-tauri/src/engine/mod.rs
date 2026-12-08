@@ -182,6 +182,8 @@ impl LauncherHost {
     ///
     /// 只改状态，不删文件；基座/overlay 的清理交给用户移除实例或后续 GC。
     pub fn recover_interrupted(&self) -> LauncherResult<()> {
+        // 上一轮的终态任务接回任务中心：任务页不该一重启就变成「0 个任务」。
+        tasks::load_history(self);
         // 先收未提交事务：它们可能把游戏根改到一半，必须在读实例清单之前恢复。
         transaction::recover_all(&self.layout);
         // 索引对齐：一次 read_dir（+ 索引丢了才读清单），把"目录没了"的条目摘掉，

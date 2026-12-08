@@ -7,7 +7,7 @@
 //! - **`retryable` 恒有**：契约里它不是可选字段（`LauncherError.retryable: boolean`），
 //!   这里只给宿主侧默认值，消费方可以覆盖，UI 只按它决定是否给「重试」按钮。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// 宿主会用到的错误码。字面量逐字对齐 §5.6，**不得新增契约里没有的码**。
 ///
@@ -90,7 +90,7 @@ impl ErrorCode {
 }
 
 /// 宿主 → 前端（与 `LauncherError` 同形）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherErrorDto {
     pub code: String,

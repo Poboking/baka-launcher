@@ -779,6 +779,24 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
 }
 
 #[test]
+fn task_history_survives_restart_and_never_resurrects_running() {
+    // 风险：把「正在跑」的任务也落盘，重启后任务页永远停在进行中、取消按钮也没有执行体。
+    let app = TestDir::new("task-history");
+    let (host, _) = test_host(app.path());
+    let handle = crate::engine::tasks::begin(&host, None, "instance-copy");
+    crate::engine::tasks::succeed(&host, handle.dto, Value::Null, "done");
+    let _running = crate::engine::tasks::enqueue(&host, None, "install");
+
+    // 同一个应用目录再起一个 host = 进程重启。
+    let (host2, _) = test_host(app.path());
+    crate::engine::tasks::load_history(&host2);
+    let list = crate::engine::tasks::list(&host2);
+    assert_eq!(list.len(), 1, "只有终态任务该被接回：{list:?}");
+    assert_eq!(list[0].state, "succeeded");
+    assert!(list.iter().all(|task| task.state != "running"));
+}
+
+#[test]
 fn adopt_source_saves_writes_instance_copy_and_never_touches_source() {
     // 风险：取回源存档时覆盖硬链接，把源目录 / 基座那份存档改坏。
     let app = TestDir::new("adopt-source");
