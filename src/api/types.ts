@@ -141,7 +141,7 @@ export interface RestorePoint {
 }
 
 export interface Finding {
-  kind: string;
+  kind: 'missing' | 'size_changed' | 'hash_changed' | 'extra' | string;
   path: string;
   expected: string | null;
   actual: string | null;

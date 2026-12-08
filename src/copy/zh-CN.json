@@ -113,6 +113,13 @@
     "lastExit": "上次退出：{reason}",
     "verifyOk": "文件与清单一致",
     "verifyBad": "有 {count} 处与清单不一致",
+    "verifying": "校验中…",
+    "finding": {
+      "missing": "缺失",
+      "size_changed": "大小变了",
+      "hash_changed": "内容变了",
+      "extra": "多出来的文件"
+    },
     "removeConfirm": "移除「{name}」？实例目录及其中的存档会被删除，源游戏目录不受影响。",
     "removeFilesConfirm": "移除「{name}」并删除实例文件？"
   },

@@ -40,6 +40,8 @@ export default function InstanceView({
   const [tab, setTab] = useState<Tab>('overview');
   const [inspection, setInspection] = useState<Inspection | null>(null);
   const [verify, setVerify] = useState<VerifyResult | null>(null);
+  const [verifyBusy, setVerifyBusy] = useState<'quick' | 'deep' | null>(null);
+  const [verifyMs, setVerifyMs] = useState<number | null>(null);
   const [bases, setBases] = useState<BaseVersion[] | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -61,6 +63,12 @@ export default function InstanceView({
     void load();
   }, [load, revision]);
 
+  // 换实例就把上一台的校验结论摘掉：那是别人的文件。
+  useEffect(() => {
+    setVerify(null);
+    setVerifyMs(null);
+  }, [instanceId]);
+
   const toggle = async () => {
     setBusy(true);
     try {
@@ -77,12 +85,16 @@ export default function InstanceView({
 
   const runVerify = async (deep: boolean) => {
     setBusy(true);
+    setVerifyBusy(deep ? 'deep' : 'quick');
+    const startedAt = performance.now();
     try {
       setVerify(await libraryApi.verify(instanceId, deep));
+      setVerifyMs(performance.now() - startedAt);
     } catch (raw) {
       reportFrom(raw);
     } finally {
       setBusy(false);
+      setVerifyBusy(null);
     }
   };
 
@@ -299,7 +311,12 @@ export default function InstanceView({
               <dd>
                 {verify ? (
                   verify.ok ? (
-                    <span className="ok">{copy.detail.verifyOk}</span>
+                    <>
+                      <span className="ok">{copy.detail.verifyOk}</span>
+                      {verifyMs !== null && (
+                        <span className="muted"> · {(verifyMs / 1000).toFixed(1)} s</span>
+                      )}
+                    </>
                   ) : (
                     <span className="bad">
                       {f(copy.detail.verifyBad, { count: verify.findings.length })}
@@ -316,7 +333,11 @@ export default function InstanceView({
                 {verify.findings.slice(0, 20).map((finding) => (
                   <li key={`${finding.kind}:${finding.path}`}>
                     <span className="mono">{finding.path}</span>
-                    <span className="muted"> · {finding.kind}</span>
+                    <span className="muted">
+                      {' · '}
+                      {copy.detail.finding[finding.kind as keyof typeof copy.detail.finding] ??
+                        finding.kind}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -324,10 +345,10 @@ export default function InstanceView({
 
             <div className="row">
               <button className="button" onClick={() => void runVerify(false)} disabled={busy}>
-                {copy.actions.verify}
+                {verifyBusy === 'quick' ? copy.detail.verifying : copy.actions.verify}
               </button>
               <button className="button" onClick={() => void runVerify(true)} disabled={busy}>
-                {copy.actions.verifyDeep}
+                {verifyBusy === 'deep' ? copy.detail.verifying : copy.actions.verifyDeep}
               </button>
               <button className="button" onClick={() => void openBases()} disabled={busy || running}>
                 {copy.actions.versions}
