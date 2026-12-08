@@ -28,6 +28,7 @@ export interface RootSpec {
   id: string;
   label?: string;
   relativePath?: string;
+  accepts?: string[];
 }
 
 export interface StoredInstance {
