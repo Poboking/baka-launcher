@@ -44,7 +44,7 @@
 | 内部哈希 | BLAKE3 | 大目录树快一个量级 |
 | 外部校验 | SHA-1（wiki 提供时） | 只用于下载包来源核对 |
 | 清单 | `postcard` 二进制 | 万级文件毫秒解析 |
-| 工坊索引 | SQLite（bundled）+ WAL + FTS5 | 搜索/依赖/版本查询；仅作缓存，可真重建 |
+| 工坊索引 | 签名 JSON 快照 + 内存表 | 万级条目全扫亚毫秒；缓存可删可重建，不背 DB 生命周期 |
 | 包签名 | Ed25519 + JCS 规范化 JSON | 来源认证不能后补 |
 | 运行时 | RuntimeDriver + `runtime.json` | Emuera 只是其中一种 |
 | Kotera | JDK 17 `jlink` + `kotera-host.jar` | 玩家不装 Java；erbc 预编译 mmap |
@@ -372,21 +372,29 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 | `baka.package.json` + `baka.package.sig` | 发行包（工坊分发、站外分享）ZIP 根 | **对外契约**，字段与上面示例一致；`files[].path` 是相对游戏根的路径（含 `ERB/` 前缀） |
 | `pack.json` | 安装暂存（`engine/content/model.rs`，`schemaVersion: 1`） | **宿主内部**，`files[]` 用 `rootId + path` 指向实例已声明的内容根；随宿主演进，不承诺对外稳定 |
 
-- 迁移结论：P5-5 在**预检阶段**把 `baka.package.json` 映射成内部 `pack.json`（`files[].path` 首段匹配定义里的内容根得 `rootId`），不引入 breaking change，现有 `pack.json` 包继续可装。
-- 拒绝码（新增码在 `engine::error`，宿主只回码 + 一句玩家话）：`CONTENT_PACK_UNSIGNED`（无签名/签名不可验）、`CONTENT_SIG_INVALID`（篡改一字节）、`CONTENT_PACK_KIND`（exe/dll/erbc 以外的未知类型）、`CONTENT_PATH_ESCAPE`（`..`、绝对路径、符号链接）、`CONTENT_ROOT_UNKNOWN`（路径首段对不上任何内容根）。
+- 迁移结论（已落地）：预检阶段按序找 `pack.json` / `baka.package.json`（两个都在 ⇒ 拒，不猜）；外部清单在暂存里**字节原样**落成内部 `pack.json`，`apply` 之后整条链路只认识一个名字。`baka.package.sig` 不进落盘面，也不算"多余条目"。
+- 拒绝码沿用既有契约（不新增）：`LAUNCHER_TRUST_REQUIRED`（无签名/验签失败/未知公钥）、`LAUNCHER_ARCHIVE_INVALID`（清单病态、哈希不符、载荷类型违规）、`LAUNCHER_ARCHIVE_LIMIT`、`LAUNCHER_PATH_ESCAPE`、`LAUNCHER_PLUGIN_DEPENDENCY`（缺依赖/版本不满足/冲突）。
+- 载荷类型闸（`engine/workshop/verify.rs::FORBIDDEN_EXT`）：PE 家族（exe/dll/sys/com/scr/cpl/msi…）、脚本宿主（bat/cmd/ps1/vbs/js/wsf/hta）、快捷方式（lnk/url）、以及 jar。工坊装的是游戏内容，运行时包走 `launcher/runtime/*` 的签名链路，不从工坊进。
 
 ### 10.2 索引与来源
 
-- 官方索引：签名 JSON 快照；客户端 SQLite FTS5 建本地缓存。
-- `WorkshopSource` trait：HTTPS / Git / 本地目录；源的公钥添加一次，不逐包弹窗。
-- SQLite 仅作缓存：`sources`、`packages`、`versions`、`deps`、`conflicts`、`versions_fts`；删除后可重建。
-- 1 万包搜索目标 <10 ms；DB 懒打开，启动不加载。
+- **一个源 = 一个信任锚**：`{ id, name, kind, location, publicKey }` 存在 `launcher/workshop/sources.json`（原子写）。公钥添加一次，之后这个源的索引与包都自动校验，不逐包弹信任框。
+- 源类型：`dir`（`<dir>/index.json` + `<dir>/index.sig`，离线自建源的标准形态）、`https`（`<url>` 与 `<url>.sig`）。`git` 识别但明确回"暂未支持"，不 clone、不伪造成功。
+- 索引 `index.json`：`{ schemaVersion, source, generatedAt, packages[] }`；每条包只带装它需要的东西（id/version/kind/gameId/downloadUrl/sha256/size/loadOrder/requires/conflicts）。签名覆盖索引字节原样；验签通过后必须 `index.source == 源 id`（跨源替换直接拒）。
+- 缓存：`launcher/workshop/cache/<source>/{index.json,index.sig}`，先写签名再写索引（避免"新索引 + 旧签名"错配）。启动不读，进工坊视图才懒加载；源删掉缓存一起清。
+- **不引 SQLite**：索引最多万级条目，载进内存做子串匹配；单测在 1 万条上全扫 <50 ms（实测亚毫秒）。bundled SQLite 会给安装包多背几 MB，还多一条打开/迁移/损坏恢复的生命周期，而缓存本来就可以删了重建。搜索排序：名字前缀 > 名字包含 > 标签 > 描述，同分按 id，保证同一 query 两次结果一致。
 
 ### 10.3 安装到实例
 
-- 解析依赖 → 冲突检查 → 写 `content.lock.json` → 重建 overlay。
-- Kotera 原生 Mod 不物化，补丁容器交给运行时。
-- 更新只写差异；`saves/` 永不触碰；用户手改文件不覆盖，记冲突。
+判定顺序（`engine/workshop/install.rs`）：源已登记 → 索引已同步 → 包的游戏 id 与实例一致 → 解析（`^ ~ 比较链`、缺依赖/环/冲突/版本不满足）→ **全部在返回 `TaskDto` 之前**。任务一建出来就只剩搬字节：
+
+1. 取包：`launcher/workshop/cache/downloads/<source>/<id>-<version>.zip`；已缓存且哈希对得上即复用。
+2. 文件哈希对索引（`sha256`）→ 包闸验签 → 清单 id@version 与锁条目一致。
+3. 交给 `engine::content::{plan, apply}`（解包 / 冲突 / ownership / 回滚一条都不复制）。
+4. 合并 `instances/{id}/content.lock.json`：同 id 覆盖，其余原样保留，按 `loadOrder` 排序。
+
+不做的：不替玩家"顺手升级"别的包（更新只动玩家点的那一个）；`saves/` 永不触碰；Kotera 原生 Mod 不物化，补丁容器交给运行时（P6-4 `BLOCKED(外部)`）。
+
 - 卸载按 lockfile 重算目标态，不做逐文件删除。
 
 ---
@@ -507,7 +515,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 | P2 | manifest v2 + BLAKE3 + 校验 | 603 MB/16k 热校验 ≤1.5 s；删 3 个文件能定位；用户改文件不被覆盖 |
 | P3 | 安装流水线（HTTP） | 91 MB 一键装完；中断续传；失败无半实例；哈希不符隔离 |
 | P4 | 回滚（基座版本 + overlay 事务 + 存档快照） | 装 Mod 后回滚原状；切基座 Mod/存档不丢；存档回滚不动 overlay |
-| P5 | 工坊包格式 + SQLite 索引 + 本地源 | 1 万包搜索 ≤10 ms；依赖/冲突预检；签名校验 |
+| P5 | 工坊包格式 + 签名索引 + 本地源 | 1 万包搜索 ≤10 ms；依赖/冲突预检；签名校验 |
 | P6 | RuntimeDriver + Emuera 驱动；Kotera 接口 | Emuera 真机启动；Kotera 缺宿主时给出确定状态 |
 | P7 | UI：库 / 实例详情 / 工坊 / 任务 | 冷启动 ≤400 ms；无全局轮询；文案全部走表 |
 

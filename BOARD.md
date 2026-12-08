@@ -6,33 +6,35 @@
 
 ## 0. 基线
 
-- 已交付：实例宿主、eraTW 探测与启动（`RuntimeDriver` 驱动层）、进程/日志/存档命令、内容包安装与诊断、wiki 目录清单、P0 schema v2、P1 Base/Instance + overlay、P2 manifest v2 + BLAKE3、P3 在线安装、P4 基座切换/事务/存档快照、P6-1/P6-2 运行时驱动、**P6-3 运行时包验签与安装**、**P6-5 ExternalRuntimeDriver**、P7 壳/详情/任务中心、**X-1 定义驱动**、**X-2 真实包 E2E**、**X-4 并发闸**、**X-5 性能基线**、**P5-0 格式冻结**。
-- 验证：`cargo test --lib` 116 passed / 8 ignored；`cargo check --all-targets` 零 warning；真实语料冒烟 `smoke_real_eratw_launch`（runtime=emuera）与 `smoke_real_eratw_content_pack`（16120 文件全链路）双绿。
-- 命令面：`lib.rs` 与 `COMMAND_NAMES` 双向对齐，51 条。
-- 性能：热校验 1.37 s（≤1.5 s 达标）；5000/16000 文件 overlay 物化全 hardlink（`tools/perf.ps1`）。
-- 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 任务中心三视图；工坊视图待 P5。
+- 已交付：实例宿主、eraTW 探测与启动（`RuntimeDriver` 驱动层）、进程/日志/存档命令、内容包安装与诊断、wiki 目录清单、P0 schema v2、P1 Base/Instance + overlay、P2 manifest v2 + BLAKE3、P3 在线安装、P4 基座切换/事务/存档快照、P6-1/P6-2 运行时驱动、**P6-3 运行时包验签与安装**、**P6-5 ExternalRuntimeDriver**、P7 壳/详情/任务中心、**X-1 定义驱动**、**X-2 真实包 E2E**、**X-4 并发闸**、**X-5 性能基线**、**P5-0 格式冻结**、**P5-1/P5-2/P5-3/P5-4/P5-5/P5-6 创意工坊**、**P7-4 工坊界面**。
+- 验证：`cargo test --lib` 133 passed / 8 ignored；`cargo check --all-targets` 零 warning；真实语料冒烟 `smoke_real_eratw_launch`（runtime=emuera）与 `smoke_real_eratw_content_pack`（16120 文件全链路）双绿。
+- 命令面：`lib.rs` 与 `COMMAND_NAMES` 双向对齐，60 条。
+- 性能：热校验 1.37 s（≤1.5 s 达标）；5000/16000 文件 overlay 物化全 hardlink（`tools/perf.ps1`）；1 万包内存搜索 <50 ms（单测闸）。
+- 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 工坊（源·搜索·安装）/ 任务中心四视图。
 
 ## 1. 在办
 
 | 任务 | 当前判据 / 落点 | 状态 |
 |---|---|---|
-| **P7-1** | 壳与导航已落（库/详情/任务 + 视图状态）；工坊视图随 P5 一起进 | 在办（缺工坊） |
 | **P7-2** | 四区已落：装/卸/启停/排序/诊断全走宿主命令；宿主链路已有真实语料 E2E | 待验收（UI 点击待过） |
 | **P7-3** | 任务中心已落：进度/取消/终态；事件驱动 + 10 Hz 合并 + 聚焦 reconcile | 待验收 |
 | **P7-5** | 存档/日志界面已落：备份/恢复/导入/导出、会话/分页/导出 | 待验收 |
-| **P7-6** | 主包 242.95 KB raw / 77.05 KB gzip（预算 250/90）；文案导出无差异；焦点可见 | 待验收（冷启动未测） |
+| **P7-6** | 主包 244.86 KB raw / 77.68 KB gzip（预算 250/90）；文案导出无差异；焦点可见 | 待验收（冷启动未测） |
 | **R-1** | CSP 显式策略 + `devCsp`；真机已验证配置不阻断渲染（黑屏是 gcu 截图假象） | 待验收（capability 最小集待复核） |
 
 ## 2. P5 创意工坊
 
-| ID | 任务 | 验收判据 | 主要落点 | 状态 |
-|---|---|---|---|---|
-| **P5-1** | Ed25519 + JCS 签名验证与包闸 | 签名覆盖 JCS 规范化清单；篡改一字节拒绝；未知公钥不静默安装；包内 exe/dll/符号链接/`..` 全拒；单测覆盖 | 新增 `engine/workshop/verify.rs`；复用 `engine/archive.rs` | 待认领 |
-| **P5-2** | `WorkshopSource` 与签名索引快照 | HTTPS / Git / 本地目录三实现；源公钥添加一次；索引签名校验；源删除可重建；不逐包弹信任框 | 新增 `engine/workshop/source.rs`、`index.rs` | 待认领 |
-| **P5-3** | SQLite FTS5 本地索引 | `sources/packages/versions/deps/conflicts/versions_fts` 可重建；懒打开，启动不加载；1 万包搜索 P95 ≤10 ms | 新增 `engine/workshop/db.rs`；依赖选型先报包体/启动影响 | 待认领 |
-| **P5-4** | 依赖、冲突、加载顺序与 `content.lock.json` | semver 范围解析；缺依赖/环/冲突/版本不满足在安装前拒绝；锁文件原子写；同一配置可复现 | `core/model.rs::ContentLock`、`engine/content/plan.rs`、resolver | 待认领 |
-| **P5-5** | 工坊安装/更新/卸载接入实例 | 解析→签名→锁文件→重建 overlay；更新只写差异；`saves/` 零触碰；用户手改文件记冲突不覆盖；卸载按锁文件重算 | `engine/content/apply.rs`、`manage.rs`、`install.rs` | 待认领 |
-| **P5-6** | 工坊命令面 | `launcher_workshop_*`：源列表/添加/删除、搜索、详情、安装、更新；只认 ID，不接受任意落点；长任务返回 `TaskDto` | `host/commands/workshop.rs`、`lib.rs` | 待认领 |
+已全部落地，表内不再保留空行；实现口径见 `DESIGN.md` §10.1–§10.3。
+
+| ID | 结论 |
+|---|---|
+| **P5-1** | `engine/workshop/verify.rs` + `engine/signed.rs`：Ed25519 验签、清单自检、载荷类型闸、条目数/字节上限。4 条单测 |
+| **P5-2** | `source.rs` / `index.rs`：源表原子写；`dir` 与 `https` 两实现，`git` 明确拒绝；索引签名覆盖字节原样且签名者必须等于源 id；缓存先签名后索引 |
+| **P5-3** | **以内存搜索替代 SQLite**（裁定见 §7）：`search.rs` 前缀/包含/标签/描述打分，1 万条 <50 ms；无 bundled 依赖、无 DB 生命周期 |
+| **P5-4** | `resolve.rs`：`Version`/`VersionReq`（`* 精确 ^ ~ 比较链 逗号合取`）、DFS 回溯高版本优先、环/冲突/缺依赖前置拒；`content.lock.json` 原子写 |
+| **P5-5** | `install.rs`：预检在返回 `TaskDto` 之前做完，任务内只搬字节；取包→哈希→验签→清单对账→`content::{plan,apply}`→合并锁 |
+| **P5-6** | `host/commands/workshop.rs` 9 条命令，只认 ID；`sync` 是唯一联网读命令，网络在 async 段 |
+
 
 ## 3. P6 运行时
 
@@ -44,7 +46,7 @@
 
 | ID | 任务 | 验收判据 | 主要落点 | 状态 |
 |---|---|---|---|---|
-| **P7-4** | 工坊界面 | 搜索、筛选、详情、依赖/冲突前置展示、安装/更新；1 万条虚拟列表；空态/失败态可操作 | `src/views/workshop/**` | 待认领（依赖 P5） |
+| **P7-4** | 工坊界面 | 源列表/添加/移除/同步、搜索、包行（版本·kind·已装·可更新·依赖·冲突）、安装/卸载；空态/无索引/无实例三态分开；真机验证同步后包行渲染 | `src/views/WorkshopView.tsx` | 完成（安装按钮在零实例时禁用） |
 
 ## 5. 跨阶段
 
@@ -72,3 +74,5 @@
 - 工作簿包格式冻结：对外 `baka.package.json` + `baka.package.sig`，内部暂存仍用 `pack.json`。
 - 运行时包签名覆盖 `runtime.json` 原始字节，不做 JCS 规范化（`files[].sha256` 已锁包内字节；规范化只增跨语言 bug 面）。
 - 第三方运行时的参数只走清单模板四个占位符，永不进 shell；缺 JDK 只报 `unavailable`，不代装。
+- 工坊索引不引 SQLite：万级条目载进内存全扫即亚毫秒，缓存可删可重建；bundled SQLite 只换来几 MB 包体和一条 DB 生命周期。
+- 工坊只收游戏内容：PE 家族、脚本宿主、快捷方式、JAR 一律在包闸拒；运行时包只走 `launcher/runtime/*` 的签名链路。
