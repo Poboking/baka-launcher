@@ -1,18 +1,35 @@
 /**
- * eraTW 的适配输入（adapter 在 TS 侧编译，宿主不认识内容语义）。
+ * era 系适配输入：**目录布局一律来自宿主定义**（`launcher_game_define`）。
  *
- * 内容根是 X-2 的关键：没有声明 `ERB` / `CSV`，内容包计划会被宿主按
- * 「目标根不在实例已声明的内容根内」直接拒绝（fail-closed，正确行为）。
- * `accepts` 是每根的类型白名单：未知 kind 直接拒绝，已知 kind 才落盘。
+ * 这里只保留"era 系"这一件事的判断（默认隔离模式、`sav/` 的含义），
+ * 不再写死 `ERB` / `CSV` / `sav` 这些路径——它们属于 `games/eratw.json`。
+ * 换第二个 era 游戏时，前端一行都不用改。
  */
-import type { CreateInstanceRequest, LaunchProfile } from '../api/types';
+import { games } from '../api/client';
+import type { CreateInstanceRequest, GameDefinition, LaunchProfile } from '../api/types';
 
-/** era 系内容包的已知类型（P5-0 冻结前的宽松集合：ERB / CSV / 资源 / 补丁 / 插件）。 */
-const ERA_PACK_KINDS = ['script', 'mod', 'patch', 'data', 'resource', 'plugin'];
+export const ERA_GAME_ID = 'eratw';
 
-export function eraProfile(relativePath: string): LaunchProfile {
+let cached: Promise<GameDefinition> | null = null;
+
+/** 定义只取一次；失败不缓存，下次重试。 */
+export function eraDefinition(): Promise<GameDefinition> {
+  if (!cached) {
+    cached = games.define(ERA_GAME_ID).catch((error) => {
+      cached = null;
+      throw error;
+    });
+  }
+  return cached;
+}
+
+export function eraProfile(
+  def: GameDefinition,
+  candidateId: string,
+  relativePath: string,
+): LaunchProfile {
   return {
-    candidateId: 'eratw',
+    candidateId,
     executable: {
       relativePath,
       args: [],
@@ -21,39 +38,31 @@ export function eraProfile(relativePath: string): LaunchProfile {
       sha256: null,
     },
     cwdRelative: '.',
-    saveRoots: [
-      {
-        id: 'saves',
-        label: 'sav',
-        relativePath: 'sav',
-      },
-    ],
-    contentRoots: [
-      {
-        id: 'erb',
-        label: 'ERB',
-        relativePath: 'ERB',
-        accepts: ERA_PACK_KINDS,
-      },
-      {
-        id: 'csv',
-        label: 'CSV',
-        relativePath: 'CSV',
-        accepts: ERA_PACK_KINDS,
-      },
-    ],
+    saveRoots: def.saveRoots,
+    contentRoots: def.contentRoots,
     warnings: [],
   };
 }
 
-export function eraRequest(name: string, sourceRoot: string): CreateInstanceRequest {
+export function eraRequest(
+  name: string,
+  sourceRoot: string,
+  candidateId: string,
+  runtimeId?: string,
+): CreateInstanceRequest {
   return {
     name,
     sourceRoot,
-    adapterId: 'eratw',
-    gameId: 'eratw',
-    candidateId: 'eratw',
+    adapterId: ERA_GAME_ID,
+    gameId: ERA_GAME_ID,
+    candidateId,
     isolation: 'overlay',
     includeSaves: false,
+    runtimeId,
   };
+}
+
+/** 目录里只有一个候选时用它；多候选由 UI 让玩家选。 */
+export function recommendedCandidate(def: GameDefinition) {
+  return def.executables.find((item) => item.recommended) ?? def.executables[0] ?? null;
 }

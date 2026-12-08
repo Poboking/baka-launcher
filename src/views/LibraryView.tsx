@@ -8,7 +8,7 @@ import { useCallback, useState } from 'react';
 import { catalog, games, library as libraryApi, pick, process as processApi } from '../api/client';
 import type { EraCandidate, InstanceDto } from '../api/types';
 import { copy, f, stateText, taskLine } from '../copy';
-import { eraProfile, eraRequest } from '../lib/era';
+import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../lib/era';
 import { lastSegment } from '../lib/format';
 import { refreshLibrary, refreshTasks, reportFrom, reportError, useLibrary, useProcess, useTaskFor } from '../store/launcher';
 import Loading from '../components/Loading';
@@ -101,7 +101,11 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
   const create = useCallback(async (dir: string, candidate: EraCandidate) => {
     setBusy('create');
     try {
-      await libraryApi.create(eraRequest(lastSegment(dir), dir), eraProfile(candidate.relativePath));
+      const def = await eraDefinition();
+      await libraryApi.create(
+        eraRequest(lastSegment(dir), dir, candidate.id, def.runtimeId),
+        eraProfile(def, candidate.id, candidate.relativePath),
+      );
       setPending(null);
       await Promise.all([refreshLibrary(), refreshTasks()]);
     } catch (raw) {
@@ -141,14 +145,20 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
         (item) =>
           item.fileName?.toLowerCase() === ONLINE_PACKAGE && item.downloadUrl && item.sha1,
       );
+      const def = await eraDefinition();
       if (!entry) {
         reportError({ message: copy.errors.noCatalogEntry });
         return;
       }
+      const candidate = recommendedCandidate(def);
+      if (!candidate) {
+        reportError({ message: copy.errors.noExecutable });
+        return;
+      }
       await catalog.install(
         entry.id,
-        eraRequest(entry.name, ''),
-        eraProfile('Emuera_LazyLoadingV3.0_x64.exe'),
+        eraRequest(entry.name, '', candidate.id, def.runtimeId),
+        eraProfile(def, candidate.id, candidate.file),
       );
       await refreshTasks();
     } catch (raw) {

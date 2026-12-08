@@ -233,8 +233,9 @@ fn dir_size(root: &Path) -> u64 {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 44] = [
+pub const COMMAND_NAMES: [&str; 45] = [
     "launcher_game_probe",
+    "launcher_game_define",
     "launcher_pick_source_root",
     "launcher_catalog_touhou",
     "launcher_catalog_install",

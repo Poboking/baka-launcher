@@ -8,6 +8,7 @@ import type {
   Diagnosis,
   EraCandidate,
   FileRef,
+  GameDefinition,
   Inspection,
   InstalledContent,
   InstanceDto,
@@ -147,6 +148,7 @@ export const pick = {
 
 export const games = {
   probe: (dir: string) => call<EraCandidate[]>('launcher_game_probe', { dir }),
+  define: (gameId: string) => call<GameDefinition>('launcher_game_define', { gameId }),
 };
 
 export const catalog = {

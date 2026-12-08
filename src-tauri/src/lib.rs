@@ -35,6 +35,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             host::commands::launcher_game_probe,
+            host::commands::launcher_game_define,
             host::commands::launcher_pick_source_root,
             host::commands::launcher_catalog_touhou,
             host::commands::launcher_catalog_install,

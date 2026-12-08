@@ -29,6 +29,19 @@ export interface RootSpec {
   label?: string;
   relativePath?: string;
   accepts?: string[];
+  format?: string;
+  writableInShared?: boolean;
+}
+
+/** `launcher_game_define`：宿主内嵌的游戏定义（前端不再写死目录布局）。 */
+export interface GameDefinition {
+  id: string;
+  name: string;
+  runtimeId: string;
+  saveRoots: Required<RootSpec>[];
+  contentRoots: Required<RootSpec>[];
+  executables: { id: string; file: string; arch: string | null; recommended: boolean }[];
+  catalogEntryId: string | null;
 }
 
 export interface StoredInstance {
