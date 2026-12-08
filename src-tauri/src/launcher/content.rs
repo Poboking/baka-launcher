@@ -38,14 +38,15 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::archive_guard::{self, StagingLimits};
 use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::process;
 use super::store::{self, StoredInstance};
 use super::tasks::{self, TaskDto};
+use super::transaction;
 use super::trust;
 use super::{iso_from_unix_ms, iso_now, unix_ms, LauncherHost};
+use crate::archive_guard::{self, StagingLimits};
 
 /* ------------------------------- 常量 ------------------------------- */
 
@@ -428,7 +429,9 @@ pub(crate) fn archive_error_for(what: &str, detail: String) -> LauncherErrorDto 
         )
         .detail(detail);
     }
-    if lower.contains("path-dotdot") || lower.contains("path-absolute") || lower.contains("path-drive")
+    if lower.contains("path-dotdot")
+        || lower.contains("path-absolute")
+        || lower.contains("path-drive")
     {
         return LauncherErrorDto::new(ErrorCode::PathEscape, "包内路径越出了目标根，已拒绝")
             .detail(detail);
@@ -589,7 +592,12 @@ pub(crate) fn ensure_stopped(host: &Arc<LauncherHost>, instance_id: &str) -> Lau
     if !host.running_map().contains_key(instance_id) {
         return Ok(());
     }
-    let _ = process::stop_blocking(host, instance_id, false, Some(process::DEFAULT_STOP_TIMEOUT_MS));
+    let _ = process::stop_blocking(
+        host,
+        instance_id,
+        false,
+        Some(process::DEFAULT_STOP_TIMEOUT_MS),
+    );
     if host.running_map().contains_key(instance_id) {
         return Err(LauncherErrorDto::new(
             ErrorCode::InstanceBusy,
@@ -629,7 +637,9 @@ fn load_ownership(
     pack_id: &str,
 ) -> LauncherResult<Option<OwnershipDoc>> {
     let doc = store::read_json::<OwnershipDoc>(
-        &layout.pack_dir(instance_id, pack_id)?.join(paths::OWNERSHIP_FILE),
+        &layout
+            .pack_dir(instance_id, pack_id)?
+            .join(paths::OWNERSHIP_FILE),
         "内容包 ownership",
     )?;
     if let Some(doc) = doc.as_ref() {
@@ -646,7 +656,9 @@ fn load_state(
     pack_id: &str,
 ) -> LauncherResult<Option<PackStateDoc>> {
     store::read_json::<PackStateDoc>(
-        &layout.pack_dir(instance_id, pack_id)?.join(paths::PACK_STATE_FILE),
+        &layout
+            .pack_dir(instance_id, pack_id)?
+            .join(paths::PACK_STATE_FILE),
         "内容包状态",
     )
 }
@@ -657,12 +669,17 @@ fn load_manifest(
     pack_id: &str,
 ) -> LauncherResult<Option<PackManifestDto>> {
     store::read_json::<PackManifestDto>(
-        &layout.pack_dir(instance_id, pack_id)?.join(paths::PACK_MANIFEST_FILE),
+        &layout
+            .pack_dir(instance_id, pack_id)?
+            .join(paths::PACK_MANIFEST_FILE),
         "内容包清单",
     )
 }
 
-fn load_installed(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<Vec<InstalledPack>> {
+fn load_installed(
+    layout: &LauncherLayout,
+    instance_id: &str,
+) -> LauncherResult<Vec<InstalledPack>> {
     let mut out = Vec::new();
     for pack_id in installed_pack_ids(layout, instance_id)? {
         out.push(InstalledPack {
@@ -673,6 +690,52 @@ fn load_installed(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<
         });
     }
     Ok(out)
+}
+
+/// 重建 overlay 时按 loadOrder 重放的包（只含启用且有 ownership 的包）。
+pub(crate) struct RebuildPack {
+    pub pack_id: String,
+    pub order: i64,
+    pub files: Vec<FileRefDto>,
+}
+
+pub(crate) fn installed_packs_for_rebuild(
+    layout: &LauncherLayout,
+    instance_id: &str,
+) -> LauncherResult<Vec<RebuildPack>> {
+    let mut out: Vec<RebuildPack> = load_installed(layout, instance_id)?
+        .into_iter()
+        .filter_map(|pack| {
+            let state = pack.state?;
+            if !state.enabled {
+                return None;
+            }
+            let ownership = pack.ownership?;
+            Some(RebuildPack {
+                pack_id: pack.pack_id,
+                order: state.order,
+                files: ownership
+                    .files
+                    .into_iter()
+                    .map(|file| FileRefDto {
+                        root_id: file.root_id,
+                        path: file.path,
+                    })
+                    .collect(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.order
+            .cmp(&b.order)
+            .then_with(|| a.pack_id.cmp(&b.pack_id))
+    });
+    Ok(out)
+}
+
+/// 内容根在游戏根内的相对前缀（`""` = 根本身）。只读声明，不拼绝对路径。
+pub(crate) fn content_root_relative(instance: &StoredInstance, root_id: &str) -> Option<String> {
+    content_root(instance, root_id).map(|spec| spec.relative_path)
 }
 
 /// 全库 ownership 索引：`(rootId, path)`（大小写折叠）→ 包 id。
@@ -693,7 +756,11 @@ fn ownership_index(packs: &[InstalledPack]) -> HashMap<String, String> {
 
 /* ------------------------------- 列表 / 诊断 ------------------------------- */
 
-fn file_present(layout: &LauncherLayout, instance: &StoredInstance, file: &OwnedFile) -> (bool, bool) {
+fn file_present(
+    layout: &LauncherLayout,
+    instance: &StoredInstance,
+    file: &OwnedFile,
+) -> (bool, bool) {
     let Ok(root) = write_root(instance, layout, &file.root_id, false) else {
         return (false, false);
     };
@@ -709,7 +776,10 @@ fn file_present(layout: &LauncherLayout, instance: &StoredInstance, file: &Owned
     }
 }
 
-pub fn list(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<Vec<InstalledContentDto>> {
+pub fn list(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+) -> LauncherResult<Vec<InstalledContentDto>> {
     let layout = host.layout.clone();
     let instance = store::load_instance(&layout, instance_id)?;
     let packs = load_installed(&layout, instance_id)?;
@@ -907,12 +977,18 @@ pub fn diagnose(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<D
                 pack_id: pack.pack_id.clone(),
                 code: "load-order".to_string(),
                 path: None,
-                message: format!("启用顺序异常：order 必须是 ≥0 的整数（当前 {}）", state.order),
+                message: format!(
+                    "启用顺序异常：order 必须是 ≥0 的整数（当前 {}）",
+                    state.order
+                ),
             });
             continue;
         }
         if state.enabled {
-            by_order.entry(state.order).or_default().push(pack.pack_id.clone());
+            by_order
+                .entry(state.order)
+                .or_default()
+                .push(pack.pack_id.clone());
         }
     }
     for (order, ids) in &by_order {
@@ -990,8 +1066,7 @@ pub fn plan(
     if staging.exists() {
         return Err(internal("暂存目录已存在，未复用").detail(staging.display().to_string()));
     }
-    std::fs::create_dir_all(&staging)
-        .map_err(|e| io_failure("创建暂存目录", &staging, &e))?;
+    std::fs::create_dir_all(&staging).map_err(|e| io_failure("创建暂存目录", &staging, &e))?;
 
     let outcome = build_plan(&layout, &instance, &archive, &plan_id, &staging, &limits);
     match outcome {
@@ -1022,11 +1097,10 @@ pub(crate) fn validate_archive_argument(archive_path: &str) -> LauncherResult<Pa
     }
     let path = PathBuf::from(archive_path);
     if !path.is_absolute() {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::ArchiveInvalid,
-            "压缩包必须是本机绝对路径",
-        )
-        .detail(archive_path.to_string()));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "压缩包必须是本机绝对路径")
+                .detail(archive_path.to_string()),
+        );
     }
     if archive_path.starts_with(r"\\") {
         return Err(
@@ -1035,8 +1109,10 @@ pub(crate) fn validate_archive_argument(archive_path: &str) -> LauncherResult<Pa
         );
     }
     if !path.is_file() {
-        return Err(LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "压缩包不存在或不是文件")
-            .detail(path.display().to_string()));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "压缩包不存在或不是文件")
+                .detail(path.display().to_string()),
+        );
     }
     Ok(path)
 }
@@ -1051,13 +1127,9 @@ fn build_plan(
 ) -> LauncherResult<StoredPlan> {
     let container = staging.join(STAGING_CONTAINER);
     std::fs::copy(archive, &container).map_err(|e| io_failure("抄入暂存区", &container, &e))?;
-    let extracted = archive_guard::extract_staging(
-        staging,
-        STAGING_CONTAINER,
-        STAGING_UNPACKED,
-        limits,
-    )
-    .map_err(archive_error)?;
+    let extracted =
+        archive_guard::extract_staging(staging, STAGING_CONTAINER, STAGING_UNPACKED, limits)
+            .map_err(archive_error)?;
     let _ = std::fs::remove_file(&container);
     let unpacked = staging.join(STAGING_UNPACKED);
 
@@ -1066,8 +1138,7 @@ fn build_plan(
             .detail(format!("{}：{e}", unpacked.join(MANIFEST_FILE).display()))
     })?;
     let manifest: PackManifestDto = serde_json::from_slice(&manifest_bytes).map_err(|e| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "pack.json 无法解析")
-            .detail(e.to_string())
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "pack.json 无法解析").detail(e.to_string())
     })?;
     validate_manifest(&manifest, instance)?;
 
@@ -1107,7 +1178,10 @@ fn build_plan(
                 ErrorCode::SourceNotApproved,
                 "内容包的目标根不在实例已声明的内容根内，已拒绝",
             )
-            .detail(format!("rootId={root_id}（{} / {}）", manifest.id, file.path))
+            .detail(format!(
+                "rootId={root_id}（{} / {}）",
+                manifest.id, file.path
+            ))
         })?;
         if instance.isolation != "copy" && !spec.writable_in_shared {
             return Err(LauncherErrorDto::new(
@@ -1221,9 +1295,7 @@ fn build_plan(
                 root_id: root_id.to_string(),
                 path: path.clone(),
                 kind: "case-collision".to_string(),
-                existing_pack_id: index
-                    .get(&ref_key(root_id, &existing))
-                    .cloned(),
+                existing_pack_id: index.get(&ref_key(root_id, &existing)).cloned(),
                 existing_path: Some(existing),
                 resolution: "abort".to_string(),
             }),
@@ -1412,11 +1484,10 @@ fn find_plan(
     plan_id: &str,
 ) -> LauncherResult<(String, StoredPlan, PathBuf)> {
     if !paths::valid_component(plan_id) {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::PathEscape,
-            "计划 id 形状非法",
-        )
-        .detail(format!("planId={plan_id}")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::PathEscape, "计划 id 形状非法")
+                .detail(format!("planId={plan_id}")),
+        );
     }
     let mut hits = Vec::new();
     if let Ok(entries) = std::fs::read_dir(layout.instances_dir()) {
@@ -1431,7 +1502,8 @@ fn find_plan(
             if !dir.is_dir() {
                 continue;
             }
-            let Some(stored) = store::read_json::<StoredPlan>(&dir.join(PLAN_FILE), "内容安装计划")?
+            let Some(stored) =
+                store::read_json::<StoredPlan>(&dir.join(PLAN_FILE), "内容安装计划")?
             else {
                 continue;
             };
@@ -1439,12 +1511,11 @@ fn find_plan(
         }
     }
     match hits.len() {
-        0 => Err(LauncherErrorDto::new(
-            ErrorCode::Internal,
-            "安装计划不存在或已失效，请重新预检",
-        )
-        .detail(format!("planId={plan_id}"))
-        .with_retryable(true)),
+        0 => Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "安装计划不存在或已失效，请重新预检")
+                .detail(format!("planId={plan_id}"))
+                .with_retryable(true),
+        ),
         1 => Ok(hits.remove(0)),
         _ => Err(internal("同一个计划 id 出现在多个实例的暂存区，已拒绝")
             .detail(format!("planId={plan_id}"))),
@@ -1468,11 +1539,7 @@ struct OpRecord {
 }
 
 /// 回滚：**逆序**把这次做过的事收回去；每步失败都记下但继续收（"失败也要把已做的部分收干净"）。
-fn rollback(
-    layout: &LauncherLayout,
-    instance: &StoredInstance,
-    record: &OpRecord,
-) -> Vec<String> {
+fn rollback(layout: &LauncherLayout, instance: &StoredInstance, record: &OpRecord) -> Vec<String> {
     let mut problems = Vec::new();
     for file in record.written.iter().rev() {
         let snapshot = record
@@ -1483,7 +1550,10 @@ fn rollback(
         let target = write_root(instance, layout, &file.root_id, false)
             .and_then(|root| paths::resolve_relative(&root, &file.path));
         let Ok(target) = target else {
-            problems.push(format!("{}/{}：目标根已不可用，未能撤回", file.root_id, file.path));
+            problems.push(format!(
+                "{}/{}：目标根已不可用，未能撤回",
+                file.root_id, file.path
+            ));
             continue;
         };
         match snapshot {
@@ -1506,10 +1576,7 @@ fn rollback(
             _ => {
                 if target.exists() {
                     if let Err(err) = std::fs::remove_file(&target) {
-                        problems.push(format!(
-                            "{}/{}：删除失败（{err}）",
-                            file.root_id, file.path
-                        ));
+                        problems.push(format!("{}/{}：删除失败（{err}）", file.root_id, file.path));
                     }
                 }
             }
@@ -1572,6 +1639,15 @@ pub(crate) fn apply_with(
         "该实例已有内容变更正在进行中，请等它结束",
         format!("instance={instance_id} planId={plan_id}"),
     )?;
+    // 事务必须在拿到单飞锁之后、停稳游戏之后拍：快照不能拍到运行中的半棵树。
+    ensure_stopped(host, &instance_id)?;
+    let instance = store::load_instance(&layout, &instance_id)?;
+    let mut txn = transaction::Transaction::begin(
+        host,
+        &instance,
+        "content-install",
+        &format!("安装 {}", stored.manifest.id),
+    )?;
 
     let mut task = tasks::begin(host, Some(&instance_id), "content-install");
     let mut flags: CancelFlags = vec![task.cancel.clone()];
@@ -1591,9 +1667,30 @@ pub(crate) fn apply_with(
     );
     let _ = std::fs::remove_dir_all(&staging);
     match outcome {
-        Ok(result) => Ok(tasks::succeed(host, task.dto, result, "内容包已应用")),
-        Err(RunError::Failed(err)) => Err(lost_task(tasks::fail(host, task.dto, err))),
+        Ok(result) => {
+            if let Some(tx) = txn.as_mut() {
+                tx.commit(&layout)?;
+            }
+            Ok(tasks::succeed(host, task.dto, result, "内容包已应用"))
+        }
+        Err(RunError::Failed(err)) => {
+            if let Some(tx) = txn.as_mut() {
+                let problems = tx.rollback(&layout);
+                if !problems.is_empty() {
+                    let detail = err.detail.clone().unwrap_or_default();
+                    return Err(err.detail(format!(
+                        "{} · 回滚未完全成功：{}",
+                        detail,
+                        problems.join("；")
+                    )));
+                }
+            }
+            Err(lost_task(tasks::fail(host, task.dto, err)))
+        }
         Err(RunError::Cancelled(message)) => {
+            if let Some(tx) = txn.as_mut() {
+                let _ = tx.rollback(&layout);
+            }
             Err(lost_task(tasks::cancel_task(host, task.dto, &message)))
         }
     }
@@ -1602,7 +1699,8 @@ pub(crate) fn apply_with(
 /// 任务已经是终态了，不需要再"返回"一份——这里把错误带出去（命令失败以 reject 表达）。
 fn lost_task(dto: TaskDto) -> LauncherErrorDto {
     dto.error.unwrap_or_else(|| {
-        LauncherErrorDto::new(ErrorCode::Internal, "内容包操作未完成").detail(format!("task={}", dto.id))
+        LauncherErrorDto::new(ErrorCode::Internal, "内容包操作未完成")
+            .detail(format!("task={}", dto.id))
     })
 }
 
@@ -1630,16 +1728,21 @@ fn run_apply(
     task: &mut TaskDto,
 ) -> Result<Value, RunError> {
     if stored.instance_id != instance_id {
-        return Err(RunError::Failed(internal("计划与实例不一致，已拒绝").detail(format!(
-            "planId={plan_id} 计划={} 请求={instance_id}",
-            stored.instance_id
-        ))));
+        return Err(RunError::Failed(
+            internal("计划与实例不一致，已拒绝").detail(format!(
+                "planId={plan_id} 计划={} 请求={instance_id}",
+                stored.instance_id
+            )),
+        ));
     }
     let expires = parse_iso_ms(&stored.expires_at).ok_or_else(|| {
         RunError::Failed(
-            LauncherErrorDto::new(ErrorCode::Internal, "安装计划缺少有效的过期时间，请重新预检")
-                .detail(format!("planId={plan_id} expiresAt={}", stored.expires_at))
-                .with_retryable(true),
+            LauncherErrorDto::new(
+                ErrorCode::Internal,
+                "安装计划缺少有效的过期时间，请重新预检",
+            )
+            .detail(format!("planId={plan_id} expiresAt={}", stored.expires_at))
+            .with_retryable(true),
         )
     })?;
     if expires <= unix_ms() {
@@ -1706,11 +1809,7 @@ fn run_apply(
     let total: u64 = stored.staged.iter().map(|file| file.bytes).sum();
     let mut done: u64 = 0;
 
-    let stamp = format!(
-        "{}-{:04}",
-        super::session_stamp(),
-        host.next_seq() % 10_000
-    );
+    let stamp = format!("{}-{:04}", super::session_stamp(), host.next_seq() % 10_000);
     let op_dir = layout.pack_backups_dir(instance_id, &pack_id)?.join(&stamp);
     // 当次快照目录也进台账：失败 / 取消时连它一起收（不留"看起来能回滚但其实没用"的空壳）
     record.op_dir = Some(op_dir.clone());
@@ -1729,13 +1828,17 @@ fn run_apply(
             }
             if !target.is_file() {
                 return Err(RunError::Failed(
-                    LauncherErrorDto::new(ErrorCode::ContentConflict, "目标路径已被目录占用，无法写入文件")
-                        .detail(target.display().to_string()),
+                    LauncherErrorDto::new(
+                        ErrorCode::ContentConflict,
+                        "目标路径已被目录占用，无法写入文件",
+                    )
+                    .detail(target.display().to_string()),
                 ));
             }
             let snapshot = op_dir.join(&file.root_id).join(&file.path);
             if let Some(parent) = snapshot.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| io_failure("创建快照目录", parent, &e))?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| io_failure("创建快照目录", parent, &e))?;
             }
             std::fs::copy(&target, &snapshot)
                 .map_err(|e| io_failure("写入当次快照", &snapshot, &e))?;
@@ -1793,8 +1896,10 @@ fn run_apply(
                     "已取消：本次写入已全部回滚，ownership 未落盘".to_string(),
                 ));
             }
-            let source = paths::resolve_relative(&unpacked, &format!("{}/{}", file.root_id, file.path))?;
-            let bytes = std::fs::read(&source).map_err(|e| io_failure("读取包内条目", &source, &e))?;
+            let source =
+                paths::resolve_relative(&unpacked, &format!("{}/{}", file.root_id, file.path))?;
+            let bytes =
+                std::fs::read(&source).map_err(|e| io_failure("读取包内条目", &source, &e))?;
             if trust::sha256_bytes(&bytes) != file.sha256 {
                 return Err(RunError::Failed(
                     LauncherErrorDto::new(
@@ -1871,7 +1976,10 @@ fn run_apply(
     let commit = (|| -> Result<(), RunError> {
         let manifest_snapshot = std::fs::read(unpacked.join(MANIFEST_FILE))
             .map_err(|e| io_failure("读取清单快照", &unpacked.join(MANIFEST_FILE), &e))?;
-        store::atomic_write(&pack_dir.join(paths::PACK_MANIFEST_FILE), &manifest_snapshot)?;
+        store::atomic_write(
+            &pack_dir.join(paths::PACK_MANIFEST_FILE),
+            &manifest_snapshot,
+        )?;
 
         // 旧版本写过、本次清单里已经没有的文件：仍归本包（卸载时一并撤下），但要报出来
         let mut files = written.clone();
@@ -1902,15 +2010,18 @@ fn run_apply(
         };
         store::write_json(&pack_dir.join(paths::OWNERSHIP_FILE), &ownership)?;
 
-        let order = previous_state.as_ref().map(|state| state.order).unwrap_or_else(|| {
-            load_installed(layout, instance_id)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|pack| pack.state.as_ref().map(|state| state.order))
-                .max()
-                .unwrap_or(-1)
-                + 1
-        });
+        let order = previous_state
+            .as_ref()
+            .map(|state| state.order)
+            .unwrap_or_else(|| {
+                load_installed(layout, instance_id)
+                    .unwrap_or_default()
+                    .iter()
+                    .filter_map(|pack| pack.state.as_ref().map(|state| state.order))
+                    .max()
+                    .unwrap_or(-1)
+                    + 1
+            });
         let state = PackStateDoc {
             schema_version: CONTENT_SCHEMA_VERSION,
             pack_id: pack_id.clone(),
@@ -1931,12 +2042,15 @@ fn run_apply(
                 continue;
             };
             let before = doc.files.len();
-            doc.files
-                .retain(|item| ref_key(&item.root_id, &item.path) != ref_key(&file.root_id, &file.path));
+            doc.files.retain(|item| {
+                ref_key(&item.root_id, &item.path) != ref_key(&file.root_id, &file.path)
+            });
             if doc.files.len() != before {
                 doc.written_at = now.clone();
                 store::write_json(
-                    &layout.pack_dir(instance_id, other)?.join(paths::OWNERSHIP_FILE),
+                    &layout
+                        .pack_dir(instance_id, other)?
+                        .join(paths::OWNERSHIP_FILE),
                     &doc,
                 )?;
             }
@@ -2009,7 +2123,10 @@ fn match_decisions(
                 ErrorCode::ContentConflict,
                 "还有冲突没有决断，已中止安装",
             )
-            .detail(format!("{}/{}（{}）", conflict.root_id, conflict.path, conflict.kind)));
+            .detail(format!(
+                "{}/{}（{}）",
+                conflict.root_id, conflict.path, conflict.kind
+            )));
         };
         match conflict.kind.as_str() {
             "other-pack" | "case-collision" if conflict.existing_pack_id.is_some() => {
@@ -2115,8 +2232,8 @@ fn withdraw_files(
             .join(&file.root_id)
             .join(&file.path);
         if original.is_file() {
-            let bytes = std::fs::read(&original)
-                .map_err(|e| io_failure("读取基础快照", &original, &e))?;
+            let bytes =
+                std::fs::read(&original).map_err(|e| io_failure("读取基础快照", &original, &e))?;
             store::atomic_write(&target, &bytes)?;
         }
     }
@@ -2132,26 +2249,32 @@ pub fn uninstall(
 ) -> LauncherResult<TaskDto> {
     let layout = host.layout.clone();
     if !paths::valid_component(pack_id) {
-        return Err(LauncherErrorDto::new(ErrorCode::PathEscape, "包 id 形状非法")
-            .detail(format!("packId={pack_id}")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::PathEscape, "包 id 形状非法")
+                .detail(format!("packId={pack_id}")),
+        );
     }
     let _flight = flight_enter(
         &format!("content:{instance_id}"),
         "该实例已有内容变更正在进行中，请等它结束",
         format!("instance={instance_id} packId={pack_id}"),
     )?;
+    ensure_stopped(host, instance_id)?;
+    let instance = store::load_instance(&layout, instance_id)?;
+    let mut txn = transaction::Transaction::begin(
+        host,
+        &instance,
+        "content-uninstall",
+        &format!("卸载 {pack_id}"),
+    )?;
     let task = tasks::begin(host, Some(instance_id), "content-uninstall");
     let cancel = task.cancel.clone();
     let outcome = (|| -> LauncherResult<Value> {
         let instance = store::load_instance(&layout, instance_id)?;
         let ownership = load_ownership(&layout, instance_id, pack_id)?.ok_or_else(|| {
-            LauncherErrorDto::new(
-                ErrorCode::ContentBroken,
-                "该内容包未安装，或安装记录已损坏",
-            )
-            .detail(format!("packId={pack_id}"))
+            LauncherErrorDto::new(ErrorCode::ContentBroken, "该内容包未安装，或安装记录已损坏")
+                .detail(format!("packId={pack_id}"))
         })?;
-        ensure_stopped(host, instance_id)?;
         // TS 传进来的 `files` 只作**筛选**：ownership 仍是权威（纵深防御）
         let only = files.map(|list| {
             list.into_iter()
@@ -2187,11 +2310,32 @@ pub fn uninstall(
         }))
     })();
     match outcome {
-        Ok(result) => Ok(tasks::succeed(host, task.dto, result, "内容包已卸载")),
+        Ok(result) => {
+            if let Some(tx) = txn.as_mut() {
+                tx.commit(&layout)?;
+            }
+            Ok(tasks::succeed(host, task.dto, result, "内容包已卸载"))
+        }
         Err(err) if err.code == ErrorCode::TaskCancelled.as_str() => {
+            if let Some(tx) = txn.as_mut() {
+                let _ = tx.rollback(&layout);
+            }
             Err(lost_task(tasks::cancel_task(host, task.dto, &err.message)))
         }
-        Err(err) => Err(lost_task(tasks::fail(host, task.dto, err))),
+        Err(err) => {
+            if let Some(tx) = txn.as_mut() {
+                let problems = tx.rollback(&layout);
+                if !problems.is_empty() {
+                    let detail = err.detail.clone().unwrap_or_default();
+                    return Err(err.detail(format!(
+                        "{} · 回滚未完全成功：{}",
+                        detail,
+                        problems.join("；")
+                    )));
+                }
+            }
+            Err(lost_task(tasks::fail(host, task.dto, err)))
+        }
     }
 }
 
@@ -2204,14 +2348,24 @@ pub fn set_enabled(
 ) -> LauncherResult<TaskDto> {
     let layout = host.layout.clone();
     if !paths::valid_component(pack_id) {
-        return Err(LauncherErrorDto::new(ErrorCode::PathEscape, "包 id 形状非法")
-            .detail(format!("packId={pack_id}")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::PathEscape, "包 id 形状非法")
+                .detail(format!("packId={pack_id}")),
+        );
     }
     let _flight = flight_enter(
         &format!("content:{instance_id}"),
         "该实例已有内容变更正在进行中，请等它结束",
         format!("instance={instance_id} packId={pack_id}"),
     )?;
+    ensure_stopped(host, instance_id)?;
+    let instance = store::load_instance(&layout, instance_id)?;
+    let label = if enabled {
+        format!("启用 {pack_id}")
+    } else {
+        format!("停用 {pack_id}")
+    };
+    let mut txn = transaction::Transaction::begin(host, &instance, "content-toggle", &label)?;
     // 契约 `TaskKind` 只有 `content-toggle` 这一档（启用 / 停用共用一个类别）
     let task = tasks::begin(host, Some(instance_id), "content-toggle");
     let cancel = task.cancel.clone();
@@ -2230,7 +2384,6 @@ pub fn set_enabled(
             updated_at: iso_now(),
             kind: String::new(),
         });
-        ensure_stopped(host, instance_id)?;
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(
                 ErrorCode::TaskCancelled,
@@ -2271,7 +2424,10 @@ pub fn set_enabled(
                             "已取消：本次重放已回滚",
                         ));
                     }
-                    let source = paths::resolve_relative(&payload, &format!("{}/{}", file.root_id, file.path))?;
+                    let source = paths::resolve_relative(
+                        &payload,
+                        &format!("{}/{}", file.root_id, file.path),
+                    )?;
                     let bytes = std::fs::read(&source)
                         .map_err(|e| io_failure("读取内容包副本", &source, &e))?;
                     let root = write_root(&instance, &layout, &file.root_id, false)?;
@@ -2284,10 +2440,13 @@ pub fn set_enabled(
                         }
                         std::fs::copy(&target, &snapshot)
                             .map_err(|e| io_failure("写入当次快照", &snapshot, &e))?;
-                        record.snapshots.push((FileRefDto {
-                            root_id: file.root_id.clone(),
-                            path: file.path.clone(),
-                        }, snapshot));
+                        record.snapshots.push((
+                            FileRefDto {
+                                root_id: file.root_id.clone(),
+                                path: file.path.clone(),
+                            },
+                            snapshot,
+                        ));
                     }
                     store::atomic_write(&target, &bytes)?;
                     record.written.push(FileRefDto {
@@ -2302,7 +2461,11 @@ pub fn set_enabled(
                 let detail = if problems.is_empty() {
                     err.detail.unwrap_or_default()
                 } else {
-                    format!("{} · 回滚未完全成功：{}", err.detail.unwrap_or_default(), problems.join("；"))
+                    format!(
+                        "{} · 回滚未完全成功：{}",
+                        err.detail.unwrap_or_default(),
+                        problems.join("；")
+                    )
                 };
                 return Err(LauncherErrorDto::new(
                     if err.code == ErrorCode::TaskCancelled.as_str() {
@@ -2315,8 +2478,7 @@ pub fn set_enabled(
                 .detail(detail));
             }
         } else {
-            let (removed, notes) =
-                withdraw_files(&layout, &instance, pack_id, &ownership, None)?;
+            let (removed, notes) = withdraw_files(&layout, &instance, pack_id, &ownership, None)?;
             if removed == 0 && !notes.is_empty() {
                 // 一个都没撤下来：状态照改，但把原因如实带出去
                 let _ = notes;
@@ -2325,7 +2487,9 @@ pub fn set_enabled(
         state.enabled = enabled;
         state.updated_at = iso_now();
         store::write_json(
-            &layout.pack_dir(instance_id, pack_id)?.join(paths::PACK_STATE_FILE),
+            &layout
+                .pack_dir(instance_id, pack_id)?
+                .join(paths::PACK_STATE_FILE),
             &state,
         )?;
         host.emit_instance_change("updated", instance_id);
@@ -2337,11 +2501,32 @@ pub fn set_enabled(
         }))
     })();
     match outcome {
-        Ok(result) => Ok(tasks::succeed(host, task.dto, result, "内容包启停已切换")),
+        Ok(result) => {
+            if let Some(tx) = txn.as_mut() {
+                tx.commit(&layout)?;
+            }
+            Ok(tasks::succeed(host, task.dto, result, "内容包启停已切换"))
+        }
         Err(err) if err.code == ErrorCode::TaskCancelled.as_str() => {
+            if let Some(tx) = txn.as_mut() {
+                let _ = tx.rollback(&layout);
+            }
             Err(lost_task(tasks::cancel_task(host, task.dto, &err.message)))
         }
-        Err(err) => Err(lost_task(tasks::fail(host, task.dto, err))),
+        Err(err) => {
+            if let Some(tx) = txn.as_mut() {
+                let problems = tx.rollback(&layout);
+                if !problems.is_empty() {
+                    let detail = err.detail.clone().unwrap_or_default();
+                    return Err(err.detail(format!(
+                        "{} · 回滚未完全成功：{}",
+                        detail,
+                        problems.join("；")
+                    )));
+                }
+            }
+            Err(lost_task(tasks::fail(host, task.dto, err)))
+        }
     }
 }
 
@@ -2361,8 +2546,10 @@ pub fn set_order(
     let mut wanted: BTreeSet<&str> = BTreeSet::new();
     for id in pack_ids {
         if !paths::valid_component(id) {
-            return Err(LauncherErrorDto::new(ErrorCode::PathEscape, "包 id 形状非法")
-                .detail(format!("packId={id}")));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::PathEscape, "包 id 形状非法")
+                    .detail(format!("packId={id}")),
+            );
         }
         if !wanted.insert(id.as_str()) {
             return Err(LauncherErrorDto::new(
@@ -2391,26 +2578,47 @@ pub fn set_order(
         )
         .detail(missing.join("、")));
     }
-    let now = iso_now();
-    for (index, id) in pack_ids.iter().enumerate() {
-        let mut state = load_state(&layout, instance_id, id)?.unwrap_or(PackStateDoc {
-            schema_version: CONTENT_SCHEMA_VERSION,
-            pack_id: id.clone(),
-            enabled: true,
-            order: index as i64,
-            installed_at: now.clone(),
-            updated_at: now.clone(),
-            kind: String::new(),
-        });
-        state.order = index as i64;
-        state.updated_at = now.clone();
-        store::write_json(
-            &layout.pack_dir(instance_id, id)?.join(paths::PACK_STATE_FILE),
-            &state,
-        )?;
+    let instance = store::load_instance(&layout, instance_id)?;
+    let mut txn =
+        transaction::Transaction::begin(host, &instance, "content-order", "调整内容包顺序")?;
+    let outcome = (|| -> LauncherResult<()> {
+        let now = iso_now();
+        for (index, id) in pack_ids.iter().enumerate() {
+            let mut state = load_state(&layout, instance_id, id)?.unwrap_or(PackStateDoc {
+                schema_version: CONTENT_SCHEMA_VERSION,
+                pack_id: id.clone(),
+                enabled: true,
+                order: index as i64,
+                installed_at: now.clone(),
+                updated_at: now.clone(),
+                kind: String::new(),
+            });
+            state.order = index as i64;
+            state.updated_at = now.clone();
+            store::write_json(
+                &layout
+                    .pack_dir(instance_id, id)?
+                    .join(paths::PACK_STATE_FILE),
+                &state,
+            )?;
+        }
+        Ok(())
+    })();
+    match outcome {
+        Ok(()) => {
+            if let Some(tx) = txn.as_mut() {
+                tx.commit(&layout)?;
+            }
+            host.emit_instance_change("updated", instance_id);
+            Ok(())
+        }
+        Err(err) => {
+            if let Some(tx) = txn.as_mut() {
+                let _ = tx.rollback(&layout);
+            }
+            Err(err)
+        }
     }
-    host.emit_instance_change("updated", instance_id);
-    Ok(())
 }
 
 /* ------------------------------- 测试辅助 ------------------------------- */

@@ -1,0 +1,744 @@
+//! 实例级事务快照（P4）。
+//!
+//! 目的只有一个：**一次会改游戏根的操作，要么完整生效，要么回到操作前的状态**。
+//! 这里不复制 600 MB 游戏文件，而是用硬链接做写时复制（copy-on-write）快照：
+//! - 快照里的文件与当前文件共享同一份数据块；
+//! - 后续写入走 `atomic_write` / 先 unlink 再写，旧数据块留在快照里；
+//! - 回滚 = 把快照目录换回原位，不重新下载、不重新解包。
+//!
+//! 事务目录布局（`instances/{id}/transactions/{txnId}/`）：
+//! ```text
+//! journal.json          ← 状态机 + 快照根清单；恢复只认它
+//! instance.json         ← 操作前的实例清单（baseId / content lock 都在这）
+//! snapshot/
+//!   overlay/            ← overlay 实例的游戏根快照
+//!   content/            ← 已装内容包快照（payload 也硬链接）
+//!   game/               ← copy 实例的游戏根快照
+//! ```
+//!
+//! 边界：
+//! 1. 只快照实例目录内的根；`shared` 实例的写落点在外部，**不做事务快照**，沿用内容包
+//!    自身的逐文件回滚。
+//! 2. 存档根在 overlay 内时从快照里排除：存档有独立的 `backups/saves/` 快照，不能把
+//!    玩家正在写的 `sav/` 硬链进事务。
+//! 3. 恢复前必须停游戏；调用方负责，本模块只做文件交换。
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use walkdir::WalkDir;
+
+use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use super::paths::{self, LauncherLayout};
+use super::store::{self, StoredInstance};
+use super::{iso_now, LauncherHost};
+
+pub const TRANSACTION_SCHEMA_VERSION: u32 = 1;
+const KEEP_TRANSACTIONS: usize = 10;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotRoot {
+    /// `overlay` / `content` / `game`，只由本模块写，不接受外部输入。
+    name: String,
+    /// 操作前该根是否存在；`false` 表示恢复时要删掉这次新建的根。
+    existed: bool,
+    files: u64,
+    linked: u64,
+    copied: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Journal {
+    schema_version: u32,
+    id: String,
+    instance_id: String,
+    kind: String,
+    label: String,
+    /// `active` | `committed` | `restoring` | `rolled-back` | `restored`
+    state: String,
+    created_at: String,
+    updated_at: String,
+    base_before: Option<String>,
+    base_after: Option<String>,
+    /// 存档根所在的快照根（`overlay` / `game`）；恢复时先把当前存档挪开，避免回滚内容时
+    /// 把玩家刚写的存档一起换掉。
+    #[serde(default)]
+    save_root: String,
+    #[serde(default)]
+    save_paths: Vec<String>,
+    roots: Vec<SnapshotRoot>,
+}
+
+pub struct Transaction {
+    dir: PathBuf,
+    journal: Journal,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestorePointDto {
+    pub id: String,
+    pub kind: String,
+    pub label: String,
+    pub created_at: String,
+    pub state: String,
+}
+
+fn new_txn_id(host: &LauncherHost) -> String {
+    format!(
+        "txn-{}-{:04}",
+        super::session_stamp(),
+        host.next_seq() % 10_000
+    )
+}
+
+fn write_journal(dir: &Path, journal: &Journal) -> LauncherResult<()> {
+    store::write_json(&dir.join(paths::TRANSACTION_JOURNAL_FILE), journal)
+}
+
+fn read_journal(dir: &Path) -> LauncherResult<Option<Journal>> {
+    store::read_json::<Journal>(&dir.join(paths::TRANSACTION_JOURNAL_FILE), "事务台账")
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn save_root_paths(instance: &StoredInstance, live_root: &Path) -> Vec<PathBuf> {
+    instance
+        .save_roots
+        .iter()
+        .filter_map(store::root_spec_relative_path)
+        .filter_map(|relative| paths::resolve_relative(live_root, relative).ok())
+        .collect()
+}
+
+fn should_skip(relative: &Path, save_roots: &[PathBuf], live_root: &Path) -> bool {
+    let target = live_root.join(relative);
+    if save_roots
+        .iter()
+        .any(|root| paths::path_has_prefix(root, &target))
+    {
+        return true;
+    }
+    relative.components().any(|component| {
+        let name = component.as_os_str().to_string_lossy().to_ascii_lowercase();
+        matches!(name.as_str(), "logs" | "tmp" | "backups" | ".git")
+    })
+}
+
+fn snapshot_root(
+    live_root: &Path,
+    snapshot_root: &Path,
+    save_roots: &[PathBuf],
+) -> LauncherResult<SnapshotRoot> {
+    std::fs::create_dir_all(snapshot_root)
+        .map_err(|err| io_failure("创建事务快照目录", snapshot_root, &err))?;
+    let mut files = 0u64;
+    let mut linked = 0u64;
+    let mut copied = 0u64;
+    for entry in WalkDir::new(live_root).follow_links(false) {
+        let entry = entry.map_err(|err| {
+            internal("遍历事务快照源失败").detail(format!("{}：{err}", live_root.display()))
+        })?;
+        if entry.path() == live_root {
+            continue;
+        }
+        let relative = entry.path().strip_prefix(live_root).map_err(|_| {
+            internal("事务快照路径无法相对化").detail(entry.path().display().to_string())
+        })?;
+        if should_skip(relative, save_roots, live_root) {
+            continue;
+        }
+        let target = snapshot_root.join(relative);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&target)
+                .map_err(|err| io_failure("创建事务快照子目录", &target, &err))?;
+            continue;
+        }
+        if !entry.file_type().is_file() {
+            // 符号链接/设备文件不进快照：恢复时不能把一个链接换回游戏根。
+            continue;
+        }
+        files += 1;
+        match std::fs::hard_link(entry.path(), &target) {
+            Ok(()) => linked += 1,
+            Err(_) => {
+                std::fs::copy(entry.path(), &target)
+                    .map_err(|err| io_failure("复制事务快照文件", &target, &err))?;
+                copied += 1;
+            }
+        }
+    }
+    Ok(SnapshotRoot {
+        name: String::new(),
+        existed: true,
+        files,
+        linked,
+        copied,
+    })
+}
+
+impl Transaction {
+    /// 开事务并拍下操作前状态。`shared` 实例返回 `None`（写落点在实例外，不能安全快照）。
+    pub fn begin(
+        host: &Arc<LauncherHost>,
+        instance: &StoredInstance,
+        kind: &str,
+        label: &str,
+    ) -> LauncherResult<Option<Self>> {
+        if instance.isolation == "shared" {
+            return Ok(None);
+        }
+        let layout = &host.layout;
+        let id = new_txn_id(host);
+        let dir = layout.transaction_dir(&instance.id, &id)?;
+        if dir.exists() {
+            return Err(internal("事务目录已存在").detail(dir.display().to_string()));
+        }
+        std::fs::create_dir_all(&dir).map_err(|err| io_failure("创建事务目录", &dir, &err))?;
+
+        let live_roots: Vec<(&str, PathBuf)> = if instance.isolation == "overlay" {
+            vec![
+                ("overlay", layout.overlay_dir(&instance.id)?),
+                ("content", layout.content_dir(&instance.id)?),
+            ]
+        } else {
+            vec![
+                ("game", layout.game_dir(&instance.id)?),
+                ("content", layout.content_dir(&instance.id)?),
+            ]
+        };
+
+        let mut roots: Vec<SnapshotRoot> = Vec::new();
+        let result = (|| -> LauncherResult<()> {
+            for (name, live) in &live_roots {
+                if !live.is_dir() {
+                    roots.push(SnapshotRoot {
+                        name: name.to_string(),
+                        existed: false,
+                        files: 0,
+                        linked: 0,
+                        copied: 0,
+                    });
+                    continue;
+                }
+                let save_roots = if *name == "content" {
+                    Vec::new()
+                } else {
+                    save_root_paths(instance, live)
+                };
+                let snapshot = dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR).join(name);
+                let mut root = snapshot_root(live, &snapshot, &save_roots)?;
+                root.name = name.to_string();
+                roots.push(root);
+            }
+            let manifest_path = layout.manifest_file(&instance.id)?;
+            let manifest = std::fs::read(&manifest_path)
+                .map_err(|err| io_failure("读取实例清单", &manifest_path, &err))?;
+            store::atomic_write(&dir.join(paths::TRANSACTION_INSTANCE_FILE), &manifest)?;
+            Ok(())
+        })();
+
+        if let Err(err) = result {
+            let _ = remove_path(&dir);
+            return Err(err);
+        }
+
+        let now = iso_now();
+        let save_root = if instance.isolation == "overlay" {
+            "overlay".to_string()
+        } else {
+            "game".to_string()
+        };
+        let save_paths = instance
+            .save_roots
+            .iter()
+            .filter_map(store::root_spec_relative_path)
+            .filter_map(|relative| paths::normalize_relative(relative).ok())
+            .filter(|relative| !relative.is_empty() && relative != ".")
+            .collect();
+        let journal = Journal {
+            schema_version: TRANSACTION_SCHEMA_VERSION,
+            id,
+            instance_id: instance.id.clone(),
+            kind: kind.to_string(),
+            label: label.to_string(),
+            state: "active".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            base_before: instance.base_id.clone(),
+            base_after: None,
+            save_root,
+            save_paths,
+            roots,
+        };
+        if let Err(err) = write_journal(&dir, &journal) {
+            let _ = remove_path(&dir);
+            return Err(err);
+        }
+        Ok(Some(Self { dir, journal }))
+    }
+
+    /// 提交：只改 journal 状态，快照保留给“恢复上次正常状态”用。
+    pub fn commit(&mut self, layout: &LauncherLayout) -> LauncherResult<()> {
+        self.journal.state = "committed".to_string();
+        self.journal.updated_at = iso_now();
+        write_journal(&self.dir, &self.journal)?;
+        prune_transactions(layout, &self.journal.instance_id, KEEP_TRANSACTIONS)?;
+        Ok(())
+    }
+
+    /// 失败/取消：把操作前快照换回去。返回未恢复干净的问题行（空 = 全收干净）。
+    pub fn rollback(&mut self, layout: &LauncherLayout) -> Vec<String> {
+        let mut problems = Vec::new();
+        self.journal.state = "restoring".to_string();
+        self.journal.updated_at = iso_now();
+        if let Err(err) = write_journal(&self.dir, &self.journal) {
+            problems.push(format!("写事务状态失败：{}", err.message));
+        }
+        if let Err(err) = restore_roots(layout, &self.dir, &self.journal) {
+            problems.push(err.message);
+            if let Some(detail) = err.detail {
+                problems.push(detail);
+            }
+            // 保留 `restoring`：下次启动继续收口；不能把没恢复干净的事务标成完成。
+            let _ = write_journal(&self.dir, &self.journal);
+            return problems;
+        }
+        self.journal.state = "rolled-back".to_string();
+        self.journal.updated_at = iso_now();
+        let _ = write_journal(&self.dir, &self.journal);
+        problems
+    }
+}
+
+fn restore_roots(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> LauncherResult<()> {
+    let instance_root = layout.instance_root(&journal.instance_id)?;
+    let old_root = dir.join("old");
+    let keep_root = dir.join("save-keep");
+    let _ = remove_path(&old_root);
+    std::fs::create_dir_all(&old_root)
+        .map_err(|err| io_failure("创建事务旧根目录", &old_root, &err))?;
+    std::fs::create_dir_all(&keep_root)
+        .map_err(|err| io_failure("创建事务存档暂存目录", &keep_root, &err))?;
+
+    // 先把“当前存档”挪出交换范围。快照里本来就不含存档，回滚不能把玩家刚写的存档换掉。
+    let mut kept_saves: Vec<(usize, PathBuf)> = Vec::new();
+    if matches!(journal.save_root.as_str(), "overlay" | "game") {
+        let root = instance_root.join(&journal.save_root);
+        for (idx, relative) in journal.save_paths.iter().enumerate() {
+            let source = match paths::resolve_relative(&root, relative) {
+                Ok(path) => path,
+                Err(_) => continue,
+            };
+            let hold = keep_root.join(idx.to_string());
+            if hold.exists() {
+                // 上次恢复在换根后中断，存档已经在暂存区；别把它丢掉。
+                if source.exists() {
+                    // 玩家在中断后又写了存档：当前存档优先。
+                    let _ = remove_path(&hold);
+                    std::fs::rename(&source, &hold)
+                        .map_err(|err| io_failure("暂存当前存档", &source, &err))?;
+                }
+                kept_saves.push((idx, hold));
+                continue;
+            }
+            if !source.exists() {
+                continue;
+            }
+            std::fs::rename(&source, &hold)
+                .map_err(|err| io_failure("暂存当前存档", &source, &err))?;
+            kept_saves.push((idx, hold));
+        }
+    }
+
+    for root in &journal.roots {
+        let name = root.name.as_str();
+        if !matches!(name, "overlay" | "content" | "game") {
+            return Err(internal("事务快照根名非法").detail(name.to_string()));
+        }
+        let live = instance_root.join(name);
+        let snapshot = dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR).join(name);
+        if !root.existed {
+            remove_path(&live).map_err(|err| io_failure("删除事务新建根", &live, &err))?;
+            continue;
+        }
+        if !snapshot.exists() {
+            // 已经恢复过（快照被换回 live）：幂等跳过。
+            if live.exists() {
+                continue;
+            }
+            return Err(internal("事务快照缺失，无法恢复").detail(snapshot.display().to_string()));
+        }
+        if live.exists() {
+            let old = old_root.join(name);
+            let _ = remove_path(&old);
+            std::fs::rename(&live, &old)
+                .map_err(|err| io_failure("暂存当前游戏根", &live, &err))?;
+        }
+        std::fs::rename(&snapshot, &live)
+            .map_err(|err| io_failure("换回事务快照", &snapshot, &err))?;
+    }
+
+    // 把存档放回原位；它不属于事务内容，恢复前后必须保持当前玩家状态。
+    for (idx, hold) in kept_saves {
+        let relative = match journal.save_paths.get(idx) {
+            Some(relative) => relative,
+            None => continue,
+        };
+        let target = paths::resolve_relative(&instance_root.join(&journal.save_root), relative)?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| io_failure("创建存档回位目录", parent, &err))?;
+        }
+        let _ = remove_path(&target);
+        std::fs::rename(&hold, &target).map_err(|err| io_failure("存档回位", &target, &err))?;
+    }
+
+    let manifest_backup = dir.join(paths::TRANSACTION_INSTANCE_FILE);
+    let bytes = std::fs::read(&manifest_backup)
+        .map_err(|err| io_failure("读取事务实例清单", &manifest_backup, &err))?;
+    store::atomic_write(&layout.manifest_file(&journal.instance_id)?, &bytes)?;
+    let _ = remove_path(&old_root);
+    let _ = remove_path(&keep_root);
+    Ok(())
+}
+
+/// 启动时收口所有未提交事务：宁可回到操作前，也不留半套游戏根。
+pub fn recover_all(layout: &LauncherLayout) -> usize {
+    let mut recovered = 0usize;
+    let Ok(instances) = std::fs::read_dir(layout.instances_dir()) else {
+        return 0;
+    };
+    for instance in instances.flatten() {
+        if !instance.path().is_dir() {
+            continue;
+        }
+        let id = instance.file_name().to_string_lossy().to_string();
+        let Ok(txns) = layout.transactions_dir(&id) else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(&txns) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let Ok(Some(mut journal)) = read_journal(&entry.path()) else {
+                continue;
+            };
+            if !matches!(journal.state.as_str(), "active" | "restoring") {
+                continue;
+            }
+            journal.state = "restoring".to_string();
+            journal.updated_at = iso_now();
+            let _ = write_journal(&entry.path(), &journal);
+            match restore_roots(layout, &entry.path(), &journal) {
+                Ok(()) => {
+                    journal.state = "rolled-back".to_string();
+                    journal.updated_at = iso_now();
+                    let _ = write_journal(&entry.path(), &journal);
+                    recovered += 1;
+                    eprintln!(
+                        "[launcher] 已恢复未提交事务：instance={} txn={}",
+                        journal.instance_id, journal.id
+                    );
+                }
+                Err(err) => {
+                    eprintln!(
+                        "[launcher] 恢复事务失败：instance={} txn={} err={} detail={:?}",
+                        journal.instance_id, journal.id, err.message, err.detail
+                    );
+                }
+            }
+        }
+        let _ = prune_transactions(layout, &id, KEEP_TRANSACTIONS);
+    }
+    recovered
+}
+
+fn list_journals(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<Vec<Journal>> {
+    let dir = layout.transactions_dir(instance_id)?;
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Ok(out);
+    };
+    for entry in entries.flatten() {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        if let Ok(Some(journal)) = read_journal(&entry.path()) {
+            out.push(journal);
+        }
+    }
+    out.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(out)
+}
+
+pub fn restore_points(
+    layout: &LauncherLayout,
+    instance_id: &str,
+) -> LauncherResult<Vec<RestorePointDto>> {
+    let mut out = Vec::new();
+    for journal in list_journals(layout, instance_id)? {
+        if journal.state != "committed" {
+            continue;
+        }
+        out.push(RestorePointDto {
+            id: journal.id,
+            kind: journal.kind,
+            label: journal.label,
+            created_at: journal.created_at,
+            state: journal.state,
+        });
+    }
+    Ok(out)
+}
+
+/// 恢复最近一次已提交事务的操作前状态。恢复后把该事务标成 `restored`，下次再点会退到
+/// 更早一个恢复点——这是一条可重复回退的栈，不是“只能点一次”的按钮。
+pub fn restore_last(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<StoredInstance> {
+    let Some(mut journal) = list_journals(layout, instance_id)?
+        .into_iter()
+        .find(|journal| journal.state == "committed")
+    else {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "没有可恢复的最近状态")
+                .detail(format!("instance={instance_id}")),
+        );
+    };
+    let dir = layout.transaction_dir(instance_id, &journal.id)?;
+    journal.state = "restoring".to_string();
+    journal.updated_at = iso_now();
+    write_journal(&dir, &journal)?;
+    let result = restore_roots(layout, &dir, &journal);
+    match result {
+        Ok(()) => {
+            journal.state = "restored".to_string();
+            journal.updated_at = iso_now();
+            write_journal(&dir, &journal)?;
+            store::load_instance(layout, instance_id)
+        }
+        Err(err) => {
+            journal.state = "committed".to_string();
+            journal.updated_at = iso_now();
+            let _ = write_journal(&dir, &journal);
+            Err(err.detail(format!("instance={instance_id} txn={}", journal.id)))
+        }
+    }
+}
+
+fn prune_transactions(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    keep: usize,
+) -> LauncherResult<()> {
+    let journals = list_journals(layout, instance_id)?;
+    let mut removable: Vec<Journal> = journals
+        .into_iter()
+        .filter(|journal| {
+            matches!(
+                journal.state.as_str(),
+                "committed" | "rolled-back" | "restored"
+            )
+        })
+        .collect();
+    if removable.len() <= keep {
+        return Ok(());
+    }
+    removable.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let excess = removable.len() - keep;
+    for journal in removable.into_iter().take(excess) {
+        if let Ok(dir) = layout.transaction_dir(instance_id, &journal.id) {
+            let _ = remove_path(&dir);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::tests::TestDir;
+    use serde_json::json;
+
+    fn instance(layout: &LauncherLayout, id: &str) -> StoredInstance {
+        let mut instance: StoredInstance = serde_json::from_value(json!({
+            "schemaVersion": 2,
+            "id": id,
+            "name": "before",
+            "adapterId": "eratw",
+            "gameId": "eratw",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z",
+            "isolation": "overlay",
+            "state": "ready",
+            "baseId": "base-1",
+            "overlayMode": "hardlink",
+            "savePolicy": "overlay",
+            "executable": {"relativePath": "game.exe"},
+            "saveRoots": [{"id": "saves", "relativePath": "sav"}],
+            "contentRoots": []
+        }))
+        .unwrap();
+        layout.ensure_instance_dirs(id).unwrap();
+        std::fs::create_dir_all(layout.base_files_dir("eratw", "base-1").unwrap()).unwrap();
+        std::fs::write(
+            layout
+                .base_files_dir("eratw", "base-1")
+                .unwrap()
+                .join("a.txt"),
+            b"base",
+        )
+        .unwrap();
+        let base_files = layout.base_files_dir("eratw", "base-1").unwrap();
+        super::super::overlay::materialize(layout, id, &base_files).unwrap();
+        instance.state = "ready".to_string();
+        store::save_instance(layout, &instance).unwrap();
+        instance
+    }
+
+    fn host(app: &TestDir) -> Arc<LauncherHost> {
+        let emit: super::super::EmitFn = Arc::new(|_, _| {});
+        LauncherHost::new(app.path(), emit)
+    }
+
+    #[test]
+    fn rollback_restores_hardlinked_overlay_and_instance_manifest() {
+        // 风险：在基座硬链接上原地写，快照/回滚时改坏原游戏目录。
+        let app = TestDir::new("p4-txn-rollback");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let mut instance = instance(&layout, "inst-1");
+        let host = host(&app);
+        let mut txn = Transaction::begin(&host, &instance, "content-install", "test")
+            .unwrap()
+            .unwrap();
+
+        let overlay = layout.overlay_dir("inst-1").unwrap();
+        std::fs::create_dir_all(overlay.join("sav")).unwrap();
+        std::fs::write(overlay.join("sav").join("slot.bin"), b"keep-me").unwrap();
+        store::atomic_write(&overlay.join("a.txt"), b"changed").unwrap();
+        std::fs::write(overlay.join("new.txt"), b"new").unwrap();
+        instance.name = "after".to_string();
+        store::save_instance(&layout, &instance).unwrap();
+
+        let problems = txn.rollback(&layout);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"base");
+        assert!(!overlay.join("new.txt").exists());
+        assert_eq!(
+            std::fs::read(overlay.join("sav").join("slot.bin")).unwrap(),
+            b"keep-me",
+            "事务回滚不能覆盖玩家存档"
+        );
+        assert_eq!(
+            std::fs::read(
+                layout
+                    .base_files_dir("eratw", "base-1")
+                    .unwrap()
+                    .join("a.txt")
+            )
+            .unwrap(),
+            b"base",
+            "基座只读，快照不能改坏原文件"
+        );
+        assert_eq!(
+            store::load_instance(&layout, "inst-1").unwrap().name,
+            "before"
+        );
+    }
+
+    #[test]
+    fn startup_recovery_rolls_back_active_transaction() {
+        // 风险：进程在写游戏根时退出，重启留下半套 overlay。
+        let app = TestDir::new("p4-txn-recover");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let instance = instance(&layout, "inst-1");
+        let host = host(&app);
+        let _txn = Transaction::begin(&host, &instance, "content-install", "test")
+            .unwrap()
+            .unwrap();
+        let overlay = layout.overlay_dir("inst-1").unwrap();
+        store::atomic_write(&overlay.join("a.txt"), b"half-written").unwrap();
+
+        assert_eq!(recover_all(&layout), 1);
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"base");
+    }
+
+    #[test]
+    fn retry_after_interrupted_restore_keeps_staged_saves() {
+        // 风险：恢复在换根后、存档回位前中断，重试时把暂存存档当垃圾清掉。
+        let app = TestDir::new("p4-txn-retry-saves");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let instance = instance(&layout, "inst-1");
+        let host = host(&app);
+        let txn = Transaction::begin(&host, &instance, "content-install", "test")
+            .unwrap()
+            .unwrap();
+
+        let overlay = layout.overlay_dir("inst-1").unwrap();
+        std::fs::create_dir_all(overlay.join("sav")).unwrap();
+        std::fs::write(overlay.join("sav").join("slot.bin"), b"player").unwrap();
+
+        // 模拟：根已经换回快照（快照目录已不存在），存档只留在 save-keep。
+        std::fs::remove_dir_all(
+            txn.dir
+                .join(paths::TRANSACTION_SNAPSHOT_SUBDIR)
+                .join("overlay"),
+        )
+        .unwrap();
+        let keep = txn.dir.join("save-keep");
+        std::fs::create_dir_all(&keep).unwrap();
+        std::fs::rename(overlay.join("sav"), keep.join("0")).unwrap();
+
+        restore_roots(&layout, &txn.dir, &txn.journal).unwrap();
+        assert_eq!(
+            std::fs::read(overlay.join("sav").join("slot.bin")).unwrap(),
+            b"player"
+        );
+    }
+
+    #[test]
+    fn restore_last_walks_back_one_committed_point_at_a_time() {
+        let app = TestDir::new("p4-txn-restore");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let instance = instance(&layout, "inst-1");
+        let host = host(&app);
+        let overlay = layout.overlay_dir("inst-1").unwrap();
+
+        for value in [b"one".as_slice(), b"two".as_slice()] {
+            let mut txn = Transaction::begin(&host, &instance, "content-install", "test")
+                .unwrap()
+                .unwrap();
+            store::atomic_write(&overlay.join("a.txt"), value).unwrap();
+            txn.commit(&layout).unwrap();
+        }
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"two");
+        restore_last(&layout, "inst-1").unwrap();
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"one");
+        restore_last(&layout, "inst-1").unwrap();
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"base");
+    }
+}

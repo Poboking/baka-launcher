@@ -27,9 +27,11 @@ pub mod logs;
 pub mod overlay;
 pub mod paths;
 pub mod process;
+pub mod rollback;
 pub mod saves;
 pub mod store;
 pub mod tasks;
+pub mod transaction;
 pub mod trust;
 
 #[cfg(test)]
@@ -157,6 +159,8 @@ impl LauncherHost {
     ///
     /// 只改状态，不删文件；基座/overlay 的清理交给用户移除实例或后续 GC。
     pub fn recover_interrupted(&self) -> LauncherResult<()> {
+        // 先收未提交事务：它们可能把游戏根改到一半，必须在读实例清单之前恢复。
+        transaction::recover_all(&self.layout);
         let mut instances = store::load_all_instances(&self.layout)?;
         let mut changed = false;
         for instance in &mut instances {

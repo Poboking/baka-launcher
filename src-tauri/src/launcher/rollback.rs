@@ -1,0 +1,527 @@
+//! P4 基座版本与“恢复上次正常状态”的宿主面。
+//!
+//! 两个动作分开（DESIGN §8.3）：
+//! - **切换版本**：换 `baseId`，用新基座重建 overlay，再把已启用的内容包按 loadOrder 重放；
+//!   存档根不参与，`saves/` 一个字节不动。
+//! - **恢复上次正常状态**：把最近一次已提交事务的操作前快照换回来。它不猜“哪次坏了”，
+//!   只退一格；再点一次继续退到更早的恢复点。
+
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+use super::error::{io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use super::paths::{self, LauncherLayout};
+use super::store::{self, StoredInstance};
+use super::{base, content, overlay, process, transaction, trust, LauncherHost};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BaseVersionDto {
+    pub id: String,
+    pub version: String,
+    pub created_at: String,
+    pub identity: String,
+    pub current: bool,
+    pub used_by: usize,
+}
+
+fn base_dirs(layout: &LauncherLayout, game_id: &str) -> Vec<PathBuf> {
+    if !paths::valid_component(game_id) {
+        return Vec::new();
+    }
+    let dir = layout.games_dir().join(game_id);
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.path())
+        .collect()
+}
+
+pub fn list_bases(
+    layout: &LauncherLayout,
+    instance_id: &str,
+) -> LauncherResult<Vec<BaseVersionDto>> {
+    let instance = store::load_instance(layout, instance_id)?;
+    let current = instance.base_id.clone();
+    let instances = store::load_all_instances(layout).unwrap_or_default();
+    let mut out = Vec::new();
+    for dir in base_dirs(layout, &instance.game_id) {
+        let Some(base_id) = dir
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+        else {
+            continue;
+        };
+        let Ok(base) = store::load_base(layout, &instance.game_id, &base_id) else {
+            continue;
+        };
+        out.push(BaseVersionDto {
+            current: current.as_deref() == Some(base_id.as_str()),
+            used_by: instances
+                .iter()
+                .filter(|item| item.base_id.as_deref() == Some(base_id.as_str()))
+                .count(),
+            id: base.id,
+            version: base.version,
+            created_at: base.created_at,
+            identity: base.identity,
+        });
+    }
+    out.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    Ok(out)
+}
+
+/// 基座保留最近 `keep` 份；仍被实例引用的不删（引用优先于数量）。
+pub fn prune_bases(layout: &LauncherLayout, game_id: &str, keep: usize) -> usize {
+    let Ok(instances) = store::load_all_instances(layout) else {
+        return 0;
+    };
+    let mut bases: Vec<(String, String)> = base_dirs(layout, game_id)
+        .into_iter()
+        .filter_map(|dir| {
+            let id = dir.file_name()?.to_string_lossy().to_string();
+            let base = store::load_base(layout, game_id, &id).ok()?;
+            Some((base.created_at, base.id))
+        })
+        .collect();
+    bases.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut removed = 0usize;
+    for (_, base_id) in bases.into_iter().skip(keep) {
+        let referenced = instances
+            .iter()
+            .any(|item| item.base_id.as_deref() == Some(base_id.as_str()));
+        if !referenced {
+            base::remove_dir(layout, game_id, &base_id);
+            removed += 1;
+        }
+    }
+    removed
+}
+
+fn resolve_rebuild_target(
+    staging: &std::path::Path,
+    instance: &StoredInstance,
+    file: &content::FileRefDto,
+) -> LauncherResult<PathBuf> {
+    let prefix = content::content_root_relative(instance, &file.root_id).ok_or_else(|| {
+        LauncherErrorDto::new(ErrorCode::ContentBroken, "内容包引用了未声明的目标根")
+            .detail(format!("rootId={}", file.root_id))
+    })?;
+    let prefix = prefix.trim().trim_matches('/');
+    let relative = if prefix.is_empty() || prefix == "." {
+        file.path.clone()
+    } else {
+        format!("{prefix}/{}", file.path)
+    };
+    let relative = paths::normalize_relative(&relative)?;
+    paths::resolve_relative(staging, &relative)
+}
+
+fn carry_overlay_saves(
+    layout: &LauncherLayout,
+    instance: &StoredInstance,
+    staging: &std::path::Path,
+) -> LauncherResult<usize> {
+    let old_overlay = layout.overlay_dir(&instance.id)?;
+    if !old_overlay.is_dir() {
+        return Ok(0);
+    }
+    let mut copied = 0usize;
+    for spec in &instance.save_roots {
+        let Some(relative) = store::root_spec_relative_path(spec) else {
+            continue;
+        };
+        if relative.trim().is_empty() || relative.trim() == "." {
+            continue;
+        }
+        let source = paths::resolve_relative(&old_overlay, relative)?;
+        if !source.is_dir() {
+            continue;
+        }
+        let target = paths::resolve_relative(staging, relative)?;
+        std::fs::create_dir_all(&target)
+            .map_err(|err| io_failure("创建存档迁移目录", &target, &err))?;
+        for entry in walkdir::WalkDir::new(&source).follow_links(false) {
+            let entry = entry.map_err(|err| {
+                LauncherErrorDto::new(ErrorCode::Internal, "遍历存档目录失败")
+                    .detail(format!("{}：{err}", source.display()))
+            })?;
+            if entry.path() == source || !entry.file_type().is_file() {
+                continue;
+            }
+            let rel = entry.path().strip_prefix(&source).map_err(|_| {
+                LauncherErrorDto::new(ErrorCode::Internal, "存档路径无法相对化")
+                    .detail(entry.path().display().to_string())
+            })?;
+            let dest = target.join(rel);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| io_failure("创建存档迁移子目录", parent, &err))?;
+            }
+            std::fs::copy(entry.path(), &dest)
+                .map_err(|err| io_failure("迁移存档文件", &dest, &err))?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
+fn reapply_packs(
+    layout: &LauncherLayout,
+    instance: &StoredInstance,
+    staging: &std::path::Path,
+) -> LauncherResult<usize> {
+    let mut written = 0usize;
+    for pack in content::installed_packs_for_rebuild(layout, &instance.id)? {
+        let payload = layout.pack_payload_dir(&instance.id, &pack.pack_id)?;
+        for file in &pack.files {
+            let source =
+                paths::resolve_relative(&payload, &format!("{}/{}", file.root_id, file.path))?;
+            if !source.is_file() {
+                return Err(LauncherErrorDto::new(
+                    ErrorCode::ContentBroken,
+                    "内容包载荷缺失，无法重建实例",
+                )
+                .detail(format!(
+                    "pack={} source={}",
+                    pack.pack_id,
+                    source.display()
+                )));
+            }
+            let target = resolve_rebuild_target(staging, instance, file)?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| io_failure("创建重放目录", parent, &err))?;
+            }
+            if target.exists() {
+                // 先断开基座硬链接，再写包内文件。
+                std::fs::remove_file(&target)
+                    .map_err(|err| io_failure("断开重放目标硬链接", &target, &err))?;
+            }
+            std::fs::copy(&source, &target)
+                .map_err(|err| io_failure("重放内容包文件", &target, &err))?;
+            written += 1;
+        }
+    }
+    Ok(written)
+}
+
+fn cleanup_overlay_old(layout: &LauncherLayout, instance_id: &str) {
+    let Ok(root) = layout.instance_root(instance_id) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(".overlay.old-") {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+pub fn switch_base(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    target_base_id: &str,
+) -> LauncherResult<StoredInstance> {
+    let layout = host.layout.clone();
+    let mut instance = store::load_instance(&layout, instance_id)?;
+    if instance.state != "ready" {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::InstanceNotReady,
+            "实例还没准备好，不能切换版本",
+        )
+        .detail(format!("state={}", instance.state)));
+    }
+    if instance.isolation != "overlay" {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::PlatformUnsupported,
+            "只有隔离实例支持切换版本",
+        )
+        .detail(format!("isolation={}", instance.isolation)));
+    }
+    if instance.base_id.as_deref() == Some(target_base_id) {
+        return Ok(instance);
+    }
+    content::ensure_stopped(host, instance_id)?;
+    let base = store::load_base(&layout, &instance.game_id, target_base_id)?;
+    let base_files = layout.base_files_dir(&base.game_id, &base.id)?;
+    if !base_files.is_dir() {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::InstanceNotReady, "目标版本的基座文件缺失")
+                .detail(base_files.display().to_string()),
+        );
+    }
+
+    let mut txn = transaction::Transaction::begin(
+        host,
+        &instance,
+        "base-switch",
+        &format!("切换到 {}", base.version),
+    )?
+    .ok_or_else(|| {
+        LauncherErrorDto::new(ErrorCode::PlatformUnsupported, "当前实例不支持版本切换")
+            .detail(format!("isolation={}", instance.isolation))
+    })?;
+
+    let result = (|| -> LauncherResult<()> {
+        let report = overlay::build_staging(&layout, instance_id, &base_files)?;
+        // exe 必须在提交前确认存在于新 overlay；不存在就整次回滚，不留下“看起来能启动”的实例。
+        let staging_root = layout.overlay_staging_dir(instance_id)?;
+        let exe = paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
+        if !exe.is_file() {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ExecutableInvalid,
+                "目标版本中没有游戏程序",
+            )
+            .detail(format!(
+                "base={} exe={}",
+                base.id, instance.executable.relative_path
+            )));
+        }
+        reapply_packs(&layout, &instance, &staging_root)?;
+        carry_overlay_saves(&layout, &instance, &staging_root)?;
+        overlay::commit_staging(&layout, instance_id)?;
+
+        let root = layout.overlay_dir(instance_id)?;
+        let target = process::resolve_executable(&instance, &root)?;
+        let digest = trust::sha256_file(&target)?;
+        instance.base_id = Some(base.id.clone());
+        instance.overlay_mode = if report.copied > 0 {
+            "copy".to_string()
+        } else {
+            "hardlink".to_string()
+        };
+        instance.executable.sha256 = Some(digest.sha256.clone());
+        instance.executable_trust = Some(trust::make_auto_trust(&digest, &super::iso_now()));
+        instance.updated_at = super::iso_now();
+        host.with_manifest(|layout| {
+            store::save_instance(layout, &instance)?;
+            let mut registry = store::load_registry(layout)?;
+            registry.upsert(instance.registry_entry());
+            store::save_registry(layout, &mut registry)?;
+            Ok(())
+        })?;
+        Ok(())
+    })();
+
+    if let Err(err) = result {
+        overlay::discard_staging(&layout, instance_id);
+        let problems = txn.rollback(&layout);
+        cleanup_overlay_old(&layout, instance_id);
+        let err = if problems.is_empty() {
+            err
+        } else {
+            let detail = err.detail.clone().unwrap_or_default();
+            err.detail(format!(
+                "{} · 回滚未完全成功：{}",
+                detail,
+                problems.join("；")
+            ))
+        };
+        return Err(err);
+    }
+
+    txn.commit(&layout)?;
+    prune_bases(&layout, &instance.game_id, 3);
+    host.emit_instance_change("updated", instance_id);
+    Ok(instance)
+}
+
+pub fn restore_last(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<StoredInstance> {
+    content::ensure_stopped(host, instance_id)?;
+    let instance = transaction::restore_last(&host.layout, instance_id)?;
+    host.emit_instance_change("updated", instance_id);
+    Ok(instance)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launcher::tests::TestDir;
+
+    fn base_fixture(layout: &LauncherLayout, game_id: &str, id: &str, marker: &str) {
+        let files = layout.base_files_dir(game_id, id).unwrap();
+        std::fs::create_dir_all(files.join("ERB")).unwrap();
+        std::fs::write(files.join("ERB").join("main.ERB"), marker).unwrap();
+        std::fs::write(files.join("game.exe"), b"fake exe").unwrap();
+        std::fs::write(files.join("emuera.config"), b"config").unwrap();
+        let base = store::BaseInstall::imported(
+            id,
+            game_id,
+            format!("games/{game_id}/{id}/files"),
+            "2026-01-01T00:00:00Z",
+        );
+        store::save_base(layout, &base).unwrap();
+    }
+
+    #[test]
+    fn base_switch_rebuilds_overlay_and_keeps_saves() {
+        // 风险：切基座时把 overlay 换成新基座却弄丢存档 / 旧基座。
+        let app = TestDir::new("p4-base-switch");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let mut registry = store::load_registry(&layout).unwrap();
+        base_fixture(&layout, "eratw", "base_old", "old");
+        base_fixture(&layout, "eratw", "base_new", "new");
+        let instance = StoredInstance {
+            schema_version: store::INSTANCE_SCHEMA_VERSION,
+            id: "inst-1".to_string(),
+            name: "test".to_string(),
+            adapter_id: "eratw".to_string(),
+            game_id: "eratw".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            source_root: None,
+            isolation: "overlay".to_string(),
+            state: "ready".to_string(),
+            base_id: Some("base_old".to_string()),
+            overlay_mode: "hardlink".to_string(),
+            save_policy: "overlay".to_string(),
+            executable: store::StoredExecutable {
+                relative_path: "game.exe".to_string(),
+                ..Default::default()
+            },
+            runtime: None,
+            content: Default::default(),
+            locale: None,
+            encoding: None,
+            save_roots: vec![serde_json::json!({"id":"saves","relativePath":"sav"})],
+            content_roots: vec![],
+            executable_trust: None,
+            launch_count: 0,
+            last_launched_at: None,
+            last_exit: None,
+            notes: None,
+            tags: None,
+        };
+        layout.ensure_instance_dirs(&instance.id).unwrap();
+        store::save_instance(&layout, &instance).unwrap();
+        registry.upsert(instance.registry_entry());
+        store::save_registry(&layout, &mut registry).unwrap();
+        let old_files = layout.base_files_dir("eratw", "base_old").unwrap();
+        overlay::materialize(&layout, &instance.id, &old_files).unwrap();
+        std::fs::create_dir_all(layout.overlay_dir(&instance.id).unwrap().join("sav")).unwrap();
+        std::fs::write(
+            layout
+                .overlay_dir(&instance.id)
+                .unwrap()
+                .join("sav")
+                .join("save.dat"),
+            b"player-save",
+        )
+        .unwrap();
+
+        let host = crate::launcher::LauncherHost::new(app.path(), Arc::new(|_, _| {}));
+        switch_base(&host, &instance.id, "base_new").unwrap();
+        let overlay = layout.overlay_dir(&instance.id).unwrap();
+        assert_eq!(
+            std::fs::read(overlay.join("ERB").join("main.ERB")).unwrap(),
+            b"new"
+        );
+        assert_eq!(
+            std::fs::read(overlay.join("sav").join("save.dat")).unwrap(),
+            b"player-save",
+            "存档不能参与基座切换"
+        );
+        assert_eq!(
+            store::load_instance(&layout, &instance.id)
+                .unwrap()
+                .base_id
+                .as_deref(),
+            Some("base_new")
+        );
+    }
+
+    #[test]
+    fn failed_base_switch_rolls_back_and_keeps_saves() {
+        // 风险：目标基座缺 exe 时已经换了 overlay，留下一个启动不了的实例。
+        let app = TestDir::new("p4-base-switch-fail");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let mut registry = store::load_registry(&layout).unwrap();
+        base_fixture(&layout, "eratw", "base_old", "old");
+        let bad = layout.base_files_dir("eratw", "base_bad").unwrap();
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("ERB.ERB"), b"no exe").unwrap();
+        store::save_base(
+            &layout,
+            &store::BaseInstall::imported(
+                "base_bad",
+                "eratw",
+                "games/eratw/base_bad/files",
+                "2026-01-02T00:00:00Z",
+            ),
+        )
+        .unwrap();
+        let instance = StoredInstance {
+            schema_version: store::INSTANCE_SCHEMA_VERSION,
+            id: "inst-1".to_string(),
+            name: "test".to_string(),
+            adapter_id: "eratw".to_string(),
+            game_id: "eratw".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            source_root: None,
+            isolation: "overlay".to_string(),
+            state: "ready".to_string(),
+            base_id: Some("base_old".to_string()),
+            overlay_mode: "hardlink".to_string(),
+            save_policy: "overlay".to_string(),
+            executable: store::StoredExecutable {
+                relative_path: "game.exe".to_string(),
+                ..Default::default()
+            },
+            runtime: None,
+            content: Default::default(),
+            locale: None,
+            encoding: None,
+            save_roots: vec![serde_json::json!({"id":"saves","relativePath":"sav"})],
+            content_roots: vec![],
+            executable_trust: None,
+            launch_count: 0,
+            last_launched_at: None,
+            last_exit: None,
+            notes: None,
+            tags: None,
+        };
+        layout.ensure_instance_dirs(&instance.id).unwrap();
+        store::save_instance(&layout, &instance).unwrap();
+        registry.upsert(instance.registry_entry());
+        store::save_registry(&layout, &mut registry).unwrap();
+        let old_files = layout.base_files_dir("eratw", "base_old").unwrap();
+        overlay::materialize(&layout, &instance.id, &old_files).unwrap();
+        let overlay = layout.overlay_dir(&instance.id).unwrap();
+        std::fs::create_dir_all(overlay.join("sav")).unwrap();
+        std::fs::write(overlay.join("sav").join("save.dat"), b"keep").unwrap();
+
+        let host = crate::launcher::LauncherHost::new(app.path(), Arc::new(|_, _| {}));
+        assert!(switch_base(&host, &instance.id, "base_bad").is_err());
+        assert_eq!(
+            std::fs::read(overlay.join("ERB").join("main.ERB")).unwrap(),
+            b"old"
+        );
+        assert_eq!(
+            std::fs::read(overlay.join("sav").join("save.dat")).unwrap(),
+            b"keep"
+        );
+        assert_eq!(
+            store::load_instance(&layout, &instance.id)
+                .unwrap()
+                .base_id
+                .as_deref(),
+            Some("base_old")
+        );
+    }
+}

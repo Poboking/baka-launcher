@@ -124,11 +124,7 @@ pub(super) fn make_pack_with(
 }
 
 /// 造一只包（文件清单由 `(rootId, path, 内容)` 给出）。
-pub(super) fn make_pack(
-    dir: &TestDir,
-    pack_id: &str,
-    files: &[(&str, &str, &[u8])],
-) -> PathBuf {
+pub(super) fn make_pack(dir: &TestDir, pack_id: &str, files: &[(&str, &str, &[u8])]) -> PathBuf {
     let manifest_entries: Vec<Value> = files
         .iter()
         .map(|(root, path, bytes)| {
@@ -188,7 +184,10 @@ fn plan_only_touches_staging_and_reports_expiry() {
         "计划必须带未来的 expiresAt"
     );
     // 计划只落暂存，**游戏根一个字节都不写**
-    assert!(!game.join("data").join("a.txt").exists(), "预检不得写游戏根");
+    assert!(
+        !game.join("data").join("a.txt").exists(),
+        "预检不得写游戏根"
+    );
     let staging = host
         .layout
         .staging_plan_dir("inst-plan", &plan.plan_id)
@@ -215,9 +214,19 @@ fn plan_rejects_entries_over_limit() {
         max_depth: 12,
         max_unpacked_bytes: 1024,
     };
-    let err = content::plan(&host, "inst-limit", &archive.to_string_lossy(), Some(limits))
-        .expect_err("超限必须拒");
-    assert_eq!(err.code, ErrorCode::ArchiveLimit.as_str(), "{}", err.message);
+    let err = content::plan(
+        &host,
+        "inst-limit",
+        &archive.to_string_lossy(),
+        Some(limits),
+    )
+    .expect_err("超限必须拒");
+    assert_eq!(
+        err.code,
+        ErrorCode::ArchiveLimit.as_str(),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -231,9 +240,19 @@ fn plan_rejects_bytes_over_limit() {
         max_depth: 12,
         max_unpacked_bytes: 4,
     };
-    let err = content::plan(&host, "inst-bytes", &archive.to_string_lossy(), Some(limits))
-        .expect_err("超字节必须拒");
-    assert_eq!(err.code, ErrorCode::ArchiveLimit.as_str(), "{}", err.message);
+    let err = content::plan(
+        &host,
+        "inst-bytes",
+        &archive.to_string_lossy(),
+        Some(limits),
+    )
+    .expect_err("超字节必须拒");
+    assert_eq!(
+        err.code,
+        ErrorCode::ArchiveLimit.as_str(),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -268,7 +287,12 @@ fn plan_reports_base_file_conflict_and_apply_needs_decision() {
     assert!(plan.additions.is_empty());
 
     let err = content::apply(&host, &plan.plan_id, None).expect_err("未决议必须拒");
-    assert_eq!(err.code, ErrorCode::ContentConflict.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::ContentConflict.as_str(),
+        "{}",
+        err.message
+    );
     // 拒绝之后什么都没写
     assert_eq!(
         std::fs::read(game.join("data").join("a.txt")).expect("基础文件还在"),
@@ -286,7 +310,10 @@ fn apply_writes_files_ownership_and_state() {
     let archive = make_pack(
         &dir,
         "demo.apply",
-        &[("data", "a.txt", b"hello"), ("data", "nested/b.bin", b"\x00\x01")],
+        &[
+            ("data", "a.txt", b"hello"),
+            ("data", "nested/b.bin", b"\x00\x01"),
+        ],
     );
     let plan = content::plan(&host, "inst-apply", &archive.to_string_lossy(), None).expect("预检");
     let task = apply_ok(&host, &plan.plan_id, None);
@@ -356,7 +383,8 @@ fn apply_is_single_flight_per_instance() {
     let archive = make_pack(&dir, "demo.busy", &[("data", "a.txt", b"x")]);
     let plan = content::plan(&host, "inst-busy", &archive.to_string_lossy(), None).expect("预检");
 
-    let hold = content::flight_enter("content:inst-busy", "占位", "测试".to_string()).expect("占位");
+    let hold =
+        content::flight_enter("content:inst-busy", "占位", "测试".to_string()).expect("占位");
     let err = content::apply(&host, &plan.plan_id, None).expect_err("并发必须拒");
     assert_eq!(err.code, ErrorCode::TaskBusy.as_str(), "{}", err.message);
     drop(hold);
@@ -376,10 +404,18 @@ fn cancelled_apply_leaves_no_ownership_and_no_files() {
     let plan = content::plan(&host, "inst-cancel", &archive.to_string_lossy(), None).expect("预检");
 
     let cancel = Arc::new(AtomicBool::new(true));
-    let err = content::apply_with(&host, &plan.plan_id, None, Some(cancel))
-        .expect_err("取消必须报错");
-    assert_eq!(err.code, ErrorCode::TaskCancelled.as_str(), "{}", err.message);
-    assert!(!game.join("data").join("a.txt").exists(), "取消后不许留文件");
+    let err =
+        content::apply_with(&host, &plan.plan_id, None, Some(cancel)).expect_err("取消必须报错");
+    assert_eq!(
+        err.code,
+        ErrorCode::TaskCancelled.as_str(),
+        "{}",
+        err.message
+    );
+    assert!(
+        !game.join("data").join("a.txt").exists(),
+        "取消后不许留文件"
+    );
     assert!(!game.join("data").join("b.txt").exists());
     assert!(
         !host
@@ -479,7 +515,12 @@ fn original_snapshot_is_never_overwritten_by_upgrade() {
     assert_eq!(std::fs::read(&original).expect("原始快照"), b"v0-base");
 
     // 升级：同一个包 id，新内容
-    let v2 = make_pack_named(&dir, "demo.up-2.zip", "demo.up", &[("data", "a.txt", b"v2")]);
+    let v2 = make_pack_named(
+        &dir,
+        "demo.up-2.zip",
+        "demo.up",
+        &[("data", "a.txt", b"v2")],
+    );
     let plan2 = content::plan(&host, "inst-up", &v2.to_string_lossy(), None).expect("预检 v2");
     assert!(plan2.conflicts.is_empty(), "升级自己的文件不算冲突");
     assert_eq!(plan2.overwrites.len(), 1);
@@ -514,7 +555,12 @@ fn original_snapshot_is_never_overwritten_by_upgrade() {
 }
 
 /// 同 id、不同 ZIP 文件名（同一个包的第二版）。
-fn make_pack_named(dir: &TestDir, zip_name: &str, pack_id: &str, files: &[(&str, &str, &[u8])]) -> PathBuf {
+fn make_pack_named(
+    dir: &TestDir,
+    zip_name: &str,
+    pack_id: &str,
+    files: &[(&str, &str, &[u8])],
+) -> PathBuf {
     let manifest_entries: Vec<Value> = files
         .iter()
         .map(|(root, path, bytes)| {
@@ -662,7 +708,12 @@ fn uninstall_restores_base_file_and_keeps_other_packs() {
     std::fs::write(game.join("data").join("base.txt"), b"original-base").expect("基础文件");
     std::fs::write(game.join("data").join("keep.txt"), b"other-pack").expect("别的包的文件");
     // 让 keep.txt 归 pack.b
-    let b = make_pack_named(&dir, "b.zip", "pack.b", &[("data", "keep.txt", b"other-pack")]);
+    let b = make_pack_named(
+        &dir,
+        "b.zip",
+        "pack.b",
+        &[("data", "keep.txt", b"other-pack")],
+    );
     let plan_b = content::plan(&host, "inst-un", &b.to_string_lossy(), None).expect("B");
     apply_ok(
         &host,
@@ -750,7 +801,8 @@ fn set_order_requires_installed_permutation() {
     copy_instance(&host, &dir, "inst-order");
     for (pack, file) in [("pack.a", "a.txt"), ("pack.b", "b.txt")] {
         let archive = make_pack_named(&dir, &format!("{pack}.zip"), pack, &[("data", file, b"x")]);
-        let plan = content::plan(&host, "inst-order", &archive.to_string_lossy(), None).expect("预检");
+        let plan =
+            content::plan(&host, "inst-order", &archive.to_string_lossy(), None).expect("预检");
         apply_ok(&host, &plan.plan_id, None);
     }
 
@@ -760,7 +812,12 @@ fn set_order_requires_installed_permutation() {
         &["pack.a".to_string(), "pack.zzz".to_string()],
     )
     .expect_err("未安装的 id 必须拒");
-    assert_eq!(err.code, ErrorCode::ContentConflict.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::ContentConflict.as_str(),
+        "{}",
+        err.message
+    );
 
     content::set_order(
         &host,
@@ -769,7 +826,10 @@ fn set_order_requires_installed_permutation() {
     )
     .expect("排列合法");
     let listed = content::list(&host, "inst-order").expect("列表");
-    let ids: Vec<&str> = listed.iter().map(|pack| pack.manifest.id.as_str()).collect();
+    let ids: Vec<&str> = listed
+        .iter()
+        .map(|pack| pack.manifest.id.as_str())
+        .collect();
     assert_eq!(ids, vec!["pack.b", "pack.a"], "顺序按 set_order 落盘");
 }
 
@@ -790,7 +850,11 @@ fn diagnose_reports_missing_file_and_hash_mismatch() {
     std::fs::write(game.join("data").join("changed.txt"), b"tampered").expect("改");
 
     let report = content::diagnose(&host, "inst-diag").expect("诊断");
-    let codes: Vec<&str> = report.issues.iter().map(|issue| issue.code.as_str()).collect();
+    let codes: Vec<&str> = report
+        .issues
+        .iter()
+        .map(|issue| issue.code.as_str())
+        .collect();
     assert!(codes.contains(&"missing-file"), "{codes:?}");
     assert!(codes.contains(&"hash-mismatch"), "{codes:?}");
     let listed = content::list(&host, "inst-diag").expect("列表");
@@ -850,7 +914,8 @@ fn shared_instance_writes_only_inside_approved_root() {
     .expect("授权");
 
     let archive = make_pack(&dir, "demo.shared2", &[("data", "a.txt", b"written")]);
-    let plan = content::plan(&host, "inst-shared2", &archive.to_string_lossy(), None).expect("预检");
+    let plan =
+        content::plan(&host, "inst-shared2", &archive.to_string_lossy(), None).expect("预检");
     apply_ok(&host, &plan.plan_id, None);
     assert_eq!(
         std::fs::read(game_root.join("data").join("a.txt")).expect("写进共享根"),
@@ -909,7 +974,12 @@ fn plan_rejects_manifest_file_missing_from_archive() {
     let archive = make_pack_with(&dir, "demo.missing", manifest_entries, &[]);
     let err = content::plan(&host, "inst-missing", &archive.to_string_lossy(), None)
         .expect_err("清单与包不一致必须拒");
-    assert_eq!(err.code, ErrorCode::ArchiveInvalid.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::ArchiveInvalid.as_str(),
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -931,5 +1001,10 @@ fn plan_rejects_tampered_payload() {
     );
     let err = content::plan(&host, "inst-tamper", &archive.to_string_lossy(), None)
         .expect_err("哈希不符必须拒");
-    assert_eq!(err.code, ErrorCode::ArchiveInvalid.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::ArchiveInvalid.as_str(),
+        "{}",
+        err.message
+    );
 }

@@ -31,6 +31,14 @@ pub const BASE_FILES_SUBDIR: &str = "files";
 pub const OVERLAY_SUBDIR: &str = "overlay";
 pub const RUNTIME_DIR: &str = "runtime";
 pub const TRASH_DIR: &str = "trash";
+/// 实例级事务台账（`instances/{id}/transactions/{txnId}/`）。
+///
+/// 每个目录里是一份操作前快照 + `journal.json`；恢复只读这里，不猜业务。
+pub const TRANSACTIONS_SUBDIR: &str = "transactions";
+/// 事务目录内的快照子目录（`overlay/`、`content/`、`game/` 与 `instance.json` 同级）。
+pub const TRANSACTION_SNAPSHOT_SUBDIR: &str = "snapshot";
+pub const TRANSACTION_JOURNAL_FILE: &str = "journal.json";
+pub const TRANSACTION_INSTANCE_FILE: &str = "instance.json";
 /// 插件源码项目解包暂存（`launcher/project-staging/{id}/`；§7.2 `launcher_project_extract`）。
 /// 与实例暂存（`instances/{id}/staging/`）分开：那是内容包计划，这是**不带实例**的项目提取。
 pub const PROJECT_STAGING_DIR: &str = "project-staging";
@@ -440,6 +448,19 @@ impl LauncherLayout {
         Ok(self.instance_root(id)?.join(STAGING_SUBDIR))
     }
 
+    /// `instances/{id}/transactions/`：事务快照与 journal 的唯一根。
+    pub fn transactions_dir(&self, id: &str) -> LauncherResult<PathBuf> {
+        Ok(self.instance_root(id)?.join(TRANSACTIONS_SUBDIR))
+    }
+
+    /// 一次事务目录：`transactions/{txnId}/`（txnId 先过单段名字闸）。
+    pub fn transaction_dir(&self, id: &str, txn_id: &str) -> LauncherResult<PathBuf> {
+        if !valid_component(txn_id) {
+            return Err(escape("事务 id 形状非法", format!("txnId={txn_id}")));
+        }
+        Ok(self.transactions_dir(id)?.join(txn_id))
+    }
+
     /// 一次预检的暂存目录（内容包 / 存档导入共用）：`staging/{planId}/`。
     pub fn staging_plan_dir(&self, id: &str, plan_id: &str) -> LauncherResult<PathBuf> {
         if !valid_component(plan_id) {
@@ -492,6 +513,7 @@ impl LauncherLayout {
             self.logs_dir(id)?,
             self.backups_dir(id)?,
             self.staging_dir(id)?,
+            self.transactions_dir(id)?,
         ] {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| super::error::io_failure("创建实例目录", &dir, &e))?;

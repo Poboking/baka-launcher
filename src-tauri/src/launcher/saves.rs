@@ -32,7 +32,6 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::archive_guard::{self, StagingLimits};
 use super::content::{self, parse_iso_ms};
 use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::{self, LauncherLayout};
@@ -40,6 +39,7 @@ use super::store::{self, StoredInstance};
 use super::tasks::{self, TaskDto};
 use super::trust;
 use super::{iso_from_unix_ms, iso_now, unix_ms, LauncherHost};
+use crate::archive_guard::{self, StagingLimits};
 
 /* ------------------------------- 常量 ------------------------------- */
 
@@ -57,6 +57,9 @@ const META_SUFFIX: &str = ".json";
 const ZIP_SUFFIX: &str = ".zip";
 /// 只在保留策略里豁免的安全回退理由。
 const SAFETY_REASONS: [&str; 2] = ["pre-restore", "pre-plugin"];
+/// 启动前快照：最近多少份 + 最近多少个自然日各留一份。
+pub const PRELAUNCH_KEEP: usize = 10;
+pub const PRELAUNCH_DAILY_KEEP: usize = 7;
 
 /* ------------------------------- DTO ------------------------------- */
 
@@ -233,32 +236,42 @@ fn archive_error(detail: String) -> LauncherErrorDto {
         return LauncherErrorDto::new(ErrorCode::ArchiveLimit, "导入包超出解包限额，已中止")
             .detail(detail);
     }
-    if lower.contains("path-dotdot") || lower.contains("path-absolute") || lower.contains("path-drive")
+    if lower.contains("path-dotdot")
+        || lower.contains("path-absolute")
+        || lower.contains("path-drive")
     {
         return LauncherErrorDto::new(ErrorCode::PathEscape, "导入包内的路径越出了存档根，已拒绝")
             .detail(detail);
     }
-    LauncherErrorDto::new(
-        ErrorCode::ArchiveInvalid,
-        "导入包不是可安全解开的 ZIP",
-    )
-    .detail(detail)
+    LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "导入包不是可安全解开的 ZIP").detail(detail)
 }
 
-fn backup_meta_path(layout: &LauncherLayout, instance_id: &str, backup_id: &str) -> LauncherResult<PathBuf> {
+fn backup_meta_path(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    backup_id: &str,
+) -> LauncherResult<PathBuf> {
     if !paths::valid_component(backup_id) {
-        return Err(LauncherErrorDto::new(ErrorCode::PathEscape, "备份 id 形状非法")
-            .detail(format!("backupId={backup_id}")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::PathEscape, "备份 id 形状非法")
+                .detail(format!("backupId={backup_id}")),
+        );
     }
     Ok(layout
         .save_backups_dir(instance_id)?
         .join(format!("{backup_id}{META_SUFFIX}")))
 }
 
-fn backup_zip_path(layout: &LauncherLayout, instance_id: &str, backup_id: &str) -> LauncherResult<PathBuf> {
+fn backup_zip_path(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    backup_id: &str,
+) -> LauncherResult<PathBuf> {
     if !paths::valid_component(backup_id) {
-        return Err(LauncherErrorDto::new(ErrorCode::PathEscape, "备份 id 形状非法")
-            .detail(format!("backupId={backup_id}")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::PathEscape, "备份 id 形状非法")
+                .detail(format!("backupId={backup_id}")),
+        );
     }
     Ok(layout
         .save_backups_dir(instance_id)?
@@ -454,9 +467,9 @@ fn assert_entry_name(name: &str, limits: &StagingLimits) -> LauncherResult<()> {
 
 /// 写一个 ZIP（条目名 → 源文件）。先写临时文件再 rename（不留半截包）。
 fn write_zip(dest: &Path, entries: &[(String, PathBuf)]) -> LauncherResult<u64> {
-    let parent = dest.parent().ok_or_else(|| {
-        internal("导出落点没有父目录").detail(dest.display().to_string())
-    })?;
+    let parent = dest
+        .parent()
+        .ok_or_else(|| internal("导出落点没有父目录").detail(dest.display().to_string()))?;
     std::fs::create_dir_all(parent).map_err(|e| io_failure("创建导出目录", parent, &e))?;
     let name = dest
         .file_name()
@@ -553,7 +566,8 @@ pub fn backups(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<Ve
             if path.extension().map(|ext| ext != "json").unwrap_or(true) {
                 continue;
             }
-            let Some(meta) = store::read_json::<SaveBackupMeta>(&path, "存档备份元数据")? else {
+            let Some(meta) = store::read_json::<SaveBackupMeta>(&path, "存档备份元数据")?
+            else {
                 continue;
             };
             out.push(SaveBackupDto {
@@ -567,13 +581,19 @@ pub fn backups(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<Ve
             });
         }
     }
-    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
+    out.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
     Ok(out)
 }
 
 fn normalize_reason(reason: Option<&str>) -> String {
     match reason.unwrap_or("manual") {
-        "manual" | "auto" | "pre-restore" | "pre-plugin" => reason.unwrap_or("manual").to_string(),
+        "manual" | "auto" | "pre-restore" | "pre-plugin" | "pre-launch" => {
+            reason.unwrap_or("manual").to_string()
+        }
         _ => "manual".to_string(),
     }
 }
@@ -591,11 +611,10 @@ fn create_backup(
     let mut warnings: Vec<String> = Vec::new();
     let selection = collect_selection(instance, &layout, entries, &mut warnings)?;
     if selection.is_empty() {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::Internal,
-            "没有可备份的存档文件",
-        )
-        .detail(format!("instance={}", instance.id)));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "没有可备份的存档文件")
+                .detail(format!("instance={}", instance.id)),
+        );
     }
     let backup_id = new_backup_id();
     let created_at = iso_now();
@@ -635,6 +654,22 @@ fn create_backup(
         let _ = std::fs::remove_file(&zip_path);
         return Err(err);
     }
+    if reason == "pre-launch" {
+        // 引擎只认 exe 同目录的 `emuera.config`；存档快照顺手留一份设置，避免回滚存档后
+        // 配置与存档对不上。复制失败不阻断，存档 ZIP 仍是有效的回退点。
+        if let Ok(root) = instance.game_root(&layout) {
+            let config = root.join("emuera.config");
+            if config.is_file() {
+                let target = config_path_for(&layout, &instance.id, &backup_id)?;
+                if let Err(err) = std::fs::copy(&config, &target) {
+                    eprintln!(
+                        "[launcher] 启动前配置快照失败：instance={} err={}",
+                        instance.id, err
+                    );
+                }
+            }
+        }
+    }
     prune_backups(&layout, &instance.id, DEFAULT_SAVE_BACKUP_KEEP)?;
     host.emit_instance_change("updated", &instance.id);
     Ok(SaveBackupDto {
@@ -653,8 +688,33 @@ fn meta_path_for(zip_path: &Path, backup_id: &str) -> PathBuf {
     parent.join(format!("{backup_id}{META_SUFFIX}"))
 }
 
+fn config_path_for(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    backup_id: &str,
+) -> LauncherResult<PathBuf> {
+    Ok(layout
+        .save_backups_dir(instance_id)?
+        .join(format!("{backup_id}.config")))
+}
+
+fn remove_backup_artifacts(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    backup_id: &str,
+) -> LauncherResult<()> {
+    let _ = std::fs::remove_file(backup_zip_path(layout, instance_id, backup_id)?);
+    let _ = std::fs::remove_file(backup_meta_path(layout, instance_id, backup_id)?);
+    let _ = std::fs::remove_file(config_path_for(layout, instance_id, backup_id)?);
+    Ok(())
+}
+
 /// 保留策略：`manual` / `auto` 超额时**从最旧删起**；安全回退点不占配额（§11.2）。
-pub fn prune_backups(layout: &LauncherLayout, instance_id: &str, keep: usize) -> LauncherResult<usize> {
+pub fn prune_backups(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    keep: usize,
+) -> LauncherResult<usize> {
     if keep == 0 {
         return Ok(0);
     }
@@ -666,16 +726,21 @@ pub fn prune_backups(layout: &LauncherLayout, instance_id: &str, keep: usize) ->
             if path.extension().map(|ext| ext != "json").unwrap_or(true) {
                 continue;
             }
-            let Some(meta) = store::read_json::<SaveBackupMeta>(&path, "存档备份元数据")? else {
+            let Some(meta) = store::read_json::<SaveBackupMeta>(&path, "存档备份元数据")?
+            else {
                 continue;
             };
-            if SAFETY_REASONS.contains(&meta.reason.as_str()) {
+            if SAFETY_REASONS.contains(&meta.reason.as_str()) || meta.reason == "pre-launch" {
                 continue;
             }
             quota.push(meta);
         }
     }
-    quota.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    quota.sort_by(|a, b| {
+        a.created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
     if quota.len() <= keep {
         return Ok(0);
     }
@@ -685,11 +750,89 @@ pub fn prune_backups(layout: &LauncherLayout, instance_id: &str, keep: usize) ->
         if !paths::valid_component(&victim.id) {
             continue;
         }
-        let _ = std::fs::remove_file(backup_zip_path(layout, instance_id, &victim.id)?);
-        let _ = std::fs::remove_file(backup_meta_path(layout, instance_id, &victim.id)?);
+        remove_backup_artifacts(layout, instance_id, &victim.id)?;
         removed += 1;
     }
     Ok(removed)
+}
+
+/// 启动前快照的保留：最近 10 份 + 最近 7 个自然日各留最新一份。
+///
+/// 它不占用户手动备份的 20 份配额；也不能按“最旧先删”一刀切，否则一天内连续启动
+/// 会把前几天的回退点全冲掉。
+fn prune_prelaunch(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<usize> {
+    let dir = layout.save_backups_dir(instance_id)?;
+    let mut prelaunch: Vec<SaveBackupMeta> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map(|ext| ext != "json").unwrap_or(true) {
+                continue;
+            }
+            let Some(meta) = store::read_json::<SaveBackupMeta>(&path, "存档备份元数据")?
+            else {
+                continue;
+            };
+            if meta.reason == "pre-launch" {
+                prelaunch.push(meta);
+            }
+        }
+    }
+    prelaunch.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.id.cmp(&a.id))
+    });
+    let mut keep: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for meta in prelaunch.iter().take(PRELAUNCH_KEEP) {
+        keep.insert(meta.id.clone());
+    }
+    let mut days: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for meta in &prelaunch {
+        if meta.created_at.len() < 10 {
+            continue;
+        }
+        let day = &meta.created_at[..10];
+        if !days.contains(day) && days.len() < PRELAUNCH_DAILY_KEEP {
+            days.insert(day.to_string());
+            keep.insert(meta.id.clone());
+        }
+    }
+    let mut removed = 0usize;
+    for victim in prelaunch {
+        if keep.contains(&victim.id) || !paths::valid_component(&victim.id) {
+            continue;
+        }
+        remove_backup_artifacts(layout, instance_id, &victim.id)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// 启动前自动快照。没有声明存档根 / 没有存档文件时返回 `Ok(None)`：
+/// **快照失败不能阻断启动**，调用方只记日志。
+pub fn snapshot_before_launch(
+    host: &Arc<LauncherHost>,
+    instance: &StoredInstance,
+) -> LauncherResult<Option<SaveBackupDto>> {
+    if instance.save_roots.is_empty() {
+        return Ok(None);
+    }
+    let result = create_backup(
+        host,
+        instance,
+        Some("启动前快照".to_string()),
+        "pre-launch",
+        None,
+    );
+    match result {
+        Ok(backup) => {
+            prune_prelaunch(&host.layout, &instance.id)?;
+            Ok(Some(backup))
+        }
+        Err(err) if err.message.contains("没有可备份") => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 /// `launcher_save_backup`：备份（只写实例备份目录，不需要写授权）。
@@ -716,7 +859,10 @@ pub fn backup(
             .detail(format!("instance={instance_id}")));
         }
         if cancel.load(Ordering::SeqCst) {
-            return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消：未做任何改动"));
+            return Err(LauncherErrorDto::new(
+                ErrorCode::TaskCancelled,
+                "已取消：未做任何改动",
+            ));
         }
         create_backup(
             host,
@@ -740,7 +886,8 @@ pub fn backup(
 
 fn task_error(dto: TaskDto) -> LauncherErrorDto {
     dto.error.unwrap_or_else(|| {
-        LauncherErrorDto::new(ErrorCode::Internal, "存档操作未完成").detail(format!("task={}", dto.id))
+        LauncherErrorDto::new(ErrorCode::Internal, "存档操作未完成")
+            .detail(format!("task={}", dto.id))
     })
 }
 
@@ -759,7 +906,11 @@ fn extract_backup(
         archive_guard::extract_staging(into, STAGING_CONTAINER, STAGING_UNPACKED, limits)
             .map_err(archive_error)?;
     let _ = std::fs::remove_file(&container);
-    Ok(extracted.entries.into_iter().map(|entry| entry.path).collect())
+    Ok(extracted
+        .entries
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect())
 }
 
 /// 把解出来的条目写回各自的存档根（先快照当前的，失败逆序放回）。
@@ -807,7 +958,11 @@ fn write_backup_files(
 }
 
 /// 回滚：用 `op_dir` 里的当次快照把刚才写过的文件放回去（逆序）。
-fn rollback_writes(op_dir: &Path, files: &[BackupFileEntry], targets: &[(String, PathBuf)]) -> Vec<String> {
+fn rollback_writes(
+    op_dir: &Path,
+    files: &[BackupFileEntry],
+    targets: &[(String, PathBuf)],
+) -> Vec<String> {
     let mut problems = Vec::new();
     for (index, file) in files.iter().enumerate().rev() {
         let snapshot = op_dir.join(&file.root_id).join(&file.path);
@@ -868,7 +1023,10 @@ pub fn restore(
             .detail(format!("schemaVersion={}", meta.schema_version)));
         }
         if cancel.load(Ordering::SeqCst) {
-            return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消：未做任何改动"));
+            return Err(LauncherErrorDto::new(
+                ErrorCode::TaskCancelled,
+                "已取消：未做任何改动",
+            ));
         }
 
         // [1] 先自动备份当前（没有回退点的写回不做）
@@ -907,27 +1065,28 @@ pub fn restore(
                 let target = paths::resolve_relative(&root, &file.path)?;
                 targets.push((format!("{}/{}", file.root_id, file.path), target));
             }
-            let written = match write_backup_files(&instance, &layout, &unpacked, &meta.files, &op_dir) {
-                Ok(count) => count,
-                Err(err) => {
-                    let problems = rollback_writes(&op_dir, &meta.files, &targets);
-                    let _ = std::fs::remove_dir_all(&op_dir);
-                    let detail = if problems.is_empty() {
-                        err.detail.unwrap_or_default()
-                    } else {
-                        format!(
-                            "{} · 回滚未完全成功：{}",
-                            err.detail.unwrap_or_default(),
-                            problems.join("；")
+            let written =
+                match write_backup_files(&instance, &layout, &unpacked, &meta.files, &op_dir) {
+                    Ok(count) => count,
+                    Err(err) => {
+                        let problems = rollback_writes(&op_dir, &meta.files, &targets);
+                        let _ = std::fs::remove_dir_all(&op_dir);
+                        let detail = if problems.is_empty() {
+                            err.detail.unwrap_or_default()
+                        } else {
+                            format!(
+                                "{} · 回滚未完全成功：{}",
+                                err.detail.unwrap_or_default(),
+                                problems.join("；")
+                            )
+                        };
+                        return Err(LauncherErrorDto::new(
+                            ErrorCode::SaveRestoreFailed,
+                            "恢复存档失败，已按恢复前的状态回滚",
                         )
-                    };
-                    return Err(LauncherErrorDto::new(
-                        ErrorCode::SaveRestoreFailed,
-                        "恢复存档失败，已按恢复前的状态回滚",
-                    )
-                    .detail(detail));
-                }
-            };
+                        .detail(detail));
+                    }
+                };
             let _ = std::fs::remove_dir_all(&op_dir);
             Ok(json!({
                 "backupId": backup_id,
@@ -950,7 +1109,11 @@ pub fn restore(
 
 /* ------------------------------- 删除备份 ------------------------------- */
 
-pub fn delete_backup(host: &Arc<LauncherHost>, instance_id: &str, backup_id: &str) -> LauncherResult<()> {
+pub fn delete_backup(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    backup_id: &str,
+) -> LauncherResult<()> {
     let layout = host.layout.clone();
     store::load_instance(&layout, instance_id)?;
     let meta = read_backup_meta(&layout, instance_id, backup_id)?.ok_or_else(|| {
@@ -964,12 +1127,7 @@ pub fn delete_backup(host: &Arc<LauncherHost>, instance_id: &str, backup_id: &st
         )
         .detail(format!("backupId={backup_id}")));
     }
-    let zip = backup_zip_path(&layout, instance_id, backup_id)?;
-    if zip.exists() {
-        std::fs::remove_file(&zip).map_err(|e| io_failure("删除备份包", &zip, &e))?;
-    }
-    std::fs::remove_file(backup_meta_path(&layout, instance_id, backup_id)?)
-        .map_err(|e| io_failure("删除备份元数据", &zip, &e))?;
+    remove_backup_artifacts(&layout, instance_id, backup_id)?;
     host.emit_instance_change("updated", instance_id);
     Ok(())
 }
@@ -1028,7 +1186,11 @@ pub fn plan_import(
                 .detail(format!("rootId={root_id}（{name}）")));
             }
             let normalized = paths::normalize_relative(path)?;
-            if !seen.insert(format!("{}/{}", root_id.to_lowercase(), normalized.to_lowercase())) {
+            if !seen.insert(format!(
+                "{}/{}",
+                root_id.to_lowercase(),
+                normalized.to_lowercase()
+            )) {
                 return Err(LauncherErrorDto::new(
                     ErrorCode::ArchiveInvalid,
                     "导入包里有重复的存档路径，已拒绝",
@@ -1068,7 +1230,10 @@ pub fn plan_import(
         if !overwrites.is_empty() {
             warnings.push(format!("将覆盖 {} 个同名存档", overwrites.len()));
         }
-        warnings.push(format!("导入包包含 {} 个条目、合计 {total} 字节", files.len()));
+        warnings.push(format!(
+            "导入包包含 {} 个条目、合计 {total} 字节",
+            files.len()
+        ));
         let created = unix_ms();
         let stored = StoredImportPlan {
             schema_version: SAVE_SCHEMA_VERSION,
@@ -1102,8 +1267,10 @@ fn find_import_plan(
     plan_id: &str,
 ) -> LauncherResult<(String, StoredImportPlan, PathBuf)> {
     if !paths::valid_component(plan_id) {
-        return Err(LauncherErrorDto::new(ErrorCode::PathEscape, "导入计划 id 形状非法")
-            .detail(format!("planId={plan_id}")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::PathEscape, "导入计划 id 形状非法")
+                .detail(format!("planId={plan_id}")),
+        );
     }
     let mut hits = Vec::new();
     if let Ok(entries) = std::fs::read_dir(layout.instances_dir()) {
@@ -1130,12 +1297,11 @@ fn find_import_plan(
         }
     }
     match hits.len() {
-        0 => Err(LauncherErrorDto::new(
-            ErrorCode::Internal,
-            "导入计划不存在或已使用，请重新预检",
-        )
-        .detail(format!("planId={plan_id}"))
-        .with_retryable(true)),
+        0 => Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "导入计划不存在或已使用，请重新预检")
+                .detail(format!("planId={plan_id}"))
+                .with_retryable(true),
+        ),
         1 => Ok(hits.remove(0)),
         _ => Err(internal("同一个导入计划出现在多个实例的暂存区，已拒绝")
             .detail(format!("planId={plan_id}"))),
@@ -1201,14 +1367,19 @@ pub fn apply_import(
     let cancel = task.cancel.clone();
     let outcome = (|| -> LauncherResult<serde_json::Value> {
         let expires = parse_iso_ms(&stored.expires_at).ok_or_else(|| {
-            LauncherErrorDto::new(ErrorCode::Internal, "导入计划缺少有效的过期时间，请重新预检")
-                .detail(format!("planId={plan_id}"))
-                .with_retryable(true)
+            LauncherErrorDto::new(
+                ErrorCode::Internal,
+                "导入计划缺少有效的过期时间，请重新预检",
+            )
+            .detail(format!("planId={plan_id}"))
+            .with_retryable(true)
         })?;
         if expires <= unix_ms() {
-            return Err(LauncherErrorDto::new(ErrorCode::Internal, "导入计划已过期，请重新预检")
-                .detail(format!("planId={plan_id} 过期于 {}", stored.expires_at))
-                .with_retryable(true));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::Internal, "导入计划已过期，请重新预检")
+                    .detail(format!("planId={plan_id} 过期于 {}", stored.expires_at))
+                    .with_retryable(true),
+            );
         }
         let instance = store::load_instance(&layout, &instance_id)?;
         if instance.id != stored.instance_id {
@@ -1217,14 +1388,16 @@ pub fn apply_import(
         let skips = import_skips(&stored, resolutions)?;
         let unpacked = staging.join(STAGING_UNPACKED);
         if !unpacked.is_dir() {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::Internal,
-                "导入暂存已失效，请重新预检",
-            )
-            .detail(unpacked.display().to_string()));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::Internal, "导入暂存已失效，请重新预检")
+                    .detail(unpacked.display().to_string()),
+            );
         }
         if cancel.load(Ordering::SeqCst) {
-            return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消：未做任何改动"));
+            return Err(LauncherErrorDto::new(
+                ErrorCode::TaskCancelled,
+                "已取消：未做任何改动",
+            ));
         }
         content::ensure_stopped(host, &instance_id)?;
 
@@ -1300,11 +1473,10 @@ pub fn export_to(
     let mut warnings: Vec<String> = Vec::new();
     let selection = collect_selection(&instance, &layout, req.entries.as_ref(), &mut warnings)?;
     if selection.is_empty() {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::Internal,
-            "没有可导出的存档文件",
-        )
-        .detail(format!("instance={instance_id}")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "没有可导出的存档文件")
+                .detail(format!("instance={instance_id}")),
+        );
     }
     let mut entries: Vec<(String, PathBuf)> = Vec::new();
     for (root_id, relative, absolute, _) in selection {
@@ -1331,7 +1503,11 @@ pub fn suggested_export_name(host: &Arc<LauncherHost>, instance_id: &str) -> Str
             }
         })
         .collect();
-    format!("{}-saves-{}.zip", safe.trim(), super::session_stamp().to_lowercase())
+    format!(
+        "{}-saves-{}.zip",
+        safe.trim(),
+        super::session_stamp().to_lowercase()
+    )
 }
 
 /* ------------------------------- 测试辅助 ------------------------------- */

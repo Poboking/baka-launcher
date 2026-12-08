@@ -25,11 +25,22 @@ pub fn materialize(
     instance_id: &str,
     base_files: &Path,
 ) -> LauncherResult<MaterializeReport> {
-    let staging = layout.overlay_staging_dir(instance_id)?;
     let overlay = layout.overlay_dir(instance_id)?;
     if overlay.exists() {
         return Err(internal("实例 overlay 已存在").detail(overlay.display().to_string()));
     }
+    let report = build_staging(layout, instance_id, base_files)?;
+    commit_staging(layout, instance_id)?;
+    Ok(report)
+}
+
+/// 只建 `.overlay.staging/`，不提交。基座切换要在提交前把内容包重放进去。
+pub(crate) fn build_staging(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    base_files: &Path,
+) -> LauncherResult<MaterializeReport> {
+    let staging = layout.overlay_staging_dir(instance_id)?;
     if staging.exists() {
         std::fs::remove_dir_all(&staging)
             .map_err(|err| io_failure("清理 overlay 暂存", &staging, &err))?;
@@ -65,8 +76,8 @@ pub fn materialize(
         }
 
         // WalkDir 先产出目录再产出其子项；目录已建，这里只做并行链接。
-        files.par_iter().try_for_each(|(source, target)| {
-            match std::fs::hard_link(source, target) {
+        files.par_iter().try_for_each(
+            |(source, target)| match std::fs::hard_link(source, target) {
                 Ok(()) => {
                     linked.fetch_add(1, Ordering::Relaxed);
                     Ok(())
@@ -77,8 +88,8 @@ pub fn materialize(
                     copied.fetch_add(1, Ordering::Relaxed);
                     Ok(())
                 }
-            }
-        })
+            },
+        )
     })();
 
     if let Err(err) = result {
@@ -87,10 +98,37 @@ pub fn materialize(
     }
     report.linked = linked.load(Ordering::Relaxed);
     report.copied = copied.load(Ordering::Relaxed);
-
-    std::fs::rename(&staging, &overlay)
-        .map_err(|err| io_failure("提交 overlay", &overlay, &err))?;
     Ok(report)
+}
+
+/// 把 `.overlay.staging/` 原子换到 `overlay/`；旧 overlay 先挪到 `.overlay.old-*`。
+pub(crate) fn commit_staging(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<()> {
+    let staging = layout.overlay_staging_dir(instance_id)?;
+    let overlay = layout.overlay_dir(instance_id)?;
+    let old = layout
+        .instance_root(instance_id)?
+        .join(format!(".overlay.old-{}", super::session_stamp()));
+    let had_overlay = overlay.exists();
+    if had_overlay {
+        std::fs::rename(&overlay, &old)
+            .map_err(|err| io_failure("暂存旧 overlay", &overlay, &err))?;
+    }
+    if let Err(err) = std::fs::rename(&staging, &overlay) {
+        if had_overlay {
+            let _ = std::fs::rename(&old, &overlay);
+        }
+        return Err(io_failure("提交 overlay", &overlay, &err));
+    }
+    if had_overlay {
+        let _ = std::fs::remove_dir_all(&old);
+    }
+    Ok(())
+}
+
+pub(crate) fn discard_staging(layout: &LauncherLayout, instance_id: &str) {
+    if let Ok(staging) = layout.overlay_staging_dir(instance_id) {
+        let _ = std::fs::remove_dir_all(staging);
+    }
 }
 
 /// 覆盖 overlay 内一个文件：先 unlink（断开基座硬链接），再原子写。

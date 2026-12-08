@@ -31,17 +31,9 @@ fn save_instance(host: &Arc<LauncherHost>, dir: &TestDir, id: &str) -> PathBuf {
         vec![content_root_json("data", "data")],
     )
     .expect("实例");
-    saves::set_save_roots(
-        &host.layout,
-        id,
-        vec![save_root_json("saves", "saves")],
-    )
-    .expect("存档根");
-    let root = host
-        .layout
-        .game_dir(id)
-        .expect("游戏目录")
-        .join("saves");
+    saves::set_save_roots(&host.layout, id, vec![save_root_json("saves", "saves")])
+        .expect("存档根");
+    let root = host.layout.game_dir(id).expect("游戏目录").join("saves");
     std::fs::create_dir_all(&root).expect("存档目录");
     root
 }
@@ -73,6 +65,51 @@ fn save_list_reports_entries_and_approval() {
     assert_eq!(paths, vec!["auto/slot2.bin", "slot1.bin"]);
     assert_eq!(listing.entries[1].bytes, 3);
     assert_eq!(listing.entries[1].root_id, "saves");
+}
+
+#[test]
+fn prelaunch_snapshot_creates_backup_and_keeps_ten() {
+    // 风险：启动前快照失败/无限增长，把玩家存档目录的备份配额冲掉。
+    let dir = TestDir::new("save-prelaunch");
+    let host = test_host(dir.path());
+    let root = save_instance(&host, &dir, "inst-pre");
+    write_save(&root, "slot1.bin", b"payload");
+    std::fs::write(
+        host.layout
+            .game_dir("inst-pre")
+            .unwrap()
+            .join("emuera.config"),
+        b"config",
+    )
+    .unwrap();
+    let instance = store::load_instance(&host.layout, "inst-pre").expect("实例");
+
+    for _ in 0..12 {
+        saves::snapshot_before_launch(&host, &instance).expect("快照");
+    }
+    let listing = saves::backups(&host, "inst-pre").expect("列表");
+    assert_eq!(listing.len(), saves::PRELAUNCH_KEEP);
+    assert!(listing.iter().all(|item| item.reason == "pre-launch"));
+    assert!(
+        host.layout
+            .save_backups_dir("inst-pre")
+            .unwrap()
+            .join(format!("{}.config", listing[0].id))
+            .is_file(),
+        "启动前快照要带 emuera.config"
+    );
+}
+
+#[test]
+fn launch_still_works_when_there_is_nothing_to_snapshot() {
+    // 风险：没有存档文件时把快照错误当成启动错误。
+    let dir = TestDir::new("save-prelaunch-empty");
+    let host = test_host(dir.path());
+    save_instance(&host, &dir, "inst-empty");
+    let instance = store::load_instance(&host.layout, "inst-empty").expect("实例");
+    assert!(saves::snapshot_before_launch(&host, &instance)
+        .expect("空存档不是错误")
+        .is_none());
 }
 
 #[test]
@@ -154,8 +191,8 @@ fn restore_unknown_backup_is_rejected() {
     let dir = TestDir::new("save-restore-missing");
     let host = test_host(dir.path());
     save_instance(&host, &dir, "inst-rs2");
-    let err = saves::restore(&host, "inst-rs2", "bk-nope", Default::default())
-        .expect_err("找不到必须拒");
+    let err =
+        saves::restore(&host, "inst-rs2", "bk-nope", Default::default()).expect_err("找不到必须拒");
     assert_eq!(
         err.code,
         ErrorCode::SaveRestoreFailed.as_str(),
@@ -210,7 +247,9 @@ fn backup_retention_keeps_newest_and_spares_safety_backups() {
     saves::restore(
         &host,
         "inst-keep",
-        &saves::backups(&host, "inst-keep").expect("列表")[0].id.clone(),
+        &saves::backups(&host, "inst-keep").expect("列表")[0]
+            .id
+            .clone(),
         Default::default(),
     )
     .expect("恢复（顺带产生 pre-restore 备份）");
@@ -327,13 +366,7 @@ fn export_writes_zip_under_root_entry_names() {
     write_save(&root, "auto/slot2.bin", b"two");
 
     let dest = dir.join("out").join("saves.zip");
-    saves::export_to(
-        &host,
-        "inst-exp",
-        SaveExportRequestDto::default(),
-        &dest,
-    )
-    .expect("导出");
+    saves::export_to(&host, "inst-exp", SaveExportRequestDto::default(), &dest).expect("导出");
     let file = std::fs::File::open(&dest).expect("导出文件");
     let mut archive = zip::ZipArchive::new(file).expect("是 ZIP");
     let mut names: Vec<String> = (0..archive.len())

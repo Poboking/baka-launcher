@@ -596,6 +596,14 @@ pub fn start_blocking(
         json!({ "instanceId": instance_id, "status": starting }),
     );
 
+    // 启动前快照：只写 `backups/saves/`，不碰游戏目录；失败只记日志，不阻断启动。
+    if let Err(err) = super::saves::snapshot_before_launch(host, &instance) {
+        eprintln!(
+            "[launcher] 启动前存档快照失败：instance={} err={} detail={:?}",
+            instance_id, err.message, err.detail
+        );
+    }
+
     let spawned = match prepare_and_spawn(host, &instance) {
         Ok(spawned) => spawned,
         Err(err) => {

@@ -100,7 +100,7 @@ data/
     launch.json
     logs/
     snapshots/
-    transactions/<txn>/
+    transactions/<txn>/      # journal.json + instance.json + snapshot/{overlay,content,game}
   packages/<blake3>.zip
   workshop/index.db
   runtimes/<runtimeId>/<version>/
@@ -229,7 +229,7 @@ Emuera 的 `emuera.config` 只认 exe 同目录，所以隔离必须是完整根
 2. 基座每个文件 `CreateHardLinkW`；跨卷失败回退 `CopyFileEx`。
 3. 按 `content.lock.json` 加载顺序覆盖：目标存在且是硬链接 → 先 unlink，再写包内文件。
 4. 写 lockfile，`overlay.staging` 原子换成 `overlay/`。
-5. `saves/` 独立，不参与替换。
+5. 存档根不参与内容替换；`savePolicy=overlay` 时切基座会把旧根里的存档目录原样搬进新暂存，再换根。
 
 同卷 500 MB / 5k 文件目标 ≤ 300 ms；跨卷 SSD ≤ 2 s。启动不复制。
 
@@ -237,9 +237,17 @@ Emuera 的 `emuera.config` 只认 exe 同目录，所以隔离必须是完整根
 
 - **基座版本**：更新生成新 `baseId`，旧基座保留最近 3 份；实例切 `baseId` 即回滚版本。
 - **overlay 事务**：装/卸 Mod、切基座前建 `transactions/<txn>/`，备份将被覆盖的文件；失败原子恢复。
-- **存档快照**：启动前异步快照 `sav/` + `emuera.config`；失败只警告，不阻断启动。
+- **存档快照**：启动前快照 `sav/` + `emuera.config`；失败只警告，不阻断启动。
 - **保留**：最近 3 基座、10 次事务、10 份存档快照 + 每日 7 份。
 - UI 两个动作分开：“切换版本”“恢复上次正常状态”；不出现 overlay/事务等词。
+
+实现口径（P4）：
+
+- 事务快照用**硬链接写时复制**，不复制 600 MB 游戏根：`transactions/<txn>/snapshot/{overlay,content,game}/`；跨卷才回退复制。
+- 快照**排除存档根**。恢复前先把当前存档挪到 `transactions/<txn>/save-keep/`，恢复完再放回；回滚内容不覆盖玩家存档。
+- 基座切换先建 `.overlay.staging`，重放已启用的内容包，再把旧 overlay 的存档根搬进 staging，最后原子换根；任一环节失败回到旧 overlay。
+- “恢复上次正常状态”是一叠恢复点：每次恢复把该事务标成 `restored`，再点一次继续退到更早一个恢复点。
+- `transactions/<txn>/state=active|restoring` 在启动时收口；收不干净只记日志，不阻断启动。
 
 ### 8.4 不做的隔离
 
@@ -411,7 +419,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 ## 15. 从 v1 迁移
 
-当前代码是单 crate + `launcher/` 宿主 + 38 条命令 + JSON registry；不回退、不重写。
+当前代码是单 crate + `launcher/` 宿主 + 42 条命令 + JSON registry；不回退、不重写。
 
 1. `schemaVersion=2`：新增 `baseId`、`runtime`、`content`、`overlayMode`；老 `instance.json` 迁移为 `legacy`。
 2. `legacy` 实例继续原地启动；首次装 Mod/更新时自动建立 Base + overlay，迁移存档并保留原目录。

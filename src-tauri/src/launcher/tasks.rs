@@ -451,6 +451,8 @@ fn run_overlay(
             store::save_registry(layout, &mut registry)?;
             Ok(())
         })?;
+        // 新基座建立后只保留最近 3 份；仍被实例引用的旧基座不删。
+        let _ = super::rollback::prune_bases(&host.layout, &game_id, 3);
         Ok(())
     })();
 
@@ -497,7 +499,10 @@ fn cleanup_install_staging(host: &LauncherHost, path: Option<&Path>) {
     };
     if let Err(err) = install::cleanup_staging(&host.layout, path) {
         // 暂存残留不影响实例可用性，留给启动 GC；不把已成功的任务翻成失败。
-        eprintln!("[launcher] 清理安装暂存失败：{}", err.detail.unwrap_or(err.message));
+        eprintln!(
+            "[launcher] 清理安装暂存失败：{}",
+            err.detail.unwrap_or(err.message)
+        );
     }
 }
 
@@ -535,9 +540,8 @@ fn run_install(
         }
     };
     let result: LauncherResult<(String, String)> = (|| {
-        std::fs::create_dir_all(&staging).map_err(|err| {
-            super::error::io_failure("创建安装暂存目录", &staging, &err)
-        })?;
+        std::fs::create_dir_all(&staging)
+            .map_err(|err| super::error::io_failure("创建安装暂存目录", &staging, &err))?;
         let url = entry
             .download_url
             .clone()
@@ -621,9 +625,8 @@ fn run_install(
         } else {
             request.name.clone()
         };
-        let (instance, base_id, skip) = super::commands::register_overlay_instance(
-            &host, request, profile, root, name,
-        )?;
+        let (instance, base_id, skip) =
+            super::commands::register_overlay_instance(&host, request, profile, root, name)?;
         if cancel.load(Ordering::SeqCst) {
             rollback_instance(&host, &instance.id);
             base::remove_dir(&host.layout, &instance.game_id, &base_id);
@@ -783,7 +786,14 @@ fn run_copy(
         }
         done = done.saturating_add(*size);
         if last_emit.elapsed().as_millis() >= PROGRESS_INTERVAL_MS {
-            update_progress(&host, &mut dto, done, total, "正在复制游戏目录", "copyRunning");
+            update_progress(
+                &host,
+                &mut dto,
+                done,
+                total,
+                "正在复制游戏目录",
+                "copyRunning",
+            );
             emit_task(&host, &dto);
             last_emit = std::time::Instant::now();
         }

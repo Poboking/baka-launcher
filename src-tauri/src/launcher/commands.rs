@@ -28,12 +28,14 @@ use super::logs::{self, LogPageDto, LogQuery, LogSessionDto};
 use super::overlay;
 use super::paths::{self, LauncherLayout};
 use super::process::{self, ProcessStatusDto};
+use super::rollback;
 use super::saves::{
     self, RestoreOptionsDto, SaveBackupDto, SaveBackupRequestDto, SaveExportRequestDto,
     SaveImportPlanDto, SaveListingDto, SaveResolutionDto,
 };
 use super::store::{self, StoredExecutable, StoredInstance};
 use super::tasks::{self, TaskDto};
+use super::transaction;
 use super::trust;
 use super::{iso_now, LauncherHost};
 use crate::core::manifest::{Finding, Manifest};
@@ -1010,9 +1012,8 @@ pub(crate) fn remove_instance(
     let instance = store::load_instance(&layout, instance_id)?;
     if instance.state == "preparing" {
         return Err(
-            LauncherErrorDto::new(ErrorCode::InstanceBusy, "实例正在准备，稍后再移除").detail(
-                format!("instance={instance_id} state=preparing"),
-            ),
+            LauncherErrorDto::new(ErrorCode::InstanceBusy, "实例正在准备，稍后再移除")
+                .detail(format!("instance={instance_id} state=preparing")),
         );
     }
     if delete_files {
@@ -1239,6 +1240,57 @@ fn duplicate_overlay_instance(
 }
 
 #[tauri::command]
+pub async fn launcher_base_list(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<Vec<rollback::BaseVersionDto>> {
+    let host = state.inner().clone();
+    block("launcher_base_list", move || {
+        rollback::list_bases(&host.layout, &instance_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn launcher_base_switch(
+    state: HostState<'_>,
+    instance_id: String,
+    base_id: String,
+) -> LauncherResult<InstanceDto> {
+    let host = state.inner().clone();
+    block("launcher_base_switch", move || {
+        let instance = rollback::switch_base(&host, &instance_id, &base_id)?;
+        instance_dto(&host.layout, &instance)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn launcher_restore_points(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<Vec<transaction::RestorePointDto>> {
+    let host = state.inner().clone();
+    block("launcher_restore_points", move || {
+        transaction::restore_points(&host.layout, &instance_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn launcher_restore_last(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<InstanceDto> {
+    let host = state.inner().clone();
+    block("launcher_restore_last", move || {
+        let instance = rollback::restore_last(&host, &instance_id)?;
+        instance_dto(&host.layout, &instance)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn launcher_instance_open_folder(
     state: HostState<'_>,
     instance_id: String,
@@ -1433,6 +1485,8 @@ pub async fn launcher_content_list(
     })
     .await
 }
+
+/* ------------------------------- 内容 ------------------------------- */
 
 /// `launcher_content_plan({ instanceId, archivePath, opts })`：解到暂存 + 出计划，**不写游戏根**。
 #[tauri::command]

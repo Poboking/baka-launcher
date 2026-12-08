@@ -46,10 +46,22 @@ fn remove_stale_overlay_staging(layout: &LauncherLayout, max_age: Duration) -> u
     };
     let mut removed = 0;
     for entry in entries.flatten() {
-        let staging = entry.path().join(".overlay.staging");
-        if staging.is_dir() && stale(&staging, max_age) && std::fs::remove_dir_all(&staging).is_ok()
-        {
-            removed += 1;
+        let root = entry.path();
+        let Ok(children) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for child in children.flatten() {
+            let name = child.file_name().to_string_lossy().to_string();
+            // `.overlay.staging` = 未提交的重建；`.overlay.old-*` = 提交中途留下的旧根。
+            if !(name == ".overlay.staging" || name.starts_with(".overlay.old-")) {
+                continue;
+            }
+            if child.path().is_dir()
+                && stale(&child.path(), max_age)
+                && std::fs::remove_dir_all(child.path()).is_ok()
+            {
+                removed += 1;
+            }
         }
     }
     removed
@@ -130,6 +142,8 @@ mod tests {
         let instance = layout.instances_dir().join("i1");
         let overlay = instance.join(".overlay.staging");
         std::fs::create_dir_all(&overlay).unwrap();
+        let old_overlay = instance.join(".overlay.old-20260101T000000000");
+        std::fs::create_dir_all(&old_overlay).unwrap();
 
         let base = layout.games_dir().join("eratw").join("b1");
         let files_staging = base.join("files.staging");
@@ -137,9 +151,10 @@ mod tests {
 
         // 阈值 0：所有已存在目录都算过期。
         let removed = gc_stale(&layout, Duration::ZERO).unwrap();
-        assert_eq!(removed, 3);
+        assert_eq!(removed, 4);
         assert!(!stale_install.exists());
         assert!(!overlay.exists());
+        assert!(!old_overlay.exists());
         assert!(!files_staging.exists());
         assert!(instance.exists(), "不能删实例根");
         assert!(base.exists(), "不能删基座根");
