@@ -1,0 +1,375 @@
+//! 签名索引快照（`DESIGN.md` §10.2）：**一份签过名的包清单**，本地缓存一份，可重建。
+//!
+//! 索引只回答"有什么包、多大、从哪下、哈希是多少"；它不承诺可用性，也不含脚本。
+//! 签名覆盖 `index.json` 的字节原样，公钥来自源登记（`source.rs`）。
+//!
+//! 缓存落点 `launcher/workshop/cache/<source>/{index.json,index.sig}`：启动不读，进工坊
+//! 视图才懒加载；源删掉缓存一起清，重建只靠一次同步。
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::source::{WorkshopSourceDto, INDEX_FILE, INDEX_SIGNATURE_FILE};
+use crate::engine::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::engine::paths::{self, LauncherLayout};
+use crate::engine::signed::{self, TrustedKey};
+
+pub(crate) const INDEX_SCHEMA: u32 = 1;
+/// 索引字节上限：1 万包的量级也就几 MB；8 MiB 是"明显畸形"的分界。
+pub(crate) const MAX_INDEX_BYTES: usize = 8 * 1024 * 1024;
+
+/// 索引里的一条包（`WorkshopPackage`）。未知字段原样保留，宿主只是过客。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexPackageDto {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub version: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub game_id: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    #[serde(default)]
+    pub homepage: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// 包下载地址：`https://…`，或相对本地源目录的路径。
+    pub download_url: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub load_order: i64,
+    #[serde(default)]
+    pub requires: Vec<IndexRequirementDto>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexRequirementDto {
+    pub id: String,
+    #[serde(default)]
+    pub version: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkshopIndexDto {
+    pub schema_version: u32,
+    pub source: String,
+    #[serde(default)]
+    pub generated_at: Option<String>,
+    pub packages: Vec<IndexPackageDto>,
+}
+
+fn cache_pair(layout: &LauncherLayout, source_id: &str) -> LauncherResult<(PathBuf, PathBuf)> {
+    let dir = layout.workshop_cache_dir(source_id)?;
+    Ok((dir.join(INDEX_FILE), dir.join(INDEX_SIGNATURE_FILE)))
+}
+
+/// 验签 + 解析 + 缓存。**先验签再解析**：一份没签过的索引没有资格参与决策。
+pub(crate) fn accept(
+    layout: &LauncherLayout,
+    source: &WorkshopSourceDto,
+    bytes: &[u8],
+    signature_text: &str,
+) -> LauncherResult<WorkshopIndexDto> {
+    if bytes.len() > MAX_INDEX_BYTES {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
+                .detail(format!("{} 字节", bytes.len())),
+        );
+    }
+    let keys = super::source::keys_of(layout, &source.id)?;
+    verify(keys, bytes, signature_text, &source.id)?;
+    let index: WorkshopIndexDto = serde_json::from_slice(bytes)
+        .map_err(|err| internal("工坊索引无法解析").detail(err.to_string()))?;
+    if let Some(problem) = index_problem(&index, &source.id) {
+        return Err(LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "工坊索引不可用").detail(problem));
+    }
+    write_cache(layout, &source.id, bytes, signature_text)?;
+    Ok(index)
+}
+
+fn verify(
+    keys: Vec<TrustedKey>,
+    bytes: &[u8],
+    signature_text: &str,
+    source_id: &str,
+) -> LauncherResult<()> {
+    let signature = signed::decode_signature(signature_text)?;
+    let signer = signed::verify(&keys, bytes, signature, &format!("工坊索引（{source_id}）"))?;
+    if signer != source_id {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::TrustRequired, "索引不是这个源签的")
+                .detail(format!("源 {source_id} / 签名者 {signer}")),
+        );
+    }
+    Ok(())
+}
+
+fn index_problem(index: &WorkshopIndexDto, source_id: &str) -> Option<String> {
+    if index.schema_version != INDEX_SCHEMA {
+        return Some(format!(
+            "schemaVersion 只认 {INDEX_SCHEMA}，读到 {}",
+            index.schema_version
+        ));
+    }
+    if index.source != source_id {
+        return Some(format!("索引声明的源是 {}，与 {}", index.source, source_id));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for package in &index.packages {
+        if !paths::valid_component(&package.id) {
+            return Some(format!("包 id 形状非法：{}", package.id));
+        }
+        if !paths::valid_component(&package.version) {
+            return Some(format!("{} 的版本形状非法：{}", package.id, package.version));
+        }
+        if package.download_url.trim().is_empty() {
+            return Some(format!("{} 没有下载地址", package.id));
+        }
+        if !crate::engine::content::is_hex_sha256(&package.sha256) {
+            return Some(format!("{} 的 sha256 形状非法", package.id));
+        }
+        if !seen.insert(format!("{}@{}", package.id, package.version)) {
+            return Some(format!("索引里重复的版本：{}@{}", package.id, package.version));
+        }
+    }
+    None
+}
+
+fn write_cache(
+    layout: &LauncherLayout,
+    source_id: &str,
+    bytes: &[u8],
+    signature_text: &str,
+) -> LauncherResult<()> {
+    let (index_path, sig_path) = cache_pair(layout, source_id)?;
+    if let Some(dir) = index_path.parent() {
+        std::fs::create_dir_all(dir).map_err(|err| io_failure("创建工坊缓存", dir, &err))?;
+    }
+    // 先写签名再写索引：反过来的话，中途失败会留下"新索引 + 旧签名"的错配。
+    let sig_tmp = sig_path.with_extension("sig.tmp");
+    std::fs::write(&sig_tmp, signature_text.trim().as_bytes())
+        .map_err(|err| io_failure("写入索引签名", &sig_tmp, &err))?;
+    std::fs::rename(&sig_tmp, &sig_path).map_err(|err| io_failure("替换索引签名", &sig_path, &err))?;
+    let index_tmp = index_path.with_extension("json.tmp");
+    std::fs::write(&index_tmp, bytes).map_err(|err| io_failure("写入索引缓存", &index_tmp, &err))?;
+    std::fs::rename(&index_tmp, &index_path)
+        .map_err(|err| io_failure("替换索引缓存", &index_path, &err))
+}
+
+/// 读缓存（不做网络）：离线打开工坊也能看见上次的清单。
+pub(crate) fn read_cached(
+    layout: &LauncherLayout,
+    source: &WorkshopSourceDto,
+) -> LauncherResult<Option<WorkshopIndexDto>> {
+    let (index_path, sig_path) = cache_pair(layout, &source.id)?;
+    if !index_path.is_file() || !sig_path.is_file() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&index_path).map_err(|err| io_failure("读取索引缓存", &index_path, &err))?;
+    let signature_text = std::fs::read_to_string(&sig_path)
+        .map_err(|err| io_failure("读取索引签名", &sig_path, &err))?;
+    let keys = super::source::keys_of(layout, &source.id)?;
+    verify(keys, &bytes, &signature_text, &source.id)?;
+    let index: WorkshopIndexDto = serde_json::from_slice(&bytes)
+        .map_err(|err| internal("索引缓存无法解析").detail(err.to_string()))?;
+    if let Some(problem) = index_problem(&index, &source.id) {
+        return Err(LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "索引缓存不可用").detail(problem));
+    }
+    Ok(Some(index))
+}
+
+/// 本地目录源：`<dir>/index.json` + `<dir>/index.sig`。
+pub(crate) fn read_dir_source(location: &str) -> LauncherResult<(Vec<u8>, String)> {
+    let dir = Path::new(location);
+    let index_path = dir.join(INDEX_FILE);
+    let sig_path = dir.join(INDEX_SIGNATURE_FILE);
+    let bytes = std::fs::read(&index_path).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "源目录里没有 index.json")
+            .detail(format!("{}：{err}", index_path.display()))
+    })?;
+    let signature = std::fs::read_to_string(&sig_path).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "源目录里没有 index.sig")
+            .detail(format!("{}：{err}", sig_path.display()))
+    })?;
+    Ok((bytes, signature))
+}
+
+/// HTTPS 源：`<url>` 与 `<url>.sig` 各取一份，各有字节上限。
+pub(crate) async fn fetch_https(
+    client: &reqwest::Client,
+    url: &str,
+) -> LauncherResult<(Vec<u8>, String)> {
+    if !url.starts_with("https://") {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "远端源只接受 https:// 地址")
+                .detail(url.to_string()),
+        );
+    }
+    let body = http_text(client, url, MAX_INDEX_BYTES).await?;
+    let signature = http_text(client, &format!("{url}.sig"), 4096).await?;
+    let signature = String::from_utf8(signature)
+        .map_err(|_| internal("索引签名不是文本").detail(url.to_string()))?;
+    Ok((body, signature))
+}
+
+async fn http_text(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+) -> LauncherResult<Vec<u8>> {
+    let response = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(|err| internal("取工坊索引失败").detail(format!("{url}：{err}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(
+            internal("取工坊索引失败").detail(format!("{url} 返回 HTTP {status}"))
+        );
+    }
+    if let Some(length) = response.content_length() {
+        if length as usize > limit {
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
+                    .detail(format!("{url}：{length} 字节")),
+            );
+        }
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|err| internal("读工坊索引失败").detail(format!("{url}：{err}")))?;
+    if bytes.len() > limit {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
+                .detail(format!("{url}：{} 字节", bytes.len())),
+        );
+    }
+    Ok(bytes.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ed25519_dalek::{Signer, SigningKey};
+
+    fn key_hex() -> String {
+        hex::encode(SigningKey::from_bytes(&[11u8; 32]).verifying_key().to_bytes())
+    }
+
+    fn layout(tag: &str) -> LauncherLayout {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let unique = SEQ.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "baka-workshop-index-{tag}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+        layout.ensure_root().unwrap();
+        layout
+    }
+
+    fn source(layout: &LauncherLayout) -> WorkshopSourceDto {
+        super::super::source::add(
+            layout,
+            "era-community",
+            "ERB 工坊",
+            "dir",
+            &std::env::temp_dir().to_string_lossy(),
+            &key_hex(),
+            "2026-12-09T02:00:00Z",
+        )
+        .expect("加源")
+    }
+
+    fn index_bytes(source_id: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 1,
+            "source": source_id,
+            "generatedAt": "2026-12-09T02:00:00Z",
+            "packages": [{
+                "id": "era-extra-voices",
+                "name": "追加口上",
+                "version": "1.2.0",
+                "kind": "mod",
+                "gameId": "eratw",
+                "downloadUrl": "packages/era-extra-voices-1.2.0.zip",
+                "sha256": "a".repeat(64),
+                "size": 1024,
+                "loadOrder": 10,
+                "requires": [{ "id": "eratw", "version": "^0.1" }],
+                "conflicts": []
+            }]
+        }))
+        .unwrap()
+    }
+
+    /// 风险：索引被改一字节还照用，工坊就成了"任意包清单注入"。
+    #[test]
+    fn tampered_index_is_refused() {
+        let layout = layout("tamper");
+        let source = source(&layout);
+        let bytes = index_bytes(&source.id);
+        let signature = hex::encode(SigningKey::from_bytes(&[11u8; 32]).sign(&bytes).to_bytes());
+        accept(&layout, &source, &bytes, &signature).expect("正常索引");
+
+        let mut tampered = bytes.clone();
+        tampered.push(b' ');
+        let err = accept(&layout, &source, &tampered, &signature).expect_err("改过索引必须拒");
+        assert_eq!(err.code, ErrorCode::TrustRequired.as_str(), "{}", err.message);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 风险：别的源签的索引被当成本源索引（跨源替换），包来源就串了。
+    #[test]
+    fn index_from_other_source_is_refused() {
+        let layout = layout("other");
+        let source = source(&layout);
+        let bytes = index_bytes("someone-else");
+        let signature = hex::encode(SigningKey::from_bytes(&[11u8; 32]).sign(&bytes).to_bytes());
+        let err = accept(&layout, &source, &bytes, &signature).expect_err("换源必须拒");
+        assert!(err.message.contains("不可用"), "{}", err.message);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 缓存必须能离线读回，且读回时照样验签。
+    #[test]
+    fn cache_roundtrip_verifies_again() {
+        let layout = layout("cache");
+        let source = source(&layout);
+        let bytes = index_bytes(&source.id);
+        let signature = hex::encode(SigningKey::from_bytes(&[11u8; 32]).sign(&bytes).to_bytes());
+        accept(&layout, &source, &bytes, &signature).expect("落缓存");
+        let cached = read_cached(&layout, &source).expect("读缓存").expect("有缓存");
+        assert_eq!(cached.packages.len(), 1);
+        assert_eq!(cached.packages[0].load_order, 10);
+        let (_, sig_path) = cache_pair(&layout, &source.id).unwrap();
+        std::fs::write(&sig_path, hex::encode([0u8; 64])).unwrap();
+        assert!(read_cached(&layout, &source).is_err(), "缓存签名坏了必须报错");
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+}

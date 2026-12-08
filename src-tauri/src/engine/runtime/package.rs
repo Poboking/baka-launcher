@@ -21,6 +21,7 @@ use crate::core::runtime_pkg::{
     RuntimeFile, RuntimePackage, MANIFEST_NAME, PLACEHOLDERS, RUNTIME_PKG_SCHEMA, SIGNATURE_NAME,
 };
 use crate::engine::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::engine::signed;
 use crate::engine::{paths, store, trust};
 
 /// 包内条目上限（防 zip 炸弹的第一道闸；运行时包不可能有这么多文件）。
@@ -283,7 +284,7 @@ fn is_sha256(raw: &str) -> bool {
 fn signature_problem(
     candidate: &Candidate,
     keys: &[TrustedKeyDto],
-) -> Result<String, LauncherErrorDto> {
+) -> LauncherResult<String> {
     if keys.is_empty() {
         return Err(LauncherErrorDto::new(
             ErrorCode::TrustRequired,
@@ -291,27 +292,12 @@ fn signature_problem(
         )
         .detail("请先添加发布者公钥（一次），之后的包自动校验".to_string()));
     }
-    let signature = ed25519_dalek::Signature::from_slice(&candidate.signature).map_err(|_| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "签名长度不是 64 字节")
-    })?;
-    for key in keys {
-        let Ok(bytes) = hex::decode(&key.public_key) else {
-            continue;
-        };
-        let Ok(array) = <[u8; 32]>::try_from(bytes.as_slice()) else {
-            continue;
-        };
-        let Ok(verifying) = ed25519_dalek::VerifyingKey::from_bytes(&array) else {
-            continue;
-        };
-        if verifying.verify_strict(&candidate.bytes, &signature).is_ok() {
-            return Ok(key.id.clone());
-        }
-    }
-    Err(
-        LauncherErrorDto::new(ErrorCode::TrustRequired, "签名验证失败：这个包不是已登记公钥签的")
-            .detail("清单字节被改动过，或者发布者换了密钥".to_string()),
-    )
+    let signature = signed::signature_from_bytes(&candidate.signature)?;
+    let trusted: Vec<signed::TrustedKey> = keys
+        .iter()
+        .filter_map(|key| signed::TrustedKey::from_hex(&key.id, &key.public_key))
+        .collect();
+    signed::verify(&trusted, &candidate.bytes, signature, "运行时包")
 }
 
 /// 完整校验（不落盘）：签名 → 清单自检 → 包内每个文件的大小与哈希 → 不许有多余条目。

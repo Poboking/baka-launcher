@@ -92,13 +92,41 @@ fn build_plan(
     let _ = std::fs::remove_file(&container);
     let unpacked = staging.join(STAGING_UNPACKED);
 
-    let manifest_bytes = std::fs::read(unpacked.join(MANIFEST_FILE)).map_err(|e| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "内容包里没有 pack.json")
-            .detail(format!("{}：{e}", unpacked.join(MANIFEST_FILE).display()))
+    let manifest_path = match (
+        unpacked.join(MANIFEST_FILE).is_file(),
+        unpacked.join(EXTERNAL_MANIFEST_FILE).is_file(),
+    ) {
+        (true, false) => unpacked.join(MANIFEST_FILE),
+        (false, true) => unpacked.join(EXTERNAL_MANIFEST_FILE),
+        (true, true) => {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ArchiveInvalid,
+                "内容包里同时有 pack.json 与 baka.package.json，已拒绝",
+            )
+            .detail(format!("{}", unpacked.display())));
+        }
+        (false, false) => {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ArchiveInvalid,
+                "内容包里没有清单",
+            )
+            .detail(format!("{}：缺 pack.json / baka.package.json", unpacked.display())));
+        }
+    };
+    let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| {
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "内容包清单读不出来")
+            .detail(format!("{}：{e}", manifest_path.display()))
     })?;
     let manifest: PackManifestDto = serde_json::from_slice(&manifest_bytes).map_err(|e| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "pack.json 无法解析").detail(e.to_string())
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "包清单无法解析").detail(e.to_string())
     })?;
+    // 外部清单在暂存里落成内部名：apply 之后整条链路只认识 `pack.json` 一份。
+    // 字节原样复制——签名验的是它，改一个空格就与来源脱钩了。
+    if manifest_path.file_name().and_then(|name| name.to_str()) == Some(EXTERNAL_MANIFEST_FILE) {
+        let internal = unpacked.join(MANIFEST_FILE);
+        std::fs::write(&internal, &manifest_bytes)
+            .map_err(|e| io_failure("落内部清单", &internal, &e))?;
+    }
     validate_manifest(&manifest, instance)?;
 
     // 包内条目：只认 `{rootId}/{path}`（清单是唯一权威，多余条目只报不计）
@@ -323,7 +351,11 @@ fn build_plan(
         .collect();
     let mut extras: Vec<&String> = available
         .keys()
-        .filter(|name| name.as_str() != MANIFEST_FILE && !declared.contains(*name))
+        .filter(|name| {
+            let name = name.as_str();
+            name != MANIFEST_FILE && name != EXTERNAL_MANIFEST_FILE && name != EXTERNAL_SIGNATURE_FILE
+                && !declared.contains(name)
+        })
         .collect();
     if !extras.is_empty() {
         extras.sort();

@@ -32,6 +32,8 @@ pub const VERIFY_CACHE_DIR: &str = "verify-cache";
 pub const BASE_FILES_SUBDIR: &str = "files";
 pub const OVERLAY_SUBDIR: &str = "overlay";
 pub const RUNTIME_DIR: &str = "runtime";
+/// 创意工坊（`launcher/workshop/`）：`sources.json` + 每源索引缓存。启动时不读，进工坊视图才懒加载。
+pub const WORKSHOP_DIR: &str = "workshop";
 pub const TRASH_DIR: &str = "trash";
 /// 实例级事务台账（`instances/{id}/transactions/{txnId}/`）。
 ///
@@ -333,6 +335,7 @@ impl LauncherLayout {
             self.runtime_dir(),
             self.project_staging_root(),
             self.install_root(),
+            self.workshop_dir(),
         ] {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| super::error::io_failure("创建启动器目录", &dir, &e))?;
@@ -403,6 +406,22 @@ impl LauncherLayout {
 
     pub fn runtime_dir(&self) -> PathBuf {
         self.root.join(RUNTIME_DIR)
+    }
+
+    /// 工坊根：`launcher/workshop/`（`sources.json` + `cache/<source>/`）。
+    pub fn workshop_dir(&self) -> PathBuf {
+        self.root.join(WORKSHOP_DIR)
+    }
+
+    /// 一个源的索引缓存目录（源 id 先过单段名字闸）。
+    pub fn workshop_cache_dir(&self, source_id: &str) -> LauncherResult<PathBuf> {
+        if !valid_component(source_id) {
+            return Err(escape(
+                "工坊源 id 形状非法",
+                format!("sourceId={source_id}"),
+            ));
+        }
+        Ok(self.workshop_dir().join("cache").join(source_id))
     }
 
     pub fn trash_dir(&self) -> PathBuf {

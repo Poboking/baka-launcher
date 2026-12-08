@@ -20,6 +20,11 @@ pub(super) const PLAN_FILE: &str = "plan.json";
 pub(super) const STAGING_CONTAINER: &str = "pack.zip";
 pub(super) const STAGING_UNPACKED: &str = "unpacked";
 pub(super) const MANIFEST_FILE: &str = "pack.json";
+/// 对外包清单（`P5-0` 冻结）：工坊包在外层带 `baka.package.json` + 签名，进链路后
+/// 与本地内容包走同一条落盘路径。清单按顺序找，先找到的为准；两个都在 ⇒ 拒（不猜用哪个）。
+pub(super) const EXTERNAL_MANIFEST_FILE: &str = "baka.package.json";
+/// 外部包签名文件名：进暂存后不再是"多余条目"，也不参与落盘（签名属于来源，不属于内容）。
+pub(super) const EXTERNAL_SIGNATURE_FILE: &str = "baka.package.sig";
 /// 计划里列出的「包内多余条目」上限（全列会把 UI 打满）。
 pub(super) const MAX_LISTED_EXTRAS: usize = 5;
 
@@ -403,13 +408,13 @@ pub(crate) fn archive_error_for(what: &str, detail: String) -> LauncherErrorDto 
     .detail(detail)
 }
 
-pub(super) fn is_hex_sha256(text: &str) -> bool {
+pub(crate) fn is_hex_sha256(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// 根 id 的形状闸。根 id 来自 adapter（宿主不解释语义），但它会参与**字符串对账**，
 /// 所以这里只保证「它拼不出路径」：不许分隔符、冒号、上下级、控制字符。
-pub(super) fn root_id_problem(root_id: &str) -> Option<String> {
+pub(crate) fn root_id_problem(root_id: &str) -> Option<String> {
     if root_id.is_empty() || root_id.len() > 64 {
         return Some(format!("根 id 长度必须在 1..=64：{root_id:?}"));
     }

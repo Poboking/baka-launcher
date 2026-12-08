@@ -28,10 +28,12 @@ pub mod rollback;
 pub mod runtime;
 pub mod saves;
 pub mod sched;
+pub(crate) mod signed;
 pub mod store;
 pub mod tasks;
 pub mod transaction;
 pub mod trust;
+pub mod workshop;
 
 #[cfg(test)]
 mod content_tests;
