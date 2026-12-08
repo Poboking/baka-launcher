@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
-import type { BaseVersion, Inspection, VerifyResult } from '../api/types';
+import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
 import { useAsk } from '../components/Ask';
 import { copy, f, stateText } from '../copy';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
@@ -44,6 +44,7 @@ export default function InstanceView({
   const [verifyBusy, setVerifyBusy] = useState<'quick' | 'deep' | null>(null);
   const [verifyMs, setVerifyMs] = useState<number | null>(null);
   const [bases, setBases] = useState<BaseVersion[] | null>(null);
+  const [usage, setUsage] = useState<DiskUsage | null>(null);
   const [busy, setBusy] = useState(false);
   const ask = useAsk();
 
@@ -64,6 +65,23 @@ export default function InstanceView({
   useEffect(() => {
     void load();
   }, [load, revision]);
+
+  // 占用单独取：它要遍历实例目录，不该把详情页首帧一起拖住。
+  useEffect(() => {
+    let alive = true;
+    setUsage(null);
+    void libraryApi
+      .usage(instanceId)
+      .then((value) => {
+        if (alive) setUsage(value);
+      })
+      .catch(() => {
+        if (alive) setUsage(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [instanceId, revision]);
 
   // 换实例就把上一台的校验结论摘掉：那是别人的文件。
   useEffect(() => {
@@ -298,7 +316,7 @@ export default function InstanceView({
 
               <dt>{copy.detail.section.disk}</dt>
               <dd>
-                {inspection ? formatBytes(inspection.diskUsageBytes) : '—'}
+                {usage ? formatBytes(usage.bytes) : '—'}
                 <span className="mono"> · {f(copy.library.launchCount, { count: item.launchCount })}</span>
               </dd>
 

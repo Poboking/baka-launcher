@@ -23,6 +23,7 @@ import type {
   SaveListing,
   SourceAdopt,
   TaskDto,
+  DiskUsage,
   VerifyResult,
   WorkshopIndex,
   WorkshopLock,
@@ -38,6 +39,7 @@ const call = invoke;
 export const library = {
   list: () => call<InstanceDto[]>('launcher_instance_list'),
   get: (instanceId: string) => call<Inspection>('launcher_instance_get', { instanceId }),
+  usage: (instanceId: string) => call<DiskUsage>('launcher_instance_usage', { instanceId }),
   create: (request: CreateInstanceRequest, profile: LaunchProfile) =>
     call<{ instance: InstanceDto; task: TaskDto | null }>('launcher_instance_create', {
       request,

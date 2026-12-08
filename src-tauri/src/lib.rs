@@ -76,6 +76,7 @@ pub fn run() {
             host::commands::launcher_instance_get,
             host::commands::launcher_instance_verify,
             host::commands::launcher_instance_verify_deep,
+            host::commands::launcher_instance_usage,
             host::commands::launcher_instance_create,
             host::commands::launcher_instance_update,
             host::commands::launcher_instance_remove,

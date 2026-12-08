@@ -182,8 +182,12 @@ export interface Inspection {
     logDir: string;
     backupDir: string;
   };
-  diskUsageBytes: number;
   warnings: string[];
+}
+
+export interface DiskUsage {
+  bytes: number;
+  files: number;
 }
 
 export interface PackManifest {

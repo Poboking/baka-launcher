@@ -124,13 +124,33 @@ pub async fn launcher_instance_get(
                     .to_string_lossy()
                     .to_string(),
             },
-            disk_usage_bytes: layout
-                .instance_root(&instance.id)
-                .map(|root| dir_size(&root))
-                .unwrap_or(0),
             warnings,
         };
         Ok(inspection)
+    })
+    .await
+}
+
+/// `launcher_instance_usage`：实例占用（体积 + 条目数）。
+///
+/// 单独一条命令：详情页打开时不该为了一个展示字段去遍历十几万目录条目。
+#[tauri::command]
+pub async fn launcher_instance_usage(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<DiskUsageDto> {
+    let host = state.inner().clone();
+    block("launcher_instance_usage", move || {
+        let root = host.layout.instance_root(&instance_id)?;
+        let (mut bytes, mut files) = (0u64, 0u64);
+        // 只算玩家能理解的几处：游戏文件、存档备份、内容包、日志。
+        // 事务快照是内部账（老版本一个就 16k 个硬链接），算进去只会让人以为启动器很胖。
+        for part in ["overlay", "game", "backups", "content", "logs"] {
+            let (part_bytes, part_files) = dir_usage(&root.join(part));
+            bytes = bytes.saturating_add(part_bytes);
+            files += part_files;
+        }
+        Ok(DiskUsageDto { bytes, files })
     })
     .await
 }

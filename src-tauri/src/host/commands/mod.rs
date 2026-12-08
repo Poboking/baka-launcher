@@ -130,8 +130,15 @@ pub struct InspectionDto {
     pub executable: ExecutableInspectionDto,
     pub runtime: RuntimeInspectionDto,
     pub paths: PathsDto,
-    pub disk_usage_bytes: u64,
     pub warnings: Vec<String>,
+}
+
+/// 实例占用（单独一条命令：详情页不该为了一个展示字段去遍历整棵树）。
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskUsageDto {
+    pub bytes: u64,
+    pub files: u64,
 }
 
 /// 基座只读校验结果。`ok` 只表示「清单内文件全部匹配且无额外文件」，不触发修复。
@@ -219,24 +226,26 @@ fn save_root_paths(instance: &StoredInstance, root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// 目录体积（详情页读一次；读不动就按 0 计并给一条 warning 都不值——静默 0 可接受，
-/// 因为它是展示字段，不是判据）。
-fn dir_size(root: &Path) -> u64 {
-    let mut total = 0u64;
+/// 目录体积与条目数。
+///
+/// 读不动就按 0 计：它是展示字段，不是判据，静默 0 比一条报错更有用。
+pub(crate) fn dir_usage(root: &Path) -> (u64, u64) {
+    let (mut bytes, mut files) = (0u64, 0u64);
     for entry in walkdir::WalkDir::new(root).follow_links(false) {
         let Ok(entry) = entry else {
             continue;
         };
         if entry.file_type().is_file() {
-            total = total.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+            files += 1;
+            bytes = bytes.saturating_add(entry.metadata().map(|meta| meta.len()).unwrap_or(0));
         }
     }
-    total
+    (bytes, files)
 }
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 65] = [
+pub const COMMAND_NAMES: [&str; 66] = [
     "launcher_game_probe",
     "launcher_game_define",
     "launcher_runtime_list",
@@ -265,6 +274,7 @@ pub const COMMAND_NAMES: [&str; 65] = [
     "launcher_instance_get",
     "launcher_instance_verify",
     "launcher_instance_verify_deep",
+    "launcher_instance_usage",
     "launcher_instance_create",
     "launcher_instance_update",
     "launcher_instance_remove",
