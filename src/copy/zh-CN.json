@@ -104,6 +104,8 @@
       "lastExit": "上次退出",
       "verify": "校验"
     },
+    "rename": "改名",
+    "renamePrompt": "新名字（最多 30 字）",
     "runtimeDirect": "直接运行",
     "runtimeEmuera": "Emuera",
     "runtimeBundled": "随游戏自带",

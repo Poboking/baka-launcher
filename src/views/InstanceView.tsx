@@ -145,6 +145,23 @@ export default function InstanceView({
     }
   };
 
+  const rename = async () => {
+    if (!item) return;
+    const next = window.prompt(copy.detail.renamePrompt, item.name);
+    if (next === null) return;
+    const name = next.trim();
+    if (!name || name === item.name) return;
+    setBusy(true);
+    try {
+      await libraryApi.update(instanceId, { name });
+      await refreshLibrary();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const remove = async () => {
     if (!item) return;
     if (!window.confirm(f(copy.detail.removeConfirm, { name: item.name }))) return;
@@ -185,7 +202,18 @@ export default function InstanceView({
           ←
         </button>
         <div className="detail-title">
-          <h1>{item.name}</h1>
+          <h1>
+            {item.name}
+            <button
+              className="button ghost tiny name-edit"
+              onClick={() => void rename()}
+              disabled={busy}
+              aria-label={copy.detail.rename}
+              title={copy.detail.rename}
+            >
+              ✎
+            </button>
+          </h1>
           <span className="detail-sub">{item.executable.relativePath}</span>
         </div>
         <span className={`pill state-${state}`}>{stateText(state)}</span>
