@@ -310,7 +310,18 @@ fn tree_hash(files: &[ManifestFile]) -> String {
 
 impl Manifest {
     /// 扫描并哈希一棵树。并行只跨文件；单文件顺序读，避免随机 I/O 放大。
+    ///
+    /// 生产路径只用 `build_with_cache`（导入时顺手落热缓存）；这个入口留给测试。
+    #[cfg(test)]
     pub fn build(root: &Path) -> Result<Self, ManifestError> {
+        Self::build_with_cache(root).map(|(manifest, _)| manifest)
+    }
+
+    /// 建清单，顺手把“刚哈希过”的证据写成热缓存。
+    ///
+    /// 导入时本来就把 603 MB 全读了一遍，不落缓存等于让第一次“快速校验”再读一遍；
+    /// 带上 mtime，第一次校验就只剩枚举目录。
+    pub fn build_with_cache(root: &Path) -> Result<(Self, VerifyCache), ManifestError> {
         let raw = collect_files(root)?;
         let hashed: Vec<Result<ManifestFile, ManifestError>> = parallel::io_pool().install(|| {
             raw.par_iter()
@@ -329,12 +340,31 @@ impl Manifest {
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
         let tree = tree_hash(&files);
-        Ok(Self {
+        let manifest = Self {
             schema: MANIFEST_SCHEMA_VERSION,
             algo: MANIFEST_ALGO.to_string(),
             tree,
             files,
-        })
+        };
+        let entries = raw
+            .into_iter()
+            .filter_map(|file| {
+                let modified_ns = file.modified_ns?;
+                Some((
+                    file.relative,
+                    CachedFile {
+                        size: file.size,
+                        modified_ns,
+                    },
+                ))
+            })
+            .collect();
+        let cache = VerifyCache {
+            schema: VERIFY_CACHE_SCHEMA_VERSION,
+            identity: manifest.identity(),
+            entries,
+        };
+        Ok((manifest, cache))
     }
 
     pub fn identity(&self) -> String {

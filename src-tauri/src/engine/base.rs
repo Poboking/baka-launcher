@@ -161,7 +161,7 @@ where
         return Err(err);
     }
 
-    let manifest = match Manifest::build(&files) {
+    let (manifest, verify_cache) = match Manifest::build_with_cache(&files) {
         Ok(manifest) => manifest,
         Err(err) => {
             let _ = std::fs::remove_dir_all(&base_dir);
@@ -179,6 +179,22 @@ where
     if let Err(err) = store::atomic_write(&manifest_file, &encoded) {
         let _ = std::fs::remove_dir_all(&base_dir);
         return Err(err);
+    }
+
+    // 刚哈希过 603 MB，把 size+mtime 一起落成热缓存：第一次“快速校验”就只剩枚举。
+    // 缓存只是加速，写不进去不影响基座本身。
+    if let (Ok(cache_file), Ok(bytes)) = (
+        layout.base_verify_cache_file(game_id, base_id),
+        verify_cache.encode(),
+    ) {
+        if let Err(err) = store::atomic_write(&cache_file, &bytes) {
+            eprintln!(
+                "[launcher] 写建基座校验缓存失败：path={} err={} detail={:?}",
+                cache_file.display(),
+                err.message,
+                err.detail
+            );
+        }
     }
 
     let root = format!("games/{game_id}/{base_id}/files");
@@ -246,5 +262,29 @@ mod tests {
             b"print 1"
         );
         assert_eq!(store::load_base(&layout, "eratw", &base.id).unwrap(), base);
+    }
+
+    #[test]
+    fn import_leaves_a_usable_verify_cache() {
+        // 风险：缓存 identity 与清单对不上，缓存永远不命中，第一次“快速校验”
+        // 又要把整棵基座哈希一遍（603 MB / 45 s），玩家以为界面卡死。
+        let app = TestDir::new("base-cache");
+        let source = TestDir::new("base-cache-src");
+        std::fs::create_dir_all(source.join("ERB")).unwrap();
+        std::fs::write(source.join("ERB").join("main.ERB"), b"print 1").unwrap();
+        std::fs::write(source.join("profile"), b"slot=0").unwrap();
+
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let base = import_source(&layout, "eratw", source.path(), &[], "2026-01-01T00:00:00Z")
+            .expect("导入基座");
+
+        let cache_file = layout.base_verify_cache_file("eratw", &base.id).unwrap();
+        let cache = crate::core::manifest::VerifyCache::decode(
+            &std::fs::read(&cache_file).expect("缓存不存在"),
+        )
+        .expect("缓存不可读");
+        assert_eq!(cache.identity, base.identity, "缓存没绑在这份清单上");
+        assert_eq!(cache.entries.len(), 2, "每个文件都该有一条 size+mtime");
     }
 }
