@@ -309,6 +309,28 @@ export default function WorkshopView() {
     }
   };
 
+  // 只更新「当前源里确实有的」那些包：别的源的包得回到它自己的源去更新。
+  const updatableIds = useMemo(
+    () =>
+      updates
+        .filter((update) => packages?.some((item) => item.id === update.id))
+        .map((update) => update.id),
+    [updates, packages],
+  );
+
+  const updateAll = async () => {
+    if (!active || !instanceId || updatableIds.length === 0) return;
+    setBusy('install');
+    try {
+      await shopApi.install(instanceId, active.id, updatableIds);
+      await Promise.all([refreshTasks(), reloadInstalled()]);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const uninstall = async (item: WorkshopPackage) => {
     if (!instanceId) return;
     setBusy('install');
@@ -366,6 +388,15 @@ export default function WorkshopView() {
           {active && (
             <button className="button ghost tiny" onClick={() => void removeSource()}>
               {copy.workshop.removeSource}
+            </button>
+          )}
+          {active && instanceId && updatableIds.length > 0 && (
+            <button
+              className="button ghost"
+              onClick={() => void updateAll()}
+              disabled={busy !== null}
+            >
+              {f(copy.workshop.updateAll, { count: updatableIds.length })}
             </button>
           )}
           <button className="button" onClick={() => setAdding((open) => !open)}>

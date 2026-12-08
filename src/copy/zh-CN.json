@@ -145,6 +145,7 @@
     "noResults": "没有匹配的包",
     "installed": "已安装 {version}",
     "update": "更新至 {version}",
+    "updateAll": "更新全部（{count}）",
     "installTo": "安装到",
     "pickInstance": "选择实例",
     "noInstance": "先创建一个实例",
