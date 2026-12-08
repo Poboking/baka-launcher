@@ -190,6 +190,9 @@ fn run_install(
         message_key: "workshopPreparing".to_string(),
     });
     let mut reports: Vec<InstalledPackReportDto> = Vec::new();
+    // 锁条目要记「从哪来、谁签的」：来源与签名者只有装完、验完签才成立，
+    // 所以在 resolved 上补齐，再交给 merge_lock 落盘。
+    let mut locked = resolved.clone();
 
     for (index_at, entry) in resolved.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
@@ -239,7 +242,13 @@ fn run_install(
         })();
 
         match outcome {
-            Ok(report) => reports.push(report),
+            Ok(report) => {
+                if let Some(slot) = locked.get_mut(index_at) {
+                    slot.source_id = source.id.clone();
+                    slot.signer = report.signer.clone();
+                }
+                reports.push(report);
+            }
             Err(err) => {
                 if err.code == ErrorCode::TaskCancelled.as_str() {
                     tasks::cancel_task(&host, dto, &err.message);
@@ -255,7 +264,7 @@ fn run_install(
     let lock = merge_lock(
         &instance_id,
         existing,
-        &resolved,
+        &locked,
         &crate::engine::iso_now(),
     );
     let lock_file = match super::resolve::lock_path(&host.layout, &instance_id) {
@@ -402,6 +411,8 @@ mod tests {
             sha256: "d".repeat(64),
             load_order: order,
             enabled: true,
+            source_id: "src".to_string(),
+            signer: "signer".to_string(),
         }
     }
 

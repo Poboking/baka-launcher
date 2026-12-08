@@ -212,6 +212,9 @@ fn signed_package_installs_into_overlay_and_writes_lock() {
     assert_eq!(lock.packages.len(), 1);
     assert_eq!(lock.packages[0].id, PACK_ID);
     assert_eq!(lock.packages[0].version, "1.2.0");
+    // 风险：锁丢了来源与签名者，事后无法回答"这个包谁签的、从哪来"
+    assert_eq!(lock.packages[0].source_id, SOURCE_ID);
+    assert_eq!(lock.packages[0].signer, SOURCE_ID);
 
     // 5. 更新检查：同版本不算更新
     let updates = install::updates(&layout, "inst-shop", &parsed.packages).expect("查更新");

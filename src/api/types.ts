@@ -385,3 +385,21 @@ export interface WorkshopUpdate {
   availableVersion: string;
   sha256: string;
 }
+
+/** `content.lock.json`：装了什么、从哪个源来、谁签的。 */
+export interface WorkshopLockPackage {
+  id: string;
+  version: string;
+  sha256: string;
+  loadOrder: number;
+  enabled: boolean;
+  sourceId: string;
+  signer: string;
+}
+
+export interface WorkshopLock {
+  schemaVersion: number;
+  instanceId: string;
+  resolvedAt: string;
+  packages: WorkshopLockPackage[];
+}

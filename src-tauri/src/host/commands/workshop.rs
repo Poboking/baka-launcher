@@ -11,7 +11,7 @@ use crate::engine::error::LauncherResult;
 use crate::engine::iso_now;
 use crate::engine::workshop::index::{self, IndexPackageDto, WorkshopIndexDto};
 use crate::engine::workshop::install::{self, WorkshopInstallReportDto, WorkshopUpdateDto};
-use crate::engine::workshop::resolve;
+use crate::engine::workshop::resolve::{self, ContentLockDto};
 use crate::engine::workshop::search;
 use crate::engine::workshop::source::{self, WorkshopSourceDto};
 use crate::engine::{content, install as net, tasks::TaskDto, LauncherHost};
@@ -211,6 +211,20 @@ pub async fn launcher_workshop_updates(
             return Ok(Vec::new());
         };
         install::updates(&host.layout, &instance_id, &index.packages)
+    })
+    .await
+}
+
+/// 读实例的内容锁：这是"装了什么"的唯一真相，来源与签名者也在这里。
+#[tauri::command]
+pub async fn launcher_workshop_lock(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<Option<ContentLockDto>> {
+    let host = state.inner().clone();
+    block("launcher_workshop_lock", move || {
+        crate::engine::store::load_instance(&host.layout, &instance_id)?;
+        resolve::read_lock(&host.layout, &instance_id)
     })
     .await
 }

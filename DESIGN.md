@@ -393,6 +393,8 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 3. 交给 `engine::content::{plan, apply}`（解包 / 冲突 / ownership / 回滚一条都不复制）。
 4. 合并 `instances/{id}/content.lock.json`：同 id 覆盖，其余原样保留，按 `loadOrder` 排序。
 
+锁文件是"装了什么"的唯一真相（`schemaVersion: 2`）：每条带 `sourceId` 与 `signer`，所以事后能回答"这个包从哪来、谁签的"。v1 锁照读不误（缺的字段是空串），只有"比我新"的锁会被 `LAUNCHER_SCHEMA_UNSUPPORTED` 拒。实例详情里从工坊装的包因此能标出来源，手装的包不编来源。
+
 不做的：不替玩家"顺手升级"别的包（更新只动玩家点的那一个）；`saves/` 永不触碰；Kotera 原生 Mod 不物化，补丁容器交给运行时（P6-4 `BLOCKED(外部)`）。
 
 - 卸载按 lockfile 重算目标态，不做逐文件删除。

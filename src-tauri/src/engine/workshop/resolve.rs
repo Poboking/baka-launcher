@@ -17,7 +17,8 @@ use super::index::IndexPackageDto;
 use crate::engine::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::LauncherLayout;
 
-pub(crate) const LOCK_SCHEMA: u32 = 1;
+/// 2 = 锁条目带 `sourceId` / `signer`（v1 锁照读不误，缺的字段是空串）。
+pub(crate) const LOCK_SCHEMA: u32 = 2;
 const LOCK_FILE: &str = "content.lock.json";
 /// 回溯节点上限：正常包图远小于这个数；超了说明图病态，直接拒而不是挂住 UI。
 const MAX_NODES: usize = 4096;
@@ -181,6 +182,12 @@ pub struct LockPackageDto {
     pub load_order: i64,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+    /// 从哪个源装的；锁是唯一真相，来源也留在真相里。
+    #[serde(default)]
+    pub source_id: String,
+    /// 验签通过后才知道的签名者 id；旧锁没有这一项，读回来是空串。
+    #[serde(default)]
+    pub signer: String,
 }
 
 fn default_enabled() -> bool {
@@ -212,7 +219,8 @@ pub(crate) fn read_lock(
     let bytes = std::fs::read(&path).map_err(|err| io_failure("读取内容锁", &path, &err))?;
     let lock: ContentLockDto = serde_json::from_slice(&bytes)
         .map_err(|err| internal("内容锁无法解析").detail(err.to_string()))?;
-    if lock.schema_version != LOCK_SCHEMA {
+    // 只拒绝"比我新"的锁；旧版本靠 serde 默认值补齐，不需要改写文件。
+    if lock.schema_version > LOCK_SCHEMA {
         return Err(
             LauncherErrorDto::new(ErrorCode::SchemaUnsupported, "内容锁版本不受支持")
                 .detail(format!("读到 {}", lock.schema_version)),
@@ -309,6 +317,9 @@ pub(crate) fn resolve(
             sha256: package.sha256.to_ascii_lowercase(),
             load_order: package.load_order,
             enabled: true,
+            // 解析只认索引内容，不认来源：源与签名者由安装编排在验签后补上。
+            source_id: String::new(),
+            signer: String::new(),
         })
         .collect();
     packages.sort_by(|a, b| a.load_order.cmp(&b.load_order).then(a.id.cmp(&b.id)));

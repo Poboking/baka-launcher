@@ -3,9 +3,14 @@
  *
  * 冲突决议只在计划里出现；默认 `abort`，玩家点「覆盖冲突并安装」才给 `overwrite`/`replace`。
  */
-import { useCallback, useEffect, useState } from 'react';
-import { content as contentApi, pick } from '../../api/client';
-import type { ContentIssue, ContentPlan, InstalledContent } from '../../api/types';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { content as contentApi, pick, workshop as shopApi } from '../../api/client';
+import type {
+  ContentIssue,
+  ContentPlan,
+  InstalledContent,
+  WorkshopLockPackage,
+} from '../../api/types';
 import { copy, f } from '../../copy';
 import { formatBytes, formatDate } from '../../lib/format';
 import { refreshTasks, reportFrom } from '../../store/launcher';
@@ -20,13 +25,19 @@ export default function ContentPanel({
   running: boolean;
 }) {
   const [packs, setPacks] = useState<InstalledContent[] | null>(null);
+  const [lock, setLock] = useState<WorkshopLockPackage[]>([]);
   const [issues, setIssues] = useState<ContentIssue[] | null>(null);
   const [plan, setPlan] = useState<ContentPlan | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      setPacks(await contentApi.list(instanceId));
+      const [list, locked] = await Promise.all([
+        contentApi.list(instanceId),
+        shopApi.lock(instanceId).catch(() => null),
+      ]);
+      setPacks(list);
+      setLock(locked?.packages ?? []);
     } catch (raw) {
       reportFrom(raw);
       setPacks([]);
@@ -132,6 +143,13 @@ export default function ContentPanel({
 
   const ordered = packs ? [...packs].sort((a, b) => a.order - b.order) : [];
 
+  // 只有从工坊装的包才在锁里；手装的包没有来源可写，也就不编。
+  const lockById = useMemo(() => {
+    const map = new Map<string, WorkshopLockPackage>();
+    for (const entry of lock) map.set(entry.id, entry);
+    return map;
+  }, [lock]);
+
   return (
     <div className="stack">
       <div className="row">
@@ -179,6 +197,13 @@ export default function ContentPanel({
                 </div>
                 <div className="row-sub">
                   <span>{pack.manifest.id}</span>
+                  {lockById.get(pack.manifest.id) && (
+                    <span className="pill">
+                      {f(copy.content.fromWorkshop, {
+                        source: lockById.get(pack.manifest.id)!.sourceId,
+                      })}
+                    </span>
+                  )}
                   <span>
                     {f(copy.content.files, { count: pack.ownedFiles.length })} ·{' '}
                     {formatBytes(

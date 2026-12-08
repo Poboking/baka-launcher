@@ -116,6 +116,7 @@
     "empty": "没有内容包",
     "hint": "安装 ZIP 内容包，文件只写入实例目录。",
     "installedAt": "安装于 {date}",
+    "fromWorkshop": "工坊 · {source}",
     "files": "{count} 个文件",
     "planTitle": "安装「{name}」",
     "planAdd": "新增 {count} 个文件",

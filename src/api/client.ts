@@ -23,6 +23,7 @@ import type {
   TaskDto,
   VerifyResult,
   WorkshopIndex,
+  WorkshopLock,
   WorkshopPackage,
   WorkshopSource,
   WorkshopUpdate,
@@ -200,4 +201,6 @@ export const workshop = {
     call<TaskDto>('launcher_workshop_uninstall', { instanceId, packageId }),
   updates: (instanceId: string, sourceId: string) =>
     call<WorkshopUpdate[]>('launcher_workshop_updates', { instanceId, sourceId }),
+  lock: (instanceId: string) =>
+    call<WorkshopLock | null>('launcher_workshop_lock', { instanceId }),
 };
