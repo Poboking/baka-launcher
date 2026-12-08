@@ -52,26 +52,16 @@ use self::tasks::TaskSlot;
 
 /* ------------------------------- 事件 ------------------------------- */
 
-pub const EVENT_PROCESS: &str = "kojo:launcher-process";
-pub const EVENT_LOG: &str = "kojo:launcher-log";
-pub const EVENT_TASK: &str = "kojo:launcher-task";
-pub const EVENT_INSTANCE: &str = "kojo:launcher-instance";
+pub const EVENT_PROCESS: &str = "baka:launcher-process";
+pub const EVENT_LOG: &str = "baka:launcher-log";
+pub const EVENT_TASK: &str = "baka:launcher-task";
+pub const EVENT_INSTANCE: &str = "baka:launcher-instance";
 
-/// 事件发射器：生产环境包 `AppHandle::emit`，测试里换成记录器。
+/// 事件发射器：生产环境由宿主适配层包 `AppHandle::emit`，测试里换成记录器。
 ///
 /// 线程安全 + 不返回错误：事件是"通知"，发不出去不该拖垮进程托管（前端会靠
 /// `launcher_process_list` / `launcher_log_read` 重新对齐）。
 pub type EmitFn = Arc<dyn Fn(&str, Value) + Send + Sync>;
-
-/// 生产环境的发射器（`tauri::AppHandle` 是 `Send + Sync` 且可克隆）。
-pub fn app_emitter(app: tauri::AppHandle) -> EmitFn {
-    use tauri::Emitter;
-    Arc::new(move |event: &str, payload: Value| {
-        if let Err(err) = app.emit(event, payload) {
-            eprintln!("[launcher] 事件 {event} 发送失败：{err}");
-        }
-    })
-}
 
 /* ------------------------------- 时钟 ------------------------------- */
 
@@ -263,3 +253,4 @@ impl LauncherHost {
         f(&self.layout)
     }
 }
+

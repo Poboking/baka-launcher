@@ -214,9 +214,9 @@ export default function App() {
   useEffect(() => {
     void refresh();
     const unlisten = Promise.all([
-      listen('kojo:launcher-instance', () => void refresh()),
-      listen('kojo:launcher-process', () => void refresh()),
-      listen<TaskEvent>('kojo:launcher-task', (event) => {
+      listen('baka:launcher-instance', () => void refresh()),
+      listen('baka:launcher-process', () => void refresh()),
+      listen<TaskEvent>('baka:launcher-task', (event) => {
         const task = event.payload.task;
         if (!task) return;
         if (task.kind === 'install') {
@@ -589,3 +589,4 @@ export default function App() {
     </div>
   );
 }
+

@@ -18,7 +18,7 @@ pub fn run() {
             std::fs::create_dir_all(&app_dir)?;
 
             let host =
-                engine::LauncherHost::new(&app_dir, engine::app_emitter(app.handle().clone()));
+                engine::LauncherHost::new(&app_dir, host::app_emitter(app.handle().clone()));
             host.layout
                 .ensure_root()
                 .map_err(|err| format!("初始化启动器目录失败：{}", err.message))?;

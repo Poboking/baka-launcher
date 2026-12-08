@@ -286,6 +286,7 @@ mod tests {
     }
 
     fn client() -> reqwest::Client {
+        #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代。
         let _ = rustls::crypto::ring::default_provider().install_default();
         reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))

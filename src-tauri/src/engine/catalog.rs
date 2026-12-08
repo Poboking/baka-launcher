@@ -229,6 +229,7 @@ pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<Catalo
     }
 
     // `reqwest` 的 rustls 后端不带默认 provider，进程内只安一次。
+    #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代。
     let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")

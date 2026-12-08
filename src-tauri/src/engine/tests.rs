@@ -1016,7 +1016,7 @@ fn start_stop_lifecycle_clears_lock_and_marks_user_stop() {
     let seqs: Vec<u64> = sink
         .iter()
         .filter_map(|(event, payload)| {
-            if event.starts_with("kojo:launcher-") {
+            if event.starts_with("baka:launcher-") {
                 payload.get("seq").and_then(Value::as_u64)
             } else {
                 None
@@ -1081,7 +1081,7 @@ fn log_pump_keeps_non_utf8_bytes_and_session_totals() {
         .filter(|(event, _)| event == super::EVENT_LOG)
         .map(|(_, payload)| payload)
         .collect();
-    assert!(!log_events.is_empty(), "日志泵必须发 kojo:launcher-log");
+    assert!(!log_events.is_empty(), "日志泵必须发 baka:launcher-log");
     assert!(
         log_events
             .iter()
@@ -1616,7 +1616,7 @@ fn remove_instance_deletes_files_then_drops_registry_entry() {
     assert!(
         sink.iter()
             .any(|(event, payload)| event == super::EVENT_INSTANCE && payload["kind"] == "removed"),
-        "删除必须发 kojo:launcher-instance(kind=removed)"
+        "删除必须发 baka:launcher-instance(kind=removed)"
     );
 }
 
@@ -1994,3 +1994,4 @@ fn catalog_install_downloads_and_creates_ready_instance() {
     );
     assert!(settled, "安装暂存没有被清理");
 }
+

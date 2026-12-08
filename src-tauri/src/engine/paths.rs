@@ -414,14 +414,6 @@ impl LauncherLayout {
         self.root.join(PROJECT_STAGING_DIR)
     }
 
-    /// 一次插件项目解包的暂存目录：`project-staging/{id}/`（id 先过单段名字闸）。
-    pub fn project_staging_dir(&self, id: &str) -> LauncherResult<PathBuf> {
-        if !valid_component(id) {
-            return Err(escape("暂存 id 形状非法", format!("id={id}")));
-        }
-        Ok(self.project_staging_root().join(id))
-    }
-
     /// 在线安装暂存根：`launcher/install/`。
     pub fn install_root(&self) -> PathBuf {
         self.root.join(INSTALL_DIR)

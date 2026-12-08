@@ -991,7 +991,7 @@ fn rollback_instance(host: &LauncherHost, instance_id: &str) {
 /// 与 `enqueue_copy` 的异步任务不同，内容包应用 / 存档备份是**命令内跑完**的：
 /// §7.2 返回 `LauncherTask`，而 TS 侧 `SaveManager` 会**立刻**从返回快照里读
 /// `result.backupId`（`createPreRestoreBackup`）——所以这些命令必须回终态快照。
-/// 进度仍走 `kojo:launcher-task`，取消仍走 `launcher_task_cancel`（置同一个标志位）。
+/// 进度仍走 `baka:launcher-task`，取消仍走 `launcher_task_cancel`（置同一个标志位）。
 pub struct TaskHandle {
     pub dto: TaskDto,
     pub cancel: Arc<AtomicBool>,
@@ -1071,3 +1071,4 @@ pub fn cancel_task(host: &LauncherHost, mut dto: TaskDto, message: &str) -> Task
     store_task(host, dto.clone());
     dto
 }
+

@@ -15,10 +15,9 @@
 //! 一行未改。
 
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::OnceLock;
 
-use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 
 /// 解压条目数硬顶。
@@ -686,48 +685,6 @@ pub(crate) fn entry_type_problem(
     }
 }
 
-/// 逐块累计体积闸：**下载与取文本同一份**（超限即中止，由调用方清半截）。
-pub(crate) fn advance_byte_cap(received: u64, chunk: usize, max_bytes: u64) -> Result<u64, String> {
-    let total = received.saturating_add(chunk as u64);
-    if total > max_bytes {
-        return Err(format!("响应体累计 {total} 字节超过上限 {max_bytes}"));
-    }
-    Ok(total)
-}
-
-/// 收响应体进任意 `sink`，**逐块核累计上限**（落盘与进内存因此共用同一把尺）。
-pub(crate) async fn stream_capped<W: Write>(
-    response: reqwest::Response,
-    max_bytes: u64,
-    sink: &mut W,
-) -> Result<u64, String> {
-    stream_capped_report(response, max_bytes, sink, &mut |_| {}).await
-}
-
-/// `stream_capped` 的带进度形态：每收一块（写盘后）把**运行总量**交给 `on_chunk`，
-/// 发不发、怎么节流由调用方闭包决定（取文本用不上进度，走上面的无回调委托）。
-/// `+ Send`：tauri 命令的 future 必须 `Send`，闭包随循环跨 await 持有。
-pub(crate) async fn stream_capped_report<W: Write>(
-    response: reqwest::Response,
-    max_bytes: u64,
-    sink: &mut W,
-    on_chunk: &mut (dyn FnMut(u64) + Send),
-) -> Result<u64, String> {
-    let mut stream = response.bytes_stream();
-    let mut total: u64 = 0;
-    loop {
-        let chunk = match stream.next().await {
-            Some(item) => item.map_err(|e| format!("读取响应体失败: {e}"))?,
-            None => break,
-        };
-        total = advance_byte_cap(total, chunk.len(), max_bytes)?;
-        sink.write_all(&chunk)
-            .map_err(|e| format!("写响应体失败: {e}"))?;
-        on_chunk(total);
-    }
-    Ok(total)
-}
-
 /* ------------------------ 中央目录条目数预检（F7） ------------------------ */
 //
 // `ZipArchive::new` **先把整个中央目录解析进内存**（zip-4.6.1 `read.rs:691` 按 EOCD 声明的
@@ -1022,24 +979,3 @@ fn extract_into<R: Read + std::io::Seek>(
     })
 }
 
-/// 把解压这段纯 CPU + 磁盘的活挪到**阻塞线程池**上跑（形态照 `lib.rs` 的 `search_text`）。
-///
-/// 为什么必须是 `async` + `spawn_blocking`：`extract_into` 两遍扫中央目录 + 逐条 64 KB
-/// 落盘，限额是 5000 条目 / 128 MiB。同步命令跑在主线程上 ⇒ 大包解压期间**整个 WebView
-/// 冻住**（今天注册表包只有 1 文件 / 471 B 量不出来，属结构性隐患，不是"不存在"）。
-///
-/// **语义一点没改**：闸与落点决定权仍留在命令内（`market_extract` 先 `staging_dir` +
-/// `ensure_write_allowed` 再把路径交下来，本函数只碰暂存子树），失败清扫、两遍核闸、
-/// 逐条目字节上限全部沿用 `extract_staging`（下面那条判据钉的是"逐字段同果"）。
-pub(crate) async fn extract_staging_off_thread(
-    staging: PathBuf,
-    staging_name: String,
-    target_name: String,
-    limits: StagingLimits,
-) -> Result<MarketExtractResultDto, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        extract_staging(&staging, &staging_name, &target_name, &limits)
-    })
-    .await
-    .map_err(|e| format!("market_extract: 解压线程失败：{e}"))?
-}
