@@ -43,8 +43,9 @@ export default function InstanceView({
   const [bases, setBases] = useState<BaseVersion[] | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // 本实例最近一条任务结束 ⇒ 各面板重取一次（任务中心是唯一进度源）。
-  const revision = all.find((task) => task.instanceId === instanceId)?.endedAt ?? '';
+  // 面板重取的信号：任务结束（任务中心是唯一进度源）+ 实例清单被改。
+  // 只用任务不行——启停不是任务，退出后存档/日志变了却不重取，玩家看到的是启动前的读数。
+  const revision = `${item?.updatedAt ?? ''}|${all.find((task) => task.instanceId === instanceId)?.endedAt ?? ''}`;
   const state = status?.state ?? item?.state ?? 'idle';
   const running = state === 'running' || state === 'starting' || state === 'stopping';
 

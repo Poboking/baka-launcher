@@ -34,7 +34,7 @@ export default function TasksView() {
       <header className="view-head">
         <div>
           <h1>{copy.tasks.title}</h1>
-          <span className="view-sub">{f(copy.library.count, { count: all.length })}</span>
+          <span className="view-sub">{f(copy.tasks.count, { count: all.length })}</span>
         </div>
       </header>
 

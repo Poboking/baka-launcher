@@ -72,6 +72,7 @@
     "install": "安装游戏",
     "instance-overlay": "准备实例",
     "instance-copy": "复制文件",
+    "instance-duplicate": "复制实例",
     "base-switch": "切换版本",
     "content-install": "安装内容包",
     "content-uninstall": "卸载内容包",
@@ -84,6 +85,7 @@
   "tasks": {
     "title": "任务",
     "empty": "没有任务",
+    "count": "{count} 个任务",
     "cancel": "取消任务"
   },
   "detail": {
@@ -213,7 +215,11 @@
     "baseSwitchDone": "版本已切换",
     "copyRunning": "正在复制文件",
     "copyDone": "复制完成",
-    "copyCancelled": "已取消"
+    "copyCancelled": "已取消",
+    "duplicateLinking": "正在铺实例文件",
+    "duplicateCopying": "正在复制实例自有文件",
+    "duplicateDone": "副本已就绪",
+    "duplicateCancelled": "已取消"
   },
   "misc": {
     "details": "技术详情",
