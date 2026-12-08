@@ -531,6 +531,23 @@ body {
   color: var(--muted);
 }
 
+.fatal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 720px;
+  margin: 12vh auto 0;
+  padding: 20px;
+  border: 1px solid rgba(229, 87, 122, 0.4);
+  border-radius: var(--radius);
+  background: var(--ink-1);
+}
+
+.fatal-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
 /* ------------------------------- 提示面 ------------------------------- */
 
 .notice {
