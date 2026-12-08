@@ -68,6 +68,8 @@ impl Drop for TestDir {
 }
 
 fn test_host(app_data: &Path) -> (Arc<LauncherHost>, Arc<Mutex<Vec<(String, Value)>>>) {
+    // 真实启动走 `RuntimeDriver`：组合根（`lib.rs` setup）会登记内置驱动，测试里替它登记一次。
+    crate::games::register_drivers();
     let sink: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
     let writer = sink.clone();
     let emit: EmitFn = Arc::new(move |event: &str, payload: Value| {
@@ -1839,7 +1841,8 @@ fn smoke_real_eratw_launch() {
         candidate_id: candidate.id.clone(),
         isolation: "overlay".to_string(),
         include_saves: false,
-        runtime_id: None,
+        // 定义驱动后 UI 会把 `runtime.default` 传下来：真实语料必须能走驱动层起。
+        runtime_id: Some("emuera".to_string()),
         locale: None,
         encoding: None,
         notes: None,

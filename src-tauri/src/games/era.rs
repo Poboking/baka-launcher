@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
+use super::definition::{self, GameDefinition};
 use crate::core::runtime::{
     LaunchSpec, PrepareContext, PrepareError, ProbeIssue, RuntimeCapabilities, RuntimeDriver,
 };
@@ -26,11 +27,6 @@ pub struct EraCandidate {
     pub arch: Option<String>,
     pub recommended: bool,
 }
-
-const KNOWN: &[(&str, &str, &str, bool)] = &[
-    ("Emuera_LazyLoadingV3.0_x64.exe", "eratw-lazyloading-x64", "x64", true),
-    ("Emuera_LazyLoadingV3.0_x86.exe", "eratw-lazyloading-x86", "x86", false),
-];
 
 fn arch_of(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
@@ -62,12 +58,27 @@ fn slug_of(name: &str) -> String {
     }
 }
 
-/// 列举目录根层的 `Emuera*.exe`；已知档位在前，其余按文件名排序。
+/// 列举目录根层的候选可执行体：已知档位在前（定义里的顺序），其余按文件名排序。
+///
+/// 判定完全来自 `games/eratw.json`：前缀 / 后缀决定"算不算候选"，`known` 决定"哪档是推荐的"。
 pub fn probe_candidates(dir: &str) -> Result<Vec<EraCandidate>, String> {
+    let def = definition::get("eratw")?;
+    probe_candidates_of(dir, def)
+}
+
+pub fn probe_candidates_of(dir: &str, def: &GameDefinition) -> Result<Vec<EraCandidate>, String> {
     let root = Path::new(dir);
     if !root.is_dir() {
         return Err(format!("目录不可用：{dir}"));
     }
+    let exec = &def.executable;
+    let prefix = exec.prefix.to_ascii_lowercase();
+    let suffix = exec.suffix.to_ascii_lowercase();
+    let id_prefix = if exec.id_prefix.is_empty() {
+        def.id.as_str()
+    } else {
+        exec.id_prefix.as_str()
+    };
     let entries = std::fs::read_dir(root).map_err(|e| format!("读取目录失败：{e}"))?;
 
     let mut names: Vec<String> = Vec::new();
@@ -78,7 +89,7 @@ pub fn probe_candidates(dir: &str) -> Result<Vec<EraCandidate>, String> {
         }
         let name = entry.file_name().to_string_lossy().to_string();
         let lower = name.to_ascii_lowercase();
-        if lower.starts_with("emuera") && lower.ends_with(".exe") {
+        if lower.starts_with(&prefix) && lower.ends_with(&suffix) {
             names.push(name);
         }
     }
@@ -86,14 +97,14 @@ pub fn probe_candidates(dir: &str) -> Result<Vec<EraCandidate>, String> {
     let mut out: Vec<EraCandidate> = Vec::new();
     let mut claimed: Vec<String> = Vec::new();
 
-    for (file, id, arch, recommended) in KNOWN {
-        if let Some(hit) = names.iter().find(|n| n.eq_ignore_ascii_case(file)) {
+    for known in &exec.known {
+        if let Some(hit) = names.iter().find(|n| n.eq_ignore_ascii_case(&known.file)) {
             claimed.push(hit.to_ascii_lowercase());
             out.push(EraCandidate {
-                id: id.to_string(),
+                id: known.id.clone(),
                 relative_path: hit.clone(),
-                arch: Some(arch.to_string()),
-                recommended: *recommended,
+                arch: known.arch.clone(),
+                recommended: known.recommended,
             });
         }
     }
@@ -103,10 +114,10 @@ pub fn probe_candidates(dir: &str) -> Result<Vec<EraCandidate>, String> {
         if claimed.contains(&name.to_ascii_lowercase()) {
             continue;
         }
-        let mut id = format!("eratw-{}", slug_of(&name));
+        let mut id = format!("{id_prefix}-{}", slug_of(&name));
         let mut n = 2;
         while out.iter().any(|c| c.id == id) {
-            id = format!("eratw-{}-{n}", slug_of(&name));
+            id = format!("{id_prefix}-{}-{n}", slug_of(&name));
             n += 1;
         }
         out.push(EraCandidate {
@@ -218,6 +229,16 @@ fn is_readonly(_path: &Path) -> bool {
 }
 
 /// 组合根调用：把内置驱动登记进引擎注册表（宿主不 import 具体驱动）。
+///
+/// 登记什么由定义决定：没有定义声明 `emuera`，就不该有 Emuera 驱动在册。
 pub fn register_drivers() {
-    registry::register(Arc::new(EmueraDriver));
+    let declared = definition::all()
+        .map(|all| {
+            all.values()
+                .any(|def| def.runtime.drivers.iter().any(|id| id == "emuera"))
+        })
+        .unwrap_or(true);
+    if declared {
+        registry::register(Arc::new(EmueraDriver));
+    }
 }

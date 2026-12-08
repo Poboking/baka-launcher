@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "eratw",
+  "name": "eraTW",
+  "executable": {
+    "prefix": "emuera",
+    "suffix": ".exe",
+    "idPrefix": "eratw",
+    "known": [
+      {
+        "id": "eratw-lazyloading-x64",
+        "file": "Emuera_LazyLoadingV3.0_x64.exe",
+        "arch": "x64",
+        "recommended": true
+      },
+      {
+        "id": "eratw-lazyloading-x86",
+        "file": "Emuera_LazyLoadingV3.0_x86.exe",
+        "arch": "x86",
+        "recommended": false
+      }
+    ]
+  },
+  "layout": {
+    "saveRoots": [
+      {
+        "id": "saves",
+        "label": "sav",
+        "relativePath": "sav",
+        "format": "emuera",
+        "writableInShared": false
+      }
+    ],
+    "contentRoots": [
+      {
+        "id": "erb",
+        "label": "ERB",
+        "relativePath": "ERB",
+        "accepts": ["script", "mod", "patch", "data", "resource", "plugin"],
+        "writableInShared": false
+      },
+      {
+        "id": "csv",
+        "label": "CSV",
+        "relativePath": "CSV",
+        "accepts": ["script", "mod", "patch", "data", "resource", "plugin"],
+        "writableInShared": false
+      }
+    ]
+  },
+  "runtime": {
+    "default": "emuera",
+    "drivers": ["emuera"]
+  },
+  "catalog": {
+    "entryId": "eratw"
+  }
+}
