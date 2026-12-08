@@ -270,7 +270,7 @@ Emuera 的 `emuera.config` 只认 exe 同目录，所以隔离必须是完整根
 struct RuntimeRef { id: String, version: String, channel: String } // core::model
 
 trait RuntimeDriver {                       // core::runtime，纯数据契约
-    fn id(&self) -> &'static str;
+    fn id(&self) -> &str;                   // 第三方运行时带自己的 id，不能是 &'static
     fn capabilities(&self) -> RuntimeCapabilities;
     fn probe(&self, ctx: &PrepareContext) -> Vec<ProbeIssue>;
     fn prepare(&self, ctx: &PrepareContext) -> Result<LaunchSpec, PrepareError>;
@@ -309,6 +309,34 @@ java -jar kotera-host.jar --game <baseRoot> --profile <overlay> \
 ### 9.3 ExternalRuntimeDriver
 
 第三方运行时提供签名的 `runtime.json`：id、版本、kind、入口、参数模板、能力、哈希。启动器只按模板拼参数，不接受任意 shell；未签名运行时必须由玩家添加一次来源信任。
+
+```jsonc
+// ZIP 根：runtime.json + runtime.sig（Ed25519 十六进制签名）+ files[].path 列出的载荷
+{
+  "schemaVersion": 1, "id": "kotera", "version": "0.4.2", "kind": "jar", // jar | exe
+  "entry": "kotera-host.jar",
+  "args": ["-jar", "{entry}", "--game", "{gameRoot}", "--runtime", "{runtimeDir}"],
+  "capabilities": { "nativeMods": true, "sidecarSaves": true, "displayList": true },
+  "files": [{ "path": "kotera-host.jar", "sha256": "…64 hex…", "size": 3145728 }],
+  "requires": { "jdk": "17" }
+}
+```
+
+**签名覆盖 `runtime.json` 的字节原样**，不做 JCS 规范化：跨语言 canonicalization 是 bug 温床，而 `files[].sha256` 已经把包内每个字节锁死，清单本身再规范化属于重复保险。改一个空格即验签失败。
+
+| 约束 | 值 / 行为 |
+|---|---|
+| 占位符 | 只有 `{entry}` `{gameRoot}` `{runtimeDir}` `{instanceId}`；清单里出现其它占位符，安装期即拒 |
+| 路径 | `files[].path` 必须相对、无 `..`、无重复；`entry` 必须在这份 files 里 |
+| 限额 | ≤4096 条目、单文件 ≤256 MB、解压总量 ≤512 MB（`LAUNCHER_ARCHIVE_LIMIT`） |
+| 落点 | `launcher/runtime/<id>/<version>/`（含 `runtime.json`/`runtime.sig`/`install.json`）；公钥表 `launcher/runtime/trust.json` |
+| 原子性 | 先写 `.staging-<id>-<version>` 再整目录 rename；失败清暂存；同版本重装等价探测，不产生第二份 |
+| 运行 | `program` = 运行时目录 + `entry`（逃逸即拒），`cwd` 恒为游戏根，`kill_tree_on_close`，不经过 shell |
+| JDK | 只看 `JAVA_HOME/bin/java.exe` 与 PATH，**不 spawn**；`kind=jar` 且缺 java ⇒ `runtime-jdk-missing` 不可用 |
+| 命令 | `launcher_runtime_list` / `_probe` / `_install` / `_remove` / `_keys` / `_add_key`；全走 `block()` |
+| 错误码 | 不新增：`LAUNCHER_TRUST_REQUIRED`（无公钥/验签失败）、`LAUNCHER_ARCHIVE_INVALID`、`LAUNCHER_ARCHIVE_LIMIT`、`LAUNCHER_PATH_ESCAPE`、`LAUNCHER_SCHEMA_UNSUPPORTED`、`LAUNCHER_RUNTIME_MISSING` |
+
+`lib.rs` 在 `recover_interrupted` 之后调 `package::register_installed(&host.layout)`：能读到清单的安装才登记进注册表，坏安装跳过并留一行日志，不阻断启动。
 
 ---
 

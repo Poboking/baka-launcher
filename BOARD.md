@@ -6,9 +6,9 @@
 
 ## 0. 基线
 
-- 已交付：实例宿主、eraTW 探测与启动（`RuntimeDriver` 驱动层）、进程/日志/存档命令、内容包安装与诊断、wiki 目录清单、P0 schema v2、P1 Base/Instance + overlay、P2 manifest v2 + BLAKE3、P3 在线安装、P4 基座切换/事务/存档快照、P6-1/P6-2 运行时驱动、P7 壳/详情/任务中心、**X-1 定义驱动**、**X-2 真实包 E2E**、**X-4 并发闸**、**X-5 性能基线**、**P5-0 格式冻结**。
-- 验证：`cargo test --lib` 110 passed / 8 ignored；`cargo check --all-targets` 零 warning；真实语料冒烟 `smoke_real_eratw_launch`（runtime=emuera）与 `smoke_real_eratw_content_pack`（16120 文件全链路）双绿。
-- 命令面：`lib.rs` 与 `COMMAND_NAMES` 双向对齐，45 条。
+- 已交付：实例宿主、eraTW 探测与启动（`RuntimeDriver` 驱动层）、进程/日志/存档命令、内容包安装与诊断、wiki 目录清单、P0 schema v2、P1 Base/Instance + overlay、P2 manifest v2 + BLAKE3、P3 在线安装、P4 基座切换/事务/存档快照、P6-1/P6-2 运行时驱动、**P6-3 运行时包验签与安装**、**P6-5 ExternalRuntimeDriver**、P7 壳/详情/任务中心、**X-1 定义驱动**、**X-2 真实包 E2E**、**X-4 并发闸**、**X-5 性能基线**、**P5-0 格式冻结**。
+- 验证：`cargo test --lib` 116 passed / 8 ignored；`cargo check --all-targets` 零 warning；真实语料冒烟 `smoke_real_eratw_launch`（runtime=emuera）与 `smoke_real_eratw_content_pack`（16120 文件全链路）双绿。
+- 命令面：`lib.rs` 与 `COMMAND_NAMES` 双向对齐，51 条。
 - 性能：热校验 1.37 s（≤1.5 s 达标）；5000/16000 文件 overlay 物化全 hardlink（`tools/perf.ps1`）。
 - 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 任务中心三视图；工坊视图待 P5。
 
@@ -38,9 +38,7 @@
 
 | ID | 任务 | 验收判据 | 主要落点 | 状态 |
 |---|---|---|---|---|
-| **P6-3** | 运行时注册、签名与安装 | `runtime.json` 含 id/version/kind/入口/参数模板/能力/哈希；Ed25519 校验；`launcher_runtime_*` 列表/探测/安装/移除；缺 JDK 或文件返回 unavailable | 新增 `engine/runtime/{registry,install}.rs`、`host/commands/runtime.rs` | 待认领 |
 | **P6-4** | KoteraDriver | 外部前置 `kotera-host.jar`；按模板拼参；`compiled/kotera/<erbcc版本>/<源树哈希>/`；能力位 `nativeMods/sidecarSaves/displayList`；无宿主时确定不可用，不伪造成功 | `engine/runtime/kotera.rs`、`games/` | `BLOCKED(外部: kotera-host)` |
-| **P6-5** | ExternalRuntimeDriver | 第三方签名 `runtime.json` 只按模板拼参，不接受任意 shell；来源信任添加一次；注入参数/越界入口拒绝 | `engine/runtime/external.rs` | 待认领 |
 
 ## 4. P7 前端
 
@@ -72,3 +70,5 @@
 - 1.5 s 是热校验目标，不是冷校验目标；冷校验受 Defender 与 16k 文件打开成本约束。
 - 后台面只有 UserVisible / Background 两档；启动/停止走同步命令，不进闸。
 - 工作簿包格式冻结：对外 `baka.package.json` + `baka.package.sig`，内部暂存仍用 `pack.json`。
+- 运行时包签名覆盖 `runtime.json` 原始字节，不做 JCS 规范化（`files[].sha256` 已锁包内字节；规范化只增跨语言 bug 面）。
+- 第三方运行时的参数只走清单模板四个占位符，永不进 shell；缺 JDK 只报 `unavailable`，不代装。
