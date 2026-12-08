@@ -936,6 +936,65 @@ fn command_surface_never_takes_a_target_path() {
             "lib.rs 的 invoke_handler 漏了 {name}"
         );
     }
+    // 反向：注册表里的每一条都必须在清单里（多登记一条没人管，就会再漂一次）
+    for line in lib_rs.lines() {
+        let Some(rest) = line.split("host::commands::").nth(1) else {
+            continue;
+        };
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !crate::host::commands::COMMAND_NAMES.contains(&name.as_str()) {
+            panic!("lib.rs 登记了清单外的命令：{name}");
+        }
+    }
+}
+
+/* ------------------------------- 运行时 ------------------------------- */
+
+/// 风险：注册表查不到声明过的运行时却回退成直启 —— 会拿错误 exe 跑起来。
+#[test]
+fn unknown_runtime_fails_closed_and_direct_driver_is_the_only_fallback() {
+    let unknown = crate::core::runtime::RuntimeRef::from_id("kotera");
+    let err = match super::runtime::driver_for(Some(&unknown)) {
+        Ok(driver) => panic!("未知运行时不降级：{}", driver.id()),
+        Err(err) => err,
+    };
+    assert_eq!(err.code, "LAUNCHER_RUNTIME_MISSING");
+
+    // 未声明运行时：直启驱动恒定可用（legacy 实例的唯一路径）
+    let direct = super::runtime::driver_for(None).expect("直启驱动必须恒可用");
+    assert_eq!(direct.id(), "direct");
+}
+
+/// 风险：驱动的 cwd 不是运行根 —— 存档 / `emuera.config` 会写到别处。
+#[test]
+fn emuera_driver_prepares_cwd_at_game_root() {
+    use crate::core::runtime::{PrepareContext, RuntimeDriver};
+
+    let dir = TestDir::new("emuera-driver");
+    std::fs::write(dir.path().join("Emuera_LazyLoadingV3.0_x64.exe"), b"MZ").unwrap();
+    std::fs::create_dir_all(dir.path().join("sav")).unwrap();
+
+    let ctx = PrepareContext {
+        instance_id: "id-driver".to_string(),
+        game_root: dir.path().to_path_buf(),
+        executable_relative_path: "Emuera_LazyLoadingV3.0_x64.exe".to_string(),
+        executable_args: vec!["--window".to_string()],
+        executable_env: Default::default(),
+        window_mode: "auto".to_string(),
+        save_roots: vec![dir.path().join("sav")],
+        content_roots: Vec::new(),
+        runtime: Some(crate::core::runtime::RuntimeRef::from_id("emuera")),
+    };
+
+    let driver = crate::games::era::EmueraDriver;
+    assert!(driver.probe(&ctx).iter().all(|issue| issue.code != "save-root-missing"));
+    let spec = driver.prepare(&ctx).expect("驱动必须给出启动描述");
+    assert_eq!(spec.cwd, dir.path());
+    assert_eq!(spec.program, dir.path().join("Emuera_LazyLoadingV3.0_x64.exe"));
+    assert!(spec.kill_tree_on_close);
 }
 
 /* ------------------------------- 进程 ------------------------------- */
@@ -1764,7 +1823,7 @@ fn smoke_real_eratw_launch() {
     store::approve_source_root(&host.layout, &game, "2026-12-07T00:00:00Z").unwrap();
     let source_before = Manifest::build(&game).expect("建源目录清单");
 
-    let candidates = crate::games::era::baka_era_probe(dir.clone()).expect("探测失败");
+    let candidates = crate::games::era::probe_candidates(&dir).expect("探测失败");
     assert!(!candidates.is_empty(), "根层没有 Emuera*.exe");
     let candidate = &candidates[0];
     eprintln!(

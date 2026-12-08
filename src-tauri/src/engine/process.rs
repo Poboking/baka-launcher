@@ -25,8 +25,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::json;
+use serde_json::{json, Value};
 
+use crate::core::runtime::{LaunchSpec, PrepareContext};
 use super::error::{io_failure, platform_unsupported, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::platform::job::{JobHandle, STOP_EXIT_CODE};
 use super::logs;
@@ -399,7 +400,12 @@ pub const ALLOWED_EXE_EXTENSION: &str = "exe";
 
 /// §13.2 第 2~5 步：相对路径形状 → 拼绝对 → 逐段无 reparse → 常规文件 → 扩展名。
 pub fn resolve_executable(instance: &StoredInstance, game_root: &Path) -> LauncherResult<PathBuf> {
-    let relative = instance.executable.relative_path.trim();
+    resolve_executable_in(game_root, &instance.executable.relative_path)
+}
+
+/// 同上，只吃相对路径：运行时驱动拿不到 `StoredInstance`，校验链必须能单独调用。
+pub fn resolve_executable_in(game_root: &Path, relative: &str) -> LauncherResult<PathBuf> {
+    let relative = relative.trim();
     if relative.is_empty() {
         return Err(LauncherErrorDto::new(
             ErrorCode::ExecutableInvalid,
@@ -441,16 +447,6 @@ pub fn resolve_executable(instance: &StoredInstance, game_root: &Path) -> Launch
 
 /* ------------------------------- 启动 ------------------------------- */
 
-/// 一次启动的完整计划（在阻塞线程里算好，之后只做"创建 + 挂 Job + resume"）。
-struct SpawnPlan {
-    exe: PathBuf,
-    cwd: PathBuf,
-    args: Vec<String>,
-    env: BTreeMap<String, String>,
-    window_mode: String,
-    session_id: String,
-}
-
 struct Spawned {
     child: Child,
     job: Arc<JobHandle>,
@@ -489,33 +485,63 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
         host.emit_instance_change("updated", &instance.id);
     }
     // 已按当前哈希登记，无需再向玩家要一次确认。
-    if let Some(runtime_id) = instance.runtime_id() {
-        // 运行时解析是 P1（`launcher_runtime_*` 一组命令尚未落地）：**fail-closed**，
-        // 不假装已解析——否则就是"看起来能跑"的静默降级。
-        return Err(LauncherErrorDto::new(
-            ErrorCode::RuntimeMissing,
-            "实例声明了运行时，但本机还没有可解析的运行时记录",
-        )
-        .detail(format!("runtimeId={runtime_id}（运行时管理属 P1）")));
+    let driver = super::runtime::driver_for(instance.runtime.as_ref())?;
+    let ctx = prepare_context(instance, game_root)?;
+    // 预检只进宿主日志：它是给诊断用的读数，不是启动闸（启动闸在 `prepare`）。
+    for issue in driver.probe(&ctx) {
+        eprintln!(
+            "[launcher] 运行时预检 {}（runtime={:?}）：{}（{:?}）",
+            issue.code,
+            ctx.runtime.as_ref().map(|item| item.id.as_str()),
+            issue.message,
+            issue.detail
+        );
     }
-    validate_argv(&instance.executable.args)?;
-    let env = build_env(&instance.executable.env)?;
-    let plan = SpawnPlan {
-        exe,
-        cwd: game_root,
-        args: instance.executable.args.clone(),
-        env,
-        window_mode: instance.executable.window_mode.clone(),
-        session_id: new_session_id(host.next_seq()),
-    };
+    let spec = driver.prepare(&ctx).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::ExecutableInvalid, err.message).detail(
+            err.detail
+                .unwrap_or_else(|| format!("runtime={} instance={}", driver.id(), ctx.instance_id)),
+        )
+    })?;
+    spawn(&spec, new_session_id(host.next_seq()))
+}
 
-    let mut command = Command::new(&plan.exe);
+/// 实例 → 驱动输入。只做路径解析与字段拷贝，不解释语义。
+fn prepare_context(
+    instance: &StoredInstance,
+    game_root: PathBuf,
+) -> LauncherResult<PrepareContext> {
+    fn roots(specs: &[Value], game_root: &Path) -> Vec<PathBuf> {
+        specs
+            .iter()
+            .filter_map(store::root_spec_relative_path)
+            .filter_map(|rel| paths::resolve_relative(game_root, rel).ok())
+            .collect()
+    }
+    Ok(PrepareContext {
+        instance_id: instance.id.clone(),
+        game_root: game_root.clone(),
+        executable_relative_path: instance.executable.relative_path.clone(),
+        executable_args: instance.executable.args.clone(),
+        executable_env: instance.executable.env.clone(),
+        window_mode: instance.executable.window_mode.clone(),
+        save_roots: roots(&instance.save_roots, &game_root),
+        content_roots: roots(&instance.content_roots, &game_root),
+        runtime: instance.runtime.clone(),
+    })
+}
+
+/// `LaunchSpec` → 真进程（第 9 步前半）。**只在阻塞线程里调用**。
+///
+/// 挂起创建 + Job Object + resume 是平台事实，驱动不碰：驱动只描述"跑什么"。
+fn spawn(spec: &LaunchSpec, session_id: String) -> LauncherResult<Spawned> {
+    let mut command = Command::new(&spec.program);
     command
-        .args(&plan.args)
-        .current_dir(&plan.cwd)
+        .args(&spec.args)
+        .current_dir(&spec.cwd)
         // 环境变量**只**留白名单 + 实例显式项（§13.1「环境变量泄露令牌」）
         .env_clear()
-        .envs(&plan.env)
+        .envs(&spec.env)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -525,7 +551,7 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
         const CREATE_SUSPENDED: u32 = 0x0000_0004;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut flags = CREATE_SUSPENDED;
-        if plan.window_mode == "hidden" {
+        if spec.window_mode == "hidden" {
             flags |= CREATE_NO_WINDOW;
         }
         command.creation_flags(flags);
@@ -534,7 +560,7 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
     let job = JobHandle::create_kill_on_close()?;
     let mut child = command.spawn().map_err(|err| {
         LauncherErrorDto::new(ErrorCode::ExecutableInvalid, "启动进程失败")
-            .detail(format!("{}：{err}", plan.exe.display()))
+            .detail(format!("{}：{err}", spec.program.display()))
     })?;
     let pid = child.id();
 
@@ -556,7 +582,7 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
         child,
         job,
         pid,
-        session_id: plan.session_id.clone(),
+        session_id,
     })
 }
 

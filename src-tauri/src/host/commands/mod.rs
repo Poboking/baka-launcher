@@ -42,12 +42,14 @@ use crate::engine::{iso_now, LauncherHost};
 
 mod catalog;
 mod content;
+mod games;
 mod instance;
 mod process;
 mod saves;
 
 pub use catalog::*;
 pub use content::*;
+pub use games::*;
 pub use instance::*;
 pub use process::*;
 pub use saves::*;
@@ -103,6 +105,8 @@ pub struct ExecutableInspectionDto {
 pub struct RuntimeInspectionDto {
     pub required: Option<Value>,
     pub resolved: Option<Value>,
+    /// 驱动能力位；`None` = 本机没有这个运行时（启动会 fail-closed）。
+    pub capabilities: Option<crate::core::runtime::RuntimeCapabilities>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -227,21 +231,28 @@ fn dir_size(root: &Path) -> u64 {
     total
 }
 
-/// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：少登记一条就红）。
+/// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 37] = [
+pub const COMMAND_NAMES: [&str; 44] = [
+    "launcher_game_probe",
     "launcher_pick_source_root",
     "launcher_catalog_touhou",
+    "launcher_catalog_install",
     "launcher_pick_write_root",
     "launcher_pick_archive",
     "launcher_instance_list",
     "launcher_instance_get",
     "launcher_instance_verify",
+    "launcher_instance_verify_deep",
     "launcher_instance_create",
     "launcher_instance_update",
     "launcher_instance_remove",
     "launcher_instance_duplicate",
     "launcher_instance_open_folder",
+    "launcher_base_list",
+    "launcher_base_switch",
+    "launcher_restore_points",
+    "launcher_restore_last",
     "launcher_start",
     "launcher_stop",
     "launcher_process_status",
@@ -250,6 +261,8 @@ pub const COMMAND_NAMES: [&str; 37] = [
     "launcher_log_sessions",
     "launcher_log_read",
     "launcher_log_export",
+    "launcher_task_list",
+    "launcher_task_cancel",
     "launcher_content_list",
     "launcher_content_plan",
     "launcher_content_apply",
@@ -265,6 +278,4 @@ pub const COMMAND_NAMES: [&str; 37] = [
     "launcher_save_import",
     "launcher_save_apply_import",
     "launcher_save_export",
-    "launcher_task_list",
-    "launcher_task_cancel",
 ];

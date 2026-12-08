@@ -1,11 +1,22 @@
-//! era 系引擎的启动面探测。
+//! era 系引擎的启动面探测与 Emuera 运行时驱动。
 //!
 //! 判据来自多盘实测：引擎可执行体稳定前缀是 `Emuera`，版本号 / 汉化标记 / 分支名都在其后。
 //! 同目录的 `update.exe` 一类不是游戏本体，不能退化成「根目录任意 exe 都算候选」。
+//!
+//! 驱动口径（`DESIGN.md` §9.1）：exe 与 cwd 由实例清单决定，`cwd = 运行根`；
+//! 预检只读三件事（exe 在、`sav/` 可写、`emuera.config` 可读），不扫全树、不联网。
+//! 游戏名只出现在本文件，宿主与引擎不认识 `Emuera`。
 
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::Serialize;
+
+use crate::core::runtime::{
+    LaunchSpec, PrepareContext, PrepareError, ProbeIssue, RuntimeCapabilities, RuntimeDriver,
+};
+use crate::engine::process::{build_env, resolve_executable_in, validate_argv};
+use crate::engine::runtime as registry;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,12 +48,13 @@ fn slug_of(name: &str) -> String {
         .strip_suffix(".exe")
         .or_else(|| name.strip_suffix(".EXE"))
         .unwrap_or(name);
-    let slug: String = stem
+    let trimmed = stem
         .to_ascii_lowercase()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let trimmed = slug.trim_matches('-').to_string();
+        .collect::<String>()
+        .trim_matches('-')
+        .to_string();
     if trimmed.is_empty() {
         "exe".to_string()
     } else {
@@ -51,9 +63,8 @@ fn slug_of(name: &str) -> String {
 }
 
 /// 列举目录根层的 `Emuera*.exe`；已知档位在前，其余按文件名排序。
-#[tauri::command]
-pub fn baka_era_probe(dir: String) -> Result<Vec<EraCandidate>, String> {
-    let root = Path::new(&dir);
+pub fn probe_candidates(dir: &str) -> Result<Vec<EraCandidate>, String> {
+    let root = Path::new(dir);
     if !root.is_dir() {
         return Err(format!("目录不可用：{dir}"));
     }
@@ -109,3 +120,104 @@ pub fn baka_era_probe(dir: String) -> Result<Vec<EraCandidate>, String> {
     Ok(out)
 }
 
+/// Emuera 驱动：与直启同形，但**多一条预检**（存档可写 / config 可读）。
+///
+/// 它不解析 ERB、不编 erbc、不装 Java：那是 Kotera 驱动的事。
+pub struct EmueraDriver;
+
+impl RuntimeDriver for EmueraDriver {
+    fn id(&self) -> &'static str {
+        "emuera"
+    }
+
+    fn capabilities(&self) -> RuntimeCapabilities {
+        RuntimeCapabilities::default()
+    }
+
+    fn probe(&self, ctx: &PrepareContext) -> Vec<ProbeIssue> {
+        let mut issues = Vec::new();
+        if let Err(err) = resolve_executable_in(&ctx.game_root, &ctx.executable_relative_path) {
+            issues.push(ProbeIssue {
+                code: "executable-missing".to_string(),
+                message: err.message,
+                detail: err.detail,
+            });
+        }
+        for root in &ctx.save_roots {
+            if !root.is_dir() {
+                issues.push(ProbeIssue {
+                    code: "save-root-missing".to_string(),
+                    message: "存档目录不存在，游戏会在启动时重建".to_string(),
+                    detail: Some(root.display().to_string()),
+                });
+                continue;
+            }
+            // 只读探针：不写测试文件，避免在玩家存档根里留垃圾。
+            if is_readonly(root) {
+                issues.push(ProbeIssue {
+                    code: "save-root-readonly".to_string(),
+                    message: "存档目录只读，存档不会写入".to_string(),
+                    detail: Some(root.display().to_string()),
+                });
+            }
+        }
+        let config = ctx.game_root.join("emuera.config");
+        if config.exists() && std::fs::File::open(&config).is_err() {
+            issues.push(ProbeIssue {
+                code: "config-unreadable".to_string(),
+                message: "配置文件无法读取，游戏会按默认配置启动".to_string(),
+                detail: Some(config.display().to_string()),
+            });
+        }
+        // 内容根缺失只影响 Mod 落点，不影响本次启动：报一声就够，不拦。
+        for root in &ctx.content_roots {
+            if !root.is_dir() {
+                issues.push(ProbeIssue {
+                    code: "content-root-missing".to_string(),
+                    message: "内容目录不存在，内容包不会落在这里".to_string(),
+                    detail: Some(root.display().to_string()),
+                });
+            }
+        }
+        issues
+    }
+
+    fn prepare(&self, ctx: &PrepareContext) -> Result<LaunchSpec, PrepareError> {
+        let program =
+            resolve_executable_in(&ctx.game_root, &ctx.executable_relative_path).map_err(|err| {
+                PrepareError::new(err.message).detail(
+                    err.detail
+                        .unwrap_or_else(|| format!("cwd={}", ctx.game_root.display())),
+                )
+            })?;
+        validate_argv(&ctx.executable_args)
+            .map_err(|err| PrepareError::new(err.message).detail(err.detail.unwrap_or_default()))?;
+        let env = build_env(&ctx.executable_env)
+            .map_err(|err| PrepareError::new(err.message).detail(err.detail.unwrap_or_default()))?;
+        Ok(LaunchSpec {
+            program,
+            args: ctx.executable_args.clone(),
+            cwd: ctx.game_root.clone(),
+            env,
+            window_mode: ctx.window_mode.clone(),
+            kill_tree_on_close: true,
+        })
+    }
+}
+
+#[cfg(windows)]
+fn is_readonly(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| meta.permissions().readonly())
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn is_readonly(_path: &Path) -> bool {
+    false
+}
+
+/// 组合根调用：把内置驱动登记进引擎注册表（宿主不 import 具体驱动）。
+pub fn register_drivers() {
+    registry::register(Arc::new(EmueraDriver));
+}

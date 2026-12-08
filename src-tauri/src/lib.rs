@@ -17,6 +17,9 @@ pub fn run() {
                 .map_err(|err| format!("取应用数据目录失败：{err}"))?;
             std::fs::create_dir_all(&app_dir)?;
 
+            // 组合根只做一件事：把内置运行时驱动登记进引擎注册表。
+            games::register_drivers();
+
             let host =
                 engine::LauncherHost::new(&app_dir, host::app_emitter(app.handle().clone()));
             host.layout
@@ -31,7 +34,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            games::era::baka_era_probe,
+            host::commands::launcher_game_probe,
             host::commands::launcher_pick_source_root,
             host::commands::launcher_catalog_touhou,
             host::commands::launcher_catalog_install,

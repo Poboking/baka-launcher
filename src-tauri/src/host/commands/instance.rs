@@ -54,8 +54,12 @@ pub async fn launcher_instance_get(
             (Some(trust), Some(digest)) => trust.sha256 == digest.sha256,
             _ => false,
         };
-        if instance.runtime.is_some() {
-            warnings.push("该实例声明了运行时，本版尚未接入运行时驱动".to_string());
+        let runtime_capabilities = instance
+            .runtime
+            .as_ref()
+            .and_then(crate::engine::runtime::capabilities_of);
+        if instance.runtime.is_some() && runtime_capabilities.is_none() {
+            warnings.push("该实例声明的运行时在本机不可用（启动会被拦下）".to_string());
         }
         if instance.state != "ready" {
             warnings.push(format!("实例当前状态：{}", instance.state));
@@ -83,8 +87,11 @@ pub async fn launcher_instance_get(
                 changed_since_trust: instance.executable_trust.is_some() && exists && !trusted,
             },
             runtime: RuntimeInspectionDto {
-                required: None,
+                required: serde_json::to_value(instance.runtime.as_ref())
+                    .ok()
+                    .filter(|value| !value.is_null()),
                 resolved: None,
+                capabilities: runtime_capabilities,
             },
             paths: PathsDto {
                 instance_root: layout
