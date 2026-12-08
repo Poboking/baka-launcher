@@ -410,6 +410,65 @@ pub fn save_base(layout: &LauncherLayout, base: &BaseInstall) -> LauncherResult<
 }
 
 /// 按注册表顺序读全部实例清单（**读不出任何一份就报错**，不静默跳过）。
+/// 启动时把派生索引对齐盘上事实。返回收养的条目数。
+///
+/// `registry.json` 只是索引，权威是每个实例目录里的 `instance.json`（§9）。两条规则都很窄：
+///
+/// - **目录没了 → 摘掉条目**。留着它会让 `load_all_instances` 整份失败，库视图直接空掉；
+///   摘条目不改玩家数据，实例清单/z 存档都还在原处。
+/// - **索引文件整个丢了 → 按目录重建**。这时是索引丢了，不是"删除失败"。反过来，索引还在、
+///   只是少了某一条，说明那次删除已经提交过（`remove_instance` 先删索引再删目录），
+///   那一条**绝不收养**，否则被删掉的实例会原地复活。
+pub fn reconcile_registry(layout: &LauncherLayout) -> LauncherResult<usize> {
+    let registry_path = layout.registry_file();
+    let rebuilt = !registry_path.exists();
+    let mut present: Vec<String> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(layout.instances_dir()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            present.push(entry.file_name().to_string_lossy().to_string());
+        }
+    }
+    let mut registry = load_registry(layout)?;
+    let mut adopted = 0usize;
+    let before = registry.instances.len();
+    registry.instances.retain(|entry| {
+        let alive = present.iter().any(|id| id == &entry.id);
+        if !alive {
+            eprintln!("[launcher] 实例目录已不在，摘掉索引条目：{}", entry.id);
+        }
+        alive
+    });
+    let mut touched = registry.instances.len() != before;
+    if rebuilt {
+        present.sort();
+        for id in &present {
+            if registry.index_of(id).is_some() {
+                continue;
+            }
+            match load_instance(layout, id) {
+                Ok(instance) => {
+                    registry.upsert(instance.registry_entry());
+                    adopted += 1;
+                }
+                // 清单读不出就不收养：索引缺失时宁可少列，也不要把半截目录当实例。
+                Err(err) => eprintln!(
+                    "[launcher] 索引重建跳过 {id}：{}（{:?}）",
+                    err.message, err.detail
+                ),
+            }
+        }
+        touched |= adopted > 0;
+    }
+    if touched {
+        save_registry(layout, &mut registry)?;
+    }
+    Ok(adopted)
+}
+
 pub fn load_all_instances(layout: &LauncherLayout) -> LauncherResult<Vec<StoredInstance>> {
     let registry = load_registry(layout)?;
     let mut seen: Vec<String> = Vec::new();

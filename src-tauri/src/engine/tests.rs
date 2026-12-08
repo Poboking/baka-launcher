@@ -502,6 +502,71 @@ fn registry_roundtrip_and_fail_closed_on_corruption() {
 }
 
 #[test]
+fn registry_rebuilds_from_disk_when_index_file_is_lost() {
+    // 风险：registry.json 丢了以后实例在盘上却永远隐身，玩家只能删库重装。
+    let app = TestDir::new("registry-lost");
+    let host = test_host(app.path()).0;
+    let witness = TestDir::new("registry-lost-witness");
+    make_launch_instance(&host, "id-lost", "sleep", &witness.path().join("w")).unwrap();
+
+    std::fs::remove_file(host.layout.registry_file()).unwrap();
+    assert!(store::load_all_instances(&host.layout).unwrap().is_empty());
+
+    let adopted = store::reconcile_registry(&host.layout).unwrap();
+    assert_eq!(adopted, 1);
+    let listed = store::load_all_instances(&host.layout).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "id-lost");
+    // 幂等：再对齐一次不该重复收养，也不该改写清单。
+    assert_eq!(store::reconcile_registry(&host.layout).unwrap(), 0);
+    assert_eq!(store::load_all_instances(&host.layout).unwrap().len(), 1);
+}
+
+#[test]
+fn registry_drops_entries_whose_directory_is_gone() {
+    // 风险：条目指向已删目录 ⇒ load_all_instances 整份失败，库视图直接空掉。
+    let app = TestDir::new("registry-dangling");
+    let host = test_host(app.path()).0;
+    let witness = TestDir::new("registry-dangling-witness");
+    make_launch_instance(&host, "id-gone", "sleep", &witness.path().join("w")).unwrap();
+
+    std::fs::remove_dir_all(host.layout.instance_root("id-gone").unwrap()).unwrap();
+    assert!(store::load_all_instances(&host.layout).is_err(), "前置：不摘除就该报错");
+
+    assert_eq!(store::reconcile_registry(&host.layout).unwrap(), 0);
+    assert!(store::load_all_instances(&host.layout).unwrap().is_empty());
+    assert!(
+        store::load_registry(&host.layout).unwrap().instances.is_empty(),
+        "悬空条目必须摘掉"
+    );
+}
+
+#[test]
+fn registry_does_not_adopt_when_index_still_exists() {
+    // 风险：把"已删除但目录没删干净"的实例收养回来 —— remove 先删索引再删目录，
+    // 索引存在却缺条目只可能来自那条已经提交过的删除。
+    let app = TestDir::new("registry-no-adopt");
+    let host = test_host(app.path()).0;
+    let witness = TestDir::new("registry-no-adopt-witness");
+    make_launch_instance(&host, "id-zombie", "sleep", &witness.path().join("w")).unwrap();
+
+    let mut registry = store::load_registry(&host.layout).unwrap();
+    registry.remove("id-zombie");
+    store::save_registry(&host.layout, &mut registry).unwrap();
+
+    assert_eq!(store::reconcile_registry(&host.layout).unwrap(), 0);
+    assert!(store::load_all_instances(&host.layout).unwrap().is_empty());
+    assert!(
+        host.layout
+            .instance_root("id-zombie")
+            .unwrap()
+            .join("instance.json")
+            .exists(),
+        "不收养 ≠ 删玩家文件"
+    );
+}
+
+#[test]
 fn instance_v1_migrates_on_load_and_writes_v2() {
     // 风险：v1 实例迁移时丢掉 runtime / content，或下一次保存仍写回 v1。
     let app = TestDir::new("instance-v1");
@@ -2399,4 +2464,3 @@ fn catalog_install_downloads_and_creates_ready_instance() {
     );
     assert!(settled, "安装暂存没有被清理");
 }
-

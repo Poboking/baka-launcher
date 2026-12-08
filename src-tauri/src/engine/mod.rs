@@ -184,6 +184,16 @@ impl LauncherHost {
     pub fn recover_interrupted(&self) -> LauncherResult<()> {
         // 先收未提交事务：它们可能把游戏根改到一半，必须在读实例清单之前恢复。
         transaction::recover_all(&self.layout);
+        // 索引对齐：一次 read_dir（+ 索引丢了才读清单），把"目录没了"的条目摘掉，
+        // 否则 `load_all_instances` 会整份失败，玩家看到空库。
+        match store::reconcile_registry(&self.layout) {
+            Ok(0) => {}
+            Ok(adopted) => eprintln!("[launcher] 索引重建：收养 {adopted} 个实例"),
+            Err(err) => eprintln!(
+                "[launcher] 索引对齐失败：{}（{:?}）",
+                err.message, err.detail
+            ),
+        }
         let mut instances = store::load_all_instances(&self.layout)?;
         let mut changed = false;
         for instance in &mut instances {
