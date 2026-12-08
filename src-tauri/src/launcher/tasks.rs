@@ -184,6 +184,15 @@ fn update_progress(
         .and_modify(|slot| slot.dto.progress = dto.progress.clone());
 }
 
+/// 后台执行体统一进 Tauri 的阻塞线程池；不保留 JoinHandle，终态由任务表收口。
+fn spawn_task<F>(work: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    // 不 join：任务成功/失败/取消都会写回 `TaskSlot`，调度层只负责不占 IPC 线程。
+    let _ = tauri::async_runtime::spawn_blocking(work);
+}
+
 /// 起一个"把 `source` 抄进 `dest`"的任务。`dest` 只由 `paths::LauncherLayout` 拼。
 pub fn enqueue_copy(
     host: &Arc<LauncherHost>,
@@ -219,20 +228,17 @@ pub fn enqueue_copy(
     let host_worker = host.clone();
     let task_id = task.id.clone();
     let instance_worker = instance_id.to_string();
-    std::thread::Builder::new()
-        .name(format!("launcher-task-{kind}"))
-        .spawn(move || {
-            run_copy(
-                host_worker,
-                task_id,
-                instance_worker,
-                source,
-                dest,
-                skip_roots,
-                cancel,
-            )
-        })
-        .expect("任务线程必须起得来");
+    spawn_task(move || {
+        run_copy(
+            host_worker,
+            task_id,
+            instance_worker,
+            source,
+            dest,
+            skip_roots,
+            cancel,
+        )
+    });
     task
 }
 
@@ -277,22 +283,19 @@ pub fn enqueue_overlay(
     let instance_worker = instance_id.to_string();
     let game_worker = game_id.to_string();
     let base_worker = base_id.to_string();
-    std::thread::Builder::new()
-        .name("launcher-task-overlay".to_string())
-        .spawn(move || {
-            run_overlay(
-                host_worker,
-                task_id,
-                instance_worker,
-                game_worker,
-                base_worker,
-                source,
-                skip_roots,
-                cancel,
-                cleanup_staging,
-            )
-        })
-        .expect("任务线程必须起得来");
+    spawn_task(move || {
+        run_overlay(
+            host_worker,
+            task_id,
+            instance_worker,
+            game_worker,
+            base_worker,
+            source,
+            skip_roots,
+            cancel,
+            cleanup_staging,
+        )
+    });
     task
 }
 
@@ -327,10 +330,7 @@ pub fn enqueue_base_switch(host: &Arc<LauncherHost>, instance_id: &str, base_id:
     let task_id = task.id.clone();
     let instance_worker = instance_id.to_string();
     let base_worker = base_id.to_string();
-    std::thread::Builder::new()
-        .name("launcher-task-base-switch".to_string())
-        .spawn(move || run_base_switch(host_worker, task_id, instance_worker, base_worker))
-        .expect("任务线程必须起得来");
+    spawn_task(move || run_base_switch(host_worker, task_id, instance_worker, base_worker));
     task
 }
 
@@ -442,10 +442,7 @@ pub fn enqueue_install(
 
     let host_worker = host.clone();
     let task_id = task.id.clone();
-    std::thread::Builder::new()
-        .name("launcher-task-install".to_string())
-        .spawn(move || run_install(host_worker, task_id, entry, request, profile, cancel))
-        .expect("任务线程必须起得来");
+    spawn_task(move || run_install(host_worker, task_id, entry, request, profile, cancel));
     task
 }
 

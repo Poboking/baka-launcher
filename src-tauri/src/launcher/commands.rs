@@ -16,6 +16,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tauri::State;
+use tauri_plugin_opener::OpenerExt;
 
 use super::base;
 use super::catalog::{self, CatalogPageDto};
@@ -1359,6 +1360,7 @@ pub async fn launcher_restore_last(
 
 #[tauri::command]
 pub async fn launcher_instance_open_folder(
+    app: tauri::AppHandle,
     state: HostState<'_>,
     instance_id: String,
     which: String,
@@ -1379,7 +1381,13 @@ pub async fn launcher_instance_open_folder(
         };
         std::fs::create_dir_all(&target)
             .map_err(|e| super::error::io_failure("创建目录", &target, &e))?;
-        crate::shell::reveal_in_folder(&target).map_err(internal)
+        let shown = target.display().to_string();
+        if let Some(problem) = crate::shell::unc_path_problem(&shown) {
+            return Err(internal(problem));
+        }
+        app.opener()
+            .reveal_item_in_dir(&target)
+            .map_err(|e| internal("无法打开系统资源管理器").detail(e.to_string()))
     })
     .await
 }

@@ -12,7 +12,6 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -32,56 +31,49 @@ pub use crate::core::schema::{BASE_SCHEMA_VERSION, INSTANCE_SCHEMA_VERSION, SCHE
 
 /* ------------------------------- 原子写 ------------------------------- */
 
-static ATOMIC_SEQ: AtomicU64 = AtomicU64::new(0);
-
-/// 同目录临时名：`{pid}-{进程内序号}`（只用 pid 会被并发写抢成同一个名字）。
-fn tmp_name(path: &Path) -> String {
-    let base = path
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "tmp".to_string());
-    format!(
-        ".{base}.{}-{}.tmp",
-        std::process::id(),
-        ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-/// 原子写：临时文件写完 → `sync_all` → `rename` 覆盖目标。
+/// 原子写：同目录临时文件写完 → `sync_all` → rename 覆盖目标。
+///
+/// 临时名、同卷落点交给 `tempfile`；Windows 上杀软/索引器偶发握着目标句柄，
+/// 保留原有的有限重试。`persist` 在 Windows 走替换式 rename，语义与旧实现一致。
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> LauncherResult<()> {
     let parent = path
         .parent()
         .ok_or_else(|| internal("写盘目标没有父目录").detail(path.display().to_string()))?;
     std::fs::create_dir_all(parent).map_err(|e| io_failure("创建目录", parent, &e))?;
-    let tmp = parent.join(tmp_name(path));
+
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|e| io_failure("创建临时文件", parent, &e))?;
     let write_result = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(bytes)?;
+        tmp.write_all(bytes)?;
         // flush + sync：不 fsync 的话断电后 rename 可能指向"长度对、内容空"的块
-        file.flush()?;
-        file.sync_all()?;
-        Ok(())
+        tmp.flush()?;
+        tmp.as_file().sync_all()
     })();
     if let Err(err) = write_result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(io_failure("写入临时文件", &tmp, &err));
+        let tmp_path = tmp.path().to_path_buf();
+        drop(tmp);
+        return Err(io_failure("写入临时文件", &tmp_path, &err));
     }
-    // Windows 上杀软 / 索引器偶尔握着目标句柄 ⇒ 重试几次再判失败
+
     let mut last_err = None;
     for _ in 0..5 {
-        match std::fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
+        match tmp.persist(path) {
+            Ok(_) => return Ok(()),
             Err(err) => {
-                last_err = Some(err);
+                last_err = Some(err.error);
+                tmp = err.file;
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
         }
     }
-    let _ = std::fs::remove_file(&tmp);
+    let tmp_path = tmp.path().to_path_buf();
+    drop(tmp);
     Err(io_failure(
         "替换目标文件",
         path,
-        &last_err.unwrap_or_else(|| std::io::Error::other("rename failed")),
+        &last_err.unwrap_or_else(|| {
+            std::io::Error::other(format!("rename failed（临时文件 {}）", tmp_path.display()))
+        }),
     ))
 }
 
