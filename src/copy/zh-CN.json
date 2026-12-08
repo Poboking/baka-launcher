@@ -18,7 +18,7 @@
     "chooseFolder": "选择目录",
     "start": "启动",
     "stop": "停止",
-    "openFolder": "打开目录",
+    "openLogs": "打开日志",
     "remove": "移除",
     "versions": "切换版本",
     "restore": "恢复",
@@ -111,7 +111,7 @@
     "lastExit": "上次退出：{reason}",
     "verifyOk": "文件与清单一致",
     "verifyBad": "有 {count} 处与清单不一致",
-    "removeConfirm": "移除「{name}」？游戏文件不会被删除。",
+    "removeConfirm": "移除「{name}」？实例目录及其中的存档会被删除，源游戏目录不受影响。",
     "removeFilesConfirm": "移除「{name}」并删除实例文件？"
   },
   "content": {

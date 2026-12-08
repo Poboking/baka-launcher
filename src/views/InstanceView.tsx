@@ -311,7 +311,7 @@ export default function InstanceView({
                 {copy.actions.duplicate}
               </button>
               <button className="button ghost" onClick={() => void openFolder('logs')}>
-                {copy.actions.openFolder}
+                {copy.actions.openLogs}
               </button>
               <button className="button danger" onClick={() => void remove()} disabled={busy}>
                 {copy.actions.remove}
