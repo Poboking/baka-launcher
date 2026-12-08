@@ -337,9 +337,26 @@ impl Transaction {
         root_name: &str,
         paths: &[String],
     ) -> LauncherResult<Option<Self>> {
-        if !matches!(root_name, "overlay" | "content" | "game") {
-            return Err(internal("事务根名非法").detail(root_name.to_string()));
-        }
+        Self::begin_scoped_sets(
+            host,
+            instance,
+            kind,
+            label,
+            &[(root_name.to_string(), paths.to_vec())],
+        )
+    }
+
+    /// 定点事务（多根）：每个 `(相对实例根的目录, 该目录下要动的文件)` 一组。
+    ///
+    /// 卸载内容包时，ownership 里的文件按声明的每个内容根散落（`overlay`、
+    /// `overlay/sub`……），所以根不能写死一个名字。
+    pub fn begin_scoped_sets(
+        host: &Arc<LauncherHost>,
+        instance: &StoredInstance,
+        kind: &str,
+        label: &str,
+        sets: &[(String, Vec<String>)],
+    ) -> LauncherResult<Option<Self>> {
         if instance.isolation == "shared" {
             return Ok(None);
         }
@@ -350,32 +367,41 @@ impl Transaction {
             return Err(internal("事务目录已存在").detail(dir.display().to_string()));
         }
         std::fs::create_dir_all(&dir).map_err(|err| io_failure("创建事务目录", &dir, &err))?;
-        let live_root = layout.instance_root(&instance.id)?.join(root_name);
-        let snapshot_root = dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR).join(root_name);
-        let mut touches = Vec::with_capacity(paths.len());
+        let instance_root = layout.instance_root(&instance.id)?;
+        let snapshot_dir = dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR);
+        let mut touch_sets: Vec<TouchSet> = Vec::with_capacity(sets.len());
 
         let result = (|| -> LauncherResult<()> {
-            for relative in paths {
-                let live = paths::resolve_relative(&live_root, relative)?;
-                if !live.is_file() {
+            for (name, paths) in sets {
+                let live_root = paths::resolve_relative(&instance_root, name)?;
+                let snapshot_root = paths::resolve_relative(&snapshot_dir, name)?;
+                let mut touches = Vec::with_capacity(paths.len());
+                for relative in paths {
+                    let live = paths::resolve_relative(&live_root, relative)?;
+                    if !live.is_file() {
+                        touches.push(TouchEntry {
+                            path: relative.clone(),
+                            existed: false,
+                        });
+                        continue;
+                    }
+                    let snapshot = paths::resolve_relative(&snapshot_root, relative)?;
+                    if let Some(parent) = snapshot.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|err| io_failure("创建事务快照目录", parent, &err))?;
+                    }
+                    if std::fs::hard_link(&live, &snapshot).is_err() {
+                        std::fs::copy(&live, &snapshot)
+                            .map_err(|err| io_failure("复制事务快照文件", &snapshot, &err))?;
+                    }
                     touches.push(TouchEntry {
                         path: relative.clone(),
-                        existed: false,
+                        existed: true,
                     });
-                    continue;
                 }
-                let snapshot = paths::resolve_relative(&snapshot_root, relative)?;
-                if let Some(parent) = snapshot.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|err| io_failure("创建事务快照目录", parent, &err))?;
-                }
-                if std::fs::hard_link(&live, &snapshot).is_err() {
-                    std::fs::copy(&live, &snapshot)
-                        .map_err(|err| io_failure("复制事务快照文件", &snapshot, &err))?;
-                }
-                touches.push(TouchEntry {
-                    path: relative.clone(),
-                    existed: true,
+                touch_sets.push(TouchSet {
+                    name: name.clone(),
+                    touches,
                 });
             }
             let manifest_path = layout.manifest_file(&instance.id)?;
@@ -410,10 +436,7 @@ impl Transaction {
             save_root,
             save_paths: Vec::new(),
             roots: Vec::new(),
-            touches: vec![TouchSet {
-                name: root_name.to_string(),
-                touches,
-            }],
+            touches: touch_sets,
         };
         if let Err(err) = write_journal(&dir, &journal) {
             let _ = remove_path(&dir);
@@ -556,11 +579,12 @@ fn restore_roots(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> Laun
 fn restore_touches(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> LauncherResult<()> {
     let instance_root = layout.instance_root(&journal.instance_id)?;
     for set in &journal.touches {
-        if !matches!(set.name.as_str(), "overlay" | "content" | "game") {
-            return Err(internal("事务快照根名非法").detail(set.name.clone()));
-        }
-        let live_root = instance_root.join(&set.name);
-        let snapshot_root = dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR).join(&set.name);
+        // 名字是相对实例根的目录（`overlay`、`overlay/sub`…），校验交给 resolve_relative。
+        let live_root = paths::resolve_relative(&instance_root, &set.name)?;
+        let snapshot_root = paths::resolve_relative(
+            &dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR),
+            &set.name,
+        )?;
         for entry in &set.touches {
             let live = paths::resolve_relative(&live_root, &entry.path)?;
             if !entry.existed {
@@ -895,6 +919,50 @@ mod tests {
             b"base",
             "基座只读"
         );
+    }
+
+    #[test]
+    fn scoped_sets_roll_back_files_spread_across_content_roots() {
+        // 风险：包的文件散在多个内容根（各自 relativePath 不同）时，只为第一个根
+        // 建了快照，回滚后别的根里留下半套文件。
+        let app = TestDir::new("p4-txn-scoped-sets");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let instance = instance(&layout, "inst-1");
+        let host = host(&app);
+        let overlay = layout.overlay_dir("inst-1").unwrap();
+        std::fs::create_dir_all(overlay.join("sub")).unwrap();
+        std::fs::write(overlay.join("sub").join("keep.txt"), b"orig").unwrap();
+
+        let mut txn = Transaction::begin_scoped_sets(
+            &host,
+            &instance,
+            "content-uninstall",
+            "test",
+            &[
+                ("overlay".to_string(), vec!["a.txt".to_string()]),
+                (
+                    "overlay/sub".to_string(),
+                    vec!["keep.txt".to_string(), "fresh.txt".to_string()],
+                ),
+            ],
+        )
+        .unwrap()
+        .unwrap();
+        // 模拟卸载：撤下 a.txt、改坏 sub/keep.txt、留下 sub/fresh.txt。
+        // 改动走 atomic_write：原地写会穿透到同 inode 的快照上，那不是我们的写路径。
+        std::fs::remove_file(overlay.join("a.txt")).unwrap();
+        store::atomic_write(&overlay.join("sub").join("keep.txt"), b"broken").unwrap();
+        std::fs::write(overlay.join("sub").join("fresh.txt"), b"new").unwrap();
+
+        let problems = txn.rollback(&layout);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"base");
+        assert_eq!(
+            std::fs::read(overlay.join("sub").join("keep.txt")).unwrap(),
+            b"orig"
+        );
+        assert!(!overlay.join("sub").join("fresh.txt").exists());
     }
 
     #[test]

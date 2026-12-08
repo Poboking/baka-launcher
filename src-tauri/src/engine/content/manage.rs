@@ -77,6 +77,37 @@ fn withdraw_files(
     Ok((removed, notes))
 }
 
+/// 把 ownership 里的文件按「写落点相对实例根」的目录分成几组，喂给定点事务。
+///
+/// 一个包可能散在多个内容根里（各自的 `relativePath` 不同），而事务只认
+/// 相对实例根的目录名，所以这里先换算、再按目录去重。
+fn squash_by_root(
+    layout: &LauncherLayout,
+    instance: &StoredInstance,
+    ownership: &OwnershipDoc,
+) -> LauncherResult<Vec<(String, Vec<String>)>> {
+    let instance_root = layout.instance_root(&instance.id)?;
+    let mut sets: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
+    for file in &ownership.files {
+        // 根已不可用的文件 withdraw_files 也不会动它，别往事务里塞。
+        let Ok(root) = write_root(instance, layout, &file.root_id, false) else {
+            continue;
+        };
+        let Ok(relative) = root.strip_prefix(&instance_root) else {
+            continue;
+        };
+        let name = relative.to_string_lossy().replace('\\', "/");
+        if name.is_empty() {
+            continue;
+        }
+        sets.entry(name).or_default().insert(file.path.clone());
+    }
+    Ok(sets
+        .into_iter()
+        .map(|(name, paths)| (name, paths.into_iter().collect()))
+        .collect())
+}
+
 /// `launcher_content_uninstall`：撤下 → 删 `content/{packId}/` → 清 `original/`（§10.3）。
 pub fn uninstall(
     host: &Arc<LauncherHost>,
@@ -98,20 +129,23 @@ pub fn uninstall(
     )?;
     ensure_stopped(host, instance_id)?;
     let instance = store::load_instance(&layout, instance_id)?;
-    let mut txn = transaction::Transaction::begin(
+    let ownership = load_ownership(&layout, instance_id, pack_id)?.ok_or_else(|| {
+        LauncherErrorDto::new(ErrorCode::ContentBroken, "该内容包未安装，或安装记录已损坏")
+            .detail(format!("packId={pack_id}"))
+    })?;
+    // 定点事务：只快照 ownership 里列出的文件。整根快照要给 16k 个文件建硬链接
+    // （155 s），卸一个 1 KB 的包也等两分半。
+    let mut txn = transaction::Transaction::begin_scoped_sets(
         host,
         &instance,
         "content-uninstall",
         &format!("卸载 {pack_id}"),
+        &squash_by_root(&layout, &instance, &ownership)?,
     )?;
     let task = tasks::begin(host, Some(instance_id), "content-uninstall");
     let cancel = task.cancel.clone();
     let outcome = (|| -> LauncherResult<Value> {
         let instance = store::load_instance(&layout, instance_id)?;
-        let ownership = load_ownership(&layout, instance_id, pack_id)?.ok_or_else(|| {
-            LauncherErrorDto::new(ErrorCode::ContentBroken, "该内容包未安装，或安装记录已损坏")
-                .detail(format!("packId={pack_id}"))
-        })?;
         // TS 传进来的 `files` 只作**筛选**：ownership 仍是权威（纵深防御）
         let only = files.map(|list| {
             list.into_iter()
