@@ -47,6 +47,7 @@ mod instance;
 mod process;
 mod runtime;
 mod saves;
+mod workshop;
 
 pub use catalog::*;
 pub use content::*;
@@ -55,6 +56,7 @@ pub use instance::*;
 pub use process::*;
 pub use runtime::*;
 pub use saves::*;
+pub use workshop::*;
 
 type HostState<'a> = State<'a, Arc<LauncherHost>>;
 
@@ -235,7 +237,7 @@ fn dir_size(root: &Path) -> u64 {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 51] = [
+pub const COMMAND_NAMES: [&str; 60] = [
     "launcher_game_probe",
     "launcher_game_define",
     "launcher_runtime_list",
@@ -244,6 +246,15 @@ pub const COMMAND_NAMES: [&str; 51] = [
     "launcher_runtime_remove",
     "launcher_runtime_keys",
     "launcher_runtime_add_key",
+    "launcher_workshop_sources",
+    "launcher_workshop_source_add",
+    "launcher_workshop_source_remove",
+    "launcher_workshop_sync",
+    "launcher_workshop_search",
+    "launcher_workshop_package",
+    "launcher_workshop_install",
+    "launcher_workshop_uninstall",
+    "launcher_workshop_updates",
     "launcher_pick_source_root",
     "launcher_catalog_touhou",
     "launcher_catalog_install",

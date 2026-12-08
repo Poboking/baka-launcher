@@ -1030,6 +1030,37 @@ pub struct TaskHandle {
     pub cancel: Arc<AtomicBool>,
 }
 
+/// 登记一条 `queued` 任务并广播，返回 `(dto, 取消旗)`。
+///
+/// 给"自有执行体"的任务用（工坊安装等）：登记与广播只此一份，执行体自己
+/// `sched::submit` 后负责落终态。
+pub fn enqueue(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> (TaskDto, Arc<AtomicBool>) {
+    let dto = TaskDto {
+        id: new_task_id(host),
+        kind: kind.to_string(),
+        instance_id: instance_id.map(|id| id.to_string()),
+        state: "queued".to_string(),
+        progress: None,
+        created_at: iso_now(),
+        started_at: None,
+        ended_at: None,
+        error: None,
+        result: None,
+        cancellable: true,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        dto.id.clone(),
+        TaskSlot {
+            dto: dto.clone(),
+            cancel: cancel.clone(),
+            last_emit: Instant::now(),
+        },
+    );
+    emit_task(host, &dto);
+    (dto, cancel)
+}
+
 /// 登记一条同步任务（`queued` → 立刻 `running`，并广播一次）。
 pub fn begin(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> TaskHandle {
     let dto = TaskDto {
