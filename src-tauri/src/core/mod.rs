@@ -7,4 +7,5 @@ pub mod manifest;
 pub mod model;
 pub mod parallel;
 pub mod runtime;
+pub mod runtime_pkg;
 pub mod schema;

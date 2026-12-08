@@ -28,6 +28,8 @@ pub fn run() {
             if let Err(err) = host.recover_interrupted() {
                 eprintln!("[setup] 收口未完成实例失败：{}", err.message);
             }
+            // 已安装的第三方运行时也在这里登记：实例声明 runtimeId 时才找得到驱动。
+            engine::runtime::package::register_installed(&host.layout);
             if !app.manage(host) {
                 eprintln!("[setup] 启动器宿主重复登记");
             }
@@ -36,6 +38,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             host::commands::launcher_game_probe,
             host::commands::launcher_game_define,
+            host::commands::launcher_runtime_list,
+            host::commands::launcher_runtime_probe,
+            host::commands::launcher_runtime_install,
+            host::commands::launcher_runtime_remove,
+            host::commands::launcher_runtime_keys,
+            host::commands::launcher_runtime_add_key,
             host::commands::launcher_pick_source_root,
             host::commands::launcher_catalog_touhou,
             host::commands::launcher_catalog_install,

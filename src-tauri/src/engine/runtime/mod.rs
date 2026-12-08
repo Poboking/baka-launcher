@@ -10,8 +10,11 @@
 //! 游戏知识留在 `games/`。
 
 mod direct;
+mod external;
+pub mod package;
 
 pub use direct::DirectExecutableDriver;
+pub use external::ExternalRuntimeDriver;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -19,27 +22,27 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::core::runtime::{RuntimeCapabilities, RuntimeDriver, RuntimeRef};
 use crate::engine::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 
-fn registry() -> &'static Mutex<BTreeMap<&'static str, Arc<dyn RuntimeDriver>>> {
-    static REGISTRY: OnceLock<Mutex<BTreeMap<&'static str, Arc<dyn RuntimeDriver>>>> =
-        OnceLock::new();
+fn registry() -> &'static Mutex<BTreeMap<String, Arc<dyn RuntimeDriver>>> {
+    static REGISTRY: OnceLock<Mutex<BTreeMap<String, Arc<dyn RuntimeDriver>>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
 /// 登记一个驱动；同 id 重复登记以后来者为准（测试与热更新都不需要报错面）。
 pub fn register(driver: Arc<dyn RuntimeDriver>) {
+    let id = driver.id().to_string();
     registry()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(driver.id(), driver);
+        .insert(id, driver);
 }
 
 /// 已登记的驱动 id（诊断与测试用）。
-pub fn registered_ids() -> Vec<&'static str> {
+pub fn registered_ids() -> Vec<String> {
     registry()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .keys()
-        .copied()
+        .cloned()
         .collect()
 }
 

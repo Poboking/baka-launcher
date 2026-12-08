@@ -86,8 +86,9 @@ impl PrepareError {
 
 /// 运行时的唯一入口。实现者不持有宿主状态，也不 spawn：起进程归 `engine::process`。
 pub trait RuntimeDriver: Send + Sync {
-    /// 稳定 id（与 `instance.runtime.id` 对齐）。
-    fn id(&self) -> &'static str;
+    /// 稳定 id（与 `instance.runtime.id` 对齐）。动态装载的运行时（第三方签名包）
+    /// 也要能给出自己的 id，所以这里是 `&str` 而不是 `&'static str`。
+    fn id(&self) -> &str;
 
     fn capabilities(&self) -> RuntimeCapabilities;
 
