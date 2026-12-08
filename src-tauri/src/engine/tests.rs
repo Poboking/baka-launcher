@@ -2617,6 +2617,42 @@ fn smoke_real_eratw_content_pack() {
     eprintln!("源目录 {} 文件，E2E 全绿", after.files.len());
 }
 
+/// 风险：进度上报只写进度、不写状态，界面显示「排队中 6%」。
+#[test]
+fn progress_report_moves_queued_task_to_running() {
+    let dir = TestDir::new("task-state-running");
+    let (host, _events) = test_host(dir.path());
+    let (task, _cancel) = super::tasks::enqueue(&host, Some("inst-1"), "workshop-install");
+    assert_eq!(task.state, "queued");
+
+    let mut dto = task.clone();
+    dto.state = "running".to_string();
+    dto.started_at = Some(super::iso_now());
+    super::tasks::report_progress(&host, &mut dto, 0, 3, "正在安装");
+
+    let listed = super::tasks::list(&host);
+    let found = listed.iter().find(|item| item.id == task.id).unwrap();
+    assert_eq!(found.state, "running", "报了进度就说明在跑，别再显示排队中");
+}
+
+/// 风险：取消之后 worker 又报一次进度，把 cancelled 盖回 running。
+#[test]
+fn cancelled_task_is_not_pushed_back_to_running() {
+    let dir = TestDir::new("task-state-cancelled");
+    let (host, _events) = test_host(dir.path());
+    let (task, cancel) = super::tasks::enqueue(&host, Some("inst-1"), "workshop-install");
+    cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let mut dto = task.clone();
+    dto.state = "running".to_string();
+    super::tasks::cancel_task(&host, dto.clone(), "已取消");
+    super::tasks::report_progress(&host, &mut dto, 1, 3, "收尾");
+
+    let listed = super::tasks::list(&host);
+    let found = listed.iter().find(|item| item.id == task.id).unwrap();
+    assert_eq!(found.state, "cancelled");
+}
+
 /// 风险：进度事件不合并，密集检查点把 IPC 与 React 渲染一起打满。
 #[test]
 fn progress_events_are_throttled_to_10hz() {

@@ -259,8 +259,14 @@ fn update_progress(
     let Some(slot) = tasks.get_mut(&dto.id) else {
         return false;
     };
-    let progress = dto.progress.clone();
-    slot.dto.progress = progress;
+    slot.dto.progress = dto.progress.clone();
+    // 状态必须跟着进度一起走：只同步 progress 会让界面显示「排队中 6%」——
+    // worker 早就把本地 dto 改成 running 了，任务表里却还停在 queued。
+    // 只往前推一格（queued → running）；已经 cancelled 的不许被本地快照盖回去。
+    if slot.dto.state == "queued" {
+        slot.dto.state = dto.state.clone();
+        slot.dto.started_at = dto.started_at.clone();
+    }
     // 10 Hz 合并：进度条看不出 100 Hz 与 10 Hz 的区别，事件风暴却会卡住 UI 线程。
     let now = Instant::now();
     if now.duration_since(slot.last_emit).as_millis() < PROGRESS_INTERVAL_MS {
