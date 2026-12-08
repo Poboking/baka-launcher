@@ -61,6 +61,31 @@
 - 进度事件 10 Hz 合并；取消在块边界生效；禁止裸 `spawn` 无限开线程。
 - 新增依赖前先问：是否能用现有栈完成；引入大依赖必须说明启动/内存/包体影响。
 
+### 3.1 网络与代理（Clash）
+
+本机外部网络走 Clash for Windows，混合 HTTP 代理为 `http://127.0.0.1:7890`。代理只对当前命令生效，不改 Clash 配置、系统代理或 TUN。
+
+```powershell
+$env:HTTP_PROXY='http://127.0.0.1:7890'
+$env:HTTPS_PROXY='http://127.0.0.1:7890'
+$env:ALL_PROXY='http://127.0.0.1:7890'
+$env:NO_PROXY='localhost,127.0.0.1,::1'
+```
+
+- 每条新 shell 都要重新设置；不要把代理写进 `.env`、`Cargo.toml`、`package.json` 或提交记录。
+- 本地地址必须绕过代理：`localhost` / `127.0.0.1` / `::1` 已在 `NO_PROXY`；`curl` 访问本地显式加 `--noproxy '*'`。
+- Git 已配置 `http.proxy=http://127.0.0.1:7890`；推送前用 `git config --global --get http.proxy` 确认。只有端口变化才改，不要重复写进仓库配置。
+- `pnpm install`、`cargo fetch`、`cargo test` 需要外网时，在同一 PowerShell 进程先设上述四个变量。`pnpm` / `npm` 当前没有持久 proxy 配置，不要用 `pnpm config set proxy` 污染全局。
+- 连通性检查：
+
+```powershell
+Get-NetTCPConnection -LocalPort 7890 -State Listen
+curl.exe -x http://127.0.0.1:7890 -I https://github.com
+curl.exe --noproxy '*' -I http://localhost:1420
+```
+
+- Clash 未启动或端口不通：停下并报告阻塞；不要为过闸改系统代理/TUN，也不要把网络型测试从 `#[ignore]` 改成默认测试。
+
 ---
 
 ## 4. 测试准则（严格准入，不设数量指标）
