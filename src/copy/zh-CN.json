@@ -86,7 +86,9 @@
     "title": "任务",
     "empty": "没有任务",
     "count": "{count} 个任务",
-    "cancel": "取消任务"
+    "cancel": "取消任务",
+    "clear": "清空已结束",
+    "clearConfirm": "清空已结束的任务记录？"
   },
   "detail": {
     "tabs": {

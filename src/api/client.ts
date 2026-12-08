@@ -81,6 +81,7 @@ export const process = {
 export const tasks = {
   list: () => call<TaskDto[]>('launcher_task_list'),
   cancel: (taskId: string) => call<void>('launcher_task_cancel', { taskId }),
+  clearFinished: () => call<void>('launcher_task_clear_finished'),
 };
 
 /* -------------------------------- 内容包 -------------------------------- */

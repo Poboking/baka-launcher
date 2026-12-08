@@ -29,6 +29,20 @@ export default function TasksView() {
   const nameOf = (instanceId: string | null) =>
     instanceId ? (items.find((item) => item.id === instanceId)?.name ?? instanceId) : '—';
 
+  const finished = all.filter((task) => task.state !== 'queued' && task.state !== 'running');
+  const clearFinished = async () => {
+    if (!window.confirm(copy.tasks.clearConfirm)) return;
+    setBusy('clear');
+    try {
+      await taskApi.clearFinished();
+      await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="view">
       <header className="view-head">
@@ -36,6 +50,15 @@ export default function TasksView() {
           <h1>{copy.tasks.title}</h1>
           <span className="view-sub">{f(copy.tasks.count, { count: all.length })}</span>
         </div>
+        {finished.length > 0 && (
+          <button
+            className="button ghost"
+            onClick={() => void clearFinished()}
+            disabled={busy === 'clear'}
+          >
+            {copy.tasks.clear}
+          </button>
+        )}
       </header>
 
       {all.length === 0 && <div className="empty-inline">{copy.tasks.empty}</div>}

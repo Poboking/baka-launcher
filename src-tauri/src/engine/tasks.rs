@@ -145,6 +145,31 @@ fn store_task(host: &LauncherHost, task: TaskDto) {
     record_history(host, &task);
 }
 
+/// 清掉已经结束的记录：任务中心和盘上的账本一起摘，正在跑的一个不动。
+///
+/// 返回清掉几条；没东西可清也返回 0，不当错误。
+pub fn clear_finished(host: &LauncherHost) -> usize {
+    let mut tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let before = tasks.len();
+    tasks.retain(|_, slot| {
+        !matches!(
+            slot.dto.state.as_str(),
+            "succeeded" | "failed" | "cancelled"
+        )
+    });
+    let removed = before - tasks.len();
+    let remaining: Vec<TaskDto> = tasks.values().map(|slot| slot.dto.clone()).collect();
+    drop(tasks);
+    if removed > 0 {
+        let path = history_path(&host.layout);
+        // 写盘失败只丢这一次清理，不把玩家挡在界面上。
+        if let Err(err) = super::store::write_json(&path, &remaining) {
+            eprintln!("[launcher] 任务历史清不掉：{}", err.message);
+        }
+    }
+    removed
+}
+
 pub fn list(host: &LauncherHost) -> Vec<TaskDto> {
     let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<TaskDto> = tasks.values().map(|slot| slot.dto.clone()).collect();

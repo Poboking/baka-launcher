@@ -95,6 +95,7 @@ pub fn run() {
             host::commands::launcher_log_game,
             host::commands::launcher_task_list,
             host::commands::launcher_task_cancel,
+            host::commands::launcher_task_clear_finished,
             host::commands::launcher_pick_archive,
             host::commands::launcher_content_list,
             host::commands::launcher_content_plan,
