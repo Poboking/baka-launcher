@@ -61,11 +61,10 @@ fn extract_archive(
         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包无法解压").detail(err.to_string())
     })?;
     if archive.len() > max_entries {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::ArchiveLimit,
-            "安装包文件数量超出限制",
-        )
-        .detail(format!("{} > {max_entries}", archive.len())));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "安装包文件数量超出限制")
+                .detail(format!("{} > {max_entries}", archive.len())),
+        );
     }
     std::fs::create_dir_all(target)
         .map_err(|err| super::error::io_failure("创建解压目录", target, &err))?;
@@ -78,18 +77,14 @@ fn extract_archive(
         })?;
         let raw_name = entry.name().to_string();
         if raw_name.contains('\\') || raw_name.contains('\0') {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ArchiveInvalid,
-                "安装包路径非法",
-            )
-            .detail(raw_name));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包路径非法").detail(raw_name),
+            );
         }
         let Some(relative) = entry.enclosed_name() else {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ArchiveInvalid,
-                "安装包路径非法",
-            )
-            .detail(raw_name));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包路径非法").detail(raw_name),
+            );
         };
         if relative.components().count() > max_depth {
             return Err(LauncherErrorDto::new(

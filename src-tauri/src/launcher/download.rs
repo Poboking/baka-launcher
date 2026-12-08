@@ -46,8 +46,7 @@ fn read_meta(path: &Path) -> ResumeMeta {
 fn write_meta(path: &Path, meta: &ResumeMeta) -> LauncherResult<()> {
     let bytes = serde_json::to_vec(meta)
         .map_err(|err| internal("写入断点信息失败").detail(err.to_string()))?;
-    std::fs::write(path, bytes)
-        .map_err(|err| super::error::io_failure("写入断点信息", path, &err))
+    std::fs::write(path, bytes).map_err(|err| super::error::io_failure("写入断点信息", path, &err))
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
@@ -195,14 +194,12 @@ pub async fn download(
         let actual = sha1_file(&part)?;
         if !actual.eq_ignore_ascii_case(expected) {
             let bad = quarantine(&part);
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ArchiveInvalid,
-                "安装包校验失败",
-            )
-            .detail(format!(
-                "SHA-1 不符，已隔离到 {}（期望 {expected}，实际 {actual}）",
-                bad.display()
-            )));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包校验失败").detail(format!(
+                    "SHA-1 不符，已隔离到 {}（期望 {expected}，实际 {actual}）",
+                    bad.display()
+                )),
+            );
         }
     }
 
@@ -322,7 +319,11 @@ mod tests {
         server.join().unwrap();
         assert_eq!(report.bytes, body.len() as u64);
         assert_eq!(std::fs::read(&dest).unwrap(), body);
-        assert!(!seen_rx.recv().unwrap().to_ascii_lowercase().contains("range:"));
+        assert!(!seen_rx
+            .recv()
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("range:"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
