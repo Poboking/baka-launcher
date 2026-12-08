@@ -27,6 +27,7 @@ pub mod request;
 pub mod rollback;
 pub mod runtime;
 pub mod saves;
+pub mod sched;
 pub mod store;
 pub mod tasks;
 pub mod transaction;
@@ -198,7 +199,14 @@ impl LauncherHost {
             }
             store::save_registry(&self.layout, &mut registry)?;
         }
-        gc::gc_at_startup(&self.layout);
+        // 启动 GC 走后台闸：清暂存要遍历 install/、games/、instances/，
+        // 放在首帧前会把"打开启动器"拖成一次扫盘（§13 启动预算）。
+        let layout = self.layout.clone();
+        if let Err(err) = sched::submit(sched::Lane::Io, sched::Priority::Background, move || {
+            gc::gc_at_startup(&layout);
+        }) {
+            eprintln!("[launcher] 启动 GC 未受理：{}", err.message);
+        }
         Ok(())
     }
 

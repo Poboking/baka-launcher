@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -19,6 +20,7 @@ use walkdir::WalkDir;
 
 use super::catalog::CatalogEntryDto;
 use super::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
+use super::sched::{self, Lane, Priority};
 use super::store;
 use super::{base, download, install, overlay, process, trust};
 use super::{iso_now, LauncherHost, EVENT_TASK};
@@ -55,6 +57,8 @@ pub struct TaskDto {
 pub struct TaskSlot {
     pub dto: TaskDto,
     pub cancel: Arc<AtomicBool>,
+    /// 上次广播进度的时刻（10 Hz 合并用；不落盘、不序列化）。
+    pub last_emit: Instant,
 }
 
 /// 进度事件的合并间隔（契约：≥100 ms）。
@@ -87,6 +91,7 @@ fn store_task(host: &LauncherHost, task: TaskDto) {
         TaskSlot {
             dto: task.clone(),
             cancel,
+            last_emit: Instant::now(),
         },
     );
     emit_task(host, &task);
@@ -169,7 +174,7 @@ fn update_progress(
     total: u64,
     message: &str,
     message_key: &str,
-) {
+) -> bool {
     dto.progress = Some(TaskProgressDto {
         done,
         total,
@@ -177,20 +182,40 @@ fn update_progress(
         message: message.to_string(),
         message_key: message_key.to_string(),
     });
-    host.tasks
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(dto.id.clone())
-        .and_modify(|slot| slot.dto.progress = dto.progress.clone());
+    let mut tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = tasks.get_mut(&dto.id) else {
+        return false;
+    };
+    let progress = dto.progress.clone();
+    slot.dto.progress = progress;
+    // 10 Hz 合并：进度条看不出 100 Hz 与 10 Hz 的区别，事件风暴却会卡住 UI 线程。
+    let now = Instant::now();
+    if now.duration_since(slot.last_emit).as_millis() < PROGRESS_INTERVAL_MS {
+        return false;
+    }
+    slot.last_emit = now;
+    drop(tasks);
+    emit_task(host, dto);
+    true
 }
 
-/// 后台执行体统一进 Tauri 的阻塞线程池；不保留 JoinHandle，终态由任务表收口。
-fn spawn_task<F>(work: F)
+/// 后台执行体统一进并发闸（`sched`）：线程交给 Tauri 的阻塞池，同时进行数由闸控。
+fn spawn_task<F>(work: F) -> LauncherResult<()>
 where
     F: FnOnce() + Send + 'static,
 {
-    // 不 join：任务成功/失败/取消都会写回 `TaskSlot`，调度层只负责不占 IPC 线程。
-    drop(tauri::async_runtime::spawn_blocking(work));
+    sched::submit(Lane::Io, Priority::UserVisible, work)
+}
+
+/// 受理或明确拒绝：拒绝时任务落 `failed` 终态，不留在 `queued` 里假装还在排队。
+fn launch<F>(host: &Arc<LauncherHost>, task: TaskDto, work: F) -> TaskDto
+where
+    F: FnOnce() + Send + 'static,
+{
+    match spawn_task(work) {
+        Ok(()) => task,
+        Err(err) => fail(host, task, err),
+    }
 }
 
 /// 起一个"把 `source` 抄进 `dest`"的任务。`dest` 只由 `paths::LauncherLayout` 拼。
@@ -221,6 +246,7 @@ pub fn enqueue_copy(
         TaskSlot {
             dto: task.clone(),
             cancel: cancel.clone(),
+            last_emit: Instant::now(),
         },
     );
     emit_task(host, &task);
@@ -228,7 +254,7 @@ pub fn enqueue_copy(
     let host_worker = host.clone();
     let task_id = task.id.clone();
     let instance_worker = instance_id.to_string();
-    spawn_task(move || {
+    launch(host, task, move || {
         run_copy(
             host_worker,
             task_id,
@@ -238,8 +264,7 @@ pub fn enqueue_copy(
             skip_roots,
             cancel,
         )
-    });
-    task
+    })
 }
 
 /// 起一个「导入基座 → 物化 overlay → 登记可执行文件」的后台任务。
@@ -274,6 +299,7 @@ pub fn enqueue_overlay(
         TaskSlot {
             dto: task.clone(),
             cancel: cancel.clone(),
+            last_emit: Instant::now(),
         },
     );
     emit_task(host, &task);
@@ -283,7 +309,7 @@ pub fn enqueue_overlay(
     let instance_worker = instance_id.to_string();
     let game_worker = game_id.to_string();
     let base_worker = base_id.to_string();
-    spawn_task(move || {
+    launch(host, task, move || {
         run_overlay(
             host_worker,
             task_id,
@@ -295,8 +321,7 @@ pub fn enqueue_overlay(
             cancel,
             cleanup_staging,
         )
-    });
-    task
+    })
 }
 
 /// 起一个「切换实例基座版本」的后台任务。
@@ -322,6 +347,7 @@ pub fn enqueue_base_switch(host: &Arc<LauncherHost>, instance_id: &str, base_id:
         TaskSlot {
             dto: task.clone(),
             cancel: Arc::new(AtomicBool::new(false)),
+            last_emit: Instant::now(),
         },
     );
     emit_task(host, &task);
@@ -330,8 +356,9 @@ pub fn enqueue_base_switch(host: &Arc<LauncherHost>, instance_id: &str, base_id:
     let task_id = task.id.clone();
     let instance_worker = instance_id.to_string();
     let base_worker = base_id.to_string();
-    spawn_task(move || run_base_switch(host_worker, task_id, instance_worker, base_worker));
-    task
+    launch(host, task, move || {
+        run_base_switch(host_worker, task_id, instance_worker, base_worker)
+    })
 }
 
 fn run_base_switch(host: Arc<LauncherHost>, task_id: String, instance_id: String, base_id: String) {
@@ -436,14 +463,20 @@ pub fn enqueue_install(
         TaskSlot {
             dto: task.clone(),
             cancel: cancel.clone(),
+            last_emit: Instant::now(),
         },
     );
     emit_task(host, &task);
 
     let host_worker = host.clone();
     let task_id = task.id.clone();
-    spawn_task(move || run_install(host_worker, task_id, entry, request, profile, cancel));
-    task
+    // 安装是下载 + 解压 + 物化一条龙：走 Install 闸（上限 1），不与第二份安装抢磁盘。
+    match sched::submit(Lane::Install, Priority::UserVisible, move || {
+        run_install(host_worker, task_id, entry, request, profile, cancel)
+    }) {
+        Ok(()) => task,
+        Err(err) => fail(host, task, err),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1018,6 +1051,7 @@ pub fn begin(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> Task
         TaskSlot {
             dto: dto.clone(),
             cancel: cancel.clone(),
+            last_emit: Instant::now(),
         },
     );
     emit_task(host, &dto);
@@ -1025,6 +1059,9 @@ pub fn begin(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> Task
 }
 
 /// 进度（只在检查点调用；`done`/`total` 单位由调用方给）。
+///
+/// 广播由 `update_progress` 按 10 Hz 合并；这里不再直接发事件，避免一条任务
+/// 在密集检查点上把 IPC 与 React 一起打满。
 pub fn report_progress(
     host: &LauncherHost,
     dto: &mut TaskDto,
@@ -1033,7 +1070,6 @@ pub fn report_progress(
     message: &str,
 ) {
     update_progress(host, dto, done, total, message, "");
-    emit_task(host, dto);
 }
 
 /// 终态：成功。返回**落盘后的终态快照**（命令返回它）。

@@ -2123,6 +2123,38 @@ fn smoke_real_eratw_content_pack() {
     eprintln!("源目录 {} 文件，E2E 全绿", after.files.len());
 }
 
+/// 风险：进度事件不合并，密集检查点把 IPC 与 React 渲染一起打满。
+#[test]
+fn progress_events_are_throttled_to_10hz() {
+    let dir = TestDir::new("throttle");
+    let (host, events) = test_host(dir.path());
+    let mut handle = super::tasks::begin(&host, Some("inst-throttle"), "content-install");
+    let id = handle.dto.id.clone();
+
+    let count = |events: &Arc<Mutex<Vec<(String, Value)>>>| -> usize {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(event, payload)| event == super::EVENT_TASK && payload["task"]["id"] == id)
+            .count()
+    };
+
+    for done in 0..50 {
+        super::tasks::report_progress(&host, &mut handle.dto, done, 50, "写入中");
+    }
+    let burst = count(&events);
+    assert!(burst <= 3, "50 次进度只该广播几次，实际 {burst}");
+
+    // 合并不能把进度彻底吞掉：过了合并窗口必须再发一次。
+    std::thread::sleep(Duration::from_millis(130));
+    super::tasks::report_progress(&host, &mut handle.dto, 50, 50, "完成");
+    assert!(
+        count(&events) > burst,
+        "过了合并窗口仍不广播，进度条会卡住"
+    );
+}
+
 fn zip_with_game() -> Vec<u8> {
     use std::io::Write;
     let mut cursor = std::io::Cursor::new(Vec::new());
