@@ -189,7 +189,7 @@ pub(crate) fn finish_duplicate(
 
     host.with_manifest(|layout| {
         let mut instance = store::load_instance(layout, instance_id)?;
-        if report.copied > 0 {
+        if report.copied > report.detached {
             instance.overlay_mode = "copy".to_string();
         }
         let root = instance.game_root(layout)?;

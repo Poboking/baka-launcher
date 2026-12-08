@@ -797,6 +797,74 @@ fn task_history_survives_restart_and_never_resurrects_running() {
 }
 
 #[test]
+fn overlay_copies_top_level_config_so_game_writes_stay_local() {
+    // 风险：emuera.config 这类顶层配置被硬链接进 overlay，游戏退出时原地写，
+    // 把只读基座改坏——校验当场报差异，所有共用基座的实例一起串味。
+    let app = TestDir::new("overlay-config");
+    let source = TestDir::new("overlay-config-src");
+    std::fs::create_dir_all(source.join("ERB")).unwrap();
+    std::fs::write(source.join("ERB").join("main.ERB"), b"print 1").unwrap();
+    std::fs::write(source.join("emuera.config"), b"font=default").unwrap();
+    std::fs::write(source.join("Emuera.exe"), b"not-a-real-exe").unwrap();
+
+    let host = test_host(app.path()).0;
+    approve_once(&host, source.path());
+    let request = crate::host::commands::CreateInstanceRequest {
+        name: "config".to_string(),
+        source_root: source.path().to_string_lossy().to_string(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: String::new(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::host::commands::LaunchProfileDto {
+        candidate_id: String::new(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: "Emuera.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: Vec::new(),
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+    let instance_id = created.instance.instance.id.clone();
+    assert!(wait_until(
+        || store::load_instance(&host.layout, &instance_id)
+            .map(|item| item.state == "ready")
+            .unwrap_or(false),
+        Duration::from_secs(15)
+    ));
+    let instance = store::load_instance(&host.layout, &instance_id).unwrap();
+    let base_files = host
+        .layout
+        .base_files_dir(&instance.game_id, instance.base_id.as_deref().unwrap())
+        .unwrap();
+    let overlay = host.layout.overlay_dir(&instance_id).unwrap();
+
+    // 游戏改自己的配置：基座那份必须原样不动。
+    std::fs::write(overlay.join("emuera.config"), b"font=large").unwrap();
+    assert_eq!(
+        std::fs::read(base_files.join("emuera.config")).unwrap(),
+        b"font=default",
+        "基座配置被就地写坏"
+    );
+    // 内容文件仍然零拷贝，只有配置被拆开。
+    assert_eq!(instance.overlay_mode, "hardlink", "拆配置不算跨卷回退");
+}
+
+#[test]
 fn adopt_source_saves_writes_instance_copy_and_never_touches_source() {
     // 风险：取回源存档时覆盖硬链接，把源目录 / 基座那份存档改坏。
     let app = TestDir::new("adopt-source");

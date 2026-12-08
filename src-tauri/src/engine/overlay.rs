@@ -2,6 +2,11 @@
 //!
 //! 文件优先 `hard_link`（同卷零拷贝）；失败回退 `copy`（跨卷）。任何覆盖写必须先
 //! `remove_file` 断开硬链接，再写新文件——这是"原游戏目录零写入"的底线。
+//!
+//! 有一类文件例外：**顶层的小配置**（`emuera.config`、`*.ini` 这类）。游戏退出时
+//! 会原地写它们，链接过去会把基座改坏（校验当场报差异，所有实例一起串味）。这类
+//! 文件直接复制一份，让游戏改自己那份。判据只用形状（顶层 + 扩展名 + 体积），
+//! 不认任何具体游戏名。
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,10 +18,18 @@ use super::error::{internal, io_failure, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::store;
 
+/// 顶层文件里，这些扩展名一律复制不链接（运行期会被原地写）。
+const DETACHED_EXTENSIONS: [&str; 7] = ["config", "ini", "cfg", "xml", "json", "txt", "log"];
+/// 只保护小文件：超过这个体积的多半是数据，不是配置。
+const DETACHED_MAX_BYTES: u64 = 512 * 1024;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MaterializeReport {
     pub linked: u64,
+    /// 复制出来的总数（含 `detached`，跨卷回退 + 主动拆链）。
     pub copied: u64,
+    /// 其中主动拆链的那部分：它们不是"这个卷不支持硬链接"，不该改写 `overlayMode`。
+    pub detached: u64,
 }
 
 /// 把 `base_files` 物化到 `overlay`。只用于新建实例的空目录。
@@ -62,8 +75,9 @@ pub(crate) fn build_staging(
     let mut report = MaterializeReport::default();
     let linked = AtomicU64::new(0);
     let copied = AtomicU64::new(0);
+    let detached = AtomicU64::new(0);
     let result = (|| -> LauncherResult<()> {
-        let mut files: Vec<(std::path::PathBuf, std::path::PathBuf)> = Vec::new();
+        let mut files: Vec<(std::path::PathBuf, std::path::PathBuf, bool)> = Vec::new();
         for entry in WalkDir::new(base_files).follow_links(false) {
             let entry = entry.map_err(|err| {
                 internal("遍历基座失败").detail(format!("{}：{err}", base_files.display()))
@@ -83,7 +97,8 @@ pub(crate) fn build_staging(
             if !entry.file_type().is_file() {
                 continue;
             }
-            files.push((entry.path().to_path_buf(), target));
+            let bytes = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            files.push((entry.path().to_path_buf(), target, detach_reason(rel, bytes)));
         }
 
         // WalkDir 先产出目录再产出其子项；目录已建，这里只做并行链接。
@@ -93,7 +108,20 @@ pub(crate) fn build_staging(
             progress(0, total);
         }
         crate::core::parallel::bulk_pool().install(|| {
-            files.par_iter().try_for_each(|(source, target)| {
+            files.par_iter().try_for_each(|(source, target, detach)| {
+                if *detach {
+                    std::fs::copy(source, target)
+                        .map_err(|err| io_failure("复制 overlay 配置", target, &err))?;
+                    detached.fetch_add(1, Ordering::Relaxed);
+                    copied.fetch_add(1, Ordering::Relaxed);
+                    let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                    if let Some(progress) = progress {
+                        if finished % 64 == 0 || finished == total {
+                            progress(finished, total);
+                        }
+                    }
+                    return Ok(());
+                }
                 match std::fs::hard_link(source, target) {
                     Ok(()) => {
                         linked.fetch_add(1, Ordering::Relaxed);
@@ -123,7 +151,67 @@ pub(crate) fn build_staging(
     }
     report.linked = linked.load(Ordering::Relaxed);
     report.copied = copied.load(Ordering::Relaxed);
+    report.detached = detached.load(Ordering::Relaxed);
     Ok(report)
+}
+
+/// 这个文件要不要拆链复制：顶层（`rel` 只有一段）+ 小配置类扩展名。
+fn detach_reason(rel: &Path, bytes: u64) -> bool {
+    if bytes > DETACHED_MAX_BYTES || rel.components().count() != 1 {
+        return false;
+    }
+    rel.extension()
+        .map(|ext| {
+            let ext = ext.to_string_lossy().to_ascii_lowercase();
+            DETACHED_EXTENSIONS.contains(&ext.as_str())
+        })
+        .unwrap_or(false)
+}
+
+/// 启动前自愈：老实例的配置是在这条规则之前链接的，就地拆成独立副本。
+///
+/// 只扫 overlay 顶层（几个文件），只动「链接数 > 1」的那些；返回拆开几个。
+pub fn detach_runtime_configs(
+    layout: &LauncherLayout,
+    instance: &store::StoredInstance,
+) -> LauncherResult<u64> {
+    let Some(base_id) = instance.base_id.as_deref() else {
+        return Ok(0);
+    };
+    let overlay = layout.overlay_dir(&instance.id)?;
+    if !overlay.is_dir() {
+        return Ok(0);
+    }
+    let base_files = layout.base_files_dir(&instance.game_id, base_id)?;
+    let mut detached = 0u64;
+    let entries = match std::fs::read_dir(&overlay) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(0),
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || !detach_reason(Path::new(&entry.file_name()), meta.len()) {
+            continue;
+        }
+        if crate::platform::fs::link_count(&path).unwrap_or(0) <= 1 {
+            continue;
+        }
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        let origin = base_files.join(name);
+        if !origin.is_file() {
+            continue;
+        }
+        // 先 unlink 再复制：绝不在链接上原地写。
+        std::fs::remove_file(&path)
+            .map_err(|err| io_failure("拆开 overlay 配置", &path, &err))?;
+        std::fs::copy(&origin, &path)
+            .map_err(|err| io_failure("复制 overlay 配置", &path, &err))?;
+        detached += 1;
+    }
+    Ok(detached)
 }
 
 /// 把 `.overlay.staging/` 原子换到 `overlay/`；旧 overlay 先挪到 `.overlay.old-*`。

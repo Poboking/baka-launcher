@@ -308,7 +308,7 @@ pub fn switch_base_with_progress(
         let target = process::resolve_executable(&instance, &root)?;
         let digest = trust::sha256_file(&target)?;
         instance.base_id = Some(base.id.clone());
-        instance.overlay_mode = if report.copied > 0 {
+        instance.overlay_mode = if report.copied > report.detached {
             "copy".to_string()
         } else {
             "hardlink".to_string()

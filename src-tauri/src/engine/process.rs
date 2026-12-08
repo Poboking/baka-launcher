@@ -622,6 +622,14 @@ pub fn start_blocking(
         json!({ "instanceId": instance_id, "status": starting }),
     );
 
+    // 老实例的顶层配置可能还链在基座上：启动前拆开，免得游戏退出时写坏基座。
+    if let Err(err) = super::overlay::detach_runtime_configs(&host.layout, &instance) {
+        eprintln!(
+            "[launcher] 拆开 overlay 配置失败：instance={} err={} detail={:?}",
+            instance_id, err.message, err.detail
+        );
+    }
+
     // 启动前快照：只写 `backups/saves/`，不碰游戏目录；失败只记日志，不阻断启动。
     if let Err(err) = super::saves::snapshot_before_launch(host, &instance) {
         eprintln!(
