@@ -108,6 +108,24 @@ fn squash_by_root(
         .collect())
 }
 
+/// 从内容锁里摘掉一个包（没锁 / 没这条都算成功：不拿缺省当错误）。
+fn drop_lock_entry(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    pack_id: &str,
+) -> LauncherResult<()> {
+    let Some(mut lock) = crate::engine::workshop::resolve::read_lock(layout, instance_id)? else {
+        return Ok(());
+    };
+    let before = lock.packages.len();
+    lock.packages.retain(|item| item.id != pack_id);
+    if lock.packages.len() == before {
+        return Ok(());
+    }
+    lock.resolved_at = crate::engine::iso_now();
+    crate::engine::workshop::resolve::write_lock(layout, instance_id, &lock)
+}
+
 /// `launcher_content_uninstall`：撤下 → 删 `content/{packId}/` → 清 `original/`（§10.3）。
 pub fn uninstall(
     host: &Arc<LauncherHost>,
@@ -171,6 +189,8 @@ pub fn uninstall(
                 .map_err(|e| io_failure("清理内容包备份", &backups, &e))?;
         }
         let manifest = load_manifest(&layout, instance_id, pack_id).ok().flatten();
+        // 锁是唯一真相：包撤了，锁里还留着它，下次解析就会拿一条幽灵记录做冲突判定。
+        drop_lock_entry(&layout, instance_id, pack_id)?;
         host.emit_instance_change("updated", instance_id);
         Ok(json!({
             "packId": pack_id,
