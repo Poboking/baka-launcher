@@ -5,6 +5,7 @@
  */
 import { useState } from 'react';
 import { tasks as taskApi } from '../api/client';
+import { useAsk } from '../components/Ask';
 import { copy, f, kindText, taskLine, taskStateText } from '../copy';
 import { formatDate } from '../lib/format';
 import { refreshTasks, reportFrom, useLibrary, useTasks } from '../store/launcher';
@@ -13,6 +14,7 @@ export default function TasksView() {
   const { all } = useTasks();
   const { items } = useLibrary();
   const [busy, setBusy] = useState<string | null>(null);
+  const ask = useAsk();
 
   const cancel = async (taskId: string) => {
     setBusy(taskId);
@@ -31,7 +33,7 @@ export default function TasksView() {
 
   const finished = all.filter((task) => task.state !== 'queued' && task.state !== 'running');
   const clearFinished = async () => {
-    if (!window.confirm(copy.tasks.clearConfirm)) return;
+    if (!(await ask.confirm(copy.tasks.clearConfirm))) return;
     setBusy('clear');
     try {
       await taskApi.clearFinished();
@@ -112,6 +114,7 @@ export default function TasksView() {
           })}
         </ul>
       )}
+      {ask.node}
     </div>
   );
 }

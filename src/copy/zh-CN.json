@@ -211,7 +211,9 @@
     "usedBy": "{count} 个实例使用",
     "pickArchiveTitle": "选择内容包",
     "pickSaveArchiveTitle": "选择存档包",
-    "loading": "正在读取"
+    "loading": "正在读取",
+    "ok": "确定",
+    "cancel": "取消"
   },
   "candidates": {
     "recommended": "推荐"

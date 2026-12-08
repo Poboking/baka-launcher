@@ -11,6 +11,7 @@ import type {
   InstalledContent,
   WorkshopLockPackage,
 } from '../../api/types';
+import { useAsk } from '../../components/Ask';
 import { copy, f } from '../../copy';
 import { formatBytes, formatDate } from '../../lib/format';
 import { refreshTasks, reportFrom } from '../../store/launcher';
@@ -29,6 +30,7 @@ export default function ContentPanel({
   const [issues, setIssues] = useState<ContentIssue[] | null>(null);
   const [plan, setPlan] = useState<ContentPlan | null>(null);
   const [busy, setBusy] = useState(false);
+  const ask = useAsk();
   // 锁里只留了源 id；玩家认得的是源名，取不到就退回 id。
   const [sourceNames, setSourceNames] = useState<Record<string, string>>({});
 
@@ -127,7 +129,8 @@ export default function ContentPanel({
   };
 
   const uninstall = async (pack: InstalledContent) => {
-    if (!window.confirm(f(copy.content.confirmUninstall, { name: pack.manifest.name }))) return;
+    if (!(await ask.confirm(f(copy.content.confirmUninstall, { name: pack.manifest.name }))))
+      return;
     setBusy(true);
     try {
       await contentApi.uninstall(instanceId, pack.manifest.id, pack.ownedFiles);
@@ -325,6 +328,7 @@ export default function ContentPanel({
           </div>
         </div>
       )}
+      {ask.node}
     </div>
   );
 }

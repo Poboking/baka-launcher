@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { pick, saves as saveApi } from '../../api/client';
 import type { SaveBackup, SaveImportPlan, SaveListing } from '../../api/types';
+import { useAsk } from '../../components/Ask';
 import { copy, f } from '../../copy';
 import { formatBytes, formatDate } from '../../lib/format';
 import { refreshTasks, reportFrom } from '../../store/launcher';
@@ -23,6 +24,7 @@ export default function SavesPanel({
   const [backups, setBackups] = useState<SaveBackup[] | null>(null);
   const [plan, setPlan] = useState<SaveImportPlan | null>(null);
   const [busy, setBusy] = useState(false);
+  const ask = useAsk();
 
   const load = useCallback(async () => {
     try {
@@ -57,7 +59,7 @@ export default function SavesPanel({
   };
 
   const restore = async (backupItem: SaveBackup) => {
-    if (!window.confirm(f(copy.saves.restoreConfirm, { label: backupItem.label }))) return;
+    if (!(await ask.confirm(f(copy.saves.restoreConfirm, { label: backupItem.label })))) return;
     setBusy(true);
     try {
       await saveApi.restore(instanceId, backupItem.id);
@@ -71,7 +73,7 @@ export default function SavesPanel({
   };
 
   const remove = async (backupItem: SaveBackup) => {
-    if (!window.confirm(f(copy.saves.deleteConfirm, { label: backupItem.label }))) return;
+    if (!(await ask.confirm(f(copy.saves.deleteConfirm, { label: backupItem.label })))) return;
     setBusy(true);
     try {
       await saveApi.deleteBackup(instanceId, backupItem.id);
@@ -124,7 +126,7 @@ export default function SavesPanel({
 
   const adoptSource = async () => {
     const count = listing?.sourcePending ?? 0;
-    if (!window.confirm(f(copy.saves.adoptConfirm, { count }))) return;
+    if (!(await ask.confirm(f(copy.saves.adoptConfirm, { count })))) return;
     setBusy(true);
     try {
       await saveApi.adoptSource(instanceId);
@@ -282,6 +284,7 @@ export default function SavesPanel({
           </div>
         </div>
       )}
+      {ask.node}
     </div>
   );
 }

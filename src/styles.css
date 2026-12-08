@@ -1058,3 +1058,71 @@ body {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* 应用内确认框：原生 window.confirm 是另一张皮，这里自己画一张。 */
+.ask-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: grid;
+  place-items: center;
+  background: rgba(6, 8, 12, 0.58);
+  backdrop-filter: blur(2px);
+  animation: ask-fade 120ms ease-out;
+}
+
+.ask {
+  width: min(380px, calc(100vw - 48px));
+  padding: 20px 22px 16px;
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow:
+    0 18px 48px rgba(0, 0, 0, 0.46),
+    0 0 0 1px rgba(242, 163, 189, 0.06);
+  animation: ask-rise 140ms cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+.ask-text {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text);
+}
+
+.ask-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@keyframes ask-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes ask-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.ask-input {
+  width: 100%;
+  margin-bottom: 16px;
+  padding: 8px 10px;
+  background: var(--ink-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.ask-input:focus {
+  outline: none;
+  border-color: var(--sakura);
+  box-shadow: 0 0 0 3px var(--sakura-soft);
+}

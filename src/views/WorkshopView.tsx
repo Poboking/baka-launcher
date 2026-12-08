@@ -14,6 +14,7 @@ import type {
   WorkshopSource,
   WorkshopUpdate,
 } from '../api/types';
+import { useAsk } from '../components/Ask';
 import { copy, f } from '../copy';
 import { formatBytes } from '../lib/format';
 import { refreshTasks, reportFrom, reportError, useLibrary } from '../store/launcher';
@@ -195,6 +196,7 @@ export default function WorkshopView() {
   const [installed, setInstalled] = useState<InstalledContent[]>([]);
   const [updates, setUpdates] = useState<WorkshopUpdate[]>([]);
   const [busy, setBusy] = useState<Busy>(null);
+  const ask = useAsk();
 
   const active = sources.find((source) => source.id === activeId) ?? sources[0];
 
@@ -281,7 +283,7 @@ export default function WorkshopView() {
 
   const removeSource = async () => {
     if (!active) return;
-    if (!window.confirm(f(copy.workshop.removeSourceConfirm, { name: active.name }))) return;
+    if (!(await ask.confirm(f(copy.workshop.removeSourceConfirm, { name: active.name })))) return;
     try {
       await shopApi.removeSource(active.id);
       const list = await shopApi.sources();
@@ -492,6 +494,7 @@ export default function WorkshopView() {
             : ''}
         </div>
       )}
+      {ask.node}
     </div>
   );
 }

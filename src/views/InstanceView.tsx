@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
 import type { BaseVersion, Inspection, VerifyResult } from '../api/types';
+import { useAsk } from '../components/Ask';
 import { copy, f, stateText } from '../copy';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
 import {
@@ -44,6 +45,7 @@ export default function InstanceView({
   const [verifyMs, setVerifyMs] = useState<number | null>(null);
   const [bases, setBases] = useState<BaseVersion[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const ask = useAsk();
 
   // 面板重取的信号：任务结束（任务中心是唯一进度源）+ 实例清单被改。
   // 只用任务不行——启停不是任务，退出后存档/日志变了却不重取，玩家看到的是启动前的读数。
@@ -128,7 +130,7 @@ export default function InstanceView({
   };
 
   const restore = async () => {
-    if (!window.confirm(copy.confirm.restore)) return;
+    if (!(await ask.confirm(copy.confirm.restore))) return;
     setBusy(true);
     try {
       const points = await libraryApi.restorePoints(instanceId);
@@ -159,7 +161,7 @@ export default function InstanceView({
 
   const rename = async () => {
     if (!item) return;
-    const next = window.prompt(copy.detail.renamePrompt, item.name);
+    const next = await ask.prompt(copy.detail.renamePrompt, item.name);
     if (next === null) return;
     const name = next.trim();
     if (!name || name === item.name) return;
@@ -176,7 +178,7 @@ export default function InstanceView({
 
   const remove = async () => {
     if (!item) return;
-    if (!window.confirm(f(copy.detail.removeConfirm, { name: item.name }))) return;
+    if (!(await ask.confirm(f(copy.detail.removeConfirm, { name: item.name })))) return;
     setBusy(true);
     try {
       const active = all.find(
@@ -404,6 +406,7 @@ export default function InstanceView({
           </div>
         </div>
       )}
+      {ask.node}
     </div>
   );
 }
