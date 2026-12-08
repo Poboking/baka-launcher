@@ -33,6 +33,18 @@ pub fn run() {
             if !app.manage(host) {
                 eprintln!("[setup] 启动器宿主重复登记");
             }
+
+            // 窗口 `visible:false`：等前端首帧渲染完再 show，避免"先看见一个空窗口"。
+            // 兜底 1 s：前端就算崩在挂载前，窗口也必须出来，不能让玩家对着任务栏发呆。
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                if let Some(window) = handle.get_webview_window("main") {
+                    if !window.is_visible().unwrap_or(true) {
+                        let _ = window.show();
+                    }
+                }
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -58,6 +70,7 @@ pub fn run() {
             host::commands::launcher_catalog_touhou,
             host::commands::launcher_catalog_install,
             host::commands::launcher_pick_write_root,
+            host::commands::launcher_window_ready,
             host::commands::launcher_instance_list,
             host::commands::launcher_instance_get,
             host::commands::launcher_instance_verify,

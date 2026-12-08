@@ -449,7 +449,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 - React 三个外部 store：library/process/task；selector 订阅；进度只重渲染任务条与对应卡片。
 - 实例 >60 才虚拟列表；卡片固定尺寸 + `content-visibility: auto`；封面懒加载。
 - 路由级 `React.lazy`；主包 ≤250 KB raw / ≤90 KB gzip。
-- 启动窗口 `visible:false`，首帧后 show，Rust 1 s 兜底；先读磁盘缓存，不等网络。
+- 启动窗口 `visible:false`，双 rAF 后调宿主命令 `launcher_window_ready` show，Rust 1 s 兜底；show 不走 `@tauri-apps/api/window`（那 16 KB 不值得进主包）；先读磁盘缓存，不等网络。
 
 ---
 

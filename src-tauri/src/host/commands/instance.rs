@@ -3,6 +3,24 @@
 use super::*;
 use crate::engine::process;
 
+/* ------------------------------- 窗口 ------------------------------- */
+
+/// `launcher_window_ready`：前端首帧画完后的"可以显示了"。
+///
+/// 窗口在 `tauri.conf` 里是 `visible:false`，前端用这一条命令负责 show：
+/// 放在前端是为了等 React 真正提交完首帧；写成一个宿主命令是为了**不把
+/// `@tauri-apps/api/window` 拖进主包**（+16 KB raw 就为了调一次 show 不划算）。
+#[tauri::command]
+pub async fn launcher_window_ready(app: tauri::AppHandle) -> LauncherResult<()> {
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        return window
+            .show()
+            .map_err(|err| internal("显示窗口失败").detail(err.to_string()));
+    }
+    Ok(())
+}
+
 /* ------------------------------- 实例 ------------------------------- */
 
 #[tauri::command]
