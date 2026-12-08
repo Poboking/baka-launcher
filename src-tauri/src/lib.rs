@@ -36,6 +36,7 @@ pub fn run() {
 
             // 窗口 `visible:false`：等前端首帧渲染完再 show，避免"先看见一个空窗口"。
             // 兜底 1 s：前端就算崩在挂载前，窗口也必须出来，不能让玩家对着任务栏发呆。
+            restore_geometry(app);
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1000));
@@ -116,4 +117,80 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("Baka Launcher 启动失败");
+}
+
+fn geometry_file(app: &tauri::App) -> std::path::PathBuf {
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    app_dir.join("launcher").join("window.json")
+}
+
+/// 取回上次关窗时的尺寸与位置；数值不合理就什么都不做（走 `tauri.conf.json` 的居中默认值）。
+fn restore_geometry(app: &tauri::App) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let file = geometry_file(app);
+    let Some(stored) = platform::window::read(&file) else {
+        return;
+    };
+    // 以当前所有显示器里最大的那块的逻辑尺寸为上限：拔了副屏也不至于开到看不见的地方。
+    let (mut max_w, mut max_h) = (0.0_f64, 0.0_f64);
+    if let Ok(monitors) = app.available_monitors() {
+        for monitor in monitors {
+            let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
+            max_w = max_w.max(size.width);
+            max_h = max_h.max(size.height);
+        }
+    }
+    let Some(geometry) = stored.sane(max_w.max(1.0), max_h.max(1.0)) else {
+        return;
+    };
+    let _ = window.set_size(tauri::LogicalSize::new(geometry.width, geometry.height));
+    let on_screen = app
+        .available_monitors()
+        .map(|monitors| {
+            monitors.iter().any(|monitor| {
+                let origin = monitor.position().to_logical::<f64>(monitor.scale_factor());
+                let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
+                geometry.x >= origin.x - 32.0
+                    && geometry.y >= origin.y - 32.0
+                    && geometry.x + 128.0 <= origin.x + size.width
+                    && geometry.y + 64.0 <= origin.y + size.height
+            })
+        })
+        .unwrap_or(false);
+    if on_screen {
+        let _ = window.set_position(tauri::LogicalPosition::new(geometry.x, geometry.y));
+    }
+    if geometry.maximized {
+        let _ = window.maximize();
+    }
+
+    // 关窗时记一次：拖动过程中不写盘（Resized 会连着来几百次）。
+    let file = geometry_file(app);
+    let handle = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { .. } = event {
+            let Some(geometry) = current_geometry(&handle) else {
+                return;
+            };
+            platform::window::write(&file, &geometry);
+        }
+    });
+}
+
+fn current_geometry(window: &tauri::WebviewWindow) -> Option<platform::window::WindowGeometry> {
+    let scale = window.scale_factor().ok()?;
+    let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+    let position = window.outer_position().ok()?.to_logical::<f64>(scale);
+    Some(platform::window::WindowGeometry {
+        width: size.width,
+        height: size.height,
+        x: position.x,
+        y: position.y,
+        maximized: window.is_maximized().unwrap_or(false),
+    })
 }
