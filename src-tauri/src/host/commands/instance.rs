@@ -131,9 +131,14 @@ pub async fn launcher_instance_get(
     .await
 }
 
-/// `launcher_instance_usage`：实例占用（体积 + 条目数）。
+/// `launcher_instance_usage`：实例独占占用（体积 + 条目数）。
 ///
 /// 单独一条命令：详情页打开时不该为了一个展示字段去遍历十几万目录条目。
+///
+/// 口径是「这条实例自己多吃掉的盘」，不是「目录里所有文件的尺寸之和」：
+/// overlay 里绝大多数文件是基座的硬链接，链接数 > 1 的字节基座已经付过账，
+/// 再按满尺寸累加一遍会报出 604 MB 这种既吓人又不真实的数字，还得为它扫 16k 个条目。
+/// 事务快照同理——那是内部账。
 #[tauri::command]
 pub async fn launcher_instance_usage(
     state: HostState<'_>,
@@ -142,15 +147,7 @@ pub async fn launcher_instance_usage(
     let host = state.inner().clone();
     block("launcher_instance_usage", move || {
         let root = host.layout.instance_root(&instance_id)?;
-        let (mut bytes, mut files) = (0u64, 0u64);
-        // 只算玩家能理解的几处：游戏文件、存档备份、内容包、日志。
-        // 事务快照是内部账（老版本一个就 16k 个硬链接），算进去只会让人以为启动器很胖。
-        for part in ["overlay", "game", "backups", "content", "logs"] {
-            let (part_bytes, part_files) = dir_usage(&root.join(part));
-            bytes = bytes.saturating_add(part_bytes);
-            files += part_files;
-        }
-        Ok(DiskUsageDto { bytes, files })
+        Ok(owned_usage(&root))
     })
     .await
 }

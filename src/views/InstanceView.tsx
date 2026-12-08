@@ -315,7 +315,7 @@ export default function InstanceView({
               </dd>
 
               <dt>{copy.detail.section.disk}</dt>
-              <dd>
+              <dd title={copy.detail.section.diskHint}>
                 {usage ? formatBytes(usage.bytes) : '—'}
                 <span className="mono"> · {f(copy.library.launchCount, { count: item.launchCount })}</span>
               </dd>

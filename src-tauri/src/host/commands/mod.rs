@@ -226,21 +226,34 @@ fn save_root_paths(instance: &StoredInstance, root: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// 目录体积与条目数。
+/// 实例独占占用：只数「自己多吃掉的盘」，不是目录里所有文件尺寸之和。
 ///
-/// 读不动就按 0 计：它是展示字段，不是判据，静默 0 比一条报错更有用。
-pub(crate) fn dir_usage(root: &Path) -> (u64, u64) {
+/// `overlay` / `game` 故意不算：overlay 里的文件是基座的硬链接，尺寸早被基座付过账，
+/// 累加一遍只会得到一个吓人的假数字，还得为此扫 16k 个条目（实测 3–6 s）。
+/// 剩余几处目录条目极少（几十个），逐个查链接数也不慢；链接数 > 1 的一律跳过。
+///
+/// 读不动就跳过：它是展示字段，不是判据，静默少算比一条报错更有用。
+pub(crate) fn owned_usage(root: &Path) -> DiskUsageDto {
     let (mut bytes, mut files) = (0u64, 0u64);
-    for entry in walkdir::WalkDir::new(root).follow_links(false) {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        if entry.file_type().is_file() {
+    for part in ["saves", "backups", "content", "logs", "staging"] {
+        for entry in walkdir::WalkDir::new(root.join(part)).follow_links(false) {
+            let Ok(entry) = entry else {
+                continue;
+            };
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if crate::platform::fs::link_count(entry.path()).unwrap_or(1) > 1 {
+                continue;
+            }
             files += 1;
-            bytes = bytes.saturating_add(entry.metadata().map(|meta| meta.len()).unwrap_or(0));
+            bytes = bytes.saturating_add(meta.len());
         }
     }
-    (bytes, files)
+    DiskUsageDto { bytes, files }
 }
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。

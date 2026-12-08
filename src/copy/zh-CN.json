@@ -103,6 +103,7 @@
       "executable": "程序",
       "runtime": "运行环境",
       "disk": "占用",
+      "diskHint": "不含与基座共享的游戏文件",
       "lastExit": "上次退出",
       "verify": "校验"
     },
