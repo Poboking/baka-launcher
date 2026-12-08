@@ -714,6 +714,95 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
 }
 
 #[test]
+fn overlay_duplicate_carries_instance_own_files() {
+    // 风险：副本只铺基座，实例自己的 Mod / 工坊包 / 存档留在原实例里，
+    // 「副本」跑起来是个干净实例；或者反过来，副本与原实例共用同一份文件。
+    let app = TestDir::new("overlay-dup-own");
+    let source = TestDir::new("overlay-dup-own-src");
+    std::fs::create_dir_all(source.join("ERB")).unwrap();
+    std::fs::write(source.join("ERB").join("main.ERB"), b"print 1").unwrap();
+    std::fs::write(source.join("Emuera.exe"), b"not-a-real-exe").unwrap();
+
+    let host = test_host(app.path()).0;
+    approve_once(&host, source.path());
+    let request = crate::host::commands::CreateInstanceRequest {
+        name: "own".to_string(),
+        source_root: source.path().to_string_lossy().to_string(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: String::new(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::host::commands::LaunchProfileDto {
+        candidate_id: String::new(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: "Emuera.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: vec![serde_json::json!({
+            "id": "saves",
+            "label": "sav",
+            "relativePath": "sav",
+            "format": "emuera",
+            "writableInShared": false
+        })],
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+    let id = created.instance.instance.id.clone();
+    assert!(wait_until(
+        || store::load_instance(&host.layout, &id)
+            .map(|item| item.state == "ready")
+            .unwrap_or(false),
+        Duration::from_secs(15)
+    ));
+
+    // 模拟「实例自有」内容：一份 Mod 覆盖 + 一份存档（都只活在这个实例的 overlay 里）
+    let overlay = host.layout.overlay_dir(&id).unwrap();
+    std::fs::create_dir_all(overlay.join("ERB")).unwrap();
+    std::fs::write(overlay.join("ERB").join("EXTRA.ERB"), b"extra mod").unwrap();
+    std::fs::create_dir_all(overlay.join("sav")).unwrap();
+    std::fs::write(overlay.join("sav").join("slot1.dat"), b"progress").unwrap();
+
+    let dup = crate::host::commands::duplicate_instance(&host, &id, Some("副本".into()))
+        .expect("复制 overlay 实例");
+    let dup_overlay = host
+        .layout
+        .overlay_dir(&dup.instance.instance.id)
+        .unwrap();
+    assert_eq!(
+        std::fs::read(dup_overlay.join("ERB").join("EXTRA.ERB")).unwrap(),
+        b"extra mod",
+        "副本没带上实例自有的 Mod 文件"
+    );
+    assert_eq!(
+        std::fs::read(dup_overlay.join("sav").join("slot1.dat")).unwrap(),
+        b"progress",
+        "副本没带上存档"
+    );
+
+    // 真复制而不是共享：写副本不能影响原实例
+    std::fs::write(dup_overlay.join("sav").join("slot1.dat"), b"copy-progress").unwrap();
+    assert_eq!(
+        std::fs::read(overlay.join("sav").join("slot1.dat")).unwrap(),
+        b"progress",
+        "副本与原实例共用同一份存档文件"
+    );
+}
+
+#[test]
 fn interrupted_preparing_is_marked_incomplete() {
     // 风险：大目录导入中途退出，实例永远停在「准备中」。
     let app = TestDir::new("recover");

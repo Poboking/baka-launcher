@@ -694,6 +694,75 @@ pub(crate) fn duplicate_instance(
     })
 }
 
+/// 把源 overlay 里「实例自有」的文件拷进新 overlay（Mod 覆盖、工坊包、存档）。
+///
+/// 新 overlay 已经用基座硬链接铺好了；同路径同大小同时间的直接跳过，
+/// 剩下的（基座没有的、或与基座不同的实例自有版本）逐个**真复制**——
+/// 绝不在副本里硬链接别的实例的文件，否则两个实例会共用同一份数据。
+fn copy_instance_own_files(from: &std::path::Path, to: &std::path::Path) -> LauncherResult<()> {
+    fn walk(
+        base: &std::path::Path,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        depth: usize,
+    ) -> LauncherResult<()> {
+        if depth > 32 {
+            return Err(internal("实例目录层级过深，已停止复制").detail(from.display().to_string()));
+        }
+        let entries = std::fs::read_dir(from)
+            .map_err(|err| crate::engine::error::io_failure("读取实例 overlay", from, &err))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|err| crate::engine::error::io_failure("遍历实例 overlay", from, &err))?;
+            let meta = entry
+                .metadata()
+                .map_err(|err| crate::engine::error::io_failure("读取实例文件属性", &entry.path(), &err))?;
+            let source_path = entry.path();
+            let relative = source_path
+                .strip_prefix(base)
+                .map_err(|_| internal("overlay 路径无法相对化").detail(source_path.display().to_string()))?
+                .to_path_buf();
+            let target = to.join(&relative);
+            if meta.is_dir() {
+                std::fs::create_dir_all(&target).map_err(|err| {
+                    crate::engine::error::io_failure("创建副本目录", &target, &err)
+                })?;
+                walk(base, &source_path, to, depth + 1)?;
+                continue;
+            }
+            if !meta.is_file() {
+                // 符号链接 / junction 一律不跟：那是逃逸面，不是实例自有内容
+                continue;
+            }
+            if let Ok(existing) = std::fs::metadata(&target) {
+                let same_size = existing.len() == meta.len();
+                let same_mtime = existing
+                    .modified()
+                    .ok()
+                    .zip(meta.modified().ok())
+                    .map(|(left, right)| left == right)
+                    .unwrap_or(false);
+                if same_size && same_mtime {
+                    continue;
+                }
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| {
+                    crate::engine::error::io_failure("创建副本目录", parent, &err)
+                })?;
+            }
+            std::fs::copy(&source_path, &target).map_err(|err| {
+                crate::engine::error::io_failure("复制实例自有文件", &source_path, &err)
+            })?;
+        }
+        Ok(())
+    }
+    if !from.is_dir() {
+        return Ok(());
+    }
+    walk(from, from, to, 0)
+}
+
 /// overlay 实例复制：复用只读基座，只为新实例重新物化 overlay，不复制游戏本体。
 fn duplicate_overlay_instance(
     host: &Arc<LauncherHost>,
@@ -727,6 +796,11 @@ fn duplicate_overlay_instance(
         if report.copied > 0 {
             instance.overlay_mode = "copy".to_string();
         }
+        // 基座里没有的东西才是「这个实例自己的」：Mod 覆盖、工坊包、存档。
+        // 副本必须把这些也带走，否则名字叫「副本」、跑起来却是干净实例。
+        let source_overlay = host.layout.overlay_dir(&source.id)?;
+        let new_overlay = host.layout.overlay_dir(&id)?;
+        copy_instance_own_files(&source_overlay, &new_overlay)?;
         let root = instance.game_root(&host.layout)?;
         let target = process::resolve_executable(&instance, &root)?;
         let digest = trust::sha256_file(&target)?;
