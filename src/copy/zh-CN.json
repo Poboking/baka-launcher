@@ -4,7 +4,12 @@
     "tone": "官方、正式、简洁、易懂"
   },
   "app": {
-    "title": "Baka Launcher"
+    "title": "Baka Launcher",
+    "tagline": "eraTW"
+  },
+  "nav": {
+    "library": "库",
+    "tasks": "任务"
   },
   "actions": {
     "addGame": "添加游戏",
@@ -12,16 +17,37 @@
     "chooseFolder": "选择目录",
     "start": "启动",
     "stop": "停止",
-    "openFolder": "目录",
+    "openFolder": "打开目录",
     "remove": "移除",
     "versions": "切换版本",
     "restore": "恢复",
     "cancel": "取消",
-    "close": "关闭"
+    "close": "关闭",
+    "back": "返回",
+    "retry": "重试",
+    "verify": "校验",
+    "verifyDeep": "深度校验",
+    "installPack": "安装内容包",
+    "enable": "启用",
+    "disable": "停用",
+    "moveUp": "上移",
+    "moveDown": "下移",
+    "uninstall": "卸载",
+    "diagnose": "诊断",
+    "backup": "备份",
+    "import": "导入",
+    "export": "导出",
+    "apply": "应用",
+    "delete": "删除",
+    "duplicate": "复制实例",
+    "details": "详情"
   },
-  "list": {
-    "empty": "未添加游戏",
+  "library": {
+    "empty": "还没有实例",
+    "emptyHint": "从本地目录导入，或在线安装 eraTW。",
+    "count": "{count} 个实例",
     "launchCount": "启动 {count} 次",
+    "never": "从未启动",
     "pid": "PID {pid}"
   },
   "state": {
@@ -30,25 +56,111 @@
     "incomplete": "准备未完成",
     "starting": "启动中",
     "running": "运行中",
+    "stopping": "正在停止",
     "exited": "已退出",
     "failed": "启动失败"
+  },
+  "taskState": {
+    "queued": "排队中",
+    "running": "进行中",
+    "succeeded": "已完成",
+    "failed": "失败",
+    "cancelled": "已取消"
+  },
+  "kind": {
+    "install": "安装游戏",
+    "instance-overlay": "准备实例",
+    "instance-copy": "复制文件",
+    "base-switch": "切换版本",
+    "content-install": "安装内容包",
+    "content-uninstall": "卸载内容包",
+    "content-toggle": "启停内容包",
+    "save-backup": "备份存档",
+    "save-restore": "恢复存档",
+    "save-import": "导入存档"
+  },
+  "tasks": {
+    "title": "任务",
+    "empty": "没有任务",
+    "cancel": "取消任务"
+  },
+  "detail": {
+    "tabs": {
+      "overview": "概览",
+      "content": "内容包",
+      "saves": "存档",
+      "logs": "日志"
+    },
+    "section": {
+      "state": "状态",
+      "paths": "位置",
+      "executable": "程序",
+      "runtime": "运行环境",
+      "disk": "占用",
+      "lastExit": "上次退出",
+      "verify": "校验"
+    },
+    "runtimeDirect": "直接运行",
+    "runtimeEmuera": "Emuera",
+    "runtimeMissing": "运行环境不可用",
+    "disk": "占用 {size}",
+    "lastExit": "上次退出：{reason}",
+    "verifyOk": "文件与清单一致",
+    "verifyBad": "有 {count} 处与清单不一致",
+    "removeConfirm": "移除「{name}」？游戏文件不会被删除。",
+    "removeFilesConfirm": "移除「{name}」并删除实例文件？"
+  },
+  "content": {
+    "empty": "没有内容包",
+    "hint": "安装 ZIP 内容包，文件只写入实例目录。",
+    "installedAt": "安装于 {date}",
+    "files": "{count} 个文件",
+    "planTitle": "安装「{name}」",
+    "planAdd": "新增 {count} 个文件",
+    "planOverwrite": "覆盖 {count} 个文件",
+    "planConflict": "{count} 处冲突",
+    "planMissing": "缺少依赖：{list}",
+    "apply": "安装",
+    "applyOverwrite": "覆盖冲突并安装",
+    "conflictAbort": "冲突项默认跳过安装",
+    "diagnoseClean": "没有发现问题",
+    "issues": "{count} 个问题",
+    "confirmUninstall": "卸载「{name}」？它写过的文件会被还原。"
+  },
+  "saves": {
+    "empty": "没有存档",
+    "backups": "备份",
+    "noBackups": "没有备份",
+    "backupAll": "备份当前存档",
+    "entries": "{count} 个文件",
+    "restoreConfirm": "恢复「{label}」？当前存档会先自动备份。",
+    "deleteConfirm": "删除备份「{label}」？",
+    "importTitle": "导入存档",
+    "importPlan": "{count} 个文件，{size}",
+    "importOverwrite": "将覆盖 {count} 个文件"
+  },
+  "logs": {
+    "empty": "还没有运行记录",
+    "stdout": "输出",
+    "stderr": "错误",
+    "truncated": "日志较长，只显示最近一段",
+    "export": "导出日志"
   },
   "dialog": {
     "pickFolderTitle": "选择游戏目录",
     "chooseExecutable": "选择游戏程序",
     "baseVersion": "切换版本",
     "currentVersion": "当前",
-    "usedBy": "{count} 个实例使用"
+    "usedBy": "{count} 个实例使用",
+    "pickArchiveTitle": "选择内容包",
+    "pickSaveArchiveTitle": "选择存档包",
+    "loading": "正在读取"
   },
   "candidates": {
     "recommended": "推荐"
   },
   "confirm": {
-    "remove": "移除「{name}」？游戏文件不会被删除。",
     "restore": "恢复到上次正常状态？当前内容改动将被撤销。"
-  },
-  "misc": {
-    "details": "技术详情"
   },
   "task": {
     "installDownloading": "正在下载安装包",
@@ -66,6 +178,10 @@
     "copyDone": "复制完成",
     "copyCancelled": "已取消"
   },
+  "misc": {
+    "details": "技术详情",
+    "version": "版本 {version}"
+  },
   "errors": {
     "generic": "操作失败。",
     "noExecutable": "未找到游戏程序。",
@@ -82,6 +198,13 @@
     "LAUNCHER_TRUST_CHANGED": "游戏程序已变更。",
     "LAUNCHER_RUNTIME_MISSING": "缺少运行环境。",
     "LAUNCHER_PATH_ESCAPE": "路径不合法。",
+    "LAUNCHER_CONTENT_CONFLICT": "内容包有冲突。",
+    "LAUNCHER_CONTENT_BROKEN": "内容包已损坏。",
+    "LAUNCHER_PLUGIN_DEPENDENCY": "缺少依赖包。",
+    "LAUNCHER_SAVE_RESTORE_FAILED": "存档恢复失败。",
+    "LAUNCHER_TASK_BUSY": "另一个任务正在进行。",
+    "LAUNCHER_TASK_CANCELLED": "任务已取消。",
+    "LAUNCHER_SCHEMA_UNSUPPORTED": "数据版本不受支持。",
     "LAUNCHER_PLATFORM_UNSUPPORTED": "当前系统不受支持。",
     "LAUNCHER_INTERNAL": "内部错误。"
   }

@@ -1,0 +1,240 @@
+/**
+ * 库：实例卡片 + 新建入口。
+ *
+ * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每张卡片的「启动」是主操作。
+ * 卡片自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
+ */
+import { useCallback, useState } from 'react';
+import { catalog, games, library as libraryApi, pick, process as processApi } from '../api/client';
+import type { EraCandidate, InstanceDto } from '../api/types';
+import { copy, f, stateText, taskLine } from '../copy';
+import { eraProfile, eraRequest } from '../lib/era';
+import { lastSegment } from '../lib/format';
+import { refreshLibrary, refreshTasks, reportFrom, reportError, useLibrary, useProcess, useTaskFor } from '../store/launcher';
+import Loading from '../components/Loading';
+
+const ONLINE_PACKAGE = 'eratheworld.zip';
+
+function StatePill({ state }: { state: string }) {
+  return <span className={`pill state-${state}`}>{stateText(state)}</span>;
+}
+
+function InstanceCard({ item, onOpen }: { item: InstanceDto; onOpen: () => void }) {
+  const status = useProcess(item.id);
+  const task = useTaskFor(item.id);
+  const [busy, setBusy] = useState(false);
+
+  const state = status?.state ?? item.state;
+  const running = state === 'running' || state === 'starting' || state === 'stopping';
+  const progress = task?.progress;
+  const percent =
+    progress && progress.total > 0
+      ? Math.min(99, Math.floor((progress.done / progress.total) * 100))
+      : null;
+
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      if (running) await processApi.stop(item.id);
+      else await processApi.start(item.id);
+      await Promise.all([refreshLibrary(), refreshTasks()]);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <article className="card">
+      <div className="card-head">
+        <button className="card-title" onClick={onOpen}>
+          <h2>{item.name}</h2>
+          <span className="card-path">{lastSegment(item.gameRoot)}</span>
+        </button>
+        <StatePill state={state} />
+      </div>
+
+      <div className="card-meta">
+        <span>{item.executable.relativePath}</span>
+        <span>{f(copy.library.launchCount, { count: item.launchCount })}</span>
+        {running && status?.pid ? (
+          <span>{f(copy.library.pid, { pid: status.pid })}</span>
+        ) : item.launchCount === 0 ? (
+          <span>{copy.library.never}</span>
+        ) : null}
+      </div>
+
+      {task && (
+        <div className="task-line">
+          <span>{taskLine(task)}</span>
+          {percent !== null && <span className="task-percent">{percent}%</span>}
+          {percent !== null && (
+            <span className="task-track" aria-hidden="true">
+              <span className="task-bar" style={{ width: `${percent}%` }} />
+            </span>
+          )}
+        </div>
+      )}
+
+      <div className="card-actions">
+        <button
+          className={running ? 'button' : 'button primary launch'}
+          onClick={() => void toggle()}
+          disabled={busy || item.state !== 'ready'}
+        >
+          {running ? copy.actions.stop : copy.actions.start}
+        </button>
+        <button className="button ghost" onClick={onOpen}>
+          {copy.actions.details}
+        </button>
+      </div>
+    </article>
+  );
+}
+
+export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }) {
+  const { items, loaded } = useLibrary();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [pending, setPending] = useState<{ dir: string; candidates: EraCandidate[] } | null>(null);
+
+  const create = useCallback(async (dir: string, candidate: EraCandidate) => {
+    setBusy('create');
+    try {
+      await libraryApi.create(eraRequest(lastSegment(dir), dir), eraProfile(candidate.relativePath));
+      setPending(null);
+      await Promise.all([refreshLibrary(), refreshTasks()]);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  }, []);
+
+  const addGame = async () => {
+    try {
+      const dir = await pick.sourceRoot(copy.dialog.pickFolderTitle);
+      if (!dir) return;
+      setBusy('probe');
+      const candidates = await games.probe(dir);
+      if (candidates.length === 0) {
+        reportError({ message: copy.errors.noExecutable });
+        return;
+      }
+      if (candidates.length > 1) {
+        setPending({ dir, candidates });
+        return;
+      }
+      await create(dir, candidates[0]);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const installOnline = async () => {
+    setBusy('install');
+    try {
+      const page = await catalog.touhou(false);
+      const entry = page.entries.find(
+        (item) =>
+          item.fileName?.toLowerCase() === ONLINE_PACKAGE && item.downloadUrl && item.sha1,
+      );
+      if (!entry) {
+        reportError({ message: copy.errors.noCatalogEntry });
+        return;
+      }
+      await catalog.install(
+        entry.id,
+        eraRequest(entry.name, ''),
+        eraProfile('Emuera_LazyLoadingV3.0_x64.exe'),
+      );
+      await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="view">
+      <header className="view-head">
+        <div>
+          <h1>{copy.nav.library}</h1>
+          <span className="view-sub">{f(copy.library.count, { count: items.length })}</span>
+        </div>
+        <div className="view-actions">
+          <button className="button" onClick={() => void addGame()} disabled={busy !== null}>
+            {copy.actions.addGame}
+          </button>
+          <button
+            className="button ghost"
+            onClick={() => void installOnline()}
+            disabled={busy !== null}
+          >
+            {copy.actions.installOnline}
+          </button>
+        </div>
+      </header>
+
+      {!loaded && <Loading />}
+
+      {loaded && items.length === 0 && (
+        <div className="empty">
+          <div className="empty-mark">ば</div>
+          <div className="empty-title">{copy.library.empty}</div>
+          <div className="empty-hint">{copy.library.emptyHint}</div>
+          <div className="empty-actions">
+            <button
+              className="button primary"
+              onClick={() => void installOnline()}
+              disabled={busy !== null}
+            >
+              {copy.actions.installOnline}
+            </button>
+            <button className="button" onClick={() => void addGame()} disabled={busy !== null}>
+              {copy.actions.chooseFolder}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {items.length > 0 && (
+        <div className="cards">
+          {items.map((item) => (
+            <InstanceCard key={item.id} item={item} onOpen={() => onOpen(item.id)} />
+          ))}
+        </div>
+      )}
+
+      {pending && (
+        <div className="overlay" role="dialog" aria-modal="true">
+          <div className="dialog">
+            <h2>{copy.dialog.chooseExecutable}</h2>
+            <div className="options">
+              {pending.candidates.map((candidate) => (
+                <button
+                  key={candidate.id}
+                  className="option"
+                  disabled={busy !== null}
+                  onClick={() => void create(pending.dir, candidate)}
+                >
+                  <span>{candidate.relativePath}</span>
+                  {candidate.recommended && <small>{copy.candidates.recommended}</small>}
+                </button>
+              ))}
+            </div>
+            <button className="button ghost" onClick={() => setPending(null)}>
+              {copy.actions.cancel}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+

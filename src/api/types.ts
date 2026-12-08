@@ -1,0 +1,318 @@
+/**
+ * 宿主命令面的 DTO 形状（`src-tauri/src/host/commands`）。
+ *
+ * 只描述前端真正读到的字段；后端多给的字段不在这里重复声明，避免两边各写一份"全集"。
+ */
+
+export interface LauncherError {
+  code?: string;
+  message?: string;
+  detail?: string;
+}
+
+export interface StoredExecutable {
+  relativePath: string;
+  args: string[];
+  env: Record<string, string>;
+  windowMode: string;
+  sha256?: string | null;
+}
+
+export interface RuntimeRef {
+  id: string;
+  version: string;
+  channel: string;
+}
+
+export interface RootSpec {
+  id: string;
+  label?: string;
+  relativePath?: string;
+}
+
+export interface StoredInstance {
+  id: string;
+  name: string;
+  adapterId: string;
+  gameId: string;
+  createdAt: string;
+  updatedAt: string;
+  sourceRoot: string | null;
+  isolation: string;
+  state: string;
+  baseId: string | null;
+  overlayMode: string;
+  executable: StoredExecutable;
+  runtime: RuntimeRef | null;
+  saveRoots: RootSpec[];
+  contentRoots: RootSpec[];
+  launchCount: number;
+  lastLaunchedAt: string | null;
+  lastExit: { reason: string; endedAt: string; exitCode: number | null } | null;
+  notes: string | null;
+}
+
+export interface InstanceDto extends StoredInstance {
+  instanceRoot: string;
+  gameRoot: string;
+}
+
+export interface ProcessStatus {
+  instanceId: string;
+  state: string;
+  pid: number | null;
+  sessionId: string | null;
+  startedAt: string | null;
+  elapsedMs: number;
+  exitCode: number | null;
+  exitReason: string | null;
+  lastError: LauncherError | null;
+}
+
+export interface TaskProgress {
+  done: number;
+  total: number;
+  unit: string;
+  message: string;
+  messageKey: string;
+}
+
+export interface TaskDto {
+  id: string;
+  kind: string;
+  instanceId: string | null;
+  state: string;
+  progress: TaskProgress | null;
+  createdAt: string;
+  startedAt: string | null;
+  endedAt: string | null;
+  error: LauncherError | null;
+  cancellable: boolean;
+}
+
+export interface EraCandidate {
+  id: string;
+  relativePath: string;
+  arch: string | null;
+  recommended: boolean;
+}
+
+export interface CatalogEntry {
+  id: string;
+  name: string;
+  fileName: string | null;
+  downloadUrl: string | null;
+  sha1: string | null;
+}
+
+export interface CatalogPage {
+  entries: CatalogEntry[];
+}
+
+export interface BaseVersion {
+  id: string;
+  version: string;
+  createdAt: string;
+  identity: string;
+  current: boolean;
+  usedBy: number;
+}
+
+export interface RestorePoint {
+  id: string;
+  kind: string;
+  label: string;
+  createdAt: string;
+  state: string;
+}
+
+export interface Finding {
+  kind: string;
+  path: string;
+  expected: string | null;
+  actual: string | null;
+}
+
+export interface VerifyResult {
+  ok: boolean;
+  identity: string;
+  recordedIdentity: string;
+  identityMatches: boolean;
+  checkedAt: string;
+  findings: Finding[];
+}
+
+export interface Inspection {
+  instance: InstanceDto;
+  executable: {
+    absolutePath: string;
+    exists: boolean;
+    sha256: string | null;
+    trusted: boolean;
+    changedSinceTrust: boolean;
+  };
+  runtime: {
+    required: RuntimeRef | null;
+    resolved: unknown;
+    capabilities: {
+      nativeMods: boolean;
+      sidecarSaves: boolean;
+      displayList: boolean;
+      compiledCache: boolean;
+    } | null;
+  };
+  paths: {
+    instanceRoot: string;
+    gameRoot: string;
+    saveRoots: string[];
+    logDir: string;
+    backupDir: string;
+  };
+  diskUsageBytes: number;
+  warnings: string[];
+}
+
+export interface PackManifest {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  version: string;
+  kind: string;
+  gameId: string;
+  files: { rootId: string; path: string; sha256: string; size: number }[];
+  loadOrder: number;
+  requires?: { id: string; version: string }[] | null;
+  conflicts?: string[] | null;
+  author?: string | null;
+  license?: string | null;
+}
+
+export interface FileRef {
+  rootId: string;
+  path: string;
+}
+
+export interface Conflict {
+  rootId: string;
+  path: string;
+  kind: string;
+  existingPackId: string | null;
+  existingPath: string | null;
+  resolution: string;
+}
+
+export interface ContentPlan {
+  planId: string;
+  manifest: PackManifest;
+  targets: { rootId: string; relativePath: string }[];
+  additions: FileRef[];
+  overwrites: FileRef[];
+  conflicts: Conflict[];
+  missingRequirements: string[];
+  warnings: string[];
+  expiresAt: string;
+}
+
+export interface InstalledContent {
+  manifest: PackManifest;
+  enabled: boolean;
+  order: number;
+  installedAt: string;
+  ownedFiles: FileRef[];
+  status: string;
+}
+
+export interface ContentIssue {
+  packId: string;
+  code: string;
+  path?: string | null;
+  message: string;
+}
+
+export interface Diagnosis {
+  instanceId: string;
+  issues: ContentIssue[];
+}
+
+export interface SaveEntry {
+  path: string;
+  rootId: string;
+  name: string;
+  bytes: number;
+  mtimeMs: number;
+}
+
+export interface SaveRootState {
+  rootId: string;
+  approved: boolean;
+  exists: boolean;
+}
+
+export interface SaveListing {
+  entries: SaveEntry[];
+  roots: SaveRootState[];
+  warnings: string[];
+}
+
+export interface SaveBackup {
+  id: string;
+  instanceId: string;
+  createdAt: string;
+  label: string;
+  bytes: number;
+  entryCount: number;
+  reason: string;
+}
+
+export interface SaveImportPlan {
+  planId: string;
+  backupId: string;
+  overwrites: string[];
+  warnings: string[];
+  entryCount: number;
+  totalBytes: number;
+  expiresAt: string;
+}
+
+export interface LogSession {
+  id: string;
+  instanceId: string;
+  startedAt: string;
+  endedAt: string | null;
+  exitCode: number | null;
+  stdoutBytes: number;
+  stderrBytes: number;
+}
+
+export interface LogChunk {
+  stream: string;
+  ts: number;
+  bytesBase64: string;
+  truncated: boolean;
+}
+
+export interface LogPage {
+  session: LogSession;
+  chunks: LogChunk[];
+  truncated: boolean;
+}
+
+export interface CreateInstanceRequest {
+  name: string;
+  sourceRoot: string;
+  adapterId: string;
+  gameId: string;
+  candidateId: string;
+  isolation: string;
+  includeSaves: boolean;
+  runtimeId?: string | null;
+}
+
+export interface LaunchProfile {
+  candidateId: string;
+  executable: StoredExecutable;
+  cwdRelative: string;
+  saveRoots: RootSpec[];
+  contentRoots: Required<RootSpec>[];
+  warnings: string[];
+}

@@ -17,3 +17,29 @@ export function errorText(code: string | undefined): string {
   }
   return copy.errors.generic;
 }
+
+export function stateText(state: string): string {
+  return state in copy.state ? copy.state[state as keyof typeof copy.state] : state;
+}
+
+export function taskStateText(state: string): string {
+  return state in copy.taskState
+    ? copy.taskState[state as keyof typeof copy.taskState]
+    : state;
+}
+
+export function kindText(kind: string): string {
+  return kind in copy.kind ? copy.kind[kind as keyof typeof copy.kind] : kind;
+}
+
+/** 任务的一行说明：优先用稳定的 `messageKey`，没有就用 kind 标签。 */
+export function taskLine(task: {
+  kind: string;
+  progress?: { messageKey?: string } | null;
+}): string {
+  const key = task.progress?.messageKey;
+  if (key && key in copy.task) {
+    return copy.task[key as keyof typeof copy.task];
+  }
+  return kindText(task.kind);
+}

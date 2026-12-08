@@ -1,0 +1,359 @@
+/**
+ * 实例详情：一个实例一个舞台，四区（概览 / 内容包 / 存档 / 日志）平铺。
+ *
+ * 只认 `instanceId`；所有动作回宿主命令，前端不拼路径。
+ */
+import { useCallback, useEffect, useState } from 'react';
+import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
+import type { BaseVersion, Inspection, VerifyResult } from '../api/types';
+import { copy, f, stateText } from '../copy';
+import { formatBytes, formatDate, shortHash } from '../lib/format';
+import {
+  refreshLibrary,
+  refreshProcesses,
+  refreshTasks,
+  reportFrom,
+  useLibrary,
+  useProcess,
+  useTasks,
+} from '../store/launcher';
+import ContentPanel from './instance/ContentPanel';
+import LogsPanel from './instance/LogsPanel';
+import SavesPanel from './instance/SavesPanel';
+
+type Tab = 'overview' | 'content' | 'saves' | 'logs';
+
+const TABS: Tab[] = ['overview', 'content', 'saves', 'logs'];
+
+export default function InstanceView({
+  instanceId,
+  onBack,
+}: {
+  instanceId: string;
+  onBack: () => void;
+}) {
+  const { items } = useLibrary();
+  const item = items.find((entry) => entry.id === instanceId);
+  const status = useProcess(instanceId);
+  const { all } = useTasks();
+
+  const [tab, setTab] = useState<Tab>('overview');
+  const [inspection, setInspection] = useState<Inspection | null>(null);
+  const [verify, setVerify] = useState<VerifyResult | null>(null);
+  const [bases, setBases] = useState<BaseVersion[] | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  // 本实例最近一条任务结束 ⇒ 各面板重取一次（任务中心是唯一进度源）。
+  const revision = all.find((task) => task.instanceId === instanceId)?.endedAt ?? '';
+  const state = status?.state ?? item?.state ?? 'idle';
+  const running = state === 'running' || state === 'starting' || state === 'stopping';
+
+  const load = useCallback(async () => {
+    try {
+      setInspection(await libraryApi.get(instanceId));
+    } catch (raw) {
+      reportFrom(raw);
+    }
+  }, [instanceId]);
+
+  useEffect(() => {
+    void load();
+  }, [load, revision]);
+
+  const toggle = async () => {
+    setBusy(true);
+    try {
+      if (running) await processApi.stop(instanceId);
+      else await processApi.start(instanceId);
+      await Promise.all([refreshProcesses(), refreshLibrary(), refreshTasks()]);
+      await load();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runVerify = async (deep: boolean) => {
+    setBusy(true);
+    try {
+      setVerify(await libraryApi.verify(instanceId, deep));
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openFolder = async (which: 'game' | 'logs' | 'backups') => {
+    try {
+      await libraryApi.openFolder(instanceId, which);
+    } catch (raw) {
+      reportFrom(raw);
+    }
+  };
+
+  const openBases = async () => {
+    setBusy(true);
+    try {
+      setBases(await libraryApi.bases(instanceId));
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const switchBase = async (baseId: string) => {
+    setBases(null);
+    try {
+      await libraryApi.switchBase(instanceId, baseId);
+      await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
+    }
+  };
+
+  const restore = async () => {
+    if (!window.confirm(copy.confirm.restore)) return;
+    setBusy(true);
+    try {
+      const points = await libraryApi.restorePoints(instanceId);
+      if (points.length === 0) {
+        reportFrom({ message: copy.errors.noRestorePoint });
+        return;
+      }
+      await libraryApi.restoreLast(instanceId);
+      await Promise.all([refreshLibrary(), refreshTasks()]);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const duplicate = async () => {
+    setBusy(true);
+    try {
+      await libraryApi.duplicate(instanceId);
+      await Promise.all([refreshLibrary(), refreshTasks()]);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const remove = async () => {
+    if (!item) return;
+    if (!window.confirm(f(copy.detail.removeConfirm, { name: item.name }))) return;
+    setBusy(true);
+    try {
+      const active = all.find(
+        (task) =>
+          task.instanceId === instanceId &&
+          (task.state === 'queued' || task.state === 'running'),
+      );
+      if (active) await taskApi.cancel(active.id);
+      await libraryApi.remove(instanceId, true);
+      await refreshLibrary();
+      onBack();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!item) {
+    return (
+      <div className="view">
+        <header className="view-head">
+          <button className="button ghost" onClick={onBack}>
+            {copy.actions.back}
+          </button>
+        </header>
+      </div>
+    );
+  }
+
+  return (
+    <div className="view">
+      <header className="detail-head">
+        <button className="button ghost icon" onClick={onBack} aria-label={copy.actions.back}>
+          ←
+        </button>
+        <div className="detail-title">
+          <h1>{item.name}</h1>
+          <span className="detail-sub">{item.executable.relativePath}</span>
+        </div>
+        <span className={`pill state-${state}`}>{stateText(state)}</span>
+        <button
+          className={running ? 'button' : 'button primary launch'}
+          onClick={() => void toggle()}
+          disabled={busy || (item.state !== 'ready' && !running)}
+        >
+          {running ? copy.actions.stop : copy.actions.start}
+        </button>
+      </header>
+
+      <nav className="tabs" role="tablist">
+        {TABS.map((entry) => (
+          <button
+            key={entry}
+            role="tab"
+            aria-selected={tab === entry}
+            className={tab === entry ? 'tab is-active' : 'tab'}
+            onClick={() => setTab(entry)}
+          >
+            {copy.detail.tabs[entry]}
+          </button>
+        ))}
+      </nav>
+
+      <div className="tab-body">
+        {tab === 'overview' && (
+          <div className="stack">
+            {inspection && inspection.warnings.length > 0 && (
+              <ul className="warns">
+                {inspection.warnings.map((warning) => (
+                  <li key={warning}>{warning}</li>
+                ))}
+              </ul>
+            )}
+
+            <dl className="kv">
+              <dt>{copy.detail.section.state}</dt>
+              <dd>
+                {item.isolation} · {item.overlayMode}
+                {item.baseId ? ` · ${shortHash(item.baseId, 8)}` : ''}
+              </dd>
+
+              <dt>{copy.detail.section.paths}</dt>
+              <dd>
+                <button className="link" onClick={() => void openFolder('game')}>
+                  {inspection?.paths.gameRoot ?? item.gameRoot}
+                </button>
+              </dd>
+
+              <dt>{copy.detail.section.executable}</dt>
+              <dd>
+                {item.executable.relativePath}
+                {inspection?.executable.sha256 ? (
+                  <span className="mono"> · {shortHash(inspection.executable.sha256, 12)}</span>
+                ) : null}
+              </dd>
+
+              <dt>{copy.detail.section.runtime}</dt>
+              <dd>
+                {item.runtime
+                  ? inspection?.runtime.capabilities
+                    ? `${copy.detail.runtimeEmuera} · ${item.runtime.id}`
+                    : copy.detail.runtimeMissing
+                  : copy.detail.runtimeDirect}
+              </dd>
+
+              <dt>{copy.detail.section.disk}</dt>
+              <dd>
+                {inspection ? formatBytes(inspection.diskUsageBytes) : '—'}
+                <span className="mono"> · {f(copy.library.launchCount, { count: item.launchCount })}</span>
+              </dd>
+
+              <dt>{copy.detail.section.lastExit}</dt>
+              <dd>
+                {item.lastExit
+                  ? `${item.lastExit.reason} · ${formatDate(item.lastExit.endedAt)}`
+                  : '—'}
+              </dd>
+
+              <dt>{copy.actions.verify}</dt>
+              <dd>
+                {verify ? (
+                  verify.ok ? (
+                    <span className="ok">{copy.detail.verifyOk}</span>
+                  ) : (
+                    <span className="bad">
+                      {f(copy.detail.verifyBad, { count: verify.findings.length })}
+                    </span>
+                  )
+                ) : (
+                  '—'
+                )}
+              </dd>
+            </dl>
+
+            {verify && verify.findings.length > 0 && (
+              <ul className="findings">
+                {verify.findings.slice(0, 20).map((finding) => (
+                  <li key={`${finding.kind}:${finding.path}`}>
+                    <span className="mono">{finding.path}</span>
+                    <span className="muted"> · {finding.kind}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="row">
+              <button className="button" onClick={() => void runVerify(false)} disabled={busy}>
+                {copy.actions.verify}
+              </button>
+              <button className="button" onClick={() => void runVerify(true)} disabled={busy}>
+                {copy.actions.verifyDeep}
+              </button>
+              <button className="button" onClick={() => void openBases()} disabled={busy || running}>
+                {copy.actions.versions}
+              </button>
+              <button className="button" onClick={() => void restore()} disabled={busy || running}>
+                {copy.actions.restore}
+              </button>
+              <button className="button ghost" onClick={() => void duplicate()} disabled={busy}>
+                {copy.actions.duplicate}
+              </button>
+              <button className="button ghost" onClick={() => void openFolder('logs')}>
+                {copy.actions.openFolder}
+              </button>
+              <button className="button danger" onClick={() => void remove()} disabled={busy}>
+                {copy.actions.remove}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tab === 'content' && <ContentPanel instanceId={instanceId} revision={revision} running={running} />}
+        {tab === 'saves' && <SavesPanel instanceId={instanceId} revision={revision} running={running} />}
+        {tab === 'logs' && <LogsPanel instanceId={instanceId} revision={revision} />}
+      </div>
+
+      {bases && (
+        <div className="overlay" role="dialog" aria-modal="true">
+          <div className="dialog">
+            <h2>{copy.dialog.baseVersion}</h2>
+            <div className="options">
+              {bases.length === 0 && <div className="muted">{copy.errors.noRestorePoint}</div>}
+              {bases.map((base) => (
+                <button
+                  key={base.id}
+                  className="option"
+                  disabled={base.current}
+                  onClick={() => void switchBase(base.id)}
+                >
+                  <span>{f(copy.misc.version, { version: base.version })}</span>
+                  <small>
+                    <span>{formatDate(base.createdAt)}</span>
+                    {base.current && <span>{copy.dialog.currentVersion}</span>}
+                    {base.usedBy > 1 && (
+                      <span>{f(copy.dialog.usedBy, { count: base.usedBy })}</span>
+                    )}
+                  </small>
+                </button>
+              ))}
+            </div>
+            <button className="button ghost" onClick={() => setBases(null)}>
+              {copy.actions.cancel}
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

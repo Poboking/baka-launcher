@@ -172,7 +172,7 @@ src-tauri/src/
   games/       # 内置 GameDefinition 与可选 adapter
 ```
 
-依赖只允许 `UI → host → engine → core`；`core` 不 import `tauri`、`rfd`、`windows-sys`。`engine` 不持有 `AppHandle`，事件经 `EmitFn` 回调由 `host` 注入；Tauri 异步运行时仅作为调度器留在 `tasks`。命令名与 IPC 形状保持稳定，当前 37 条。
+依赖只允许 `UI → host → engine → core`；`core` 不 import `tauri`、`rfd`、`windows-sys`。`engine` 不持有 `AppHandle`，事件经 `EmitFn` 回调由 `host` 注入；Tauri 异步运行时仅作为调度器留在 `tasks`。命令名与 IPC 形状保持稳定，当前 44 条。
 
 命令面新增但保持粒度：
 
@@ -267,17 +267,21 @@ Emuera 的 `emuera.config` 只认 exe 同目录，所以隔离必须是完整根
 ## 9. 启动与运行时
 
 ```rust
-struct RuntimeRef { id: String, version: String, channel: String }
+struct RuntimeRef { id: String, version: String, channel: String } // core::model
 
-trait RuntimeDriver {
-    fn probe(&self, base: &BaseInstall, instance: &Instance) -> Vec<Finding>;
-    fn prepare(&self, ctx: &PrepareContext) -> Result<LaunchSpec>;
-    fn spawn(&self, spec: &LaunchSpec) -> Result<Child>;
+trait RuntimeDriver {                       // core::runtime，纯数据契约
+    fn id(&self) -> &'static str;
     fn capabilities(&self) -> RuntimeCapabilities;
+    fn probe(&self, ctx: &PrepareContext) -> Vec<ProbeIssue>;
+    fn prepare(&self, ctx: &PrepareContext) -> Result<LaunchSpec, PrepareError>;
 }
 ```
 
-`LaunchSpec` 是纯数据：program、args、cwd、env、stdio、窗口模式、Job Object 策略。宿主不认识具体游戏。
+`LaunchSpec` 是纯数据：program、args、cwd、env、窗口模式、Job Object 策略。宿主不认识具体游戏。
+
+**起进程不在驱动里**：挂起创建、Job Object、恢复线程都是平台事实，归 `engine::process`；驱动只回答"跑什么"。
+注册表在 `engine::runtime`（id → 驱动），由组合根 `lib.rs → games::register_drivers()` 登记；`engine` 不 import `games`。
+未声明运行时的实例走直启驱动（`DirectExecutableDriver`，cwd = 运行根）；声明了但注册表没有该 id ⇒ `LAUNCHER_RUNTIME_MISSING`，不猜不降级。
 
 ### 9.1 EmueraDriver
 
@@ -422,7 +426,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 ## 15. 从 v1 迁移
 
-当前代码是单 crate + `core/engine/host/platform/games` 五层 + 37 条命令 + JSON registry；不回退、不重写。
+当前代码是单 crate + `core/engine/host/platform/games` 五层 + 44 条命令 + JSON registry；不回退、不重写。
 
 1. `schemaVersion=2`：新增 `baseId`、`runtime`、`content`、`overlayMode`；老 `instance.json` 迁移为 `legacy`。
 2. `legacy` 实例继续原地启动；首次装 Mod/更新时自动建立 Base + overlay，迁移存档并保留原目录。
@@ -470,3 +474,4 @@ P0 现在就能开工；P1/P2 是地基，P3 之后才接 UI 大改。
 - 不做中心化服务端耦合。
 - 不在启动器里重写 ERB 解释器。
 - 不把回滚存档做成回滚游戏文件的副作用。
+
