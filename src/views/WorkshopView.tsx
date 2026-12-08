@@ -15,7 +15,7 @@ import type {
   WorkshopUpdate,
 } from '../api/types';
 import { copy, f } from '../copy';
-import { formatBytes, lastSegment } from '../lib/format';
+import { formatBytes } from '../lib/format';
 import { refreshTasks, reportFrom, reportError, useLibrary } from '../store/launcher';
 
 type Busy = 'add' | 'sync' | 'search' | 'install' | null;
@@ -485,7 +485,8 @@ export default function WorkshopView() {
 
       {active && (
         <div className="view-sub muted">
-          {lastSegment(active.location)}
+          {/* 玩家认得源名；目录名只是我们内部的落点。 */}
+          {active.name}
           {active.packageCount != null
             ? ` · ${f(copy.workshop.packageCount, { count: active.packageCount })}`
             : ''}

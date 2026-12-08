@@ -29,6 +29,8 @@ export default function ContentPanel({
   const [issues, setIssues] = useState<ContentIssue[] | null>(null);
   const [plan, setPlan] = useState<ContentPlan | null>(null);
   const [busy, setBusy] = useState(false);
+  // 锁里只留了源 id；玩家认得的是源名，取不到就退回 id。
+  const [sourceNames, setSourceNames] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
     try {
@@ -47,6 +49,15 @@ export default function ContentPanel({
   useEffect(() => {
     void load();
   }, [load, revision]);
+
+  useEffect(() => {
+    void shopApi
+      .sources()
+      .then((list) =>
+        setSourceNames(Object.fromEntries(list.map((source) => [source.id, source.name]))),
+      )
+      .catch(() => setSourceNames({}));
+  }, []);
 
   const install = async () => {
     try {
@@ -200,7 +211,8 @@ export default function ContentPanel({
                   {lockById.get(pack.manifest.id) && (
                     <span className="pill">
                       {f(copy.content.fromWorkshop, {
-                        source: lockById.get(pack.manifest.id)!.sourceId,
+                        source: sourceNames[lockById.get(pack.manifest.id)!.sourceId] ??
+                          lockById.get(pack.manifest.id)!.sourceId,
                       })}
                     </span>
                   )}
