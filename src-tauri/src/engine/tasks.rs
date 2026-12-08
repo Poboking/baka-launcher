@@ -190,7 +190,7 @@ where
     F: FnOnce() + Send + 'static,
 {
     // 不 join：任务成功/失败/取消都会写回 `TaskSlot`，调度层只负责不占 IPC 线程。
-    let _ = tauri::async_runtime::spawn_blocking(work);
+    drop(tauri::async_runtime::spawn_blocking(work));
 }
 
 /// 起一个"把 `source` 抄进 `dest`"的任务。`dest` 只由 `paths::LauncherLayout` 拼。

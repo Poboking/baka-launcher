@@ -87,7 +87,7 @@ pub fn baka_era_probe(dir: String) -> Result<Vec<EraCandidate>, String> {
         }
     }
 
-    names.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    names.sort_by_key(|a| a.to_ascii_lowercase());
     for name in names {
         if claimed.contains(&name.to_ascii_lowercase()) {
             continue;

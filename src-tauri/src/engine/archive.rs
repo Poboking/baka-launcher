@@ -36,10 +36,9 @@ pub(crate) fn cap_staging_limits(limits: StagingLimits) -> StagingLimits {
     }
 }
 
-/// 暂存名字符集：小写字母数字与 `.` `_` `-`，长度与后缀由**共享表**给，且不能是纯点名。
-/// 这两个数**过去是本层私藏的两个 `const`**（TS 侧 `zip.ts` 另有一份同值字面量，"同一套规则"
-/// 只有注释担保）；现在本层读的就是表里那一段 —— 表漂一字节即红，见下面 `zip_roundtrip_contract`。
-
+// 暂存名字符集：小写字母数字与 `.` `_` `-`，长度与后缀由**共享表**给，且不能是纯点名。
+// 这两个数**过去是本层私藏的两个 `const`**（TS 侧 `zip.ts` 另有一份同值字面量，"同一套规则"
+// 只有注释担保）；现在本层读的就是表里那一段 —— 表漂一字节即红，见下面 `zip_roundtrip_contract`。
 
 /* ---------------- 共享表体：命名闸与限额天花板的唯一真相 ---------------- */
 
@@ -383,7 +382,7 @@ pub(crate) fn central_directory<R: Read + Seek>(reader: &mut R) -> Result<RawCon
 /// 名字编码闸：NUL、非 UTF-8 原始字节、以及 **bit 11 缺失导致的 CP437 解码**。
 /// `flags` 为 `None` 时（只有读器解码结果可用那条路）靠"解码名与原始字节是否同一串"判。
 fn entry_name_encoding_problem(name: &str, raw: &[u8], flags: Option<u16>) -> Option<&'static str> {
-    if raw.iter().any(|b| *b == 0) {
+    if raw.contains(&0) {
         return Some("entry-name-encoding");
     }
     if std::str::from_utf8(raw).is_err() {
@@ -662,10 +661,6 @@ pub(crate) fn container_name_problem(name: &str) -> Option<String> {
         }
     }
 }
-
-/// 条目路径闸：与契约 `packEntryPathProblem` 同口径的**顺序与拒绝码字面**，
-/// 两层的错误因此能逐字对上（前缀 `files/` 不在此判定——根 `pack.json` 也是合法条目，
-/// 内容口径归 TS）。合法返回 `None`。
 
 /// 条目类型闸：只准普通文件。符号链接 / FIFO / socket / 块设备 / 字符设备一律拒。
 /// DOS 来源的条目（注册表容器就是 `node:zlib` 自写、`version_made_by=0`）没有 unix 权限位
