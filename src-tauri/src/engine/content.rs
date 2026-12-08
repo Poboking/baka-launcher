@@ -3,7 +3,7 @@
 //! ## 这个模块负责什么
 //!
 //! 1. **两阶段**：`plan` 只把选中的 ZIP 抄进 `instances/{id}/staging/{planId}/`、用
-//!    `archive_guard::extract_staging` 解开、与清单逐条对账，产出带 `expiresAt` 的计划文件；
+//!    `archive::extract_staging` 解开、与清单逐条对账，产出带 `expiresAt` 的计划文件；
 //!    **一个字节都不写游戏根**。`apply` 才写，且每实例单飞（第二发 `LAUNCHER_TASK_BUSY`）。
 //! 2. **ownership 是唯一删改凭据**：每包写 `content/{packId}/ownership.json`（根 id + 相对
 //!    路径 + sha256 + 写入时刻）。卸载 / 停用只动这张清单里的文件，且**与别的包同名的一律
@@ -11,7 +11,7 @@
 //! 3. **可回滚**：apply 中途失败（或取消）⇒ 逆序逐个收：本包这次新写的删掉、被覆盖的按
 //!    `backups/packs/{packId}/{timestamp}/` 的当次快照放回；`original/`（首装基础快照）
 //!    **只在首装时写一次，升级不覆盖**（§10.1 第 [7] 步）。
-//! 4. **ZIP 守卫不复制**：解包一律走 `archive_guard::extract_staging`（EOCD 预检 / 中央目录核 /
+//! 4. **ZIP 守卫不复制**：解包一律走 `archive::extract_staging`（EOCD 预检 / 中央目录核 /
 //!    逐字节累计 / 失败清扫都在那里）。本模块**没有**自己的 `ZipArchive` 解包路径。
 //!
 //! ## 包内布局（宿主约定，`pack.json` 是唯一清单）
@@ -46,7 +46,7 @@ use super::tasks::{self, TaskDto};
 use super::transaction;
 use super::trust;
 use super::{iso_from_unix_ms, iso_now, unix_ms, LauncherHost};
-use crate::archive_guard::{self, StagingLimits};
+use super::archive::{self, StagingLimits};
 
 /* ------------------------------- 常量 ------------------------------- */
 
@@ -401,7 +401,7 @@ fn new_plan_id() -> String {
 }
 
 fn default_staging_limits() -> LauncherResult<StagingLimits> {
-    let contract = archive_guard::zip_roundtrip_contract()
+    let contract = archive::zip_roundtrip_contract()
         .map_err(|e| internal("ZIP 往返契约表不可用").detail(e))?;
     Ok(StagingLimits {
         max_entries: contract.limits.max_entries,
@@ -1060,7 +1060,7 @@ pub fn plan(
 
     let archive = validate_archive_argument(archive_path)?;
     let limits = limits.unwrap_or(default_staging_limits()?);
-    let limits = archive_guard::cap_staging_limits(limits);
+    let limits = archive::cap_staging_limits(limits);
 
     let plan_id = new_plan_id();
     let staging = layout.staging_plan_dir(instance_id, &plan_id)?;
@@ -1129,7 +1129,7 @@ fn build_plan(
     let container = staging.join(STAGING_CONTAINER);
     std::fs::copy(archive, &container).map_err(|e| io_failure("抄入暂存区", &container, &e))?;
     let extracted =
-        archive_guard::extract_staging(staging, STAGING_CONTAINER, STAGING_UNPACKED, limits)
+        archive::extract_staging(staging, STAGING_CONTAINER, STAGING_UNPACKED, limits)
             .map_err(archive_error)?;
     let _ = std::fs::remove_file(&container);
     let unpacked = staging.join(STAGING_UNPACKED);

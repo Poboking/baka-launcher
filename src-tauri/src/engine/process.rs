@@ -28,7 +28,7 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::error::{io_failure, platform_unsupported, ErrorCode, LauncherErrorDto, LauncherResult};
-use super::job::{JobHandle, STOP_EXIT_CODE};
+use crate::platform::job::{JobHandle, STOP_EXIT_CODE};
 use super::logs;
 use super::paths;
 use super::store::{self, StoredExit, StoredInstance, StoredLock};

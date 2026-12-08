@@ -328,7 +328,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 ```
 
 - 仅允许声明过的内容类型：ERB、CSV、资源、erbc 补丁；拒绝 exe/dll。
-- 路径必须相对、无 `..`、无符号链接；沿用 `archive_guard` 闸门。
+- 路径必须相对、无 `..`、无符号链接；沿用 `engine::archive` 闸门。
 - 依赖用 semver；冲突在安装前解析，不把问题留到启动。
 
 ### 10.2 索引与来源
@@ -411,7 +411,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 ## 14. 安全与信任
 
 - 官方索引与运行时签名密钥内置；第三方源添加一次公钥，之后自动校验。
-- 包内拒绝可执行文件；ZIP 路径/体积/文件数闸门复用 `archive_guard`。
+- 包内拒绝可执行文件；ZIP 路径/体积/文件数闸门复用 `engine::archive`。
 - 运行时二进制哈希固定；`runtime.json` 入口必须落在运行时目录内。
 - 启动器自身代码签名；更新器公钥固定，禁用不安全传输。
 - 玩家不做逐文件信任裁决；实例创建与启动时由宿主自动登记 exe 哈希，变化时后台重算并记录。
@@ -420,7 +420,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 ## 15. 从 v1 迁移
 
-当前代码是单 crate + `launcher/` 宿主 + 42 条命令 + JSON registry；不回退、不重写。
+当前代码是单 crate + `core/engine/host/platform/games` 五层 + 37 条命令 + JSON registry；不回退、不重写。
 
 1. `schemaVersion=2`：新增 `baseId`、`runtime`、`content`、`overlayMode`；老 `instance.json` 迁移为 `legacy`。
 2. `legacy` 实例继续原地启动；首次装 Mod/更新时自动建立 Base + overlay，迁移存档并保留原目录。

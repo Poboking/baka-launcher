@@ -10,7 +10,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -18,27 +17,28 @@ use serde_json::Value;
 use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 
-use super::base;
-use super::catalog::{self, CatalogPageDto};
-use super::content::{
+pub use crate::engine::request::{CreateInstanceRequest, LaunchProfileDto};
+use crate::engine::base;
+use crate::engine::catalog::{self, CatalogPageDto};
+use crate::engine::content::{
     self, ContentPlanDto, DiagnosisDto, FileRefDto, InstalledContentDto, PlanOptionsDto,
     ResolutionDto,
 };
-use super::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
-use super::logs::{self, LogPageDto, LogQuery, LogSessionDto};
-use super::overlay;
-use super::paths::{self, LauncherLayout};
-use super::process::{self, ProcessStatusDto};
-use super::rollback;
-use super::saves::{
+use crate::engine::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::engine::logs::{self, LogPageDto, LogQuery, LogSessionDto};
+use crate::engine::overlay;
+use crate::engine::paths::{self, LauncherLayout};
+use crate::engine::process::{self, ProcessStatusDto};
+use crate::engine::rollback;
+use crate::engine::saves::{
     self, RestoreOptionsDto, SaveBackupDto, SaveBackupRequestDto, SaveExportRequestDto,
     SaveImportPlanDto, SaveListingDto, SaveResolutionDto,
 };
-use super::store::{self, StoredExecutable, StoredInstance};
-use super::tasks::{self, TaskDto};
-use super::transaction;
-use super::trust;
-use super::{iso_now, LauncherHost};
+use crate::engine::store::{self, StoredExecutable, StoredInstance};
+use crate::engine::tasks::{self, TaskDto};
+use crate::engine::transaction;
+use crate::engine::trust;
+use crate::engine::{iso_now, LauncherHost};
 use crate::core::manifest::{Finding, Manifest, VerifyCache};
 
 type HostState<'a> = State<'a, Arc<LauncherHost>>;
@@ -142,77 +142,6 @@ pub struct CreationDto {
 /// `candidateId` 收而不存：它是 adapter 侧的候选标识，契约里的 `LauncherInstance` 没有这个
 /// 字段（落库会多出一个契约外字段），宿主也从不解释它。
 #[allow(dead_code)]
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CreateInstanceRequest {
-    pub name: String,
-    pub source_root: String,
-    pub adapter_id: String,
-    pub game_id: String,
-    #[serde(default)]
-    pub candidate_id: String,
-    pub isolation: String,
-    #[serde(default)]
-    pub include_saves: bool,
-    #[serde(default)]
-    pub runtime_id: Option<String>,
-    #[serde(default)]
-    pub locale: Option<Value>,
-    #[serde(default)]
-    pub encoding: Option<Value>,
-    #[serde(default)]
-    pub notes: Option<String>,
-}
-
-/// `LaunchExecutable`（`sha256` 从 JS 传进来也不收：本结构体没有这个字段）。
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExecutableInputDto {
-    pub relative_path: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-    #[serde(default = "default_window_mode")]
-    pub window_mode: String,
-}
-
-fn default_window_mode() -> String {
-    "auto".to_string()
-}
-
-/// `LaunchProfile`（adapter 在 TS 侧编译好，宿主不认识内容语义）。
-///
-/// 收而不用的四格（`candidateId` / `cwdRelative` / `runtime` / `warnings`）是**契约缺口**的
-/// 直接后果：`LauncherInstance`（§5.1）里没有 cwd / 运行时需求的存放位置，宿主当前以
-/// `gameRoot` 作为工作目录并把运行时需求判为未解析（见 `process::prepare_and_spawn`）。
-#[allow(dead_code)]
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LaunchProfileDto {
-    #[serde(default)]
-    pub candidate_id: String,
-    pub executable: ExecutableInputDto,
-    #[serde(default = "default_cwd_relative")]
-    pub cwd_relative: String,
-    #[serde(default)]
-    pub runtime: Option<Value>,
-    #[serde(default)]
-    pub locale: Option<Value>,
-    #[serde(default)]
-    pub encoding: Option<Value>,
-    #[serde(default)]
-    pub save_roots: Vec<Value>,
-    #[serde(default)]
-    pub content_roots: Vec<Value>,
-    #[serde(default)]
-    pub warnings: Vec<String>,
-}
-
-fn default_cwd_relative() -> String {
-    ".".to_string()
-}
-
 /// `InstancePatch`：**结构性不可改的字段根本不在这个结构体里**
 /// （`id` / `sourceRoot` / `isolation` / `gameId`）。
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -244,37 +173,8 @@ fn is_unc(path: &Path) -> bool {
     path.to_string_lossy().starts_with(r"\\")
 }
 
-/// 实例 id：宿主生成的 UUID 形态（由时间 + pid + 计数器混合，`splitmix64` 打散）。
-pub(crate) fn new_instance_id() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    fn splitmix(mut x: u64) -> u64 {
-        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = x;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0);
-    let seed = nanos
-        ^ (std::process::id() as u64).rotate_left(17)
-        ^ COUNTER
-            .fetch_add(1, Ordering::SeqCst)
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-    let high = splitmix(seed);
-    let low = splitmix(high ^ seed);
-    let hex = format!("{high:016x}{low:016x}");
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[0..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..32]
-    )
-}
+/// 实例 id：由引擎统一生成（时间 + pid + 计数器，UUID 形态）。
+use crate::engine::new_instance_id;
 
 fn now() -> String {
     iso_now()
@@ -808,7 +708,7 @@ pub(crate) fn create_instance(
         // 建目录放在**写清单之前**——否则建不出来时会留下一个已登记的"准备中"僵尸实例。
         let dest = host.layout.game_dir(&id)?;
         std::fs::create_dir_all(&dest)
-            .map_err(|err| super::error::io_failure("创建实例游戏目录", &dest, &err))?;
+            .map_err(|err| crate::engine::error::io_failure("创建实例游戏目录", &dest, &err))?;
     }
     store::save_instance(&host.layout, &instance)?;
     {
@@ -843,92 +743,8 @@ pub(crate) fn create_instance(
     })
 }
 
-/// 新建 overlay 实例：先落 `preparing` 清单并返回后台任务，由任务导入基座、物化 overlay。
-///
-/// 建实例命令不复制文件；失败/取消的清理在 `tasks::run_overlay`。
-pub(crate) fn register_overlay_instance(
-    host: &Arc<LauncherHost>,
-    request: CreateInstanceRequest,
-    profile: LaunchProfileDto,
-    source: PathBuf,
-    name: String,
-) -> LauncherResult<(StoredInstance, String, Vec<PathBuf>)> {
-    let layout = host.layout.clone();
-    let skip = profile
-        .save_roots
-        .iter()
-        .filter_map(store::root_spec_relative_path)
-        .filter_map(|rel| paths::resolve_relative(&source, rel).ok())
-        .collect::<Vec<_>>();
-    let base_id = base::new_base_id();
-    let id = new_instance_id();
-    let timestamp = now();
-    let instance = StoredInstance {
-        schema_version: store::INSTANCE_SCHEMA_VERSION,
-        id: id.clone(),
-        name,
-        adapter_id: request.adapter_id.clone(),
-        game_id: request.game_id.clone(),
-        created_at: timestamp.clone(),
-        updated_at: timestamp,
-        source_root: Some(source.to_string_lossy().to_string()),
-        isolation: "overlay".to_string(),
-        state: "preparing".to_string(),
-        base_id: Some(base_id.clone()),
-        overlay_mode: "hardlink".to_string(),
-        save_policy: "overlay".to_string(),
-        executable: StoredExecutable {
-            relative_path: profile.executable.relative_path.clone(),
-            args: profile.executable.args.clone(),
-            env: profile.executable.env.clone(),
-            window_mode: profile.executable.window_mode.clone(),
-            sha256: None,
-        },
-        runtime: request.runtime_id.clone().map(store::RuntimeRef::from_id),
-        content: Default::default(),
-        locale: profile.locale.clone().or_else(|| request.locale.clone()),
-        encoding: profile
-            .encoding
-            .clone()
-            .or_else(|| request.encoding.clone()),
-        save_roots: profile.save_roots.clone(),
-        content_roots: profile.content_roots.clone(),
-        executable_trust: None,
-        launch_count: 0,
-        last_launched_at: None,
-        last_exit: None,
-        notes: request.notes.clone(),
-        tags: None,
-    };
-
-    // 先在只读源根上确认 exe 路径合法；真正登记信任要等 overlay 物化后再算。
-    process::resolve_executable(&instance, &source)?;
-
-    let result = (|| -> LauncherResult<()> {
-        layout.ensure_instance_dirs(&id)?;
-        store::save_instance(&layout, &instance)?;
-        let mut registry = store::load_registry(&layout)?;
-        registry.upsert(instance.registry_entry());
-        store::save_registry(&layout, &mut registry)?;
-        Ok(())
-    })();
-    if let Err(err) = result {
-        if let Ok(root) = layout.instance_root(&id) {
-            if paths::path_has_prefix(&layout.instances_dir(), &root) {
-                let _ = std::fs::remove_dir_all(root);
-            }
-        }
-        base::remove_dir(&layout, &instance.game_id, &base_id);
-        if let Ok(mut registry) = store::load_registry(&layout) {
-            if registry.remove(&id) {
-                let _ = store::save_registry(&layout, &mut registry);
-            }
-        }
-        return Err(err);
-    }
-    host.emit_instance_change("created", &id);
-    Ok((instance, base_id, skip))
-}
+/// 新建 overlay 实例：由引擎落 `preparing` 清单；命令侧只负责组装请求并起任务。
+use crate::engine::instance::register_overlay_instance;
 
 fn create_overlay_instance(
     host: &Arc<LauncherHost>,
@@ -1080,12 +896,12 @@ pub(crate) fn remove_instance(
             if backups.exists() {
                 let trash = layout
                     .trash_dir()
-                    .join(super::session_stamp())
+                    .join(crate::engine::session_stamp())
                     .join(instance_id);
                 std::fs::create_dir_all(&trash)
-                    .map_err(|e| super::error::io_failure("创建回收目录", &trash, &e))?;
+                    .map_err(|e| crate::engine::error::io_failure("创建回收目录", &trash, &e))?;
                 std::fs::rename(&backups, trash.join("backups"))
-                    .map_err(|e| super::error::io_failure("移动备份到回收目录", &backups, &e))?;
+                    .map_err(|e| crate::engine::error::io_failure("移动备份到回收目录", &backups, &e))?;
             }
         }
         if root.exists() {
@@ -1098,7 +914,7 @@ pub(crate) fn remove_instance(
                 .detail(root.display().to_string()));
             }
             std::fs::remove_dir_all(&root)
-                .map_err(|e| super::error::io_failure("删除实例目录", &root, &e))?;
+                .map_err(|e| crate::engine::error::io_failure("删除实例目录", &root, &e))?;
         }
     }
     // 删文件成功之后才摘索引：反过来做失败时会把实例变成"没人认领的目录"
@@ -1204,7 +1020,7 @@ pub(crate) fn duplicate_instance(
     if source.isolation == "copy" {
         let dest = host.layout.game_dir(&id)?;
         std::fs::create_dir_all(&dest)
-            .map_err(|err| super::error::io_failure("创建实例游戏目录", &dest, &err))?;
+            .map_err(|err| crate::engine::error::io_failure("创建实例游戏目录", &dest, &err))?;
     }
     store::save_instance(&host.layout, &instance)?;
     {
@@ -1380,9 +1196,9 @@ pub async fn launcher_instance_open_folder(
             }
         };
         std::fs::create_dir_all(&target)
-            .map_err(|e| super::error::io_failure("创建目录", &target, &e))?;
+            .map_err(|e| crate::engine::error::io_failure("创建目录", &target, &e))?;
         let shown = target.display().to_string();
-        if let Some(problem) = crate::shell::unc_path_problem(&shown) {
+        if let Some(problem) = crate::platform::shell::unc_path_problem(&shown) {
             return Err(internal(problem));
         }
         app.opener()
@@ -1509,10 +1325,10 @@ pub async fn launcher_log_export(
     block("launcher_log_export 写入", move || {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| super::error::io_failure("创建导出目录", parent, &e))?;
+                .map_err(|e| crate::engine::error::io_failure("创建导出目录", parent, &e))?;
         }
         std::fs::write(&path, &bytes)
-            .map_err(|e| super::error::io_failure("写入导出文件", &path, &e))?;
+            .map_err(|e| crate::engine::error::io_failure("写入导出文件", &path, &e))?;
         Ok(Some(path.to_string_lossy().to_string()))
     })
     .await

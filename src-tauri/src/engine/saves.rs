@@ -40,7 +40,7 @@ use super::store::{self, StoredInstance};
 use super::tasks::{self, TaskDto};
 use super::trust;
 use super::{iso_from_unix_ms, iso_now, unix_ms, LauncherHost};
-use crate::archive_guard::{self, StagingLimits};
+use super::archive::{self, StagingLimits};
 
 /* ------------------------------- 常量 ------------------------------- */
 
@@ -219,7 +219,7 @@ fn new_backup_id() -> String {
 }
 
 fn default_staging_limits() -> LauncherResult<StagingLimits> {
-    let contract = archive_guard::zip_roundtrip_contract()
+    let contract = archive::zip_roundtrip_contract()
         .map_err(|e| internal("ZIP 往返契约表不可用").detail(e))?;
     Ok(StagingLimits {
         max_entries: contract.limits.max_entries,
@@ -450,7 +450,7 @@ fn collect_selection(
 
 /// 我们自己的备份 / 导出条目名也必须是**能再解回来**的名字（同一套条目闸）。
 fn assert_entry_name(name: &str, limits: &StagingLimits) -> LauncherResult<()> {
-    let problem = archive_guard::entry_contract_problem(
+    let problem = archive::entry_contract_problem(
         name,
         name.as_bytes(),
         Some(0x0800), // 我们写 UTF-8 名（bit 11 恒置位）
@@ -904,7 +904,7 @@ fn extract_backup(
     let container = into.join(STAGING_CONTAINER);
     std::fs::copy(zip_path, &container).map_err(|e| io_failure("抄入暂存区", &container, &e))?;
     let extracted =
-        archive_guard::extract_staging(into, STAGING_CONTAINER, STAGING_UNPACKED, limits)
+        archive::extract_staging(into, STAGING_CONTAINER, STAGING_UNPACKED, limits)
             .map_err(archive_error)?;
     let _ = std::fs::remove_file(&container);
     Ok(extracted

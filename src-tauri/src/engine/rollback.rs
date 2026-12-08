@@ -359,7 +359,7 @@ pub fn restore_last(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::tests::TestDir;
+    use crate::engine::tests::TestDir;
 
     fn base_fixture(layout: &LauncherLayout, game_id: &str, id: &str, marker: &str) {
         let files = layout.base_files_dir(game_id, id).unwrap();
@@ -433,7 +433,7 @@ mod tests {
         )
         .unwrap();
 
-        let host = crate::launcher::LauncherHost::new(app.path(), Arc::new(|_, _| {}));
+        let host = crate::engine::LauncherHost::new(app.path(), Arc::new(|_, _| {}));
         switch_base(&host, &instance.id, "base_new").unwrap();
         let overlay = layout.overlay_dir(&instance.id).unwrap();
         assert_eq!(
@@ -516,7 +516,7 @@ mod tests {
         std::fs::create_dir_all(overlay.join("sav")).unwrap();
         std::fs::write(overlay.join("sav").join("save.dat"), b"keep").unwrap();
 
-        let host = crate::launcher::LauncherHost::new(app.path(), Arc::new(|_, _| {}));
+        let host = crate::engine::LauncherHost::new(app.path(), Arc::new(|_, _| {}));
         assert!(switch_base(&host, &instance.id, "base_bad").is_err());
         assert_eq!(
             std::fs::read(overlay.join("ERB").join("main.ERB")).unwrap(),

@@ -414,8 +414,8 @@ fn run_base_switch(host: Arc<LauncherHost>, task_id: String, instance_id: String
 pub fn enqueue_install(
     host: &Arc<LauncherHost>,
     entry: CatalogEntryDto,
-    request: super::commands::CreateInstanceRequest,
-    profile: super::commands::LaunchProfileDto,
+    request: super::request::CreateInstanceRequest,
+    profile: super::request::LaunchProfileDto,
 ) -> TaskDto {
     let task = TaskDto {
         id: new_task_id(host),
@@ -618,8 +618,8 @@ fn run_install(
     host: Arc<LauncherHost>,
     task_id: String,
     entry: CatalogEntryDto,
-    request: super::commands::CreateInstanceRequest,
-    mut profile: super::commands::LaunchProfileDto,
+    request: super::request::CreateInstanceRequest,
+    mut profile: super::request::LaunchProfileDto,
     cancel: Arc<AtomicBool>,
 ) {
     let mut dto = {
@@ -734,7 +734,7 @@ fn run_install(
             request.name.clone()
         };
         let (instance, base_id, skip) =
-            super::commands::register_overlay_instance(&host, request, profile, root, name)?;
+            super::instance::register_overlay_instance(&host, request, profile, root, name)?;
         if cancel.load(Ordering::SeqCst) {
             rollback_instance(&host, &instance.id);
             base::remove_dir(&host.layout, &instance.game_id, &base_id);

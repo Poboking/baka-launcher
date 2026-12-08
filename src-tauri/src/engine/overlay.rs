@@ -185,7 +185,7 @@ pub fn replace_file(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::tests::TestDir;
+    use crate::engine::tests::TestDir;
 
     #[test]
     fn materialize_links_base_and_replace_never_writes_base() {

@@ -1,32 +1,29 @@
-//! 启动器的**宿主特权面**（Rust 侧；`docs/LAUNCHER-ARCHITECTURE.md` §7 / §8 / §13）。
+//! **引擎运行时**：实例/基座/内容/存档的实际动作与运行时协调器（`LauncherHost`）。
 //!
-//! 这个模块只做「已登记实例的进程托管 + 实例/日志的落盘」，**不认识任何具体游戏**：
-//! 启动参数、存档根、内容根都由 TS 侧 adapter 编译好经 `launcher_instance_create`
-//! 的 `{ request, profile }` 载荷传进来；宿主不理解它们的语义，只按形状校验。
-//!
-//! 三个不可协商的边界：
-//! 1. **只认 `instanceId`**：没有任何命令接受"目标程序路径"，exe 是实例清单里的
+//! 这一层不认识 Tauri 命令面，只接受已解析的请求与根路径；Tauri 适配在 `host/`。
+//! 三条边界不变：
+//! 1. **只认 `instanceId`**：没有任何动作接受“目标程序路径”，exe 是实例清单里的
 //!    `executable.relativePath`（相对游戏根），拼绝对路径后逐段校验（见 `paths`）；
-//! 2. **写落点全由 `paths::LauncherLayout` 拼**：命令不接受任意目标路径；唯一的
-//!    "写域外"通道是原生对话框 + 同命令写盘（`launcher_log_export`）；
+//! 2. **写落点全由 `paths::LauncherLayout` 拼**：动作不接受任意目标路径；
 //! 3. **非 Windows 明确不支持**：没有 Job Object 就没有杀树保证，不做 shell 兜底。
 //!
-//! 线程模型（`process.rs`）：命令本身都是 `async`（`CreateProcessW` 实测阻塞 280~375 ms，
-//! 必须放工作线程）；进程拉起后由**两条日志泵线程 + 一条监视线程**接管，命令立即返回。
+//! 线程模型（`process.rs`）：宿主命令把阻塞活放进 Tauri 阻塞池；进程拉起后由
+//! 两条日志泵线程 + 一条监视线程接管，命令立即返回。
 
+pub mod archive;
 pub mod base;
 pub mod catalog;
-pub mod commands;
 pub mod content;
 pub mod download;
 pub mod error;
 pub mod gc;
 pub mod install;
-pub mod job;
+pub mod instance;
 pub mod logs;
 pub mod overlay;
 pub mod paths;
 pub mod process;
+pub mod request;
 pub mod rollback;
 pub mod saves;
 pub mod store;
@@ -123,6 +120,38 @@ pub(crate) fn session_stamp() -> String {
     iso_from_unix_ms(unix_ms())
         .replace(['-', ':'], "")
         .replace('Z', "")
+}
+
+/// 实例 id：UUID 形态（由时间 + pid + 计数器混合，`splitmix64` 打散）。
+pub(crate) fn new_instance_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    fn splitmix(mut x: u64) -> u64 {
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let seed = nanos
+        ^ (std::process::id() as u64).rotate_left(17)
+        ^ COUNTER
+            .fetch_add(1, Ordering::SeqCst)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let high = splitmix(seed);
+    let low = splitmix(high ^ seed);
+    let hex = format!("{high:016x}{low:016x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
 }
 
 /* ------------------------------- 宿主状态 ------------------------------- */

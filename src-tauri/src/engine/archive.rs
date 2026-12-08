@@ -56,7 +56,7 @@ pub(crate) fn cap_staging_limits(limits: StagingLimits) -> StagingLimits {
 /// `market_tests.rs::zip_roundtrip_name_gates_read_the_shared_table`。
 /// **表漂一字节必有一边红。**
 pub(crate) const ZIP_ROUNDTRIP_CONTRACT_JSON: &str =
-    include_str!("../fixtures/zip-roundtrip/contract.json");
+    include_str!("../../fixtures/zip-roundtrip/contract.json");
 
 /// 表里 `containerNameRule.charset` 允许出现的那个字面：它描述的正是下面 `name_byte_allowed`
 /// 实现的字节类。表若被改成别的字符集，本层**不跟着改文案**、也不猜——直接判表不可用：

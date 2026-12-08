@@ -289,7 +289,7 @@ mod tests {
         let staging = temp_dir("real");
         let client = client().unwrap();
         let archive = staging.join(ARCHIVE_NAME);
-        let report = tauri::async_runtime::block_on(super::super::download::download(
+        let report = tauri::async_runtime::block_on(crate::engine::download::download(
             &client,
             "https://cdn.erag.eu.org/eraTheWorld.zip",
             &archive,

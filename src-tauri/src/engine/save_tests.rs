@@ -499,7 +499,7 @@ fn save_tools_are_reachable_from_command_names() {
         "launcher_save_export",
     ] {
         assert!(
-            super::commands::COMMAND_NAMES.contains(&name),
+            crate::host::commands::COMMAND_NAMES.contains(&name),
             "命令清单缺 {name}"
         );
     }
@@ -514,7 +514,7 @@ fn save_tools_are_reachable_from_command_names() {
         "launcher_pick_archive",
     ] {
         assert!(
-            super::commands::COMMAND_NAMES.contains(&name),
+            crate::host::commands::COMMAND_NAMES.contains(&name),
             "命令清单缺 {name}"
         );
     }

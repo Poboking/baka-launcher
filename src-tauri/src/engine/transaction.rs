@@ -589,7 +589,7 @@ fn prune_transactions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::tests::TestDir;
+    use crate::engine::tests::TestDir;
     use serde_json::json;
 
     fn instance(layout: &LauncherLayout, id: &str) -> StoredInstance {
@@ -622,14 +622,14 @@ mod tests {
         )
         .unwrap();
         let base_files = layout.base_files_dir("eratw", "base-1").unwrap();
-        super::super::overlay::materialize(layout, id, &base_files).unwrap();
+        crate::engine::overlay::materialize(layout, id, &base_files).unwrap();
         instance.state = "ready".to_string();
         store::save_instance(layout, &instance).unwrap();
         instance
     }
 
     fn host(app: &TestDir) -> Arc<LauncherHost> {
-        let emit: super::super::EmitFn = Arc::new(|_, _| {});
+        let emit: crate::engine::EmitFn = Arc::new(|_, _| {});
         LauncherHost::new(app.path(), emit)
     }
 

@@ -232,7 +232,7 @@ fn plan_rejects_entries_over_limit() {
         "demo.limit",
         &[("data", "a.txt", b"a"), ("data", "b.txt", b"bb")],
     );
-    let limits = crate::archive_guard::StagingLimits {
+    let limits = crate::engine::archive::StagingLimits {
         max_entries: 1,
         max_depth: 12,
         max_unpacked_bytes: 1024,
@@ -258,7 +258,7 @@ fn plan_rejects_bytes_over_limit() {
     let host = test_host(dir.path());
     copy_instance(&host, &dir, "inst-bytes");
     let archive = make_pack(&dir, "demo.bytes", &[("data", "big.txt", b"0123456789")]);
-    let limits = crate::archive_guard::StagingLimits {
+    let limits = crate::engine::archive::StagingLimits {
         max_entries: 100,
         max_depth: 12,
         max_unpacked_bytes: 4,

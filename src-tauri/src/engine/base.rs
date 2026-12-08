@@ -16,7 +16,7 @@ use crate::core::manifest::Manifest;
 
 /// 新基座 id：`base_<uuid>`，目录名形状与实例 id 同源。
 pub fn new_base_id() -> String {
-    format!("base_{}", super::commands::new_instance_id())
+    format!("base_{}", super::new_instance_id())
 }
 
 fn skipped_relative(rel: &Path) -> bool {
@@ -207,7 +207,7 @@ pub fn remove_dir(layout: &LauncherLayout, game_id: &str, base_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launcher::tests::TestDir;
+    use crate::engine::tests::TestDir;
 
     #[test]
     fn import_copies_tree_and_skips_saves_and_logs() {
