@@ -401,10 +401,12 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 ## 12. 并发、IPC、UI
 
-- 任务调度器三条优先级：Interactive（启动/停止）、UserVisible（安装/更新/修复）、Background（校验/快照/GC）。
-- 闸门：网络 4、磁盘写 2、哈希 `cores-1`、解压 1、快照 1；禁止裸 `spawn` 无限开线程。
-- 进度 10 Hz 合并；取消在块边界生效。
-- IPC 单次 ≤256 KB；实例列表只回摘要；日志在 Rust 侧解码（UTF-8 优先，GBK 回退），64 KB 文本页，不用 base64。
+- 任务调度器（`engine/sched.rs`）：优先级只有 UserVisible / Background 两档——启动、停止是同步命令，压根不排队，进闸只会更慢。
+- 闸门按**资源**开：磁盘写 2（复制实例 / 物化 overlay / 切基座）、安装 1（下载 + 解压 + 物化一条龙）。网络、哈希、快照暂不单开闸：网络只有单次目录抓取，哈希与目录遍历共用 `core::parallel` 的池（宽度按核数封顶），快照在启动路径上同步完成——加空闸只是占位。
+- 闸外排队上限 32；超限直接拒绝并落 `failed`（`TASK_BUSY`），不悄悄排到几百条。
+- 高优先级先过闸：低优先级只在没有更急的人排队时才进。
+- 进度 10 Hz 合并（`update_progress` 里做，检查点再密也只发 100 ms 一次）；取消在块边界生效。
+- IPC 单次 ≤256 KB；实例列表只回摘要；日志在 Rust 侧解码（UTF-8 优先，GBK 回退），64 KB 文本页，不用 base64（**口径待裁定，见 X-7**）。
 - 事件驱动，不做 1.5 s 全局轮询；窗口聚焦时 reconcile 一次。
 - React 三个外部 store：library/process/task；selector 订阅；进度只重渲染任务条与对应卡片。
 - 实例 >60 才虚拟列表；卡片固定尺寸 + `content-visibility: auto`；封面懒加载。
