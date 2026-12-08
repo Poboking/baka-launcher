@@ -208,7 +208,7 @@ resolve → fetch → verify → stage(extract) → flatten → probe → manife
 - 解压：游戏发行包普遍带 `dir/` 条目，由安装器自己的逃逸闸 + 条目数/深度/解压字节硬上限解包；内容包仍走 `archive_guard` 的严格文件条目契约。
 - 剥单层包装；剔 `__MACOSX`、`.DS_Store`；根层与一层包装内探测 `Emuera*.exe`，优先 x64 / LazyLoading。
 - 崩溃恢复：`install/` 下超过 24h 的暂存由启动 GC 清理（P4，当前未实现，残留不影响实例）。
-- 失败：暂存隔离并清理，不产生半个实例；错误码 + 一条动作。
+- 失败：不产生半个实例；取消清理暂存，下载/校验失败保留暂存供续传与诊断（`.bad` 隔离）。
 
 ---
 

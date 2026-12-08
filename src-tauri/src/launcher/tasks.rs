@@ -527,7 +527,7 @@ fn run_install(
     });
     store_task(&host, dto.clone());
 
-    let staging = match host.layout.install_task_dir(&task_id) {
+    let staging = match host.layout.install_task_dir(&entry.id) {
         Ok(path) => path,
         Err(err) => {
             finish_install_error(&host, dto, err, &cancel, None);
@@ -543,29 +543,40 @@ fn run_install(
             .clone()
             .ok_or_else(|| internal("该条目缺少下载地址"))?;
         let archive = staging.join("package.zip");
-        let client = install::client()?;
-        let progress_task = Arc::new(Mutex::new(dto.clone()));
-        let progress_last = Mutex::new(std::time::Instant::now());
-        let progress_host = host.clone();
-        let progress = |done: u64, total: u64| {
-            report_bounded_progress(
-                &progress_host,
-                &progress_task,
-                &progress_last,
-                done,
-                total,
-                "installDownloading",
-                "正在下载安装包",
-            );
+        let reusable = match (&entry.sha1, archive.exists()) {
+            (Some(expected), true) => download::sha1_file(&archive)
+                .map(|actual| actual.eq_ignore_ascii_case(expected))
+                .unwrap_or(false),
+            _ => false,
         };
-        tauri::async_runtime::block_on(download::download(
-            &client,
-            &url,
-            &archive,
-            entry.sha1.as_deref(),
-            &cancel,
-            &progress,
-        ))?;
+        if !reusable && archive.exists() {
+            let _ = std::fs::remove_file(&archive);
+        }
+        let client = install::client()?;
+        if !reusable {
+            let progress_task = Arc::new(Mutex::new(dto.clone()));
+            let progress_last = Mutex::new(std::time::Instant::now());
+            let progress_host = host.clone();
+            let progress = |done: u64, total: u64| {
+                report_bounded_progress(
+                    &progress_host,
+                    &progress_task,
+                    &progress_last,
+                    done,
+                    total,
+                    "installDownloading",
+                    "正在下载安装包",
+                );
+            };
+            tauri::async_runtime::block_on(download::download(
+                &client,
+                &url,
+                &archive,
+                entry.sha1.as_deref(),
+                &cancel,
+                &progress,
+            ))?;
+        }
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
@@ -662,8 +673,10 @@ fn finish_install_error(
     cancel: &AtomicBool,
     staging: Option<&Path>,
 ) {
-    if let Some(path) = staging {
-        cleanup_install_staging(host, Some(path));
+    if cancel.load(Ordering::SeqCst) {
+        if let Some(path) = staging {
+            cleanup_install_staging(host, Some(path));
+        }
     }
     dto.ended_at = Some(iso_now());
     if cancel.load(Ordering::SeqCst) {
