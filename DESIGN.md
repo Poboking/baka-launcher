@@ -165,12 +165,14 @@ data/
 src-tauri/src/
   core/        # 纯领域：model、manifest、hash、catalog 解析、schema、迁移
   engine/      # I/O：下载、安装、overlay、启动、校验、快照、任务
+    content/   # 内容包：model / state / plan / apply / manage
   host/        # Tauri commands、state、events，只做适配
+    commands/  # catalog / instance / process / content / saves
   platform/    # Job Object、长路径、卷检测、硬链接、窗口探测
   games/       # 内置 GameDefinition 与可选 adapter
 ```
 
-依赖只允许 `UI → host → engine → core`；`core` 不 import `tauri`、`rfd`、`windows-sys`。现有 `launcher/` 逐步迁入 `host/` 与 `engine/`，命令名保持稳定。
+依赖只允许 `UI → host → engine → core`；`core` 不 import `tauri`、`rfd`、`windows-sys`。`engine` 不持有 `AppHandle`，事件经 `EmitFn` 回调由 `host` 注入；Tauri 异步运行时仅作为调度器留在 `tasks`。命令名与 IPC 形状保持稳定，当前 37 条。
 
 命令面新增但保持粒度：
 
