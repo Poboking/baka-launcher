@@ -588,6 +588,35 @@ pub async fn launcher_instance_verify(
 }
 
 pub(crate) fn verify_instance(host: &LauncherHost, instance_id: &str) -> LauncherResult<VerifyDto> {
+    verify_instance_mode(host, instance_id, false)
+}
+
+/// 全量 BLAKE3 校验：不读热缓存，能抓到同尺寸且保留 mtime 的篡改。
+/// 603 MB / 16k 文件在 Defender 开启时约 16 s，只应由显式动作触发。
+#[tauri::command]
+pub async fn launcher_instance_verify_deep(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<VerifyDto> {
+    let host = state.inner().clone();
+    block("launcher_instance_verify_deep", move || {
+        verify_instance_deep(&host, &instance_id)
+    })
+    .await
+}
+
+pub(crate) fn verify_instance_deep(
+    host: &LauncherHost,
+    instance_id: &str,
+) -> LauncherResult<VerifyDto> {
+    verify_instance_mode(host, instance_id, true)
+}
+
+fn verify_instance_mode(
+    host: &LauncherHost,
+    instance_id: &str,
+    deep: bool,
+) -> LauncherResult<VerifyDto> {
     let layout = host.layout.clone();
     let instance = store::load_instance(&layout, instance_id)?;
     let base_id = instance.base_id.clone().ok_or_else(|| {
@@ -607,22 +636,33 @@ pub(crate) fn verify_instance(host: &LauncherHost, instance_id: &str) -> Launche
     })?;
     let files_dir = layout.base_files_dir(&instance.game_id, &base_id)?;
     let cache_path = layout.base_verify_cache_file(&instance.game_id, &base_id)?;
-    let cache = std::fs::read(&cache_path)
-        .ok()
-        .and_then(|bytes| VerifyCache::decode(&bytes).ok());
-    let (findings, next_cache) = manifest
-        .verify_with_cache(&files_dir, cache.as_ref())
-        .map_err(|err| {
+    let (findings, next_cache) = if deep {
+        let findings = manifest.verify(&files_dir).map_err(|err| {
             internal("校验基座失败").detail(format!("{}：{err}", files_dir.display()))
         })?;
-    if let Ok(bytes) = next_cache.encode() {
-        if let Err(err) = store::atomic_write(&cache_path, &bytes) {
-            // 缓存只影响下次校验速度，不能把“校验通过/失败”变成写盘结果。
-            eprintln!(
-                "[launcher] 写校验缓存失败：path={} err={}",
-                cache_path.display(),
-                err.message
-            );
+        (findings, None)
+    } else {
+        let cache = std::fs::read(&cache_path)
+            .ok()
+            .and_then(|bytes| VerifyCache::decode(&bytes).ok());
+        let (findings, cache) = manifest
+            .verify_with_cache(&files_dir, cache.as_ref())
+            .map_err(|err| {
+                internal("校验基座失败").detail(format!("{}：{err}", files_dir.display()))
+            })?;
+        (findings, Some(cache))
+    };
+
+    if let Some(next_cache) = next_cache {
+        if let Ok(bytes) = next_cache.encode() {
+            if let Err(err) = store::atomic_write(&cache_path, &bytes) {
+                // 缓存只影响下次校验速度，不能把“校验通过/失败”变成写盘结果。
+                eprintln!(
+                    "[launcher] 写校验缓存失败：path={} err={}",
+                    cache_path.display(),
+                    err.message
+                );
+            }
         }
     }
     let identity = manifest.identity();

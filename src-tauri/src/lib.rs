@@ -38,6 +38,7 @@ pub fn run() {
             launcher::commands::launcher_instance_list,
             launcher::commands::launcher_instance_get,
             launcher::commands::launcher_instance_verify,
+            launcher::commands::launcher_instance_verify_deep,
             launcher::commands::launcher_instance_create,
             launcher::commands::launcher_instance_update,
             launcher::commands::launcher_instance_remove,

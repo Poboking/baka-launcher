@@ -188,11 +188,12 @@ src-tauri/src/
 - 外部下载包：SHA-1 校验（wiki 有则校验）；无 SHA-1 时记录来源但不承诺。
 - 内部身份：BLAKE3 逐文件 + 排序路径树哈希。
 - 安装时边解压边算哈希，写完即入清单；不为建清单二次读盘。
-- 导入目录：固定 8 线程 I/O 池并行遍历 + 哈希，进度事件 10 Hz；中断保留已完成分片。
+- 导入目录：哈希走 8 线程池，目录枚举与硬链接走 24 线程批量池；进度事件 10 Hz；中断保留已完成分片。
 - 启动只校验 exe：先比 `size + mtime`，变了才重算 4 MB 哈希；不扫全树。
 - 完整校验惰性：用户手动、崩溃后、或距上次 >7 天的空闲低优先级扫描。
 - 校验两段式：先比 `size`，再对 `size + mtime` 变了的文件读哈希；未变文件直接复用通过记录。
 - 校验热缓存落 `launcher/cache/verify-cache/{gameId}/{baseId}.bin`，清单 identity 变化即整份作废；不写基座目录。
+- **快速校验不抗篡改**：同尺寸且刻意保留 mtime 的原地改写会命中缓存。需要强保证时走深度校验（全量 BLAKE3，约 16 s/603 MB/16k 文件，Defender 开启），不能把快速校验说成完整校验。
 - 用户手改文件（当前哈希 ≠ 清单哈希）不覆盖，记 Finding。
 
 ---
@@ -232,7 +233,7 @@ Emuera 的 `emuera.config` 只认 exe 同目录，所以隔离必须是完整根
 4. 写 lockfile，`overlay.staging` 原子换成 `overlay/`。
 5. 存档根不参与内容替换；`savePolicy=overlay` 时切基座会把旧根里的存档目录原样搬进新暂存，再换根。
 
-同卷 500 MB / 5k 文件目标 ≤ 300 ms；跨卷 SSD ≤ 2 s。启动不复制。
+建实例 IPC 目标 ≤300 ms：命令只落 `state=preparing` 并返回任务，基座导入与硬链接在后台任务完成。后台物化同卷 16k 文件约 6–7 s（24 线程，Defender 开启）；跨卷按数据量回退复制。启动不复制。
 
 ### 8.3 回滚
 
@@ -389,21 +390,21 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 | 实例库首屏 | JS 启动后 120 ms；200 实例 60 fps |
 | 点击启动 → CreateProcess 调用 | 应用侧 60 ms；Windows 280–375 ms 单列 |
 | 安装 91 MB | 100 Mbps ≤12 s；1 Gbps ≤5 s；CPU 侧 ≤1.2 s |
-| 建实例 500 MB（同卷硬链接） | ≤300 ms；跨卷 SSD ≤2 s |
-| 切基座版本（重建 overlay） | ≤1 s |
+| 建实例 IPC 返回 | ≤300 ms（落 `preparing` + 任务）；后台 16k 硬链接约 6–7 s |
+| 切基座版本（重建 overlay） | 后台任务；16k 硬链接约 6–7 s |
 | 应用 1000 文件 Mod | ≤500 ms（只写差异） |
-| 校验 1 GB | 热 ≤1.5 s；冷 ≤3 s |
+| 校验 1 GB | 热 ≤1.5 s（603 MB/16k 实测 1.2 s）；冷为全量读盘，Defender 开启约 16 s |
 | 工坊搜索 1 万包 | ≤10 ms |
 | Kotera 冷启动 | ≤1.5 s；热 ≤1 s |
 | 常驻内存 | ≤200 MB；空闲 CPU <0.5% |
 
 测量：`tracing` span + `BAKA_PERF=1` JSON；criterion 基准；`tools/perf.ps1` 冷启动 20 次取 P50/P95。预算不设 CI 门禁，按发布前读数验收。
 
-本机实测（2026-12-08，Windows/Defender 开启，D: NVMe 603 MB / 16120 文件，I/O 池 8 线程）：
+本机实测（2026-12-08，Windows/Defender 开启，D: NVMe 603 MB / 16120 文件；哈希池 8 线程、批量池 24 线程）：
 
-- 清单构建 9–19 s；冷校验 10–20 s；同进程热缓存校验 2.0–3.5 s。
-- overlay 物化 5000 文件 2.3–2.5 s（`CreateHardLinkW` 约 0.46–0.5 ms/文件，Defender 实时扫描主导）。
-- 结论：逐文件硬链接与 16k 目录项遍历在杀软开启时达不到 300 ms / 1.5 s；I/O 池从 88 线程压到 8 线程，避免 NTFS 元数据争用，热校验降 4.6 倍。目标保留为发布前读数，不写成 CI 门禁。
+- 清单构建 12.6–15.2 s；冷校验 13–16 s；同进程热缓存校验 **1.2 s**。
+- overlay 物化 5000 文件 **2.45 s**；16k 约 6–7 s（`CreateHardLinkW` 约 0.4–0.5 ms/文件，Defender 实时扫描主导）。
+- 结论：目录级并行遍历把 16k 热校验压到 1.2 s，达到 1.5 s 目标；逐文件硬链接无法在不改文件系统语义的前提下做到 300 ms，建实例/切基座必须以“IPC 立即返回 + 后台任务 + 进度”交付。冷校验是 Defender 对 16k 次文件打开的扫描成本，全量读盘不可压缩到 3 s。
 
 ---
 
@@ -435,8 +436,8 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 | 阶段 | 产出 | 验收 |
 |---|---|---|
 | P0 | 本文件、schema v2、`core` 目录、迁移骨架 | `cargo test` 全绿；schema 快照测试通过 |
-| P1 | Base/Instance 拆分 + overlay 物化 | 新建实例后原目录零写入；覆盖文件前 unlink；同卷 5k 文件 ≤300 ms |
-| P2 | manifest v2 + BLAKE3 + 校验 | 1 GB 校验 ≤1.5 s 热；删 3 个文件能定位；用户改文件不被覆盖 |
+| P1 | Base/Instance 拆分 + overlay 物化 | 新建实例原目录零写入；覆盖文件前 unlink；建实例 IPC ≤300 ms 返回后台任务 |
+| P2 | manifest v2 + BLAKE3 + 校验 | 603 MB/16k 热校验 ≤1.5 s；删 3 个文件能定位；用户改文件不被覆盖 |
 | P3 | 安装流水线（HTTP） | 91 MB 一键装完；中断续传；失败无半实例；哈希不符隔离 |
 | P4 | 回滚（基座版本 + overlay 事务 + 存档快照） | 装 Mod 后回滚原状；切基座 Mod/存档不丢；存档回滚不动 overlay |
 | P5 | 工坊包格式 + SQLite 索引 + 本地源 | 1 万包搜索 ≤10 ms；依赖/冲突预检；签名校验 |

@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex};
 use std::time::UNIX_EPOCH;
 
 use rayon::prelude::*;
@@ -155,38 +157,126 @@ fn relative_path(root: &Path, path: &Path) -> Result<String, ManifestError> {
 }
 
 fn collect_files(root: &Path) -> Result<Vec<ActualFile>, ManifestError> {
+    // 目录级并行遍历：Defender 对每次目录枚举/元数据读取都有固定延迟，
+    // 单线程遍历 16k 项要 1.8s；把不同目录分给多个线程可把这段延迟摊开。
+    let queue = Mutex::new(vec![root.to_path_buf()]);
+    let active = AtomicUsize::new(1);
+    let cond = Condvar::new();
+    let error: Mutex<Option<String>> = Mutex::new(None);
+    let width = parallel::bulk_pool().current_num_threads();
+
+    let batches: Vec<Result<Vec<ActualFile>, ManifestError>> =
+        parallel::bulk_pool().install(|| {
+            (0..width)
+                .into_par_iter()
+                .map(|_| {
+                    let mut local = Vec::new();
+                    loop {
+                        let dir = {
+                            let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
+                            loop {
+                                if let Some(message) =
+                                    error.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                                {
+                                    return Err(ManifestError::Io(message.clone()));
+                                }
+                                if let Some(dir) = queue.pop() {
+                                    break dir;
+                                }
+                                if active.load(Ordering::SeqCst) == 0 {
+                                    return Ok(local);
+                                }
+                                queue = cond.wait(queue).unwrap_or_else(|e| e.into_inner());
+                            }
+                        };
+
+                        let entries = match std::fs::read_dir(&dir) {
+                            Ok(entries) => entries,
+                            Err(err) => {
+                                let message = format!("{}：{err}", dir.display());
+                                *error.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(message.clone());
+                                queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                active.store(0, Ordering::SeqCst);
+                                cond.notify_all();
+                                return Err(ManifestError::Io(message));
+                            }
+                        };
+
+                        let mut pushed = 0usize;
+                        for entry in entries {
+                            let entry = match entry {
+                                Ok(entry) => entry,
+                                Err(err) => {
+                                    let message = format!("{}：{err}", dir.display());
+                                    *error.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some(message.clone());
+                                    queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                    active.store(0, Ordering::SeqCst);
+                                    cond.notify_all();
+                                    return Err(ManifestError::Io(message));
+                                }
+                            };
+                            let path = entry.path();
+                            let file_type = match entry.file_type() {
+                                Ok(file_type) => file_type,
+                                Err(err) => {
+                                    let message = format!("{}：{err}", path.display());
+                                    *error.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some(message.clone());
+                                    queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                    active.store(0, Ordering::SeqCst);
+                                    cond.notify_all();
+                                    return Err(ManifestError::Io(message));
+                                }
+                            };
+                            if file_type.is_dir() {
+                                queue.lock().unwrap_or_else(|e| e.into_inner()).push(path);
+                                pushed += 1;
+                                continue;
+                            }
+                            if !file_type.is_file() {
+                                // 符号链接不跟随；目录不进入清单。
+                                continue;
+                            }
+                            // Windows 上 `DirEntry::metadata` 直接复用目录枚举里的
+                            // WIN32_FIND_DATA，不逐文件 open；比按路径 stat 快一个数量级。
+                            let metadata = match entry.metadata() {
+                                Ok(metadata) => metadata,
+                                Err(err) => {
+                                    let message = format!("{}：{err}", path.display());
+                                    *error.lock().unwrap_or_else(|e| e.into_inner()) =
+                                        Some(message.clone());
+                                    queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                    active.store(0, Ordering::SeqCst);
+                                    cond.notify_all();
+                                    return Err(ManifestError::Io(message));
+                                }
+                            };
+                            let relative = match relative_path(root, &path) {
+                                Ok(relative) => relative,
+                                Err(err) => return Err(err),
+                            };
+                            local.push(ActualFile {
+                                relative,
+                                absolute: path,
+                                size: metadata.len(),
+                                modified_ns: metadata.modified().ok().and_then(system_time_ns),
+                            });
+                        }
+                        if pushed > 0 {
+                            active.fetch_add(pushed, Ordering::SeqCst);
+                        }
+                        active.fetch_sub(1, Ordering::SeqCst);
+                        cond.notify_all();
+                    }
+                })
+                .collect()
+        });
+
     let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir)
-            .map_err(|err| ManifestError::Io(format!("{}：{err}", dir.display())))?;
-        for entry in entries {
-            let entry =
-                entry.map_err(|err| ManifestError::Io(format!("{}：{err}", dir.display())))?;
-            let path = entry.path();
-            let file_type = entry
-                .file_type()
-                .map_err(|err| ManifestError::Io(format!("{}：{err}", path.display())))?;
-            if file_type.is_dir() {
-                stack.push(path);
-                continue;
-            }
-            if !file_type.is_file() {
-                // 符号链接不跟随；目录不进入清单。
-                continue;
-            }
-            // Windows 上 `DirEntry::metadata` 直接复用目录枚举里的
-            // WIN32_FIND_DATA，不逐文件 open；比按路径 stat 快一个数量级。
-            let metadata = entry
-                .metadata()
-                .map_err(|err| ManifestError::Io(format!("{}：{err}", path.display())))?;
-            out.push(ActualFile {
-                relative: relative_path(root, &path)?,
-                absolute: path,
-                size: metadata.len(),
-                modified_ns: metadata.modified().ok().and_then(system_time_ns),
-            });
-        }
+    for batch in batches {
+        out.extend(batch?);
     }
     out.sort_by(|a, b| a.relative.cmp(&b.relative));
     Ok(out)
@@ -278,8 +368,7 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// 只读校验：不修复、不覆盖。返回缺失/大小/哈希/额外文件。
-    #[cfg(test)]
+    /// 全量只读校验：不读缓存、不重算信任，任何同尺寸/mtime 篡改都会被哈希抓到。
     pub fn verify(&self, root: &Path) -> Result<Vec<Finding>, ManifestError> {
         self.verify_with_cache(root, None)
             .map(|(findings, _)| findings)
@@ -488,5 +577,37 @@ mod tests {
             .any(|finding| finding.kind == FindingKind::HashChanged
                 && finding.path == "ERB/main.ERB"));
         assert!(!next.entries.contains_key("ERB/main.ERB"));
+    }
+
+    #[test]
+    fn deep_verify_catches_same_size_tamper_with_preserved_mtime() {
+        // 风险：快速缓存把同尺寸、保留 mtime 的篡改当成通过，且没有全量校验兜底。
+        let dir = TempTree::new();
+        let manifest = Manifest::build(dir.path()).unwrap();
+        let (quick, cache) = manifest.verify_with_cache(dir.path(), None).unwrap();
+        assert!(quick.is_empty());
+
+        let path = dir.path().join("ERB").join("main.ERB");
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, b"print 9").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .unwrap();
+
+        let (quick, _) = manifest
+            .verify_with_cache(dir.path(), Some(&cache))
+            .unwrap();
+        assert!(quick.is_empty(), "快速缓存按设计会漏掉这种篡改");
+
+        let deep = manifest.verify(dir.path()).unwrap();
+        assert!(
+            deep.iter()
+                .any(|finding| finding.kind == FindingKind::HashChanged
+                    && finding.path == "ERB/main.ERB"),
+            "深度校验必须抓到同尺寸篡改"
+        );
     }
 }
