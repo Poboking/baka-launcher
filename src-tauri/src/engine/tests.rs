@@ -1783,12 +1783,11 @@ fn perf_real_eratw_manifest() {
     );
 }
 
-#[test]
-#[ignore = "性能基准：5000 文件 overlay 物化"]
-fn perf_overlay_materialize_5000_files() {
-    let app = TestDir::new("overlay-perf");
-    let base = TestDir::new("overlay-perf-base");
-    for i in 0..5000 {
+/// overlay 物化基准：`linked` 走硬链接，跨卷才回退 `copied`。
+fn overlay_perf(count: usize, tag: &str) {
+    let app = TestDir::new(tag);
+    let base = TestDir::new(&format!("{tag}-base"));
+    for i in 0..count {
         let dir = base.join(&format!("d{}", i % 50));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(&format!("f{i}.ERB")), b"print 1").unwrap();
@@ -1798,12 +1797,24 @@ fn perf_overlay_materialize_5000_files() {
     let start = Instant::now();
     let report = super::overlay::materialize(&layout, "perf", base.path()).expect("物化");
     eprintln!(
-        "5000 文件：linked={} copied={} 耗时 {} ms",
+        "{count} 文件：linked={} copied={} 耗时 {} ms",
         report.linked,
         report.copied,
         start.elapsed().as_millis()
     );
-    assert_eq!(report.linked + report.copied, 5000);
+    assert_eq!(report.linked + report.copied, count as u64);
+}
+
+#[test]
+#[ignore = "性能基准：5000 文件 overlay 物化"]
+fn perf_overlay_materialize_5000_files() {
+    overlay_perf(5000, "overlay-perf");
+}
+
+#[test]
+#[ignore = "性能基准：16000 文件 overlay 物化（对真实语料量级）"]
+fn perf_overlay_materialize_16000_files() {
+    overlay_perf(16_000, "overlay-perf-16k");
 }
 
 /// 真机冒烟（默认忽略）：`BAKA_SMOKE_GAME` 指向 eraTW 根目录。

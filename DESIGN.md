@@ -337,6 +337,16 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 - 路径必须相对、无 `..`、无符号链接；沿用 `engine::archive` 闸门。
 - 依赖用 semver；冲突在安装前解析，不把问题留到启动。
 
+**P5-0 冻结：两种清单，各自权威**
+
+| 清单 | 位置 | 权威范围 |
+|---|---|---|
+| `baka.package.json` + `baka.package.sig` | 发行包（工坊分发、站外分享）ZIP 根 | **对外契约**，字段与上面示例一致；`files[].path` 是相对游戏根的路径（含 `ERB/` 前缀） |
+| `pack.json` | 安装暂存（`engine/content/model.rs`，`schemaVersion: 1`） | **宿主内部**，`files[]` 用 `rootId + path` 指向实例已声明的内容根；随宿主演进，不承诺对外稳定 |
+
+- 迁移结论：P5-5 在**预检阶段**把 `baka.package.json` 映射成内部 `pack.json`（`files[].path` 首段匹配定义里的内容根得 `rootId`），不引入 breaking change，现有 `pack.json` 包继续可装。
+- 拒绝码（新增码在 `engine::error`，宿主只回码 + 一句玩家话）：`CONTENT_PACK_UNSIGNED`（无签名/签名不可验）、`CONTENT_SIG_INVALID`（篡改一字节）、`CONTENT_PACK_KIND`（exe/dll/erbc 以外的未知类型）、`CONTENT_PATH_ESCAPE`（`..`、绝对路径、符号链接）、`CONTENT_ROOT_UNKNOWN`（路径首段对不上任何内容根）。
+
 ### 10.2 索引与来源
 
 - 官方索引：签名 JSON 快照；客户端 SQLite FTS5 建本地缓存。
@@ -355,22 +365,37 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 ## 11. 多游戏：GameDefinition
 
-`games/eratw.json` 示例：
+`games/eratw.json`（编译期 `include_str!` 嵌入，启动零 IO）：
 
 ```json
 {
-  "schema": 1,
+  "schemaVersion": 1,
   "id": "eratw",
   "name": "eraTW",
-  "detect": { "exe": ["Emuera*.exe"], "markers": ["ERB", "CSV"] },
-  "layout": { "saveRoots": ["sav"], "config": "emuera.config" },
-  "catalog": { "kind": "erag-wiki", "url": "https://erag.eu.org/touhou/" },
-  "runtimes": ["emuera", "kotera"],
-  "content": { "erbRoots": ["ERB"], "csvRoots": ["CSV"] }
+  "executable": {
+    "prefix": "emuera",
+    "suffix": ".exe",
+    "idPrefix": "eratw",
+    "known": [
+      { "id": "eratw-lazyloading-x64", "file": "Emuera_LazyLoadingV3.0_x64.exe", "arch": "x64", "recommended": true }
+    ]
+  },
+  "layout": {
+    "saveRoots": [{ "id": "saves", "relativePath": "sav", "format": "emuera" }],
+    "contentRoots": [{ "id": "erb", "relativePath": "ERB", "accepts": ["script", "mod", "patch", "data", "resource", "plugin"] }]
+  },
+  "runtime": { "default": "emuera", "drivers": ["emuera"] },
+  "catalog": { "entryId": "eratw" }
 }
 ```
 
-新增游戏 = 新增定义 + 可选 `games/<id>/adapter.rs`；宿主、UI、工坊不改。只有特殊启动参数/存档格式才写代码。
+三条硬约束（`games/definition.rs::validate`）：
+
+1. 根路径必须相对、无 `..`、无盘符；根 id 与候选 id 形状受限。
+2. `contentRoots[].accepts` 只能是 `KNOWN_PACK_KINDS` 里的类型，未知类型定义直接不成立。
+3. `runtime.default` 必须在 `drivers` 里；驱动的实现仍在 `games/<id>/`，定义只说"要哪个"。
+
+新增游戏 = 新增一份定义（+ 只有特殊启动参数/存档格式时才写驱动）；宿主、UI 一律通过 `launcher_game_define` 取布局，不认识任何具体游戏。
 
 ---
 
@@ -411,6 +436,12 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 - 清单构建 12.6–15.2 s；冷校验 13–16 s；同进程热缓存校验 **1.2 s**。
 - overlay 物化 5000 文件 **2.45 s**；16k 约 6–7 s（`CreateHardLinkW` 约 0.4–0.5 ms/文件，Defender 实时扫描主导）。
 - 结论：目录级并行遍历把 16k 热校验压到 1.2 s，达到 1.5 s 目标；逐文件硬链接无法在不改文件系统语义的前提下做到 300 ms，建实例/切基座必须以“IPC 立即返回 + 后台任务 + 进度”交付。冷校验是 Defender 对 16k 次文件打开的扫描成本，全量读盘不可压缩到 3 s。
+
+复跑（2026-12-09 01:37，commit `94019f8`，`tools/perf.ps1` release，同机同语料）：
+
+- 清单构建 17.1 s；冷校验 17.4 s；进程内热校验 **1.37 s**（≤1.5 s 达标）。
+- overlay 物化 5000 文件 4.38 s / 16000 文件 11.75 s，全部 hardlink，零回退复制。
+- 抖动来源是 Defender 实时扫描（首跑与二跑同一基准可差 2–3 倍），因此读数只比同一次运行内的相对值，不与历史绝对秒数比。debug 档读数仅用于快速对照，不作验收。
 
 ---
 
