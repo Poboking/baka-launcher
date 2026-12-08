@@ -42,6 +42,19 @@ pub async fn launcher_save_backup(
     .await
 }
 
+/// `launcher_save_adopt_source`：把源目录的存档搬进实例（先留 `pre-restore` 备份）。
+#[tauri::command]
+pub async fn launcher_save_adopt_source(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<SourceAdoptDto> {
+    let host = state.inner().clone();
+    block("launcher_save_adopt_source", move || {
+        saves::adopt_source_saves(&host, &instance_id)
+    })
+    .await
+}
+
 /// `launcher_save_restore`：宿主内**必然**先自动备份当前（`backupCurrent` 默认 true）。
 #[tauri::command]
 pub async fn launcher_save_restore(

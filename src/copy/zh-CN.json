@@ -177,7 +177,9 @@
     "deleteConfirm": "删除备份「{label}」？",
     "importTitle": "导入存档",
     "importPlan": "{count} 个文件，{size}",
-    "importOverwrite": "将覆盖 {count} 个文件"
+    "importOverwrite": "将覆盖 {count} 个文件",
+    "adoptSource": "取回源存档（{count}）",
+    "adoptConfirm": "把源目录的 {count} 个存档搬进实例？当前存档会先备份。"
   },
   "logs": {
     "empty": "还没有运行记录",

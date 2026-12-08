@@ -779,6 +779,93 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
 }
 
 #[test]
+fn adopt_source_saves_writes_instance_copy_and_never_touches_source() {
+    // 风险：取回源存档时覆盖硬链接，把源目录 / 基座那份存档改坏。
+    let app = TestDir::new("adopt-source");
+    let source = TestDir::new("adopt-source-src");
+    std::fs::create_dir_all(source.join("ERB")).unwrap();
+    std::fs::create_dir_all(source.join("sav")).unwrap();
+    std::fs::write(source.join("ERB").join("main.ERB"), b"print 1").unwrap();
+    std::fs::write(source.join("sav").join("slot1.dat"), b"old").unwrap();
+    std::fs::write(source.join("Emuera.exe"), b"not-a-real-exe").unwrap();
+
+    let host = test_host(app.path()).0;
+    approve_once(&host, source.path());
+    let request = crate::host::commands::CreateInstanceRequest {
+        name: "adopt".to_string(),
+        source_root: source.path().to_string_lossy().to_string(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: String::new(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::host::commands::LaunchProfileDto {
+        candidate_id: String::new(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: "Emuera.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: vec![serde_json::json!({
+            "id": "saves",
+            "label": "sav",
+            "relativePath": "sav",
+            "format": "emuera",
+            "writableInShared": false
+        })],
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+    let instance_id = created.instance.instance.id.clone();
+    assert!(wait_until(
+        || store::load_instance(&host.layout, &instance_id)
+            .map(|item| item.state == "ready")
+            .unwrap_or(false),
+        Duration::from_secs(15)
+    ));
+    let overlay = host.layout.overlay_dir(&instance_id).unwrap();
+    assert!(!overlay.join("sav").exists(), "建实例不该带存档");
+
+    let listing = crate::engine::saves::list(&host, &instance_id).unwrap();
+    assert_eq!(listing.source_pending, 1, "源目录的存档要能被点名");
+
+    let report = crate::engine::saves::adopt_source_saves(&host, &instance_id).expect("取回源存档");
+    assert_eq!(report.adopted, 1);
+    assert_eq!(report.skipped, 0);
+    assert!(report.backup_id.is_none(), "实例本来没存档，不该白造备份");
+    assert_eq!(
+        std::fs::read(overlay.join("sav").join("slot1.dat")).unwrap(),
+        b"old"
+    );
+
+    // 幂等：源没变过就不再写，也不再造备份。
+    let before = crate::engine::saves::backups(&host, &instance_id).unwrap().len();
+    let again = crate::engine::saves::adopt_source_saves(&host, &instance_id).unwrap();
+    assert_eq!(again.adopted, 0);
+    assert_eq!(again.skipped, 1);
+    assert_eq!(crate::engine::saves::backups(&host, &instance_id).unwrap().len(), before);
+
+    // 实例那份必须能独立写：写它不能改到源目录（覆盖前已 unlink）。
+    std::fs::write(overlay.join("sav").join("slot1.dat"), b"played").unwrap();
+    assert_eq!(
+        std::fs::read(source.join("sav").join("slot1.dat")).unwrap(),
+        b"old",
+        "源目录被写"
+    );
+}
+
+#[test]
 fn overlay_duplicate_carries_instance_own_files() {
     // 风险：副本只铺基座，实例自己的 Mod / 工坊包 / 存档留在原实例里，
     // 「副本」跑起来是个干净实例；或者反过来，副本与原实例共用同一份文件。

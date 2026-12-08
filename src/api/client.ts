@@ -20,6 +20,7 @@ import type {
   SaveBackup,
   SaveImportPlan,
   SaveListing,
+  SourceAdopt,
   TaskDto,
   VerifyResult,
   WorkshopIndex,
@@ -104,6 +105,8 @@ export const content = {
 export const saves = {
   list: (instanceId: string) => call<SaveListing>('launcher_save_list', { instanceId }),
   backups: (instanceId: string) => call<SaveBackup[]>('launcher_save_backups', { instanceId }),
+  adoptSource: (instanceId: string) =>
+    call<SourceAdopt>('launcher_save_adopt_source', { instanceId }),
   backup: (instanceId: string, label?: string) =>
     call<TaskDto>('launcher_save_backup', { instanceId, req: { label, reason: 'manual' } }),
   restore: (instanceId: string, backupId: string) =>

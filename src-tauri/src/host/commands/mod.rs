@@ -31,7 +31,7 @@ pub use crate::engine::request::{CreateInstanceRequest, LaunchProfileDto};
 use crate::engine::rollback;
 use crate::engine::saves::{
     RestoreOptionsDto, SaveBackupDto, SaveBackupRequestDto, SaveExportRequestDto,
-    SaveImportPlanDto, SaveListingDto, SaveResolutionDto,
+    SaveImportPlanDto, SaveListingDto, SaveResolutionDto, SourceAdoptDto,
 };
 use crate::engine::store::{self, StoredExecutable, StoredInstance};
 use crate::engine::tasks::{self, TaskDto};
@@ -236,7 +236,7 @@ fn dir_size(root: &Path) -> u64 {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 62] = [
+pub const COMMAND_NAMES: [&str; 63] = [
     "launcher_game_probe",
     "launcher_game_define",
     "launcher_runtime_list",
@@ -292,6 +292,7 @@ pub const COMMAND_NAMES: [&str; 62] = [
     "launcher_content_set_order",
     "launcher_content_diagnose",
     "launcher_save_list",
+    "launcher_save_adopt_source",
     "launcher_save_backups",
     "launcher_save_backup",
     "launcher_save_restore",

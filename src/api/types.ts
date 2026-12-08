@@ -266,6 +266,14 @@ export interface SaveListing {
   entries: SaveEntry[];
   roots: SaveRootState[];
   warnings: string[];
+  /** 源目录里还躺着的存档数；0 表示没有可取回的，UI 不显示这个动作。 */
+  sourcePending: number;
+}
+
+export interface SourceAdopt {
+  adopted: number;
+  skipped: number;
+  backupId: string | null;
 }
 
 export interface SaveBackup {

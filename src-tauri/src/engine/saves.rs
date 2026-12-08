@@ -91,6 +91,17 @@ pub struct SaveListingDto {
     pub entries: Vec<SaveEntryDto>,
     pub roots: Vec<SaveRootStateDto>,
     pub warnings: Vec<String>,
+    /// 源目录里还躺着的存档数（`0` = 没什么可取的，UI 不显示那个动作）。
+    pub source_pending: u64,
+}
+
+/// `launcher_save_adopt_source` 的返回：搬了几个、跳过几个、搬之前留的备份。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceAdoptDto {
+    pub adopted: u64,
+    pub skipped: u64,
+    pub backup_id: Option<String>,
 }
 
 /// `SaveBackup`。
@@ -551,6 +562,147 @@ pub fn list(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<SaveL
         entries,
         roots,
         warnings,
+        source_pending: plan_source_changes(host, &instance)?.1.len() as u64,
+    })
+}
+
+/* --------------------------- 源目录存档 --------------------------- */
+
+/// 源目录里、按实例声明的存档根收集到的文件（源根必须已批准）。
+///
+/// 导入实例时**故意不搬存档**（`overlay` 里一硬链接就把写回源目录的路打开了），
+/// 所以玩家的存档还留在原目录。这条路径是显式动作：玩家要，才搬。
+fn source_saves(
+    host: &Arc<LauncherHost>,
+    instance: &StoredInstance,
+) -> LauncherResult<Vec<(String, RootFile)>> {
+    let Some(raw) = instance.source_root.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let source_root = std::path::PathBuf::from(raw);
+    if !source_root.is_dir() || !store::is_source_approved(&host.layout, &source_root)? {
+        return Ok(Vec::new());
+    }
+    let limits = default_staging_limits()?;
+    let mut out: Vec<(String, RootFile)> = Vec::new();
+    for spec in &instance.save_roots {
+        let Some(root_id) = store::root_spec_id(spec) else {
+            continue;
+        };
+        let Some(relative) = store::root_spec_relative_path(spec) else {
+            continue;
+        };
+        let relative = relative.trim();
+        if relative.is_empty() {
+            // 存档根落在游戏根上：整棵树都算存档，那是误配，不做批量搬运。
+            continue;
+        }
+        let root = match paths::resolve_relative(&source_root, relative) {
+            Ok(path) => path,
+            Err(_) => continue,
+        };
+        if !root.is_dir() {
+            continue;
+        }
+        let mut warnings = Vec::new();
+        for file in walk_root(&root, &mut warnings) {
+            let entry = format!("{root_id}/{}", file.relative);
+            if assert_entry_name(&entry, &limits).is_err() {
+                continue;
+            }
+            out.push((root_id.to_string(), file));
+        }
+    }
+    Ok(out)
+}
+
+/// 源存档搬进来时真正要写的那些（跟实例里一模一样的不算）。
+///
+/// `list` 只用它的条数当好读数：搬完就归零，按钮自己消失。
+fn plan_source_changes(
+    host: &Arc<LauncherHost>,
+    instance: &StoredInstance,
+) -> LauncherResult<(u64, Vec<(PathBuf, RootFile)>)> {
+    let mut skipped = 0u64;
+    let mut changes: Vec<(PathBuf, RootFile)> = Vec::new();
+    for (root_id, file) in source_saves(host, instance)? {
+        let (target_root, _) = read_root(instance, &host.layout, &root_id)?;
+        let relative = paths::normalize_relative(&file.relative)?;
+        let target = paths::resolve_relative(&target_root, &relative)?;
+        if target.is_file() {
+            let same_size =
+                std::fs::metadata(&target).map(|meta| meta.len()).ok() == Some(file.bytes);
+            if same_size
+                && trust::sha256_file(&target)?.sha256 == trust::sha256_file(&file.absolute)?.sha256
+            {
+                skipped += 1;
+                continue;
+            }
+        }
+        changes.push((target, file));
+    }
+    Ok((skipped, changes))
+}
+
+/// 把源目录的存档搬进实例（先给当前存档留一份 `pre-restore` 备份）。
+///
+/// 写就写实例自己的那份：`overlay/`（或 `copy/` 的 `game/`），绝不落源目录。
+/// 覆盖前先 unlink —— 目标若是硬链接，原地写会改到基座/源目录那份上（§1.4）。
+pub fn adopt_source_saves(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+) -> LauncherResult<SourceAdoptDto> {
+    let layout = host.layout.clone();
+    let instance = store::load_instance(&layout, instance_id)?;
+    if instance.isolation == "shared" {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::SourceNotApproved,
+            "这个实例直接跑在源目录上，不能把存档再搬进去",
+        )
+        .detail(format!("isolation={}", instance.isolation)));
+    }
+    let (skipped, changes) = plan_source_changes(host, &instance)?;
+    if changes.is_empty() {
+        return Ok(SourceAdoptDto {
+            adopted: 0,
+            skipped,
+            backup_id: None,
+        });
+    }
+    // 覆盖别人的存档之前，先把现在这份收起来：恢复永远有退路。
+    let backup_id = match list(host, instance_id) {
+        Ok(listing) if !listing.entries.is_empty() => create_backup(
+            host,
+            &instance,
+            Some("取回源存档之前".to_string()),
+            "pre-restore",
+            None,
+        )
+        .ok()
+        .map(|backup| backup.id),
+        _ => None,
+    };
+
+    let mut adopted = 0u64;
+    for (target, file) in changes {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| crate::engine::error::io_failure("创建存档目录", parent, &err))?;
+        }
+        if target.is_file() {
+            // 覆盖前先 unlink：目标可能是指向基座的硬链接，原地写会改到别人的文件。
+            std::fs::remove_file(&target)
+                .map_err(|err| crate::engine::error::io_failure("替换存档文件", &target, &err))?;
+        }
+        std::fs::copy(&file.absolute, &target)
+            .map_err(|err| crate::engine::error::io_failure("复制存档文件", &file.absolute, &err))?;
+        adopted += 1;
+    }
+    host.emit_instance_change("state", instance_id);
+    Ok(SourceAdoptDto {
+        adopted,
+        skipped,
+        backup_id,
     })
 }
 

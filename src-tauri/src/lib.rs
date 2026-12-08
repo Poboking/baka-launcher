@@ -103,6 +103,7 @@ pub fn run() {
             host::commands::launcher_content_set_order,
             host::commands::launcher_content_diagnose,
             host::commands::launcher_save_list,
+            host::commands::launcher_save_adopt_source,
             host::commands::launcher_save_backups,
             host::commands::launcher_save_backup,
             host::commands::launcher_save_restore,

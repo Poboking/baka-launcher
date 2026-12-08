@@ -34,7 +34,7 @@ export default function SavesPanel({
       setBackups(nextBackups);
     } catch (raw) {
       reportFrom(raw);
-      setListing({ entries: [], roots: [], warnings: [] });
+      setListing({ entries: [], roots: [], warnings: [], sourcePending: 0 });
       setBackups([]);
     }
   }, [instanceId]);
@@ -122,6 +122,20 @@ export default function SavesPanel({
     }
   };
 
+  const adoptSource = async () => {
+    const count = listing?.sourcePending ?? 0;
+    if (!window.confirm(f(copy.saves.adoptConfirm, { count }))) return;
+    setBusy(true);
+    try {
+      await saveApi.adoptSource(instanceId);
+      await load();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const entries = listing?.entries ?? [];
   const totalBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
 
@@ -137,6 +151,11 @@ export default function SavesPanel({
         <button className="button ghost" onClick={() => void exportAll()} disabled={busy}>
           {copy.actions.export}
         </button>
+        {(listing?.sourcePending ?? 0) > 0 && (
+          <button className="button ghost" onClick={() => void adoptSource()} disabled={busy || running}>
+            {f(copy.saves.adoptSource, { count: listing?.sourcePending ?? 0 })}
+          </button>
+        )}
         <span className="muted">
           {f(copy.saves.entries, { count: entries.length })} · {formatBytes(totalBytes)}
         </span>
