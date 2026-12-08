@@ -868,6 +868,89 @@ fn overlay_duplicate_carries_instance_own_files() {
 }
 
 #[test]
+fn duplicate_cancel_discards_copy_and_keeps_base() {
+    // 风险：副本取消/失败时把共用的基座一起删掉（源实例当场失效），
+    // 或者留下一个指向空目录的索引条目（库视图报错）。
+    let app = TestDir::new("dup-cancel");
+    let source = TestDir::new("dup-cancel-src");
+    std::fs::create_dir_all(source.join("ERB")).unwrap();
+    std::fs::write(source.join("ERB").join("main.ERB"), b"print 1").unwrap();
+    std::fs::write(source.join("Emuera.exe"), b"not-a-real-exe").unwrap();
+
+    let host = test_host(app.path()).0;
+    approve_once(&host, source.path());
+    let request = crate::host::commands::CreateInstanceRequest {
+        name: "src".to_string(),
+        source_root: source.path().to_string_lossy().to_string(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: String::new(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::host::commands::LaunchProfileDto {
+        candidate_id: String::new(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: "Emuera.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: Vec::new(),
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+    let id = created.instance.instance.id.clone();
+    assert!(wait_until(
+        || store::load_instance(&host.layout, &id)
+            .map(|item| item.state == "ready")
+            .unwrap_or(false),
+        Duration::from_secs(15)
+    ));
+    let instance = store::load_instance(&host.layout, &id).unwrap();
+    let base_id = instance.base_id.clone().expect("overlay 实例必有基座");
+
+    let (copy, spec) =
+        crate::engine::instance::register_duplicate(&host, &instance, "副本".to_string())
+            .expect("登记副本");
+    let copy_id = copy.id.clone();
+    let err = crate::engine::instance::finish_duplicate(&host, &copy_id, &spec, |_, _| {}, || true)
+        .expect_err("取消后必须失败");
+    assert_eq!(err.code, "LAUNCHER_TASK_CANCELLED");
+    crate::engine::instance::discard_duplicate(&host.layout, &copy_id);
+
+    assert!(
+        !host.layout.instance_root(&copy_id).unwrap().exists(),
+        "取消的副本目录必须收干净"
+    );
+    assert!(
+        store::load_registry(&host.layout)
+            .unwrap()
+            .instances
+            .iter()
+            .all(|entry| entry.id != copy_id),
+        "取消的副本不能留索引条目"
+    );
+    assert!(
+        host.layout
+            .base_files_dir("eratw", &base_id)
+            .unwrap()
+            .is_dir(),
+        "基座是跟源实例共用的只读目录，不能被副本取消删掉"
+    );
+    assert_eq!(store::load_instance(&host.layout, &id).unwrap().state, "ready");
+}
+
+#[test]
 fn interrupted_preparing_is_marked_incomplete() {
     // 风险：大目录导入中途退出，实例永远停在「准备中」。
     let app = TestDir::new("recover");
@@ -2464,3 +2547,4 @@ fn catalog_install_downloads_and_creates_ready_instance() {
     );
     assert!(settled, "安装暂存没有被清理");
 }
+

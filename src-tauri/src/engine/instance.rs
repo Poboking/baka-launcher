@@ -96,3 +96,199 @@ pub(crate) fn register_overlay_instance(
     host.emit_instance_change("created", &id);
     Ok((instance, base_id, skip))
 }
+
+/* ------------------------------- 复制实例 ------------------------------- */
+
+/// 复制一份 overlay 实例要用的两个根：只读基座文件、源实例自己的 overlay。
+pub(crate) struct DuplicateSpec {
+    pub base_files: PathBuf,
+    pub source_overlay: PathBuf,
+}
+
+/// 复制实例的登记：落一份 `preparing` 清单 + 建目录骨架。
+///
+/// 文件搬运**不在**这里做：16k 硬链接加自有文件真要几十秒，放在 IPC 线程上是纯空窗。
+pub(crate) fn register_duplicate(
+    host: &Arc<LauncherHost>,
+    source: &StoredInstance,
+    name: String,
+) -> LauncherResult<(StoredInstance, DuplicateSpec)> {
+    let layout = host.layout.clone();
+    let base_id = source
+        .base_id
+        .as_deref()
+        .ok_or_else(|| super::error::internal("overlay 实例缺少 baseId").detail(source.id.clone()))?;
+    let base = store::load_base(&layout, &source.game_id, base_id)?;
+    let base_files = layout.base_files_dir(&base.game_id, &base.id)?;
+    let source_overlay = layout.overlay_dir(&source.id)?;
+
+    let id = new_instance_id();
+    let timestamp = iso_now();
+    let mut instance = source.clone();
+    instance.id = id.clone();
+    instance.name = name;
+    instance.created_at = timestamp.clone();
+    instance.updated_at = timestamp;
+    instance.state = "preparing".to_string();
+    // 哈希与信任都要等文件落地后重算；复制不继承「对某个具体文件的确认」。
+    instance.executable.sha256 = None;
+    instance.executable_trust = None;
+    instance.launch_count = 0;
+    instance.last_launched_at = None;
+    instance.last_exit = None;
+
+    let result = (|| -> LauncherResult<()> {
+        layout.ensure_instance_dirs(&id)?;
+        store::save_instance(&layout, &instance)?;
+        let mut registry = store::load_registry(&layout)?;
+        registry.upsert(instance.registry_entry());
+        store::save_registry(&layout, &mut registry)?;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        discard_duplicate(&layout, &id);
+        return Err(err);
+    }
+    host.emit_instance_change("created", &id);
+    Ok((
+        instance,
+        DuplicateSpec {
+            base_files,
+            source_overlay,
+        },
+    ))
+}
+
+/// 把登记好的副本铺完整：基座硬链接 → 实例自有文件 → 收尾（哈希/状态/注册表）。
+///
+/// `phase` 只用来推进度条（文案 key 由任务层定），不参与任何判定。
+pub(crate) fn finish_duplicate(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    spec: &DuplicateSpec,
+    phase: impl Fn(&str, &str),
+    cancelled: impl Fn() -> bool,
+) -> LauncherResult<()> {
+    let layout = host.layout.clone();
+    let cancelled_err = || {
+        super::error::LauncherErrorDto::new(super::error::ErrorCode::TaskCancelled, "已取消")
+    };
+    if cancelled() {
+        return Err(cancelled_err());
+    }
+    phase("duplicateLinking", "正在铺实例文件");
+    let report = super::overlay::materialize(&layout, instance_id, &spec.base_files)?;
+    if cancelled() {
+        return Err(cancelled_err());
+    }
+    phase("duplicateCopying", "正在复制实例自有文件");
+    let new_overlay = layout.overlay_dir(instance_id)?;
+    // 基座里没有的东西才是「这个实例自己的」：Mod 覆盖、工坊包、存档。
+    // 副本必须把这些也带走，否则名字叫「副本」、跑起来却是干净实例。
+    copy_own_files(&spec.source_overlay, &new_overlay)?;
+
+    host.with_manifest(|layout| {
+        let mut instance = store::load_instance(layout, instance_id)?;
+        if report.copied > 0 {
+            instance.overlay_mode = "copy".to_string();
+        }
+        let root = instance.game_root(layout)?;
+        let target = process::resolve_executable(&instance, &root)?;
+        let digest = super::trust::sha256_file(&target)?;
+        instance.executable.sha256 = Some(digest.sha256.clone());
+        instance.executable_trust = Some(super::trust::make_auto_trust(&digest, &iso_now()));
+        instance.state = "ready".to_string();
+        instance.updated_at = iso_now();
+        store::save_instance(layout, &instance)?;
+        let mut registry = store::load_registry(layout)?;
+        registry.upsert(instance.registry_entry());
+        store::save_registry(layout, &mut registry)?;
+        Ok(())
+    })?;
+    host.emit_instance_change("state", instance_id);
+    Ok(())
+}
+
+/// 复制失败/取消的收口：删副本目录与索引条目。**不碰基座**——它跟别的实例共用。
+pub(crate) fn discard_duplicate(layout: &super::paths::LauncherLayout, instance_id: &str) {
+    if let Ok(root) = layout.instance_root(instance_id) {
+        if paths::path_has_prefix(&layout.instances_dir(), &root) {
+            let _ = std::fs::remove_dir_all(root);
+        }
+    }
+    if let Ok(mut registry) = store::load_registry(layout) {
+        if registry.remove(instance_id) {
+            let _ = store::save_registry(layout, &mut registry);
+        }
+    }
+}
+
+/// 把源 overlay 里「实例自有」的文件拷进新 overlay。
+///
+/// 新 overlay 已经用基座硬链接铺好了；同路径同大小同时间的直接跳过，
+/// 剩下的（基座没有的、或与基座不同的实例自有版本）逐个**真复制**——
+/// 绝不在副本里硬链接别的实例的文件，否则两个实例会共用同一份数据。
+pub(crate) fn copy_own_files(from: &std::path::Path, to: &std::path::Path) -> LauncherResult<()> {
+    fn walk(
+        base: &std::path::Path,
+        from: &std::path::Path,
+        to: &std::path::Path,
+        depth: usize,
+    ) -> LauncherResult<()> {
+        if depth > 32 {
+            return Err(super::error::internal("实例目录层级过深，已停止复制")
+                .detail(from.display().to_string()));
+        }
+        let entries = std::fs::read_dir(from)
+            .map_err(|err| super::error::io_failure("读取实例 overlay", from, &err))?;
+        for entry in entries {
+            let entry = entry
+                .map_err(|err| super::error::io_failure("遍历实例 overlay", from, &err))?;
+            let meta = entry.metadata().map_err(|err| {
+                super::error::io_failure("读取实例文件属性", &entry.path(), &err)
+            })?;
+            let source_path = entry.path();
+            let relative = source_path
+                .strip_prefix(base)
+                .map_err(|_| {
+                    super::error::internal("overlay 路径无法相对化")
+                        .detail(source_path.display().to_string())
+                })?
+                .to_path_buf();
+            let target = to.join(&relative);
+            if meta.is_dir() {
+                std::fs::create_dir_all(&target)
+                    .map_err(|err| super::error::io_failure("创建副本目录", &target, &err))?;
+                walk(base, &source_path, to, depth + 1)?;
+                continue;
+            }
+            if !meta.is_file() {
+                // 符号链接 / junction 一律不跟：那是逃逸面，不是实例自有内容
+                continue;
+            }
+            if let Ok(existing) = std::fs::metadata(&target) {
+                let same_size = existing.len() == meta.len();
+                let same_mtime = existing
+                    .modified()
+                    .ok()
+                    .zip(meta.modified().ok())
+                    .map(|(left, right)| left == right)
+                    .unwrap_or(false);
+                if same_size && same_mtime {
+                    continue;
+                }
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| super::error::io_failure("创建副本目录", parent, &err))?;
+            }
+            std::fs::copy(&source_path, &target)
+                .map_err(|err| super::error::io_failure("复制实例自有文件", &source_path, &err))?;
+        }
+        Ok(())
+    }
+    if !from.is_dir() {
+        return Ok(());
+    }
+    walk(from, from, to, 0)
+}

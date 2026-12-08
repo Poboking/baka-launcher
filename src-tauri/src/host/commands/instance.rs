@@ -620,7 +620,7 @@ pub async fn launcher_instance_duplicate(
 ) -> LauncherResult<CreationDto> {
     let host = state.inner().clone();
     block("launcher_instance_duplicate", move || {
-        duplicate_instance(&host, &instance_id, name)
+        duplicate_instance_task(&host, &instance_id, name)
     })
     .await
 }
@@ -712,140 +712,54 @@ pub(crate) fn duplicate_instance(
     })
 }
 
-/// 把源 overlay 里「实例自有」的文件拷进新 overlay（Mod 覆盖、工坊包、存档）。
-///
-/// 新 overlay 已经用基座硬链接铺好了；同路径同大小同时间的直接跳过，
-/// 剩下的（基座没有的、或与基座不同的实例自有版本）逐个**真复制**——
-/// 绝不在副本里硬链接别的实例的文件，否则两个实例会共用同一份数据。
-fn copy_instance_own_files(from: &std::path::Path, to: &std::path::Path) -> LauncherResult<()> {
-    fn walk(
-        base: &std::path::Path,
-        from: &std::path::Path,
-        to: &std::path::Path,
-        depth: usize,
-    ) -> LauncherResult<()> {
-        if depth > 32 {
-            return Err(internal("实例目录层级过深，已停止复制").detail(from.display().to_string()));
-        }
-        let entries = std::fs::read_dir(from)
-            .map_err(|err| crate::engine::error::io_failure("读取实例 overlay", from, &err))?;
-        for entry in entries {
-            let entry =
-                entry.map_err(|err| crate::engine::error::io_failure("遍历实例 overlay", from, &err))?;
-            let meta = entry
-                .metadata()
-                .map_err(|err| crate::engine::error::io_failure("读取实例文件属性", &entry.path(), &err))?;
-            let source_path = entry.path();
-            let relative = source_path
-                .strip_prefix(base)
-                .map_err(|_| internal("overlay 路径无法相对化").detail(source_path.display().to_string()))?
-                .to_path_buf();
-            let target = to.join(&relative);
-            if meta.is_dir() {
-                std::fs::create_dir_all(&target).map_err(|err| {
-                    crate::engine::error::io_failure("创建副本目录", &target, &err)
-                })?;
-                walk(base, &source_path, to, depth + 1)?;
-                continue;
-            }
-            if !meta.is_file() {
-                // 符号链接 / junction 一律不跟：那是逃逸面，不是实例自有内容
-                continue;
-            }
-            if let Ok(existing) = std::fs::metadata(&target) {
-                let same_size = existing.len() == meta.len();
-                let same_mtime = existing
-                    .modified()
-                    .ok()
-                    .zip(meta.modified().ok())
-                    .map(|(left, right)| left == right)
-                    .unwrap_or(false);
-                if same_size && same_mtime {
-                    continue;
-                }
-            }
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|err| {
-                    crate::engine::error::io_failure("创建副本目录", parent, &err)
-                })?;
-            }
-            std::fs::copy(&source_path, &target).map_err(|err| {
-                crate::engine::error::io_failure("复制实例自有文件", &source_path, &err)
-            })?;
-        }
-        Ok(())
-    }
-    if !from.is_dir() {
-        return Ok(());
-    }
-    walk(from, from, to, 0)
-}
-
 /// overlay 实例复制：复用只读基座，只为新实例重新物化 overlay，不复制游戏本体。
+///
+/// **同步版**：给测试与「复制完就该看到文件」的调用方用。真机命令走
+/// `duplicate_instance_task`，同一套登记/收尾逻辑在任务线程里跑。
 fn duplicate_overlay_instance(
     host: &Arc<LauncherHost>,
     source: &StoredInstance,
     name: String,
 ) -> LauncherResult<CreationDto> {
-    let base_id = source
-        .base_id
-        .as_deref()
-        .ok_or_else(|| internal("overlay 实例缺少 baseId").detail(source.id.clone()))?;
-    let base = store::load_base(&host.layout, &source.game_id, base_id)?;
-    let base_files = host.layout.base_files_dir(&base.game_id, &base.id)?;
-
-    let id = new_instance_id();
-    let timestamp = now();
-    let mut instance = source.clone();
-    instance.id = id.clone();
-    instance.name = name;
-    instance.created_at = timestamp.clone();
-    instance.updated_at = timestamp;
-    instance.state = "preparing".to_string();
-    instance.executable.sha256 = None;
-    instance.executable_trust = None;
-    instance.launch_count = 0;
-    instance.last_launched_at = None;
-    instance.last_exit = None;
-
-    let result = (|| -> LauncherResult<()> {
-        host.layout.ensure_instance_dirs(&id)?;
-        let report = overlay::materialize(&host.layout, &id, &base_files)?;
-        if report.copied > 0 {
-            instance.overlay_mode = "copy".to_string();
-        }
-        // 基座里没有的东西才是「这个实例自己的」：Mod 覆盖、工坊包、存档。
-        // 副本必须把这些也带走，否则名字叫「副本」、跑起来却是干净实例。
-        let source_overlay = host.layout.overlay_dir(&source.id)?;
-        let new_overlay = host.layout.overlay_dir(&id)?;
-        copy_instance_own_files(&source_overlay, &new_overlay)?;
-        let root = instance.game_root(&host.layout)?;
-        let target = process::resolve_executable(&instance, &root)?;
-        let digest = trust::sha256_file(&target)?;
-        instance.executable.sha256 = Some(digest.sha256.clone());
-        instance.executable_trust = Some(trust::make_auto_trust(&digest, &now()));
-        instance.state = "ready".to_string();
-        instance.updated_at = now();
-        store::save_instance(&host.layout, &instance)?;
-        let mut registry = store::load_registry(&host.layout)?;
-        registry.upsert(instance.registry_entry());
-        store::save_registry(&host.layout, &mut registry)?;
-        Ok(())
-    })();
-
-    if let Err(err) = result {
-        if let Ok(root) = host.layout.instance_root(&id) {
-            if paths::path_has_prefix(&host.layout.instances_dir(), &root) {
-                let _ = std::fs::remove_dir_all(root);
-            }
-        }
+    let (instance, spec) = crate::engine::instance::register_duplicate(host, source, name)?;
+    if let Err(err) = crate::engine::instance::finish_duplicate(
+        host,
+        &instance.id,
+        &spec,
+        |_, _| {},
+        || false,
+    ) {
+        crate::engine::instance::discard_duplicate(&host.layout, &instance.id);
         return Err(err);
     }
+    let ready = store::load_instance(&host.layout, &instance.id)?;
+    Ok(CreationDto {
+        instance: instance_dto(&host.layout, &ready)?,
+        task: None,
+    })
+}
 
-    host.emit_instance_change("created", &id);
+/// 命令路径：登记副本后交给任务中心铺文件（几十秒的活不该占着 IPC）。
+fn duplicate_instance_task(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    name: Option<String>,
+) -> LauncherResult<CreationDto> {
+    host.layout.ensure_root()?;
+    let source = store::load_instance(&host.layout, instance_id)?;
+    let target_name = match name {
+        Some(raw) => clamp_name(&raw)?,
+        None => clamp_name(&format!("{} 副本", source.name))?,
+    };
+    if source.isolation != "overlay" {
+        // copy / shared 的复制本来就是一次文件拷贝任务，维持原路径。
+        return duplicate_instance(host, instance_id, Some(target_name));
+    }
+    let (instance, spec) = crate::engine::instance::register_duplicate(host, &source, target_name)?;
+    let task = tasks::enqueue_duplicate(host, &instance.id, spec);
     Ok(CreationDto {
         instance: instance_dto(&host.layout, &instance)?,
-        task: None,
+        task: Some(task),
     })
 }
 

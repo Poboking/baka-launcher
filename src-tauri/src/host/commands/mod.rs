@@ -25,7 +25,6 @@ use crate::engine::content::{
 };
 use crate::engine::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::logs::{self, LogPageDto, LogQuery, LogSessionDto};
-use crate::engine::overlay;
 use crate::engine::paths::{self, LauncherLayout};
 use crate::engine::process::ProcessStatusDto;
 pub use crate::engine::request::{CreateInstanceRequest, LaunchProfileDto};
