@@ -129,7 +129,7 @@ export default function LogsPanel({
 
         <div className="log-body">
           {page?.truncated && <div className="log-hint">{copy.logs.truncated}</div>}
-          {!chunk && selected && <div className="empty-inline">{copy.logs.empty}</div>}
+          {!chunk && selected && <div className="empty-inline">{copy.logs.sessionEmpty}</div>}
           {chunk && (
             <pre className="log-text" ref={bodyRef}>
               {text}
@@ -137,7 +137,7 @@ export default function LogsPanel({
           )}
           {page && (
             <div className="log-foot muted">
-              {f(copy.saves.entries, { count: page.chunks.length })} ·{' '}
+              {f(copy.logs.pages, { count: page.chunks.length })} ·{' '}
               {formatDate(page.session.startedAt)}
             </div>
           )}

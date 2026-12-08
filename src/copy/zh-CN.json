@@ -186,6 +186,8 @@
     "stdout": "输出",
     "stderr": "错误",
     "truncated": "日志较长，只显示最近一段",
+    "sessionEmpty": "这次运行没有输出",
+    "pages": "{count} 页",
     "export": "导出日志"
   },
   "dialog": {
