@@ -622,10 +622,10 @@ pub fn start_blocking(
         json!({ "instanceId": instance_id, "status": starting }),
     );
 
-    // 老实例的顶层配置可能还链在基座上：启动前拆开，免得游戏退出时写坏基座。
-    if let Err(err) = super::overlay::detach_runtime_configs(&host.layout, &instance) {
+    // 老实例的顶层小文件可能还链在基座上：启动前拆开，免得游戏退出时写坏基座。
+    if let Err(err) = super::overlay::detach_top_level_files(&host.layout, &instance) {
         eprintln!(
-            "[launcher] 拆开 overlay 配置失败：instance={} err={} detail={:?}",
+            "[launcher] 拆开 overlay 顶层文件失败：instance={} err={} detail={:?}",
             instance_id, err.message, err.detail
         );
     }

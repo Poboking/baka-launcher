@@ -3,10 +3,11 @@
 //! 文件优先 `hard_link`（同卷零拷贝）；失败回退 `copy`（跨卷）。任何覆盖写必须先
 //! `remove_file` 断开硬链接，再写新文件——这是"原游戏目录零写入"的底线。
 //!
-//! 有一类文件例外：**顶层的小配置**（`emuera.config`、`*.ini` 这类）。游戏退出时
-//! 会原地写它们，链接过去会把基座改坏（校验当场报差异，所有实例一起串味）。这类
-//! 文件直接复制一份，让游戏改自己那份。判据只用形状（顶层 + 扩展名 + 体积），
-//! 不认任何具体游戏名。
+//! 有一类文件例外：**顶层的小文件**（`emuera.config`、`setting.json`，还有 Emuera
+//! 那种没扩展名的 `profile`）。游戏运行时会原地写它们，链接过去会把基座改坏（校验
+//! 当场报差异，所有实例一起串味）。这类文件直接复制一份，让游戏改自己那份。判据只
+//! 用形状（顶层 + 体积），不认任何具体游戏名，也不认扩展名——`profile` 就是被扩展名
+//! 白名单漏掉、写穿基座的那一个。
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,8 +19,6 @@ use super::error::{internal, io_failure, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::store;
 
-/// 顶层文件里，这些扩展名一律复制不链接（运行期会被原地写）。
-const DETACHED_EXTENSIONS: [&str; 7] = ["config", "ini", "cfg", "xml", "json", "txt", "log"];
 /// 只保护小文件：超过这个体积的多半是数据，不是配置。
 const DETACHED_MAX_BYTES: u64 = 512 * 1024;
 
@@ -111,7 +110,7 @@ pub(crate) fn build_staging(
             files.par_iter().try_for_each(|(source, target, detach)| {
                 if *detach {
                     std::fs::copy(source, target)
-                        .map_err(|err| io_failure("复制 overlay 配置", target, &err))?;
+                        .map_err(|err| io_failure("复制 overlay 顶层文件", target, &err))?;
                     detached.fetch_add(1, Ordering::Relaxed);
                     copied.fetch_add(1, Ordering::Relaxed);
                     let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -155,23 +154,17 @@ pub(crate) fn build_staging(
     Ok(report)
 }
 
-/// 这个文件要不要拆链复制：顶层（`rel` 只有一段）+ 小配置类扩展名。
+/// 这个文件要不要拆链复制：顶层（`rel` 只有一段）+ 小体积。
+///
+/// 不看扩展名：Emuera 的 `profile` 没有扩展名，照样每次退出都写。
 fn detach_reason(rel: &Path, bytes: u64) -> bool {
-    if bytes > DETACHED_MAX_BYTES || rel.components().count() != 1 {
-        return false;
-    }
-    rel.extension()
-        .map(|ext| {
-            let ext = ext.to_string_lossy().to_ascii_lowercase();
-            DETACHED_EXTENSIONS.contains(&ext.as_str())
-        })
-        .unwrap_or(false)
+    bytes <= DETACHED_MAX_BYTES && rel.components().count() == 1
 }
 
-/// 启动前自愈：老实例的配置是在这条规则之前链接的，就地拆成独立副本。
+/// 启动前自愈：老实例的文件是在这条规则之前链接的，就地拆成独立副本。
 ///
 /// 只扫 overlay 顶层（几个文件），只动「链接数 > 1」的那些；返回拆开几个。
-pub fn detach_runtime_configs(
+pub fn detach_top_level_files(
     layout: &LauncherLayout,
     instance: &store::StoredInstance,
 ) -> LauncherResult<u64> {
@@ -206,9 +199,9 @@ pub fn detach_runtime_configs(
         }
         // 先 unlink 再复制：绝不在链接上原地写。
         std::fs::remove_file(&path)
-            .map_err(|err| io_failure("拆开 overlay 配置", &path, &err))?;
+            .map_err(|err| io_failure("拆开 overlay 顶层文件", &path, &err))?;
         std::fs::copy(&origin, &path)
-            .map_err(|err| io_failure("复制 overlay 配置", &path, &err))?;
+            .map_err(|err| io_failure("复制 overlay 顶层文件", &path, &err))?;
         detached += 1;
     }
     Ok(detached)
