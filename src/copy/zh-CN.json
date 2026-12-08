@@ -106,7 +106,7 @@
     },
     "runtimeDirect": "直接运行",
     "runtimeEmuera": "Emuera",
-    "runtimeMissing": "运行环境不可用",
+    "runtimeBundled": "随游戏自带",
     "disk": "占用 {size}",
     "lastExit": "上次退出：{reason}",
     "verifyOk": "文件与清单一致",
@@ -167,7 +167,8 @@
     "kindHttps": "HTTPS",
     "pickIndexDir": "选择索引目录"
   },
-  "saves": {    "empty": "没有存档",
+  "saves": {
+    "empty": "没有存档",
     "backups": "备份",
     "noBackups": "没有备份",
     "backupAll": "备份当前存档",

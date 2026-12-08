@@ -250,7 +250,7 @@ export default function InstanceView({
                 {item.runtime
                   ? inspection?.runtime.capabilities
                     ? `${copy.detail.runtimeEmuera} · ${item.runtime.id}`
-                    : copy.detail.runtimeMissing
+                    : copy.detail.runtimeBundled
                   : copy.detail.runtimeDirect}
               </dd>
 
