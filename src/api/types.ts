@@ -319,6 +319,14 @@ export interface LogPage {
   truncated: boolean;
 }
 
+/** 游戏自己写在游戏目录里的日志（`emuera.log`），不是会话日志。 */
+export interface GameLog {
+  name: string;
+  bytes: number;
+  text: string;
+  truncated: boolean;
+}
+
 export interface CreateInstanceRequest {
   name: string;
   sourceRoot: string;

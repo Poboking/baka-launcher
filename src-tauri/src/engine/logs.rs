@@ -109,6 +109,70 @@ fn session_file(layout: &LauncherLayout, instance_id: &str, session_id: &str) ->
         .map(|dir| dir.join(format!("{session_id}.json")))
 }
 
+/// 游戏自己写的日志（Emuera 的 `emuera.log` 那类：**在游戏目录里，不在会话里**）。
+///
+/// eratw 的报错全落在这里，而它从不往 stdout 写一个字——只看会话日志会以为「什么都没发生」。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameLogDto {
+    pub name: String,
+    pub bytes: u64,
+    /// 已解码文本（尾部一段；坏字节按替换符处理，不做第二套编码探测）。
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// 游戏日志只回尾部这么多：单次 IPC 预算 256 KB，留足余量。
+const GAME_LOG_MAX_BYTES: u64 = 192 * 1024;
+
+/// 读实例游戏根下**最近改动**的那个顶层 `*.log`。没有就 `None`（不报错）。
+pub fn game_log(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<Option<GameLogDto>> {
+    let layout = host.layout.clone();
+    let instance = store::load_instance(&layout, instance_id)?;
+    let root = instance.game_root(&layout)?;
+    let mut best: Option<(PathBuf, u64, u64)> = None;
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return Ok(None);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_log = path
+            .extension()
+            .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("log"))
+            .unwrap_or(false);
+        if !is_log || !entry.path().is_file() {
+            continue;
+        }
+        let (bytes, mtime) = entry
+            .metadata()
+            .map(|meta| (meta.len(), file_ts_ms(&path)))
+            .unwrap_or((0, 0));
+        if bytes == 0 {
+            continue;
+        }
+        let better = match &best {
+            Some((_, _, best_mtime)) => mtime >= *best_mtime,
+            None => true,
+        };
+        if better {
+            best = Some((path, bytes, mtime));
+        }
+    }
+    let Some((path, bytes, _)) = best else {
+        return Ok(None);
+    };
+    let (raw, truncated) = read_tail(&path, GAME_LOG_MAX_BYTES)?;
+    Ok(Some(GameLogDto {
+        name: path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_default(),
+        bytes,
+        text: String::from_utf8_lossy(&raw).to_string(),
+        truncated,
+    }))
+}
+
 /// 会话 id 与实例 id 同形（ASCII 字母数字 + `-`）：它同时是文件名，必须先过形状闸。
 pub fn valid_session_id(raw: &str) -> bool {
     paths::valid_instance_id(raw)

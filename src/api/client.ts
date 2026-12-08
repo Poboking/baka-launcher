@@ -13,6 +13,7 @@ import type {
   InstalledContent,
   InstanceDto,
   LaunchProfile,
+  GameLog,
   LogPage,
   LogSession,
   ProcessStatus,
@@ -134,6 +135,7 @@ export const logs = {
       instanceId,
       query: { sessionId, maxBytes },
     }),
+  game: (instanceId: string) => call<GameLog | null>('launcher_log_game', { instanceId }),
   read: (sessionId: string, maxBytes = 256 * 1024) =>
     call<LogPage>('launcher_log_read', { sessionId, query: { maxBytes } }),
   export: (instanceId: string, sessionId?: string) =>

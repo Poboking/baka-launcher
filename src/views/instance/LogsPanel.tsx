@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { logs as logApi } from '../../api/client';
-import type { LogPage, LogSession } from '../../api/types';
+import type { GameLog, LogPage, LogSession } from '../../api/types';
 import { copy, f } from '../../copy';
 import { decodeLogChunk, formatBytes, formatDate } from '../../lib/format';
 import { reportFrom } from '../../store/launcher';
@@ -21,6 +21,7 @@ export default function LogsPanel({
   const [sessions, setSessions] = useState<LogSession[] | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [page, setPage] = useState<LogPage | null>(null);
+  const [gameLog, setGameLog] = useState<GameLog | null>(null);
   const [stream, setStream] = useState<'stdout' | 'stderr'>('stdout');
   const bodyRef = useRef<HTMLPreElement | null>(null);
 
@@ -35,9 +36,19 @@ export default function LogsPanel({
     }
   }, [instanceId]);
 
+  const loadGameLog = useCallback(async () => {
+    try {
+      setGameLog(await logApi.game(instanceId));
+    } catch (raw) {
+      reportFrom(raw);
+      setGameLog(null);
+    }
+  }, [instanceId]);
+
   useEffect(() => {
     void loadSessions();
-  }, [loadSessions, revision]);
+    void loadGameLog();
+  }, [loadSessions, loadGameLog, revision]);
 
   useEffect(() => {
     if (!selected) {
@@ -143,6 +154,19 @@ export default function LogsPanel({
           )}
         </div>
       </div>
+
+      {gameLog && (
+        <div className="stack">
+          <h3 className="section-title">
+            {copy.logs.gameLog}{' '}
+            <span className="mono muted">
+              {gameLog.name} · {formatBytes(gameLog.bytes)}
+            </span>
+          </h3>
+          {gameLog.truncated && <div className="log-hint">{copy.logs.truncated}</div>}
+          <pre className="log-text">{gameLog.text}</pre>
+        </div>
+      )}
     </div>
   );
 }

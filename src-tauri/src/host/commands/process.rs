@@ -86,6 +86,19 @@ pub async fn launcher_log_read(
     .await
 }
 
+/// `launcher_log_game`：游戏自己写在游戏目录里的那份日志（eratw 的 `emuera.log`）。
+#[tauri::command]
+pub async fn launcher_log_game(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<Option<logs::GameLogDto>> {
+    let host = state.inner().clone();
+    block("launcher_log_game", move || {
+        logs::game_log(&host, &instance_id)
+    })
+    .await
+}
+
 /// `launcher_log_export`：原生保存对话框 + **同一命令内写盘**（唯一"写到域外"的通道）。
 #[tauri::command]
 pub async fn launcher_log_export(
