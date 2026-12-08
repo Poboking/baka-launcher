@@ -829,6 +829,18 @@ fn log_page_marks_truncation_and_keeps_raw_bytes() {
     assert!(chunk.truncated);
 }
 
+/// 风险：日志页不设上限，两条流的 base64 会把单次 IPC 预算（256 KB）一次冲爆。
+#[test]
+fn log_page_stays_within_ipc_budget() {
+    assert!(super::logs::DEFAULT_MAX_BYTES <= super::logs::MAX_PAGE_BYTES);
+    // 两条流 × 每流上限 ×（base64 4/3）+ JSON 外壳，仍要留在 256 KB 以内。
+    let worst = super::logs::MAX_PAGE_BYTES * 2 * 4 / 3;
+    assert!(
+        worst < 256 * 1024,
+        "最坏日志页 {worst} 字节，超过单次 IPC 预算"
+    );
+}
+
 #[test]
 fn log_export_bytes_carry_streams_and_hide_absolute_paths() {
     let app = TestDir::new("export");

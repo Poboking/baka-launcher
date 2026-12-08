@@ -444,7 +444,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 - 闸外排队上限 32；超限直接拒绝并落 `failed`（`TASK_BUSY`），不悄悄排到几百条。
 - 高优先级先过闸：低优先级只在没有更急的人排队时才进。
 - 进度 10 Hz 合并（`update_progress` 里做，检查点再密也只发 100 ms 一次）；取消在块边界生效。
-- IPC 单次 ≤256 KB；实例列表只回摘要；日志在 Rust 侧解码（UTF-8 优先，GBK 回退），64 KB 文本页，不用 base64（**口径待裁定，见 X-7**）。
+- IPC 单次 ≤256 KB；实例列表只回摘要；日志页默认 64 KB/流、硬上限 88 KB/流（两流 base64 合计仍在 256 KB 内，`log_page_stays_within_ipc_budget` 守住）。Rust 侧解码（UTF-8 优先，GBK 回退）仍是目标口径，现状是原字节 + TS 解码（**待裁定，见 X-7**）。
 - 事件驱动，不做 1.5 s 全局轮询；窗口聚焦时 reconcile 一次。
 - React 三个外部 store：library/process/task；selector 订阅；进度只重渲染任务条与对应卡片。
 - 实例 >60 才虚拟列表；卡片固定尺寸 + `content-visibility: auto`；封面懒加载。

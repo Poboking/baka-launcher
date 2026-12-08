@@ -27,8 +27,11 @@ use super::{unix_ms, LauncherHost, EVENT_LOG};
 /// 事件合并阈值（契约常量）。
 pub const LOG_EMIT_BYTES: usize = 64 * 1024;
 pub const LOG_EMIT_INTERVAL: Duration = Duration::from_millis(100);
-/// 单次读取的上限（超出部分只回尾部，`truncated=true`）。
-pub const DEFAULT_MAX_BYTES: u64 = 1024 * 1024;
+/// 单条流单次读取的默认页（与实时推送同量级：64 KB 文本）。
+pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024;
+/// 硬上限：两条流的 base64 合计要留在单次 IPC 256 KB 的预算里，
+/// 所以每流最多 88 KB 原文（≈117 KB base64），再多就分页。
+pub const MAX_PAGE_BYTES: u64 = 88 * 1024;
 
 /// 两条流的累计字节数（泵线程写、监视线程在会话收尾时读）。
 #[derive(Debug, Default)]
@@ -262,7 +265,10 @@ fn page_of(
     session: LogSessionDto,
     query: &LogQuery,
 ) -> LauncherResult<LogPageDto> {
-    let max_bytes = query.max_bytes.unwrap_or(DEFAULT_MAX_BYTES).max(1);
+    let max_bytes = query
+        .max_bytes
+        .unwrap_or(DEFAULT_MAX_BYTES)
+        .clamp(1, MAX_PAGE_BYTES);
     let wanted: Vec<&str> = match query.stream.as_deref() {
         Some("stdout") => vec!["stdout"],
         Some("stderr") => vec!["stderr"],
