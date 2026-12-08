@@ -340,7 +340,35 @@ impl LauncherLayout {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| super::error::io_failure("创建启动器目录", &dir, &e))?;
         }
+        Self::sweep_stale_temps(&self.root);
         Ok(())
+    }
+
+    /// 收掉上一次被强杀的原子写留下的 `.tmp*`。
+    ///
+    /// `NamedTempFile` 只在正常析构时删自己；进程被 `TerminateProcess` 打断就留一具尸体。
+    /// 只扫根这一层（`registry.json` / `approvals.json` 这类都在这里），
+    /// 且只碰 5 分钟没动过的——另一个宿主进程可能正在写同一个文件。
+    fn sweep_stale_temps(root: &Path) {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return;
+        };
+        let now = std::time::SystemTime::now();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !name.to_string_lossy().starts_with(".tmp") {
+                continue;
+            }
+            let stale = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|at| now.duration_since(at).ok())
+                .is_some_and(|age| age.as_secs() > 300);
+            if stale {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     pub fn registry_file(&self) -> PathBuf {
@@ -575,5 +603,41 @@ impl LauncherLayout {
             ));
         }
         Ok(path)
+    }
+}
+
+#[cfg(test)]
+mod sweep_tests {
+    use super::*;
+
+    /// 风险：被强杀的原子写在根目录留下 `.tmp*` 尸体，越积越多；
+    /// 而清理不能顺手删掉另一个宿主进程正在写的那一个。
+    #[test]
+    fn sweep_removes_only_stale_temp_files() {
+        let dir = std::env::temp_dir().join(format!("baka-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+
+        let old = dir.join(".tmpstale");
+        let fresh = dir.join(".tmpfresh");
+        let keep = dir.join("registry.json");
+        for path in [&old, &fresh, &keep] {
+            std::fs::write(path, b"{}").expect("写文件");
+        }
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .expect("打开")
+            .set_modified(long_ago)
+            .expect("改 mtime");
+
+        LauncherLayout::sweep_stale_temps(&dir);
+
+        assert!(!old.exists(), "一小时的 .tmp 残留必须清掉");
+        assert!(fresh.exists(), "刚写的 .tmp 可能是别的宿主在写，不能动");
+        assert!(keep.exists(), "非 .tmp 文件一律不碰");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
