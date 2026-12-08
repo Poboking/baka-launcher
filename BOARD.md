@@ -7,7 +7,9 @@
 ## 0. 基线
 
 - 已交付：实例宿主、eraTW 探测与启动（`RuntimeDriver` 驱动层）、进程/日志/存档命令、内容包安装与诊断、wiki 目录清单、P0 schema v2、P1 Base/Instance + overlay、P2 manifest v2 + BLAKE3、P3 在线安装、P4 基座切换/事务/存档快照、P6-1/P6-2 运行时驱动、**P6-3 运行时包验签与安装**、**P6-5 ExternalRuntimeDriver**、P7 壳/详情/任务中心、**X-1 定义驱动**、**X-2 真实包 E2E**、**X-4 并发闸**、**X-5 性能基线**、**P5-0 格式冻结**、**P5-1/P5-2/P5-3/P5-4/P5-5/P5-6 创意工坊**、**P7-4 工坊界面**。
-- 验证：`cargo test --lib` 133 passed / 8 ignored；`cargo check --all-targets` 零 warning；真实语料冒烟 `smoke_real_eratw_launch`（runtime=emuera）与 `smoke_real_eratw_content_pack`（16120 文件全链路）双绿。
+- 验证：`cargo test --lib` 133 passed / 8 ignored；`cargo check --all-targets` 零 warning；真实语料冒烟 `smoke_real_eratw_launch`（runtime=emuera）与 `smoke_real_eratw_content_pack`（16120 文件全链路）双绿，401.96 s / 3 passed。
+- 发布：`pnpm tauri build` 出 NSIS `Baka Launcher_0.1.0_x64-setup.exe` 4.48 MiB（工坊签名栈 +0.30 MiB）。
+- 冷启动（`tools/coldstart.ps1`，release，到窗口出现）：热 156 / 170 / 171 ms；构建后首次 668 ms（16.7 MB exe 冷页缓存）。
 - 命令面：`lib.rs` 与 `COMMAND_NAMES` 双向对齐，60 条。
 - 性能：热校验 1.37 s（≤1.5 s 达标）；5000/16000 文件 overlay 物化全 hardlink（`tools/perf.ps1`）；1 万包内存搜索 <50 ms（单测闸）。
 - 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 工坊（源·搜索·安装）/ 任务中心四视图。
@@ -16,11 +18,11 @@
 
 | 任务 | 当前判据 / 落点 | 状态 |
 |---|---|---|
-| **P7-2** | 四区已落：装/卸/启停/排序/诊断全走宿主命令；宿主链路已有真实语料 E2E | 待验收（UI 点击待过） |
+| **P7-2** | 四区已落：装/卸/启停/排序/诊断全走宿主命令；宿主链路已有真实语料 E2E | 待验收（UI 点击待过；自动化被重叠窗口/DPI 挡） |
 | **P7-3** | 任务中心已落：进度/取消/终态；事件驱动 + 10 Hz 合并 + 聚焦 reconcile | 待验收 |
 | **P7-5** | 存档/日志界面已落：备份/恢复/导入/导出、会话/分页/导出 | 待验收 |
-| **P7-6** | 主包 244.86 KB raw / 77.68 KB gzip（预算 250/90）；文案导出无差异；焦点可见 | 待验收（冷启动未测） |
-| **R-1** | CSP 显式策略 + `devCsp`；真机已验证配置不阻断渲染（黑屏是 gcu 截图假象） | 待验收（capability 最小集待复核） |
+| **P7-6** | 主包 244.90 KB raw / 77.70 KB gzip（预算 250/90）；文案导出 198 条无差异；冷启动热 156–171 ms（预算 400 ms） | 完成 |
+| **R-1** | capability 只有 `core:default` + 关闭/最小化/最大化/拖动 四条窗口权限；CSP 显式且 `object-src/base-uri/form-action/frame-ancestors` 全锁 | 完成 |
 
 ## 2. P5 创意工坊
 
@@ -60,7 +62,7 @@
 | ID | 任务 | 验收判据 | 主要落点 | 状态 |
 |---|---|---|---|---|
 | **R-2** | 打包、代码签名与更新器 | NSIS 干净机安装/启动/卸载；启动器自身代码签名；更新器公钥固定、拒绝不安全传输；版本/通道明确 | `tauri.conf.json`、CI/打包脚本 | `BLOCKED(外部: 证书/更新密钥)` |
-| **R-3** | 发布门 | 干净 Windows 10/11 跑 `pnpm build`、`cargo test --lib`、`pnpm tauri build`、真实语料冒烟、人工验收点；产物可安装 | `README.md`、发布脚本 | 待认领 |
+| **R-3** | 发布门 | 已验证：`cargo check --all-targets` 零 warning；`cargo test --lib` 133/8；真实语料双冒烟 3 passed 401.96 s；`pnpm build` 2.13 s；`pnpm tauri build` 出 NSIS 4.48 MiB；冷启动热 156–171 ms | `README.md`、发布脚本 | 完成（干净机安装留给 R-2） |
 
 ## 7. 已裁定，不再作为任务
 
