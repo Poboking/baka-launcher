@@ -11,7 +11,6 @@ use std::time::UNIX_EPOCH;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
 
 use super::parallel;
 
@@ -157,24 +156,37 @@ fn relative_path(root: &Path, path: &Path) -> Result<String, ManifestError> {
 
 fn collect_files(root: &Path) -> Result<Vec<ActualFile>, ManifestError> {
     let mut out = Vec::new();
-    for entry in WalkDir::new(root).follow_links(false) {
-        let entry = entry.map_err(|err| ManifestError::Io(format!("{}：{err}", root.display())))?;
-        if entry.path() == root {
-            continue;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|err| ManifestError::Io(format!("{}：{err}", dir.display())))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|err| ManifestError::Io(format!("{}：{err}", dir.display())))?;
+            let path = entry.path();
+            let file_type = entry
+                .file_type()
+                .map_err(|err| ManifestError::Io(format!("{}：{err}", path.display())))?;
+            if file_type.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if !file_type.is_file() {
+                // 符号链接不跟随；目录不进入清单。
+                continue;
+            }
+            // Windows 上 `DirEntry::metadata` 直接复用目录枚举里的
+            // WIN32_FIND_DATA，不逐文件 open；比按路径 stat 快一个数量级。
+            let metadata = entry
+                .metadata()
+                .map_err(|err| ManifestError::Io(format!("{}：{err}", path.display())))?;
+            out.push(ActualFile {
+                relative: relative_path(root, &path)?,
+                absolute: path,
+                size: metadata.len(),
+                modified_ns: metadata.modified().ok().and_then(system_time_ns),
+            });
         }
-        if !entry.file_type().is_file() {
-            // 符号链接不跟随；目录不进入清单。
-            continue;
-        }
-        let metadata = entry
-            .metadata()
-            .map_err(|err| ManifestError::Io(format!("{}：{err}", entry.path().display())))?;
-        out.push(ActualFile {
-            relative: relative_path(root, entry.path())?,
-            absolute: entry.path().to_path_buf(),
-            size: metadata.len(),
-            modified_ns: metadata.modified().ok().and_then(system_time_ns),
-        });
     }
     out.sort_by(|a, b| a.relative.cmp(&b.relative));
     Ok(out)
@@ -292,7 +304,7 @@ impl Manifest {
         let cache = cache.filter(|cache| cache.usable_for(&identity));
 
         type Checked = Result<(Option<Finding>, Option<(String, CachedFile)>), ManifestError>;
-        let checked: Vec<Checked> = parallel::io_pool().install(|| {
+        let checked: Vec<Checked> = parallel::bulk_pool().install(|| {
             self.files
                 .par_iter()
                 .map(|file| {

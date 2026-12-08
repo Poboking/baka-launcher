@@ -1272,11 +1272,22 @@ pub async fn launcher_base_switch(
     state: HostState<'_>,
     instance_id: String,
     base_id: String,
-) -> LauncherResult<InstanceDto> {
+) -> LauncherResult<tasks::TaskDto> {
     let host = state.inner().clone();
     block("launcher_base_switch", move || {
-        let instance = rollback::switch_base(&host, &instance_id, &base_id)?;
-        instance_dto(&host.layout, &instance)
+        // 先在 IPC 线程做廉价前置检查；真正的重建交给任务中心。
+        let instance = store::load_instance(&host.layout, &instance_id)?;
+        if instance.state != "ready" || instance.isolation != "overlay" {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::InstanceNotReady,
+                "实例还没准备好，不能切换版本",
+            )
+            .detail(format!(
+                "state={} isolation={}",
+                instance.state, instance.isolation
+            )));
+        }
+        Ok(tasks::enqueue_base_switch(&host, &instance_id, &base_id))
     })
     .await
 }

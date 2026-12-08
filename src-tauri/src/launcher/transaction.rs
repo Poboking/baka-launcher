@@ -173,7 +173,7 @@ fn snapshot_root(
 
     let linked = AtomicU64::new(0);
     let copied = AtomicU64::new(0);
-    crate::core::parallel::io_pool().install(|| {
+    crate::core::parallel::bulk_pool().install(|| {
         files.par_iter().try_for_each(
             |(source, target)| match std::fs::hard_link(source, target) {
                 Ok(()) => {

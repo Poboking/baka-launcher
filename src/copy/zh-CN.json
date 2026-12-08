@@ -60,6 +60,8 @@
     "overlayPreparing": "正在准备实例文件",
     "overlayDone": "准备完成",
     "overlayCancelled": "已取消",
+    "baseSwitching": "正在切换版本",
+    "baseSwitchDone": "版本已切换",
     "copyRunning": "正在复制文件",
     "copyDone": "复制完成",
     "copyCancelled": "已取消"

@@ -225,6 +225,9 @@ export default function App() {
           );
         }
         if (task.instanceId) {
+          if (task.state === 'failed' && task.error) {
+            setError(task.error);
+          }
           setTasks((prev) => {
             const next = { ...prev };
             if (task.state === 'queued' || task.state === 'running') {

@@ -25,11 +25,21 @@ pub fn materialize(
     instance_id: &str,
     base_files: &Path,
 ) -> LauncherResult<MaterializeReport> {
+    materialize_with_progress(layout, instance_id, base_files, None)
+}
+
+/// 带文件计数的物化。`progress(done, total)` 会在链接过程中被多线程并发调用。
+pub fn materialize_with_progress(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    base_files: &Path,
+    progress: Option<&(dyn Fn(u64, u64) + Sync)>,
+) -> LauncherResult<MaterializeReport> {
     let overlay = layout.overlay_dir(instance_id)?;
     if overlay.exists() {
         return Err(internal("实例 overlay 已存在").detail(overlay.display().to_string()));
     }
-    let report = build_staging(layout, instance_id, base_files)?;
+    let report = build_staging(layout, instance_id, base_files, progress)?;
     commit_staging(layout, instance_id)?;
     Ok(report)
 }
@@ -39,6 +49,7 @@ pub(crate) fn build_staging(
     layout: &LauncherLayout,
     instance_id: &str,
     base_files: &Path,
+    progress: Option<&(dyn Fn(u64, u64) + Sync)>,
 ) -> LauncherResult<MaterializeReport> {
     let staging = layout.overlay_staging_dir(instance_id)?;
     if staging.exists() {
@@ -76,7 +87,12 @@ pub(crate) fn build_staging(
         }
 
         // WalkDir 先产出目录再产出其子项；目录已建，这里只做并行链接。
-        crate::core::parallel::io_pool().install(|| {
+        let total = files.len() as u64;
+        let done = AtomicU64::new(0);
+        if let Some(progress) = progress {
+            progress(0, total);
+        }
+        crate::core::parallel::bulk_pool().install(|| {
             files.par_iter().try_for_each(|(source, target)| {
                 match std::fs::hard_link(source, target) {
                     Ok(()) => {
@@ -89,7 +105,14 @@ pub(crate) fn build_staging(
                         copied.fetch_add(1, Ordering::Relaxed);
                         Ok(())
                     }
+                }?;
+                let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(progress) = progress {
+                    if finished % 64 == 0 || finished == total {
+                        progress(finished, total);
+                    }
                 }
+                Ok(())
             })
         })
     })();

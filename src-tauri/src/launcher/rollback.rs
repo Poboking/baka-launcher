@@ -230,10 +230,20 @@ fn cleanup_overlay_old(layout: &LauncherLayout, instance_id: &str) {
     }
 }
 
+#[cfg(test)]
 pub fn switch_base(
     host: &Arc<LauncherHost>,
     instance_id: &str,
     target_base_id: &str,
+) -> LauncherResult<StoredInstance> {
+    switch_base_with_progress(host, instance_id, target_base_id, None)
+}
+
+pub fn switch_base_with_progress(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    target_base_id: &str,
+    progress: Option<&(dyn Fn(u64, u64) + Sync)>,
 ) -> LauncherResult<StoredInstance> {
     let layout = host.layout.clone();
     let mut instance = store::load_instance(&layout, instance_id)?;
@@ -276,7 +286,7 @@ pub fn switch_base(
     })?;
 
     let result = (|| -> LauncherResult<()> {
-        let report = overlay::build_staging(&layout, instance_id, &base_files)?;
+        let report = overlay::build_staging(&layout, instance_id, &base_files, progress)?;
         // exe 必须在提交前确认存在于新 overlay；不存在就整次回滚，不留下“看起来能启动”的实例。
         let staging_root = layout.overlay_staging_dir(instance_id)?;
         let exe = paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
