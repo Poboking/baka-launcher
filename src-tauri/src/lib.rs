@@ -36,7 +36,7 @@ pub fn run() {
 
             // 窗口 `visible:false`：等前端首帧渲染完再 show，避免"先看见一个空窗口"。
             // 兜底 1 s：前端就算崩在挂载前，窗口也必须出来，不能让玩家对着任务栏发呆。
-            restore_geometry(app);
+            attach_geometry_memory(app);
             let handle = app.handle().clone();
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_millis(1000));
@@ -127,12 +127,26 @@ fn geometry_file(app: &tauri::App) -> std::path::PathBuf {
     app_dir.join("launcher").join("window.json")
 }
 
-/// 取回上次关窗时的尺寸与位置；数值不合理就什么都不做（走 `tauri.conf.json` 的居中默认值）。
-fn restore_geometry(app: &tauri::App) {
+/// 取回上次关窗时的尺寸与位置，并挂上「关窗就记一笔」的监听。
+///
+/// 监听必须先挂、再谈恢复：首次运行没有 window.json，早退绝不能顺手把监听也跳过，
+/// 否则永远是第一次运行。
+fn attach_geometry_memory(app: &tauri::App) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
     let file = geometry_file(app);
+
+    let watcher = window.clone();
+    let watched_file = file.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let Some(geometry) = current_geometry(&watcher) {
+                platform::window::write(&watched_file, &geometry);
+            }
+        }
+    });
+
     let Some(stored) = platform::window::read(&file) else {
         return;
     };
@@ -168,18 +182,6 @@ fn restore_geometry(app: &tauri::App) {
     if geometry.maximized {
         let _ = window.maximize();
     }
-
-    // 关窗时记一次：拖动过程中不写盘（Resized 会连着来几百次）。
-    let file = geometry_file(app);
-    let handle = window.clone();
-    window.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { .. } = event {
-            let Some(geometry) = current_geometry(&handle) else {
-                return;
-            };
-            platform::window::write(&file, &geometry);
-        }
-    });
 }
 
 fn current_geometry(window: &tauri::WebviewWindow) -> Option<platform::window::WindowGeometry> {
