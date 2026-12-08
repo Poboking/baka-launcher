@@ -630,11 +630,20 @@ fn plan_source_changes(
         let relative = paths::normalize_relative(&file.relative)?;
         let target = paths::resolve_relative(&target_root, &relative)?;
         if target.is_file() {
-            let same_size =
-                std::fs::metadata(&target).map(|meta| meta.len()).ok() == Some(file.bytes);
-            if same_size
-                && trust::sha256_file(&target)?.sha256 == trust::sha256_file(&file.absolute)?.sha256
-            {
+            // 只比 size + mtime：存档页每次刷新都跑这里，不该为了「显示几个能取回」
+            // 把两侧文件全哈希一遍。存档一写 mtime 必变，够判。
+            let same = std::fs::metadata(&target)
+                .map(|meta| {
+                    meta.len() == file.bytes
+                        && meta
+                            .modified()
+                            .ok()
+                            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_millis() as u64)
+                            == Some(file.mtime_ms)
+                })
+                .unwrap_or(false);
+            if same {
                 skipped += 1;
                 continue;
             }
