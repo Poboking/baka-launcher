@@ -26,7 +26,9 @@ export function ErrorNotice() {
   return (
     <div className="notice" role="alert">
       <div className="notice-line">
-        <span className="notice-text">{errorText(error.code)}</span>
+        {/* 宿主给的是已经写好的玩家话（按场景具体到"这个目录还没经过批准"）；
+            没有 message 才退回按码映射，最后才用通用句。原始错误只在下面的技术详情。 */}
+        <span className="notice-text">{error.message || errorText(error.code)}</span>
         <button className="ghost tiny" onClick={() => reportError(null)}>
           {copy.actions.close}
         </button>
