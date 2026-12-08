@@ -27,6 +27,8 @@ interface StoredInstance {
   sourceRoot: string | null;
   isolation: string;
   state: string;
+  baseId: string | null;
+  overlayMode: string;
   executable: StoredExecutable;
   executableTrust: { sha256: string; size: number; approvedAt: string } | null;
   launchCount: number;
@@ -79,6 +81,23 @@ interface CatalogEntry {
 
 interface CatalogPage {
   entries: CatalogEntry[];
+}
+
+interface BaseVersion {
+  id: string;
+  version: string;
+  createdAt: string;
+  identity: string;
+  current: boolean;
+  usedBy: number;
+}
+
+interface RestorePoint {
+  id: string;
+  kind: string;
+  label: string;
+  createdAt: string;
+  state: string;
 }
 
 function taskText(task: TaskDto | undefined): string | null {
@@ -153,6 +172,10 @@ export default function App() {
   const [pending, setPending] = useState<{ dir: string; candidates: EraCandidate[] } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [installTask, setInstallTask] = useState<TaskDto | null>(null);
+  const [basePicker, setBasePicker] = useState<{
+    instance: InstanceDto;
+    bases: BaseVersion[];
+  } | null>(null);
   const preparing = instances.some((item) => item.state === 'preparing');
   const installing = installTask !== null;
 
@@ -337,6 +360,58 @@ export default function App() {
     }
   };
 
+  const openBasePicker = async (item: InstanceDto) => {
+    setBusy(item.id);
+    setError(null);
+    try {
+      const bases = await invoke<BaseVersion[]>('launcher_base_list', {
+        instanceId: item.id,
+      });
+      setBasePicker({ instance: item, bases });
+    } catch (err) {
+      setError(errorOf(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const switchBase = async (baseId: string) => {
+    if (!basePicker) return;
+    const id = basePicker.instance.id;
+    setBusy(id);
+    setError(null);
+    try {
+      await invoke('launcher_base_switch', { instanceId: id, baseId });
+      setBasePicker(null);
+      await refresh();
+    } catch (err) {
+      setError(errorOf(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const restoreLast = async (item: InstanceDto) => {
+    if (!window.confirm(copy.confirm.restore)) return;
+    setBusy(item.id);
+    setError(null);
+    try {
+      const points = await invoke<RestorePoint[]>('launcher_restore_points', {
+        instanceId: item.id,
+      });
+      if (points.length === 0) {
+        setError({ code: 'noRestorePoint' });
+        return;
+      }
+      await invoke('launcher_restore_last', { instanceId: item.id });
+      await refresh();
+    } catch (err) {
+      setError(errorOf(err));
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="app">
       <header className="bar">
@@ -429,6 +504,24 @@ export default function App() {
                 <button className="ghost" onClick={() => void openFolder(item.id)}>
                   {copy.actions.openFolder}
                 </button>
+                {item.isolation === 'overlay' && (
+                  <button
+                    className="ghost"
+                    onClick={() => void openBasePicker(item)}
+                    disabled={busy === item.id || running || !canStart}
+                  >
+                    {copy.actions.versions}
+                  </button>
+                )}
+                {item.isolation !== 'shared' && (
+                  <button
+                    className="ghost"
+                    onClick={() => void restoreLast(item)}
+                    disabled={busy === item.id || running || !canStart}
+                  >
+                    {copy.actions.restore}
+                  </button>
+                )}
                 <button className="ghost" onClick={() => void remove(item)} disabled={!canRemove}>
                   {copy.actions.remove}
                 </button>
@@ -437,6 +530,36 @@ export default function App() {
           );
         })}
       </main>
+
+      {basePicker && (
+        <div className="overlay">
+          <div className="dialog">
+            <h2>{copy.dialog.baseVersion}</h2>
+            <div className="options">
+              {basePicker.bases.map((base) => (
+                <button
+                  key={base.id}
+                  className="option"
+                  disabled={base.current || busy === basePicker.instance.id}
+                  onClick={() => void switchBase(base.id)}
+                >
+                  <span>{base.version}</span>
+                  <small>
+                    <span>{base.createdAt.slice(0, 10)}</span>
+                    {base.current && <span>{copy.dialog.currentVersion}</span>}
+                    {base.usedBy > 1 && (
+                      <span>{f(copy.dialog.usedBy, { count: base.usedBy })}</span>
+                    )}
+                  </small>
+                </button>
+              ))}
+            </div>
+            <button className="ghost" onClick={() => setBasePicker(null)}>
+              {copy.actions.cancel}
+            </button>
+          </div>
+        </div>
+      )}
 
       {pending && (
         <div className="overlay">

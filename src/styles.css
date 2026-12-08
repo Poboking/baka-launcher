@@ -258,4 +258,7 @@ button.ghost {
 
 .option small {
   color: var(--muted);
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
 }

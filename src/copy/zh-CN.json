@@ -14,6 +14,8 @@
     "stop": "停止",
     "openFolder": "目录",
     "remove": "移除",
+    "versions": "切换版本",
+    "restore": "恢复",
     "cancel": "取消",
     "close": "关闭"
   },
@@ -33,13 +35,17 @@
   },
   "dialog": {
     "pickFolderTitle": "选择游戏目录",
-    "chooseExecutable": "选择游戏程序"
+    "chooseExecutable": "选择游戏程序",
+    "baseVersion": "切换版本",
+    "currentVersion": "当前",
+    "usedBy": "{count} 个实例使用"
   },
   "candidates": {
     "recommended": "推荐"
   },
   "confirm": {
-    "remove": "移除「{name}」？游戏文件不会被删除。"
+    "remove": "移除「{name}」？游戏文件不会被删除。",
+    "restore": "恢复到上次正常状态？当前内容改动将被撤销。"
   },
   "misc": {
     "details": "技术详情"
@@ -62,6 +68,7 @@
     "generic": "操作失败。",
     "noExecutable": "未找到游戏程序。",
     "noCatalogEntry": "清单中没有可安装的游戏。",
+    "noRestorePoint": "没有可恢复的状态。",
     "LAUNCHER_ARCHIVE_INVALID": "安装包无效。",
     "LAUNCHER_ARCHIVE_LIMIT": "安装包超出限制。",
     "LAUNCHER_INSTANCE_BUSY": "实例正在忙。",
