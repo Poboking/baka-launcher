@@ -508,6 +508,7 @@ fn save_root(instance: &StoredInstance, root_id: &str) -> Option<ContentRootSpec
 /// 一个根的**写落点**（§9.1）。
 ///
 /// - `copy`：实例内 `game/{relativePath}`（不需要授权，写的是副本）；
+/// - `overlay`：实例内 `overlay/{relativePath}`（不需要授权，写的是硬链接层）；
 /// - `shared` / 其它：只认 `approvals.json` 里 `(instanceId, rootId)` 那条授权路径——
 ///   授权目录必须仍然存在，且仍在声明根内（复核，不扩大范围）。
 pub(crate) fn write_root(
@@ -537,7 +538,7 @@ pub(crate) fn write_root(
         paths::resolve_relative(&game_root, relative)?
     };
 
-    if instance.isolation == "copy" {
+    if matches!(instance.isolation.as_str(), "copy" | "overlay") {
         return Ok(declared);
     }
     let approved = store::approved_write_root(layout, &instance.id, root_id)?.ok_or_else(|| {
@@ -1183,7 +1184,7 @@ fn build_plan(
                 manifest.id, file.path
             ))
         })?;
-        if instance.isolation != "copy" && !spec.writable_in_shared {
+        if instance.isolation == "shared" && !spec.writable_in_shared {
             return Err(LauncherErrorDto::new(
                 ErrorCode::SourceNotApproved,
                 "该内容根在共享实例下未声明可写，需先逐根授权",
@@ -1441,7 +1442,10 @@ fn validate_manifest(manifest: &PackManifestDto, instance: &StoredInstance) -> L
         )
         .detail(format!("id={}", manifest.id)));
     }
-    if instance.isolation != "copy" && instance.isolation != "shared" {
+    if instance.isolation != "copy"
+        && instance.isolation != "shared"
+        && instance.isolation != "overlay"
+    {
         return Err(LauncherErrorDto::new(
             ErrorCode::PlatformUnsupported,
             "这个隔离模式暂不支持安装内容包",

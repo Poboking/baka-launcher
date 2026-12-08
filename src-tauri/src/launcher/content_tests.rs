@@ -158,6 +158,29 @@ fn copy_instance(host: &Arc<LauncherHost>, dir: &TestDir, id: &str) -> PathBuf {
     host.layout.game_dir(id).expect("游戏目录")
 }
 
+/// 一个 overlay 实例：`overlay/` 里给定文件与基座硬链接，模拟真实实例。
+fn overlay_instance(host: &Arc<LauncherHost>, dir: &TestDir, id: &str) -> (PathBuf, PathBuf) {
+    let base_root = dir.join("base");
+    std::fs::create_dir_all(base_root.join("data")).expect("基座目录");
+    std::fs::write(base_root.join("data").join("a.txt"), b"base").expect("基座文件");
+    content::install_test_instance(
+        &host.layout,
+        id,
+        &base_root,
+        "overlay",
+        vec![content_root_json("data", "data")],
+    )
+    .expect("实例");
+    let overlay = host.layout.overlay_dir(id).expect("overlay");
+    std::fs::create_dir_all(overlay.join("data")).expect("overlay 目录");
+    std::fs::hard_link(
+        base_root.join("data").join("a.txt"),
+        overlay.join("data").join("a.txt"),
+    )
+    .expect("硬链接");
+    (base_root, overlay)
+}
+
 fn apply_ok(
     host: &Arc<LauncherHost>,
     plan_id: &str,
@@ -296,6 +319,49 @@ fn plan_reports_base_file_conflict_and_apply_needs_decision() {
     // 拒绝之后什么都没写
     assert_eq!(
         std::fs::read(game.join("data").join("a.txt")).expect("基础文件还在"),
+        b"base"
+    );
+}
+
+#[test]
+fn overlay_instance_accepts_content_and_never_writes_base() {
+    // 风险：overlay 内容写穿硬链接，改坏只读基座。
+    let dir = TestDir::new("overlay-content");
+    let host = test_host(dir.path());
+    let (base, overlay) = overlay_instance(&host, &dir, "inst-overlay");
+    let archive = make_pack(&dir, "demo.overlay", &[("data", "a.txt", b"pack")]);
+
+    let plan = content::plan(&host, "inst-overlay", &archive.to_string_lossy(), None)
+        .expect("overlay 预检");
+    assert_eq!(plan.conflicts.len(), 1);
+    assert_eq!(plan.conflicts[0].kind, "base-file");
+    apply_ok(
+        &host,
+        &plan.plan_id,
+        Some(vec![ResolutionDto {
+            root_id: "data".to_string(),
+            path: "a.txt".to_string(),
+            action: "overwrite".to_string(),
+        }]),
+    );
+
+    assert_eq!(
+        std::fs::read(overlay.join("data").join("a.txt")).expect("overlay 落盘"),
+        b"pack"
+    );
+    assert_eq!(
+        std::fs::read(base.join("data").join("a.txt")).expect("基座文件"),
+        b"base",
+        "overlay 写入改坏了基座硬链接"
+    );
+
+    content::uninstall(&host, "inst-overlay", "demo.overlay", None).expect("卸载");
+    assert_eq!(
+        std::fs::read(overlay.join("data").join("a.txt")).expect("overlay 回滚"),
+        b"base"
+    );
+    assert_eq!(
+        std::fs::read(base.join("data").join("a.txt")).expect("基座文件"),
         b"base"
     );
 }
