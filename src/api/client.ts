@@ -22,6 +22,10 @@ import type {
   SaveListing,
   TaskDto,
   VerifyResult,
+  WorkshopIndex,
+  WorkshopPackage,
+  WorkshopSource,
+  WorkshopUpdate,
 } from './types';
 
 const call = invoke;
@@ -155,4 +159,45 @@ export const catalog = {
   touhou: (force = false) => call<CatalogPage>('launcher_catalog_touhou', { force }),
   install: (entryId: string, request: CreateInstanceRequest, profile: LaunchProfile) =>
     call<TaskDto>('launcher_catalog_install', { entryId, request, profile }),
+};
+
+/* --------------------------------- 工坊 --------------------------------- */
+
+export const workshop = {
+  sources: () => call<WorkshopSource[]>('launcher_workshop_sources'),
+  addSource: (input: {
+    id: string;
+    name: string;
+    kind: string;
+    location: string;
+    publicKey: string;
+  }) => call<WorkshopSource>('launcher_workshop_source_add', input),
+  removeSource: (id: string) =>
+    call<void>('launcher_workshop_source_remove', { id }),
+  sync: (sourceId: string) =>
+    call<WorkshopIndex>('launcher_workshop_sync', { sourceId }),
+  search: (
+    sourceId: string,
+    query: string,
+    options: { gameId?: string; kind?: string; limit?: number } = {},
+  ) =>
+    call<WorkshopPackage[]>('launcher_workshop_search', {
+      sourceId,
+      query,
+      gameId: options.gameId,
+      kind: options.kind,
+      limit: options.limit,
+    }),
+  pkg: (sourceId: string, packageId: string, version?: string) =>
+    call<WorkshopPackage>('launcher_workshop_package', {
+      sourceId,
+      packageId,
+      version,
+    }),
+  install: (instanceId: string, sourceId: string, packageIds: string[]) =>
+    call<TaskDto>('launcher_workshop_install', { instanceId, sourceId, packageIds }),
+  uninstall: (instanceId: string, packageId: string) =>
+    call<TaskDto>('launcher_workshop_uninstall', { instanceId, packageId }),
+  updates: (instanceId: string, sourceId: string) =>
+    call<WorkshopUpdate[]>('launcher_workshop_updates', { instanceId, sourceId }),
 };

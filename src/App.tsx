@@ -12,9 +12,11 @@ import LibraryView from './views/LibraryView';
 
 const InstanceView = lazy(() => import('./views/InstanceView'));
 const TasksView = lazy(() => import('./views/TasksView'));
+const WorkshopView = lazy(() => import('./views/WorkshopView'));
 
 export type Route =
   | { kind: 'library' }
+  | { kind: 'workshop' }
   | { kind: 'instance'; id: string }
   | { kind: 'tasks' };
 
@@ -65,6 +67,14 @@ export default function App() {
           {copy.nav.library}
         </button>
         <button
+          className={route.kind === 'workshop' ? 'rail-item is-active' : 'rail-item'}
+          aria-current={route.kind === 'workshop'}
+          onClick={() => setRoute({ kind: 'workshop' })}
+        >
+          <span className="rail-glyph">✦</span>
+          {copy.nav.workshop}
+        </button>
+        <button
           className={route.kind === 'tasks' ? 'rail-item is-active' : 'rail-item'}
           aria-current={route.kind === 'tasks'}
           onClick={() => setRoute({ kind: 'tasks' })}
@@ -88,6 +98,7 @@ export default function App() {
             />
           )}
           {route.kind === 'tasks' && <TasksView />}
+          {route.kind === 'workshop' && <WorkshopView />}
         </Suspense>
       </main>
 

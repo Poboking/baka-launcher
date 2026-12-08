@@ -9,6 +9,7 @@
   },
   "nav": {
     "library": "库",
+    "workshop": "工坊",
     "tasks": "任务"
   },
   "actions": {
@@ -77,7 +78,8 @@
     "content-toggle": "启停内容包",
     "save-backup": "备份存档",
     "save-restore": "恢复存档",
-    "save-import": "导入存档"
+    "save-import": "导入存档",
+    "workshop-install": "安装工坊包"
   },
   "tasks": {
     "title": "任务",
@@ -127,8 +129,41 @@
     "issues": "{count} 个问题",
     "confirmUninstall": "卸载「{name}」？它写过的文件会被还原。"
   },
-  "saves": {
-    "empty": "没有存档",
+  "workshop": {
+    "title": "工坊",
+    "sourceCount": "{count} 个源",
+    "packageCount": "{count} 个包",
+    "empty": "还没有工坊源",
+    "emptyHint": "添加一个签名源，索引与内容包会自动校验。",
+    "addSource": "添加源",
+    "removeSource": "移除源",
+    "removeSourceConfirm": "移除「{name}」？已安装的内容不受影响。",
+    "sync": "同步",
+    "syncing": "同步中",
+    "search": "搜索内容包",
+    "noIndex": "这个源还没有索引，先同步一次。",
+    "noResults": "没有匹配的包",
+    "installed": "已安装 {version}",
+    "update": "更新至 {version}",
+    "installTo": "安装到",
+    "pickInstance": "选择实例",
+    "noInstance": "先创建一个实例",
+    "requires": "依赖 {list}",
+    "conflicts": "与 {list} 冲突",
+    "queued": "已加入任务",
+    "signer": "签名者 {id}",
+    "fields": {
+      "id": "标识",
+      "name": "名称",
+      "kind": "类型",
+      "location": "地址",
+      "key": "公钥"
+    },
+    "kindDir": "本地目录",
+    "kindHttps": "HTTPS",
+    "pickIndexDir": "选择索引目录"
+  },
+  "saves": {    "empty": "没有存档",
     "backups": "备份",
     "noBackups": "没有备份",
     "backupAll": "备份当前存档",

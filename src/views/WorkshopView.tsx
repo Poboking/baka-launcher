@@ -1,0 +1,465 @@
+/**
+ * 工坊：签名源 → 索引 → 装进实例。
+ *
+ * 一个屏幕只有一个主操作：有源时是「搜索 + 安装」，没有源时是「添加源」。
+ * 签名与依赖全部由宿主判定，这里只显示结论（已安装 / 可更新 / 缺依赖），
+ * 不在前端复算一遍版本语义——两套判定迟早会说出不同的话。
+ */
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { content as contentApi, workshop as shopApi } from '../api/client';
+import type {
+  InstalledContent,
+  InstanceDto,
+  WorkshopPackage,
+  WorkshopSource,
+  WorkshopUpdate,
+} from '../api/types';
+import { copy, f } from '../copy';
+import { formatBytes, lastSegment } from '../lib/format';
+import { refreshTasks, reportFrom, reportError, useLibrary } from '../store/launcher';
+
+type Busy = 'add' | 'sync' | 'search' | 'install' | null;
+
+const SOURCE_KINDS: WorkshopSource['kind'][] = ['dir', 'https'];
+
+function kindLabel(kind: string): string {
+  if (kind === 'dir') return copy.workshop.kindDir;
+  if (kind === 'https') return copy.workshop.kindHttps;
+  return kind;
+}
+
+function SourceForm({ onDone }: { onDone: () => void }) {
+  const [id, setId] = useState('');
+  const [name, setName] = useState('');
+  const [kind, setKind] = useState<WorkshopSource['kind']>('dir');
+  const [location, setLocation] = useState('');
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    setBusy(true);
+    try {
+      await shopApi.addSource({ id, name, kind, location, publicKey: key });
+      onDone();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const ready = id.trim() && location.trim() && key.trim().length === 64;
+
+  return (
+    <form
+      className="form-grid"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (ready) void submit();
+      }}
+    >
+      <label className="field">
+        <span>{copy.workshop.fields.id}</span>
+        <input
+          className="mono"
+          value={id}
+          onChange={(event) => setId(event.target.value)}
+          placeholder="era-community"
+          autoComplete="off"
+        />
+      </label>
+      <label className="field">
+        <span>{copy.workshop.fields.name}</span>
+        <input value={name} onChange={(event) => setName(event.target.value)} />
+      </label>
+      <div className="segmented">
+        {SOURCE_KINDS.map((option) => (
+          <button
+            key={option}
+            type="button"
+            className={option === kind ? 'seg is-active' : 'seg'}
+            onClick={() => setKind(option)}
+          >
+            {kindLabel(option)}
+          </button>
+        ))}
+      </div>
+      <label className="field">
+        <span>{copy.workshop.fields.location}</span>
+        <input
+          className="mono"
+          value={location}
+          onChange={(event) => setLocation(event.target.value)}
+          placeholder={kind === 'dir' ? 'D:\\era-workshop' : 'https://…/index.json'}
+          autoComplete="off"
+        />
+      </label>
+      <label className="field">
+        <span>{copy.workshop.fields.key}</span>
+        <input
+          className="mono"
+          value={key}
+          onChange={(event) => setKey(event.target.value)}
+          placeholder="64 位十六进制"
+          autoComplete="off"
+        />
+      </label>
+      <div className="view-actions">
+        <button className="button primary" type="submit" disabled={!ready || busy}>
+          {copy.workshop.addSource}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function PackageRow({
+  item,
+  installed,
+  update,
+  canInstall,
+  onInstall,
+  onUninstall,
+  busy,
+}: {
+  item: WorkshopPackage;
+  installed?: InstalledContent;
+  update?: WorkshopUpdate;
+  canInstall: boolean;
+  onInstall: () => void;
+  onUninstall: () => void;
+  busy: boolean;
+}) {
+  return (
+    <li className="row-item">
+      <div className="row-main">
+        <div className="row-title">
+          <span>{item.name || item.id}</span>
+          <span className="mono muted">v{item.version}</span>
+          {item.kind && <span className="pill">{item.kind}</span>}
+          {installed && !update && (
+            <span className="pill state-succeeded">
+              {f(copy.workshop.installed, { version: installed.manifest.version })}
+            </span>
+          )}
+          {update && (
+            <span className="pill state-running">
+              {f(copy.workshop.update, { version: update.availableVersion })}
+            </span>
+          )}
+        </div>
+        {item.description && <div className="row-sub">{item.description}</div>}
+        <div className="row-sub muted">
+          {item.author && <span>{item.author}</span>}
+          {item.size > 0 && <span>{formatBytes(item.size)}</span>}
+          {item.requires.length > 0 && (
+            <span>
+              {f(copy.workshop.requires, {
+                list: item.requires.map((need) => need.id).join('、'),
+              })}
+            </span>
+          )}
+          {item.conflicts.length > 0 && (
+            <span>
+              {f(copy.workshop.conflicts, { list: item.conflicts.join('、') })}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="row-actions">
+        {installed && (
+          <button className="button ghost tiny" onClick={onUninstall} disabled={busy}>
+            {copy.actions.uninstall}
+          </button>
+        )}
+        <button
+          className="button tiny"
+          onClick={onInstall}
+          disabled={busy || !canInstall || (installed !== undefined && update === undefined)}
+        >
+          {update ? copy.actions.apply : copy.actions.installPack}
+        </button>
+      </div>
+    </li>
+  );
+}
+
+export default function WorkshopView() {
+  const { items: instances } = useLibrary();
+  const [sources, setSources] = useState<WorkshopSource[]>([]);
+  const [activeId, setActiveId] = useState<string>('');
+  const [adding, setAdding] = useState(false);
+  const [packages, setPackages] = useState<WorkshopPackage[] | null>(null);
+  const [query, setQuery] = useState('');
+  const [instanceId, setInstanceId] = useState('');
+  const [installed, setInstalled] = useState<InstalledContent[]>([]);
+  const [updates, setUpdates] = useState<WorkshopUpdate[]>([]);
+  const [busy, setBusy] = useState<Busy>(null);
+
+  const active = sources.find((source) => source.id === activeId) ?? sources[0];
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const list = await shopApi.sources();
+        setSources(list);
+        if (list.length > 0) setActiveId(list[0].id);
+      } catch (raw) {
+        reportFrom(raw);
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    if (!instanceId && instances.length > 0) setInstanceId(instances[0].id);
+  }, [instances, instanceId]);
+
+  const reloadInstalled = useCallback(async () => {
+    if (!instanceId) {
+      setInstalled([]);
+      setUpdates([]);
+      return;
+    }
+    try {
+      setInstalled(await contentApi.list(instanceId));
+      if (active) setUpdates(await shopApi.updates(instanceId, active.id));
+      else setUpdates([]);
+    } catch (raw) {
+      reportFrom(raw);
+    }
+  }, [instanceId, active]);
+
+  useEffect(() => {
+    void reloadInstalled();
+  }, [reloadInstalled]);
+
+  const runSearch = useCallback(
+    async (sourceId: string, text: string) => {
+      if (!sourceId) return;
+      setBusy('search');
+      try {
+        setPackages(await shopApi.search(sourceId, text));
+      } catch (raw) {
+        reportFrom(raw);
+      } finally {
+        setBusy(null);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!active) {
+      setPackages(null);
+      return;
+    }
+    void runSearch(active.id, '');
+    // 只在切源时重载一次；输入框的搜索走 onSubmit。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active?.id]);
+
+  const sync = async () => {
+    if (!active) return;
+    setBusy('sync');
+    try {
+      const index = await shopApi.sync(active.id);
+      setPackages(index.packages);
+      setSources((list) =>
+        list.map((source) =>
+          source.id === active.id
+            ? { ...source, packageCount: index.packages.length }
+            : source,
+        ),
+      );
+      await reloadInstalled();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const removeSource = async () => {
+    if (!active) return;
+    if (!window.confirm(f(copy.workshop.removeSourceConfirm, { name: active.name }))) return;
+    try {
+      await shopApi.removeSource(active.id);
+      const list = await shopApi.sources();
+      setSources(list);
+      setActiveId(list[0]?.id ?? '');
+      setPackages(null);
+    } catch (raw) {
+      reportFrom(raw);
+    }
+  };
+
+  const install = async (item: WorkshopPackage) => {
+    if (!instanceId) {
+      reportError({ message: copy.workshop.noInstance });
+      return;
+    }
+    setBusy('install');
+    try {
+      await shopApi.install(instanceId, active.id, [item.id]);
+      await Promise.all([refreshTasks(), reloadInstalled()]);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const uninstall = async (item: WorkshopPackage) => {
+    if (!instanceId) return;
+    setBusy('install');
+    try {
+      await shopApi.uninstall(instanceId, item.id);
+      await Promise.all([refreshTasks(), reloadInstalled()]);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const installedById = useMemo(() => {
+    const map = new Map<string, InstalledContent>();
+    for (const pack of installed) map.set(pack.manifest.id, pack);
+    return map;
+  }, [installed]);
+
+  const updatesById = useMemo(() => {
+    const map = new Map<string, WorkshopUpdate>();
+    for (const update of updates) map.set(update.id, update);
+    return map;
+  }, [updates]);
+
+  return (
+    <div className="view">
+      <header className="view-head">
+        <div>
+          <h1>{copy.workshop.title}</h1>
+          <span className="view-sub">
+            {f(copy.workshop.sourceCount, { count: sources.length })}
+          </span>
+        </div>
+        <div className="view-actions">
+          {instances.length > 0 && (
+            <select
+              className="button ghost"
+              value={instanceId}
+              onChange={(event) => setInstanceId(event.target.value)}
+              aria-label={copy.workshop.pickInstance}
+            >
+              {instances.map((item: InstanceDto) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+          )}
+          {active && (
+            <button className="button ghost" onClick={() => void sync()} disabled={busy !== null}>
+              {busy === 'sync' ? copy.workshop.syncing : copy.workshop.sync}
+            </button>
+          )}
+          {active && (
+            <button className="button ghost tiny" onClick={() => void removeSource()}>
+              {copy.workshop.removeSource}
+            </button>
+          )}
+          <button className="button" onClick={() => setAdding((open) => !open)}>
+            {copy.workshop.addSource}
+          </button>
+        </div>
+      </header>
+
+      {adding && <SourceForm onDone={() => setAdding(false)} />}
+
+      {sources.length > 1 && (
+        <div className="segmented">
+          {sources.map((source) => (
+            <button
+              key={source.id}
+              className={source.id === active?.id ? 'seg is-active' : 'seg'}
+              onClick={() => setActiveId(source.id)}
+            >
+              {source.name}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {!active && !adding && (
+        <div className="empty">
+          <div className="empty-mark">ば</div>
+          <div className="empty-title">{copy.workshop.empty}</div>
+          <div className="empty-hint">{copy.workshop.emptyHint}</div>
+          <div className="empty-actions">
+            <button className="button primary" onClick={() => setAdding(true)}>
+              {copy.workshop.addSource}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {active && (
+        <form
+          className="workshop-search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void runSearch(active.id, query);
+          }}
+        >
+          <input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={copy.workshop.search}
+            aria-label={copy.workshop.search}
+          />
+          <button className="button tiny" type="submit" disabled={busy !== null}>
+            {copy.workshop.search}
+          </button>
+        </form>
+      )}
+
+      {active && packages !== null && packages.length === 0 && (
+        <div className="empty-inline">
+          {active.packageCount == null && !query.trim()
+            ? copy.workshop.noIndex
+            : copy.workshop.noResults}
+        </div>
+      )}
+
+      {active && packages !== null && packages.length > 0 && instances.length === 0 && (
+        <div className="empty-inline">{copy.workshop.noInstance}</div>
+      )}
+
+      {active && packages !== null && packages.length > 0 && (
+        <ul className="rows">
+          {packages.map((item) => (
+            <PackageRow
+              key={`${item.id}@${item.version}`}
+              item={item}
+              installed={installedById.get(item.id)}
+              update={updatesById.get(item.id)}
+              canInstall={Boolean(instanceId)}
+              busy={busy !== null}
+              onInstall={() => void install(item)}
+              onUninstall={() => void uninstall(item)}
+            />
+          ))}
+        </ul>
+      )}
+
+      {active && (
+        <div className="view-sub muted">
+          {lastSegment(active.location)}
+          {active.packageCount != null
+            ? ` · ${f(copy.workshop.packageCount, { count: active.packageCount })}`
+            : ''}
+        </div>
+      )}
+    </div>
+  );
+}

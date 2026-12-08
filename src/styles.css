@@ -931,8 +931,77 @@ body {
   font-size: 13px;
 }
 
-/* ------------------------------- 可访问性 ------------------------------- */
+/* -------------------------------- 工坊 -------------------------------- */
 
+.form-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 720px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--ink-1);
+}
+
+.field {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.field input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--ink-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.field input::placeholder {
+  color: var(--faint);
+}
+
+.field input:focus {
+  border-color: var(--sakura);
+  outline: none;
+}
+
+.form-grid .segmented {
+  align-self: flex-start;
+  margin-left: 84px;
+}
+
+.workshop-search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  max-width: 420px;
+}
+
+.workshop-search input {
+  flex: 1;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--ink-1);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.workshop-search input:focus {
+  border-color: var(--sakura);
+  outline: none;
+}
+
+/* ------------------------------- 可访问性 ------------------------------- */
 :focus-visible {
   outline: 2px solid var(--azure);
   outline-offset: 2px;

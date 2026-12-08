@@ -330,3 +330,58 @@ export interface LaunchProfile {
   contentRoots: Required<RootSpec>[];
   warnings: string[];
 }
+
+/* -------------------------------- 工坊 -------------------------------- */
+
+/** `launcher_workshop_sources`：一个源 = 一把公钥 + 一个索引地址。 */
+export interface WorkshopSource {
+  id: string;
+  name: string;
+  kind: 'dir' | 'https' | 'git';
+  location: string;
+  publicKey: string;
+  addedAt: string;
+  lastSyncAt?: string | null;
+  packageCount?: number | null;
+}
+
+export interface IndexRequirement {
+  id: string;
+  version: string;
+}
+
+/** 索引里的一条包（详情与列表共用这一形状）。 */
+export interface WorkshopPackage {
+  id: string;
+  name: string;
+  version: string;
+  kind: string;
+  gameId: string;
+  description: string;
+  author?: string | null;
+  license?: string | null;
+  homepage?: string | null;
+  tags: string[];
+  capabilities: string[];
+  downloadUrl: string;
+  sha256: string;
+  size: number;
+  loadOrder: number;
+  requires: IndexRequirement[];
+  conflicts: string[];
+  updatedAt?: string | null;
+}
+
+export interface WorkshopIndex {
+  schemaVersion: number;
+  source: string;
+  generatedAt?: string | null;
+  packages: WorkshopPackage[];
+}
+
+export interface WorkshopUpdate {
+  id: string;
+  installedVersion: string;
+  availableVersion: string;
+  sha256: string;
+}
