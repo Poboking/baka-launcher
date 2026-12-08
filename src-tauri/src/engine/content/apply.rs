@@ -178,13 +178,24 @@ pub(crate) fn apply_with(
     // 事务必须在拿到单飞锁之后、停稳游戏之后拍：快照不能拍到运行中的半棵树。
     ensure_stopped(host, &instance_id)?;
     let instance = store::load_instance(&layout, &instance_id)?;
-    let mut txn = transaction::Transaction::begin(
+    // 定点事务：这次要写哪些文件计划里全有，只快照这几个。整根快照要按文件数
+    // 建硬链接（16k 文件 ≈ 155 s，本机一个链接 15 ms），装个 1 KB 的包要两分半。
+    let mut touched: Vec<String> = stored.staged.iter().map(|file| file.path.clone()).collect();
+    touched.sort();
+    touched.dedup();
+    let root_name = if instance.isolation == "overlay" {
+        "overlay"
+    } else {
+        "game"
+    };
+    let mut txn = transaction::Transaction::begin_scoped(
         host,
         &instance,
         "content-install",
         &format!("安装 {}", stored.manifest.id),
+        root_name,
+        &touched,
     )?;
-
     let mut task = tasks::begin(host, Some(&instance_id), "content-install");
     let mut flags: CancelFlags = vec![task.cancel.clone()];
     if let Some(extra) = extra_cancel {

@@ -72,6 +72,29 @@ struct Journal {
     #[serde(default)]
     save_paths: Vec<String>,
     roots: Vec<SnapshotRoot>,
+    /// 定点事务：只记“这次要动的那几个文件”，空的表示整根快照（老事务都是这种）。
+    ///
+    /// 整根快照要按文件数创建硬链接，16k 文件的实例实测 155 s（本机建链接 ~15 ms/个），
+    /// 装一个 1 KB 的内容包要两分半——所以内容包这种“写哪些文件事先就知道”的操作
+    /// 只快照那几个文件，回滚也按文件还原。
+    #[serde(default)]
+    touches: Vec<TouchSet>,
+}
+
+/// 一个根下这次会被写到的文件。`existed=false` 表示操作前不存在，回滚要删掉。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TouchSet {
+    /// `overlay` / `content` / `game`
+    name: String,
+    touches: Vec<TouchEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TouchEntry {
+    path: String,
+    existed: bool,
 }
 
 pub struct Transaction {
@@ -292,6 +315,105 @@ impl Transaction {
             save_root,
             save_paths,
             roots,
+            touches: Vec::new(),
+        };
+        if let Err(err) = write_journal(&dir, &journal) {
+            let _ = remove_path(&dir);
+            return Err(err);
+        }
+        Ok(Some(Self { dir, journal }))
+    }
+
+    /// 定点事务：只快照 `paths`（相对实例根下的 `root_name`），回滚也只还原这些文件。
+    ///
+    /// 给“写哪些文件事先就知道”的操作用（内容包安装/卸载）。`paths` 里的文件不存在时
+    /// 记 `existed=false`，回滚删掉它们；存在的做硬链接（每个 ~15 ms，与整根快照的
+    /// 16k 个链接相比是数量级差）。
+    pub fn begin_scoped(
+        host: &Arc<LauncherHost>,
+        instance: &StoredInstance,
+        kind: &str,
+        label: &str,
+        root_name: &str,
+        paths: &[String],
+    ) -> LauncherResult<Option<Self>> {
+        if !matches!(root_name, "overlay" | "content" | "game") {
+            return Err(internal("事务根名非法").detail(root_name.to_string()));
+        }
+        if instance.isolation == "shared" {
+            return Ok(None);
+        }
+        let layout = &host.layout;
+        let id = new_txn_id(host);
+        let dir = layout.transaction_dir(&instance.id, &id)?;
+        if dir.exists() {
+            return Err(internal("事务目录已存在").detail(dir.display().to_string()));
+        }
+        std::fs::create_dir_all(&dir).map_err(|err| io_failure("创建事务目录", &dir, &err))?;
+        let live_root = layout.instance_root(&instance.id)?.join(root_name);
+        let snapshot_root = dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR).join(root_name);
+        let mut touches = Vec::with_capacity(paths.len());
+
+        let result = (|| -> LauncherResult<()> {
+            for relative in paths {
+                let live = paths::resolve_relative(&live_root, relative)?;
+                if !live.is_file() {
+                    touches.push(TouchEntry {
+                        path: relative.clone(),
+                        existed: false,
+                    });
+                    continue;
+                }
+                let snapshot = paths::resolve_relative(&snapshot_root, relative)?;
+                if let Some(parent) = snapshot.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|err| io_failure("创建事务快照目录", parent, &err))?;
+                }
+                if std::fs::hard_link(&live, &snapshot).is_err() {
+                    std::fs::copy(&live, &snapshot)
+                        .map_err(|err| io_failure("复制事务快照文件", &snapshot, &err))?;
+                }
+                touches.push(TouchEntry {
+                    path: relative.clone(),
+                    existed: true,
+                });
+            }
+            let manifest_path = layout.manifest_file(&instance.id)?;
+            let manifest = std::fs::read(&manifest_path)
+                .map_err(|err| io_failure("读取实例清单", &manifest_path, &err))?;
+            store::atomic_write(&dir.join(paths::TRANSACTION_INSTANCE_FILE), &manifest)?;
+            Ok(())
+        })();
+
+        if let Err(err) = result {
+            let _ = remove_path(&dir);
+            return Err(err);
+        }
+
+        let now = iso_now();
+        let save_root = if instance.isolation == "overlay" {
+            "overlay".to_string()
+        } else {
+            "game".to_string()
+        };
+        let journal = Journal {
+            schema_version: TRANSACTION_SCHEMA_VERSION,
+            id,
+            instance_id: instance.id.clone(),
+            kind: kind.to_string(),
+            label: label.to_string(),
+            state: "active".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
+            base_before: instance.base_id.clone(),
+            base_after: None,
+            save_root,
+            save_paths: Vec::new(),
+            roots: Vec::new(),
+            touches: vec![TouchSet {
+                name: root_name.to_string(),
+                touches,
+            }],
         };
         if let Err(err) = write_journal(&dir, &journal) {
             let _ = remove_path(&dir);
@@ -334,6 +456,9 @@ impl Transaction {
 }
 
 fn restore_roots(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> LauncherResult<()> {
+    if !journal.touches.is_empty() {
+        return restore_touches(layout, dir, journal);
+    }
     let instance_root = layout.instance_root(&journal.instance_id)?;
     let old_root = dir.join("old");
     let keep_root = dir.join("save-keep");
@@ -422,6 +547,51 @@ fn restore_roots(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> Laun
     store::atomic_write(&layout.manifest_file(&journal.instance_id)?, &bytes)?;
     let _ = remove_path(&old_root);
     let _ = remove_path(&keep_root);
+    Ok(())
+}
+
+/// 定点回滚：只动 `touches` 里那几个文件——操作前存在的换回去，操作前不存在的删掉。
+///
+/// 存档压根不在 touches 里（内容包只写内容根），所以不需要整根的存档挪移。
+fn restore_touches(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> LauncherResult<()> {
+    let instance_root = layout.instance_root(&journal.instance_id)?;
+    for set in &journal.touches {
+        if !matches!(set.name.as_str(), "overlay" | "content" | "game") {
+            return Err(internal("事务快照根名非法").detail(set.name.clone()));
+        }
+        let live_root = instance_root.join(&set.name);
+        let snapshot_root = dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR).join(&set.name);
+        for entry in &set.touches {
+            let live = paths::resolve_relative(&live_root, &entry.path)?;
+            if !entry.existed {
+                // 这次操作新建的文件：回滚就是把它们删掉。
+                let _ = remove_path(&live);
+                continue;
+            }
+            let snapshot = paths::resolve_relative(&snapshot_root, &entry.path)?;
+            if !snapshot.exists() {
+                // 已经换回去过（快照被 rename 走了）：live 在就算幂等完成。
+                if live.exists() {
+                    continue;
+                }
+                return Err(
+                    internal("事务快照缺失，无法恢复").detail(snapshot.display().to_string())
+                );
+            }
+            if let Some(parent) = live.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| io_failure("创建回滚目标目录", parent, &err))?;
+            }
+            let _ = remove_path(&live);
+            std::fs::rename(&snapshot, &live)
+                .map_err(|err| io_failure("换回事务快照文件", &live, &err))?;
+        }
+    }
+
+    let manifest_backup = dir.join(paths::TRANSACTION_INSTANCE_FILE);
+    let bytes = std::fs::read(&manifest_backup)
+        .map_err(|err| io_failure("读取事务实例清单", &manifest_backup, &err))?;
+    store::atomic_write(&layout.manifest_file(&journal.instance_id)?, &bytes)?;
     Ok(())
 }
 
@@ -676,6 +846,54 @@ mod tests {
         assert_eq!(
             store::load_instance(&layout, "inst-1").unwrap().name,
             "before"
+        );
+    }
+
+    #[test]
+    fn scoped_rollback_restores_only_touched_files() {
+        // 风险：定点事务漏记“这次新建的文件”，回滚后残留半套内容包；
+        // 或者反过来把没碰过的文件一起删掉。
+        let app = TestDir::new("p4-txn-scoped");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let instance = instance(&layout, "inst-1");
+        let host = host(&app);
+        let overlay = layout.overlay_dir("inst-1").unwrap();
+        std::fs::write(overlay.join("untouched.txt"), b"stay").unwrap();
+
+        let mut txn = Transaction::begin_scoped(
+            &host,
+            &instance,
+            "content-install",
+            "test",
+            "overlay",
+            &["a.txt".to_string(), "new.txt".to_string()],
+        )
+        .unwrap()
+        .unwrap();
+        // 模拟安装：覆盖 a.txt（基座链接）、新建 new.txt。
+        store::atomic_write(&overlay.join("a.txt"), b"pack").unwrap();
+        std::fs::write(overlay.join("new.txt"), b"pack").unwrap();
+
+        let problems = txn.rollback(&layout);
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"base");
+        assert!(!overlay.join("new.txt").exists(), "新建的文件要收掉");
+        assert_eq!(
+            std::fs::read(overlay.join("untouched.txt")).unwrap(),
+            b"stay",
+            "没列进事务的文件不许动"
+        );
+        assert_eq!(
+            std::fs::read(
+                layout
+                    .base_files_dir("eratw", "base-1")
+                    .unwrap()
+                    .join("a.txt")
+            )
+            .unwrap(),
+            b"base",
+            "基座只读"
         );
     }
 
