@@ -39,6 +39,10 @@ use super::{iso_now, LauncherHost};
 pub const TRANSACTION_SCHEMA_VERSION: u32 = 1;
 const KEEP_TRANSACTIONS: usize = 10;
 
+/// 整根快照（老格式与切基座）只留最近两代：恢复是「一步一步往回走」的，
+/// 只有一个点就没法再退一格；再多也只是把 16k 个硬链接留着占目录条目。
+const KEEP_FULL_SNAPSHOTS: usize = 2;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SnapshotRoot {
@@ -763,18 +767,28 @@ fn prune_transactions(
             )
         })
         .collect();
-    if removable.len() <= keep {
-        return Ok(());
-    }
     removable.sort_by(|a, b| {
         a.created_at
             .cmp(&b.created_at)
             .then_with(|| a.id.cmp(&b.id))
     });
-    let excess = removable.len() - keep;
-    for journal in removable.into_iter().take(excess) {
-        if let Ok(dir) = layout.transaction_dir(instance_id, &journal.id) {
-            let _ = remove_path(&dir);
+    // 整根快照（老格式）一个就装 16k 个硬链接：恢复上次正常状态只要最近一个，
+    // 更早的没有任何入口能用到，留着只会让目录扫描、体积统计和资源管理器一起变慢。
+    let mut full_kept = 0usize;
+    let mut scoped_kept = 0usize;
+    for journal in removable.into_iter().rev() {
+        let full = journal.roots.iter().any(|root| root.files > 0);
+        let beyond = if full {
+            full_kept += 1;
+            full_kept > KEEP_FULL_SNAPSHOTS
+        } else {
+            scoped_kept += 1;
+            scoped_kept > keep
+        };
+        if beyond {
+            if let Ok(dir) = layout.transaction_dir(instance_id, &journal.id) {
+                let _ = remove_path(&dir);
+            }
         }
     }
     Ok(())
@@ -963,6 +977,39 @@ mod tests {
             b"orig"
         );
         assert!(!overlay.join("sub").join("fresh.txt").exists());
+    }
+
+    #[test]
+    fn prune_keeps_two_newest_full_snapshots() {
+        // 风险：整根快照按数量保留，几个老事务就攒下十几万目录条目，目录扫描、
+        // 体积统计、资源管理器全被拖慢；而只留一个又会断掉「一步一步往回走」。
+        let app = TestDir::new("p4-txn-prune-full");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let instance = instance(&layout, "inst-1");
+        let host = host(&app);
+
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let mut txn = Transaction::begin(&host, &instance, "content-install", "test")
+                .unwrap()
+                .unwrap();
+            ids.push(txn.journal.id.clone());
+            txn.commit(&layout).unwrap();
+            // 创建时间精确到秒，同一秒内排序退回 id；睡一下让顺序确定。
+            std::thread::sleep(std::time::Duration::from_millis(1100));
+        }
+
+        let mut left: Vec<String> = list_journals(&layout, "inst-1")
+            .unwrap()
+            .into_iter()
+            .map(|journal| journal.id)
+            .collect();
+        left.sort();
+        assert_eq!(left.len(), 2, "整根快照只留两代");
+        let mut expected = vec![ids[1].clone(), ids[2].clone()];
+        expected.sort();
+        assert_eq!(left, expected, "留下的必须是最新两代");
     }
 
     #[test]
