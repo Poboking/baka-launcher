@@ -357,7 +357,7 @@ export default function App() {
 
   const openFolder = async (id: string) => {
     try {
-      await invoke('launcher_instance_open_folder', { instanceId: id });
+      await invoke('launcher_instance_open_folder', { instanceId: id, which: 'game' });
     } catch (err) {
       setError(errorOf(err));
     }
