@@ -1910,6 +1910,205 @@ fn smoke_real_eratw_launch() {
     eprintln!("事件条数：{}", events.lock().unwrap().len());
 }
 
+/// 真机内容包 E2E（默认忽略）：`BAKA_SMOKE_GAME` 指向 eraTW 根目录。
+///
+/// 判据全是**盘上事实**：装包只动 overlay、源目录清单逐条不变、停用/启用可逆、卸载后干净。
+/// 走与 UI 相同的宿主命令路径（探测 → 建 overlay 实例 → 预检 → 应用 → 启停 → 停用 → 卸载）。
+#[test]
+#[ignore = "真实语料 E2E：需设置 BAKA_SMOKE_GAME"]
+fn smoke_real_eratw_content_pack() {
+    use std::io::Write;
+
+    let Ok(dir) = std::env::var("BAKA_SMOKE_GAME") else {
+        eprintln!("跳过：未设置 BAKA_SMOKE_GAME");
+        return;
+    };
+    let source = PathBuf::from(&dir);
+    assert!(source.is_dir(), "语料目录不存在：{dir}");
+    assert!(
+        !source.join("ERB").join("BAKA_SMOKE.ERB").exists(),
+        "源目录里已有同名文件，这只包不适合做冒烟"
+    );
+
+    let app = TestDir::new("smoke-pack");
+    let (host, _events) = test_host(app.path());
+    store::approve_source_root(&host.layout, &source, "2026-12-09T00:00:00Z").unwrap();
+    let before = Manifest::build(&source).expect("建源目录清单");
+
+    // 1. 建 overlay 实例：内容根与 `src/lib/era.ts` 的 eraProfile 一致
+    let candidates = crate::games::era::probe_candidates(&dir).expect("探测失败");
+    let candidate = candidates.first().expect("根层没有 Emuera*.exe").clone();
+    let content_root = |id: &str, relative: &str| {
+        serde_json::json!({
+            "id": id,
+            "label": id,
+            "relativePath": relative,
+            "accepts": ["script", "mod", "patch", "data", "resource", "plugin"],
+            "writableInShared": false
+        })
+    };
+    let request = crate::host::commands::CreateInstanceRequest {
+        name: "eratw-pack".to_string(),
+        source_root: dir.clone(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: candidate.id.clone(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::host::commands::LaunchProfileDto {
+        candidate_id: candidate.id.clone(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: candidate.relative_path.clone(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: vec![serde_json::json!({
+            "id": "saves",
+            "label": "sav",
+            "relativePath": "sav",
+            "format": "emuera",
+            "writableInShared": false
+        })],
+        content_roots: vec![content_root("erb", "ERB"), content_root("csv", "CSV")],
+        warnings: Vec::new(),
+    };
+    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例失败");
+    let id = created.instance.instance.id.clone();
+    assert!(
+        wait_until(
+            || store::load_instance(&host.layout, &id)
+                .map(|item| item.state == "ready")
+                .unwrap_or(false),
+            Duration::from_secs(600)
+        ),
+        "overlay 创建超时"
+    );
+
+    // 2. 造包：`pack.json` 清单口径与载荷条目名 = `{rootId}/{path}`
+    let payload: [(&str, &[u8]); 2] = [
+        ("erb/BAKA_SMOKE.ERB", b"PRINTL BAKA-SMOKE\n"),
+        ("erb/sub/BAKA_SMOKE_2.ERB", b"PRINTL BAKA-SMOKE-2\n"),
+    ];
+    let files: Vec<Value> = payload
+        .iter()
+        .map(|(name, bytes)| {
+            let path = name.strip_prefix("erb/").expect("载荷条目名");
+            serde_json::json!({
+                "rootId": "erb",
+                "path": path,
+                "sha256": trust::sha256_bytes(bytes),
+                "size": bytes.len(),
+            })
+        })
+        .collect();
+    let manifest = serde_json::json!({
+        "schemaVersion": 1,
+        "id": "baka.smoke",
+        "name": "冒烟测试包",
+        "version": "1.0.0",
+        "kind": "script",
+        "gameId": "eratw",
+        "files": files,
+        "loadOrder": 0,
+        "description": "真实语料 E2E",
+    });
+    let archive = app.join("baka-smoke-pack.zip");
+    {
+        let file = std::fs::File::create(&archive).expect("建 ZIP");
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("pack.json", options).expect("清单条目");
+        writer
+            .write_all(&serde_json::to_vec_pretty(&manifest).expect("序列化清单"))
+            .expect("写清单");
+        for (name, bytes) in payload {
+            writer.start_file(name, options).expect("载荷条目");
+            writer.write_all(bytes).expect("写载荷");
+        }
+        writer.finish().expect("收尾");
+    }
+
+    // 3. 预检 → 应用：新鲜 overlay 不应与基座冲突
+    let plan = super::content::plan(&host, &id, &archive.to_string_lossy(), None).expect("预检");
+    assert_eq!(plan.manifest.files.len(), 2, "{plan:?}");
+    assert!(plan.conflicts.is_empty(), "新鲜实例不该有冲突：{:?}", plan.conflicts);
+    let applied = super::content::apply(&host, &plan.plan_id, None).expect("应用失败");
+    assert_eq!(applied.state, "succeeded", "{applied:?}");
+
+    let root = store::load_instance(&host.layout, &id)
+        .unwrap()
+        .game_root(&host.layout)
+        .unwrap();
+    assert_eq!(
+        std::fs::read(root.join("ERB").join("BAKA_SMOKE.ERB")).expect("overlay 落盘"),
+        b"PRINTL BAKA-SMOKE\n"
+    );
+    assert!(root.join("ERB").join("sub").join("BAKA_SMOKE_2.ERB").is_file());
+    assert!(
+        !source.join("ERB").join("BAKA_SMOKE.ERB").exists(),
+        "内容包写穿了基座"
+    );
+    let packs = super::content::list(&host, &id).expect("列内容包");
+    assert_eq!(packs.len(), 1);
+    assert_eq!(packs[0].manifest.id, "baka.smoke");
+    assert!(packs[0].enabled);
+    eprintln!("内容包状态：{}", packs[0].status);
+
+    // 4. 启停：装包后的实例必须仍能起
+    let instance = store::load_instance(&host.layout, &id).unwrap();
+    let target = super::process::resolve_executable(&instance, &root).unwrap();
+    let digest = trust::sha256_file(&target).unwrap();
+    let mut instance = instance;
+    instance.executable_trust = Some(trust::make_auto_trust(&digest, "2026-12-09T00:00:00Z"));
+    store::save_instance(&host.layout, &instance).unwrap();
+    let started = super::process::start_blocking(&host, &id).expect("启动失败");
+    assert_eq!(started.state, "running", "{started:?}");
+    std::thread::sleep(Duration::from_secs(4));
+    let stopped = super::process::stop_blocking(&host, &id, false, Some(5000)).expect("停止失败");
+    eprintln!("停止读数：{} reason={:?}", stopped.state, stopped.exit_reason);
+    assert!(!host.running_map().contains_key(&id), "进程表没有清空");
+
+    // 5. 停用 / 启用：撤下与重放都必须可逆，且不碰基座
+    let disabled = super::content::set_enabled(&host, &id, "baka.smoke", false).expect("停用");
+    assert_eq!(disabled.state, "succeeded", "{disabled:?}");
+    assert!(
+        !root.join("ERB").join("BAKA_SMOKE.ERB").exists(),
+        "停用后文件必须撤下"
+    );
+    let enabled = super::content::set_enabled(&host, &id, "baka.smoke", true).expect("启用");
+    assert_eq!(enabled.state, "succeeded", "{enabled:?}");
+    assert_eq!(
+        std::fs::read(root.join("ERB").join("BAKA_SMOKE.ERB")).expect("重放"),
+        b"PRINTL BAKA-SMOKE\n"
+    );
+
+    // 6. 卸载：文件、包目录、ownership 全清
+    let removed = super::content::uninstall(&host, &id, "baka.smoke", None).expect("卸载失败");
+    assert_eq!(removed.state, "succeeded", "{removed:?}");
+    assert!(!root.join("ERB").join("BAKA_SMOKE.ERB").exists(), "卸载残留");
+    assert!(!root.join("ERB").join("sub").join("BAKA_SMOKE_2.ERB").exists());
+    assert!(
+        super::content::list(&host, &id).expect("列内容包").is_empty(),
+        "包记录未清"
+    );
+
+    // 7. 源目录逐条不变（清单逐文件比对，含 size 与 BLAKE3）
+    let after = Manifest::build(&source).expect("重建源目录清单");
+    assert_eq!(before.files, after.files, "源目录被写坏了");
+    eprintln!("源目录 {} 文件，E2E 全绿", after.files.len());
+}
+
 fn zip_with_game() -> Vec<u8> {
     use std::io::Write;
     let mut cursor = std::io::Cursor::new(Vec::new());
