@@ -191,7 +191,17 @@ export default function SavesPanel({
         </ul>
       )}
 
-      <h3 className="section-title">{copy.saves.backups}</h3>
+      <h3 className="section-title">
+        {copy.saves.backups}
+        {backups !== null && backups.length > 0 && (
+          <span className="muted">
+            {f(copy.saves.backupsSummary, {
+              count: backups.length,
+              size: formatBytes(backups.reduce((sum, item) => sum + item.bytes, 0)),
+            })}
+          </span>
+        )}
+      </h3>
 
       {backups !== null && backups.length === 0 && (
         <div className="empty-inline">{copy.saves.noBackups}</div>
