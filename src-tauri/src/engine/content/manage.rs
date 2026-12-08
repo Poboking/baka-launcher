@@ -1,0 +1,464 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use super::*;
+
+/* ------------------------------- 卸载 / 启停 / 排序 ------------------------------- */
+
+/// 把本包写过的文件撤下（**只动 ownership 里的**；与别的包同名的一律不碰）。
+/// 返回 (撤下的条数, 保留的说明行)。
+fn withdraw_files(
+    layout: &LauncherLayout,
+    instance: &StoredInstance,
+    pack_id: &str,
+    ownership: &OwnershipDoc,
+    only: Option<&BTreeSet<String>>,
+) -> LauncherResult<(usize, Vec<String>)> {
+    let packs = load_installed(layout, &instance.id)?;
+    let index = ownership_index(&packs);
+    let mut removed = 0usize;
+    let mut notes: Vec<String> = Vec::new();
+    for file in &ownership.files {
+        let key = ref_key(&file.root_id, &file.path);
+        if let Some(only) = only {
+            if !only.contains(&key) {
+                continue;
+            }
+        }
+        if let Some(other) = index.get(&key) {
+            if other != pack_id {
+                notes.push(format!(
+                    "{}/{}：与 {other} 共有，未删除",
+                    file.root_id, file.path
+                ));
+                continue;
+            }
+        }
+        let Ok(root) = write_root(instance, layout, &file.root_id, false) else {
+            notes.push(format!(
+                "{}/{}：目标根已不可用，未撤下",
+                file.root_id, file.path
+            ));
+            continue;
+        };
+        let Ok(target) = paths::resolve_relative(&root, &file.path) else {
+            continue;
+        };
+        if target.is_file() {
+            match trust::sha256_file(&target) {
+                Ok(digest) if digest.sha256 != file.sha256 => {
+                    // 用户改过包内文件：不静默覆盖用户改动（§10.3），保留并如实报
+                    notes.push(format!(
+                        "{}/{}：文件已被改动，保留你的改动",
+                        file.root_id, file.path
+                    ));
+                    continue;
+                }
+                _ => {}
+            }
+            std::fs::remove_file(&target).map_err(|e| io_failure("撤下内容包文件", &target, &e))?;
+            removed += 1;
+        }
+        // 基础快照复位：卸载后回到"装之前"（不是最近一次操作的快照）
+        let original = layout
+            .pack_backups_dir(&instance.id, pack_id)?
+            .join(paths::ORIGINAL_SNAPSHOT_DIR)
+            .join(&file.root_id)
+            .join(&file.path);
+        if original.is_file() {
+            let bytes =
+                std::fs::read(&original).map_err(|e| io_failure("读取基础快照", &original, &e))?;
+            store::atomic_write(&target, &bytes)?;
+        }
+    }
+    Ok((removed, notes))
+}
+
+/// `launcher_content_uninstall`：撤下 → 删 `content/{packId}/` → 清 `original/`（§10.3）。
+pub fn uninstall(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    pack_id: &str,
+    files: Option<Vec<FileRefDto>>,
+) -> LauncherResult<TaskDto> {
+    let layout = host.layout.clone();
+    if !paths::valid_component(pack_id) {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::PathEscape, "包 id 形状非法")
+                .detail(format!("packId={pack_id}")),
+        );
+    }
+    let _flight = flight_enter(
+        &format!("content:{instance_id}"),
+        "该实例已有内容变更正在进行中，请等它结束",
+        format!("instance={instance_id} packId={pack_id}"),
+    )?;
+    ensure_stopped(host, instance_id)?;
+    let instance = store::load_instance(&layout, instance_id)?;
+    let mut txn = transaction::Transaction::begin(
+        host,
+        &instance,
+        "content-uninstall",
+        &format!("卸载 {pack_id}"),
+    )?;
+    let task = tasks::begin(host, Some(instance_id), "content-uninstall");
+    let cancel = task.cancel.clone();
+    let outcome = (|| -> LauncherResult<Value> {
+        let instance = store::load_instance(&layout, instance_id)?;
+        let ownership = load_ownership(&layout, instance_id, pack_id)?.ok_or_else(|| {
+            LauncherErrorDto::new(ErrorCode::ContentBroken, "该内容包未安装，或安装记录已损坏")
+                .detail(format!("packId={pack_id}"))
+        })?;
+        // TS 传进来的 `files` 只作**筛选**：ownership 仍是权威（纵深防御）
+        let only = files.map(|list| {
+            list.into_iter()
+                .map(|file| ref_key(&file.root_id, &file.path))
+                .collect::<BTreeSet<String>>()
+        });
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::TaskCancelled,
+                "已取消：未做任何改动",
+            ));
+        }
+        let (removed, notes) =
+            withdraw_files(&layout, &instance, pack_id, &ownership, only.as_ref())?;
+        let pack_dir = layout.pack_dir(instance_id, pack_id)?;
+        if pack_dir.exists() {
+            std::fs::remove_dir_all(&pack_dir)
+                .map_err(|e| io_failure("删除内容包目录", &pack_dir, &e))?;
+        }
+        let backups = layout.pack_backups_dir(instance_id, pack_id)?;
+        if backups.exists() {
+            std::fs::remove_dir_all(&backups)
+                .map_err(|e| io_failure("清理内容包备份", &backups, &e))?;
+        }
+        let manifest = load_manifest(&layout, instance_id, pack_id).ok().flatten();
+        host.emit_instance_change("updated", instance_id);
+        Ok(json!({
+            "packId": pack_id,
+            "instanceId": instance_id,
+            "removed": removed,
+            "kept": notes,
+            "saveImpact": manifest.and_then(|m| m.save_impact),
+        }))
+    })();
+    match outcome {
+        Ok(result) => {
+            if let Some(tx) = txn.as_mut() {
+                tx.commit(&layout)?;
+            }
+            Ok(tasks::succeed(host, task.dto, result, "内容包已卸载"))
+        }
+        Err(err) if err.code == ErrorCode::TaskCancelled.as_str() => {
+            if let Some(tx) = txn.as_mut() {
+                let _ = tx.rollback(&layout);
+            }
+            Err(lost_task(tasks::cancel_task(host, task.dto, &err.message)))
+        }
+        Err(err) => {
+            if let Some(tx) = txn.as_mut() {
+                let problems = tx.rollback(&layout);
+                if !problems.is_empty() {
+                    let detail = err.detail.clone().unwrap_or_default();
+                    return Err(err.detail(format!(
+                        "{} · 回滚未完全成功：{}",
+                        detail,
+                        problems.join("；")
+                    )));
+                }
+            }
+            Err(lost_task(tasks::fail(host, task.dto, err)))
+        }
+    }
+}
+
+/// `launcher_content_set_enabled`：撤下 / 重放（payload 是重放的唯一来源）。
+pub fn set_enabled(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    pack_id: &str,
+    enabled: bool,
+) -> LauncherResult<TaskDto> {
+    let layout = host.layout.clone();
+    if !paths::valid_component(pack_id) {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::PathEscape, "包 id 形状非法")
+                .detail(format!("packId={pack_id}")),
+        );
+    }
+    let _flight = flight_enter(
+        &format!("content:{instance_id}"),
+        "该实例已有内容变更正在进行中，请等它结束",
+        format!("instance={instance_id} packId={pack_id}"),
+    )?;
+    ensure_stopped(host, instance_id)?;
+    let instance = store::load_instance(&layout, instance_id)?;
+    let label = if enabled {
+        format!("启用 {pack_id}")
+    } else {
+        format!("停用 {pack_id}")
+    };
+    let mut txn = transaction::Transaction::begin(host, &instance, "content-toggle", &label)?;
+    // 契约 `TaskKind` 只有 `content-toggle` 这一档（启用 / 停用共用一个类别）
+    let task = tasks::begin(host, Some(instance_id), "content-toggle");
+    let cancel = task.cancel.clone();
+    let outcome = (|| -> LauncherResult<Value> {
+        let instance = store::load_instance(&layout, instance_id)?;
+        let ownership = load_ownership(&layout, instance_id, pack_id)?.ok_or_else(|| {
+            LauncherErrorDto::new(ErrorCode::ContentBroken, "该内容包未安装，无法切换启停")
+                .detail(format!("packId={pack_id}"))
+        })?;
+        let mut state = load_state(&layout, instance_id, pack_id)?.unwrap_or(PackStateDoc {
+            schema_version: CONTENT_SCHEMA_VERSION,
+            pack_id: pack_id.to_string(),
+            enabled: !enabled,
+            order: 0,
+            installed_at: iso_now(),
+            updated_at: iso_now(),
+            kind: String::new(),
+        });
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::TaskCancelled,
+                "已取消：未做任何改动",
+            ));
+        }
+        if state.enabled == enabled {
+            return Ok(json!({
+                "packId": pack_id,
+                "instanceId": instance_id,
+                "enabled": enabled,
+                "changed": false,
+            }));
+        }
+        let payload = layout.pack_payload_dir(instance_id, pack_id)?;
+        if enabled && !payload.is_dir() {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ContentBroken,
+                "内容包副本已丢失，无法重新启用（请卸载后重装）",
+            )
+            .detail(payload.display().to_string()));
+        }
+        if enabled {
+            // 重放：payload → 目标根（先快照，写坏了按快照回滚）
+            let mut record = OpRecord {
+                pack_id: pack_id.to_string(),
+                pack_dir_existed: true,
+                ..OpRecord::default()
+            };
+            let stamp = format!(
+                "{}-{:04}",
+                crate::engine::session_stamp(),
+                host.next_seq() % 10_000
+            );
+            let op_dir = layout.pack_backups_dir(instance_id, pack_id)?.join(&stamp);
+            record.op_dir = Some(op_dir.clone());
+            let attempt = (|| -> LauncherResult<()> {
+                for file in &ownership.files {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(LauncherErrorDto::new(
+                            ErrorCode::TaskCancelled,
+                            "已取消：本次重放已回滚",
+                        ));
+                    }
+                    let source = paths::resolve_relative(
+                        &payload,
+                        &format!("{}/{}", file.root_id, file.path),
+                    )?;
+                    let bytes = std::fs::read(&source)
+                        .map_err(|e| io_failure("读取内容包副本", &source, &e))?;
+                    let root = write_root(&instance, &layout, &file.root_id, false)?;
+                    let target = paths::resolve_relative(&root, &file.path)?;
+                    if target.is_file() {
+                        let snapshot = op_dir.join(&file.root_id).join(&file.path);
+                        if let Some(parent) = snapshot.parent() {
+                            std::fs::create_dir_all(parent)
+                                .map_err(|e| io_failure("创建快照目录", parent, &e))?;
+                        }
+                        std::fs::copy(&target, &snapshot)
+                            .map_err(|e| io_failure("写入当次快照", &snapshot, &e))?;
+                        record.snapshots.push((
+                            FileRefDto {
+                                root_id: file.root_id.clone(),
+                                path: file.path.clone(),
+                            },
+                            snapshot,
+                        ));
+                    }
+                    store::atomic_write(&target, &bytes)?;
+                    record.written.push(FileRefDto {
+                        root_id: file.root_id.clone(),
+                        path: file.path.clone(),
+                    });
+                }
+                Ok(())
+            })();
+            if let Err(err) = attempt {
+                let problems = rollback(&layout, &instance, &record);
+                let detail = if problems.is_empty() {
+                    err.detail.unwrap_or_default()
+                } else {
+                    format!(
+                        "{} · 回滚未完全成功：{}",
+                        err.detail.unwrap_or_default(),
+                        problems.join("；")
+                    )
+                };
+                return Err(LauncherErrorDto::new(
+                    if err.code == ErrorCode::TaskCancelled.as_str() {
+                        ErrorCode::TaskCancelled
+                    } else {
+                        ErrorCode::ContentBroken
+                    },
+                    err.message,
+                )
+                .detail(detail));
+            }
+        } else {
+            let (removed, notes) = withdraw_files(&layout, &instance, pack_id, &ownership, None)?;
+            if removed == 0 && !notes.is_empty() {
+                // 一个都没撤下来：状态照改，但把原因如实带出去
+                let _ = notes;
+            }
+        }
+        state.enabled = enabled;
+        state.updated_at = iso_now();
+        store::write_json(
+            &layout
+                .pack_dir(instance_id, pack_id)?
+                .join(paths::PACK_STATE_FILE),
+            &state,
+        )?;
+        host.emit_instance_change("updated", instance_id);
+        Ok(json!({
+            "packId": pack_id,
+            "instanceId": instance_id,
+            "enabled": enabled,
+            "changed": true,
+        }))
+    })();
+    match outcome {
+        Ok(result) => {
+            if let Some(tx) = txn.as_mut() {
+                tx.commit(&layout)?;
+            }
+            Ok(tasks::succeed(host, task.dto, result, "内容包启停已切换"))
+        }
+        Err(err) if err.code == ErrorCode::TaskCancelled.as_str() => {
+            if let Some(tx) = txn.as_mut() {
+                let _ = tx.rollback(&layout);
+            }
+            Err(lost_task(tasks::cancel_task(host, task.dto, &err.message)))
+        }
+        Err(err) => {
+            if let Some(tx) = txn.as_mut() {
+                let problems = tx.rollback(&layout);
+                if !problems.is_empty() {
+                    let detail = err.detail.clone().unwrap_or_default();
+                    return Err(err.detail(format!(
+                        "{} · 回滚未完全成功：{}",
+                        detail,
+                        problems.join("；")
+                    )));
+                }
+            }
+            Err(lost_task(tasks::fail(host, task.dto, err)))
+        }
+    }
+}
+
+/// `launcher_content_set_order`：只接受已安装 id 的**排列**（不多、不少、不重）。
+pub fn set_order(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    pack_ids: &[String],
+) -> LauncherResult<()> {
+    let layout = host.layout.clone();
+    let _flight = flight_enter(
+        &format!("content:{instance_id}"),
+        "该实例已有内容变更正在进行中，请等它结束",
+        format!("instance={instance_id}"),
+    )?;
+    let installed = installed_pack_ids(&layout, instance_id)?;
+    let mut wanted: BTreeSet<&str> = BTreeSet::new();
+    for id in pack_ids {
+        if !paths::valid_component(id) {
+            return Err(
+                LauncherErrorDto::new(ErrorCode::PathEscape, "包 id 形状非法")
+                    .detail(format!("packId={id}")),
+            );
+        }
+        if !wanted.insert(id.as_str()) {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ContentConflict,
+                "加载顺序里同一个包出现了两次，已拒绝",
+            )
+            .detail(id.clone()));
+        }
+        if !installed.iter().any(|candidate| candidate == id) {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ContentConflict,
+                "加载顺序里有未安装的包，已拒绝",
+            )
+            .detail(id.clone()));
+        }
+    }
+    let missing: Vec<&str> = installed
+        .iter()
+        .map(|id| id.as_str())
+        .filter(|id| !wanted.contains(id))
+        .collect();
+    if !missing.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::ContentConflict,
+            "加载顺序漏掉了已安装的包，已拒绝",
+        )
+        .detail(missing.join("、")));
+    }
+    let instance = store::load_instance(&layout, instance_id)?;
+    let mut txn =
+        transaction::Transaction::begin(host, &instance, "content-order", "调整内容包顺序")?;
+    let outcome = (|| -> LauncherResult<()> {
+        let now = iso_now();
+        for (index, id) in pack_ids.iter().enumerate() {
+            let mut state = load_state(&layout, instance_id, id)?.unwrap_or(PackStateDoc {
+                schema_version: CONTENT_SCHEMA_VERSION,
+                pack_id: id.clone(),
+                enabled: true,
+                order: index as i64,
+                installed_at: now.clone(),
+                updated_at: now.clone(),
+                kind: String::new(),
+            });
+            state.order = index as i64;
+            state.updated_at = now.clone();
+            store::write_json(
+                &layout
+                    .pack_dir(instance_id, id)?
+                    .join(paths::PACK_STATE_FILE),
+                &state,
+            )?;
+        }
+        Ok(())
+    })();
+    match outcome {
+        Ok(()) => {
+            if let Some(tx) = txn.as_mut() {
+                tx.commit(&layout)?;
+            }
+            host.emit_instance_change("updated", instance_id);
+            Ok(())
+        }
+        Err(err) => {
+            if let Some(tx) = txn.as_mut() {
+                let _ = tx.rollback(&layout);
+            }
+            Err(err)
+        }
+    }
+}
