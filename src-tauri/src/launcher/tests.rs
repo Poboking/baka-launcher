@@ -662,6 +662,13 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
     let report = super::commands::verify_instance(&host, &instance.id).expect("校验基座");
     assert!(report.ok, "{:?}", report.findings);
     assert!(report.identity_matches);
+    assert!(
+        host.layout
+            .base_verify_cache_file(&base.game_id, &base.id)
+            .unwrap()
+            .is_file(),
+        "通过校验后应留下热缓存"
+    );
 
     std::fs::remove_file(base_files.join("ERB").join("main.ERB")).unwrap();
     let broken = super::commands::verify_instance(&host, &instance.id).expect("校验损坏基座");
@@ -693,6 +700,14 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
             .unwrap()
             .exists(),
         "无人引用的基座未回收"
+    );
+    assert!(
+        !host
+            .layout
+            .base_verify_cache_file(&base.game_id, &base.id)
+            .unwrap()
+            .exists(),
+        "回收基座时热缓存也要清掉"
     );
 }
 
@@ -1690,9 +1705,18 @@ fn perf_real_eratw_manifest() {
         start.elapsed().as_millis()
     );
     let start = Instant::now();
-    let findings = manifest.verify(&game).expect("校验");
+    let (findings, cache) = manifest.verify_with_cache(&game, None).expect("首次校验");
     eprintln!(
-        "校验：{} 项差异，耗时 {} ms",
+        "冷校验：{} 项差异，耗时 {} ms",
+        findings.len(),
+        start.elapsed().as_millis()
+    );
+    let start = Instant::now();
+    let (findings, _) = manifest
+        .verify_with_cache(&game, Some(&cache))
+        .expect("热校验");
+    eprintln!(
+        "热校验：{} 项差异，耗时 {} ms",
         findings.len(),
         start.elapsed().as_millis()
     );
@@ -1960,7 +1984,12 @@ fn catalog_install_downloads_and_creates_ready_instance() {
 
     // overlay 成功后安装暂存必须消失，不能把 88 MB 包留在 launcher/install 下。
     let settled = wait_until(
-        || std::fs::read_dir(host.layout.install_root()).unwrap().next().is_none(),
+        || {
+            std::fs::read_dir(host.layout.install_root())
+                .unwrap()
+                .next()
+                .is_none()
+        },
         Duration::from_secs(5),
     );
     assert!(settled, "安装暂存没有被清理");

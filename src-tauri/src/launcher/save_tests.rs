@@ -98,6 +98,37 @@ fn prelaunch_snapshot_creates_backup_and_keeps_ten() {
             .is_file(),
         "启动前快照要带 emuera.config"
     );
+
+    std::fs::write(root.join("slot1.bin"), b"changed").unwrap();
+    std::fs::write(
+        host.layout
+            .game_dir("inst-pre")
+            .unwrap()
+            .join("emuera.config"),
+        b"changed config",
+    )
+    .unwrap();
+    saves::restore(
+        &host,
+        "inst-pre",
+        &listing[0].id,
+        saves::RestoreOptionsDto {
+            backup_current: Some(false),
+        },
+    )
+    .expect("恢复启动前快照");
+    assert_eq!(std::fs::read(root.join("slot1.bin")).unwrap(), b"payload");
+    assert_eq!(
+        std::fs::read(
+            host.layout
+                .game_dir("inst-pre")
+                .unwrap()
+                .join("emuera.config")
+        )
+        .unwrap(),
+        b"config",
+        "启动前快照里的配置没有跟着回退"
+    );
 }
 
 #[test]

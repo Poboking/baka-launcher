@@ -38,7 +38,7 @@ use super::tasks::{self, TaskDto};
 use super::transaction;
 use super::trust;
 use super::{iso_now, LauncherHost};
-use crate::core::manifest::{Finding, Manifest};
+use crate::core::manifest::{Finding, Manifest, VerifyCache};
 
 type HostState<'a> = State<'a, Arc<LauncherHost>>;
 
@@ -606,9 +606,25 @@ pub(crate) fn verify_instance(host: &LauncherHost, instance_id: &str) -> Launche
         LauncherErrorDto::new(ErrorCode::InstanceNotReady, "基座清单不可读").detail(err.to_string())
     })?;
     let files_dir = layout.base_files_dir(&instance.game_id, &base_id)?;
-    let findings = manifest.verify(&files_dir).map_err(|err| {
-        internal("校验基座失败").detail(format!("{}：{err}", files_dir.display()))
-    })?;
+    let cache_path = layout.base_verify_cache_file(&instance.game_id, &base_id)?;
+    let cache = std::fs::read(&cache_path)
+        .ok()
+        .and_then(|bytes| VerifyCache::decode(&bytes).ok());
+    let (findings, next_cache) = manifest
+        .verify_with_cache(&files_dir, cache.as_ref())
+        .map_err(|err| {
+            internal("校验基座失败").detail(format!("{}：{err}", files_dir.display()))
+        })?;
+    if let Ok(bytes) = next_cache.encode() {
+        if let Err(err) = store::atomic_write(&cache_path, &bytes) {
+            // 缓存只影响下次校验速度，不能把“校验通过/失败”变成写盘结果。
+            eprintln!(
+                "[launcher] 写校验缓存失败：path={} err={}",
+                cache_path.display(),
+                err.message
+            );
+        }
+    }
     let identity = manifest.identity();
     let identity_matches = base.identity.is_empty() || base.identity == identity;
     Ok(VerifyDto {

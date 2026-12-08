@@ -24,8 +24,10 @@
 //! 3. 恢复前必须停游戏；调用方负责，本模块只做文件交换。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
@@ -142,9 +144,7 @@ fn snapshot_root(
 ) -> LauncherResult<SnapshotRoot> {
     std::fs::create_dir_all(snapshot_root)
         .map_err(|err| io_failure("创建事务快照目录", snapshot_root, &err))?;
-    let mut files = 0u64;
-    let mut linked = 0u64;
-    let mut copied = 0u64;
+    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
     for entry in WalkDir::new(live_root).follow_links(false) {
         let entry = entry.map_err(|err| {
             internal("遍历事务快照源失败").detail(format!("{}：{err}", live_root.display()))
@@ -168,22 +168,34 @@ fn snapshot_root(
             // 符号链接/设备文件不进快照：恢复时不能把一个链接换回游戏根。
             continue;
         }
-        files += 1;
-        match std::fs::hard_link(entry.path(), &target) {
-            Ok(()) => linked += 1,
-            Err(_) => {
-                std::fs::copy(entry.path(), &target)
-                    .map_err(|err| io_failure("复制事务快照文件", &target, &err))?;
-                copied += 1;
-            }
-        }
+        files.push((entry.path().to_path_buf(), target));
     }
+
+    let linked = AtomicU64::new(0);
+    let copied = AtomicU64::new(0);
+    crate::core::parallel::io_pool().install(|| {
+        files.par_iter().try_for_each(
+            |(source, target)| match std::fs::hard_link(source, target) {
+                Ok(()) => {
+                    linked.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+                Err(_) => {
+                    std::fs::copy(source, target)
+                        .map_err(|err| io_failure("复制事务快照文件", target, &err))?;
+                    copied.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+            },
+        )
+    })?;
+
     Ok(SnapshotRoot {
         name: String::new(),
         existed: true,
-        files,
-        linked,
-        copied,
+        files: linked.load(Ordering::Relaxed) + copied.load(Ordering::Relaxed),
+        linked: linked.load(Ordering::Relaxed),
+        copied: copied.load(Ordering::Relaxed),
     })
 }
 

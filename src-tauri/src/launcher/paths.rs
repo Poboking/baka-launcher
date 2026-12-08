@@ -27,6 +27,8 @@ pub const INSTANCES_DIR: &str = "instances";
 pub const GAMES_DIR: &str = "games";
 pub const BASE_META_FILE: &str = "base.json";
 pub const BASE_MANIFEST_FILE: &str = "manifest.bin";
+pub const CACHE_DIR: &str = "cache";
+pub const VERIFY_CACHE_DIR: &str = "verify-cache";
 pub const BASE_FILES_SUBDIR: &str = "files";
 pub const OVERLAY_SUBDIR: &str = "overlay";
 pub const RUNTIME_DIR: &str = "runtime";
@@ -375,6 +377,19 @@ impl LauncherLayout {
 
     pub fn base_manifest_file(&self, game_id: &str, base_id: &str) -> LauncherResult<PathBuf> {
         Ok(self.base_dir(game_id, base_id)?.join(BASE_MANIFEST_FILE))
+    }
+
+    /// 基座校验热缓存：放 `launcher/cache/verify-cache/{game}/{base}.bin`。
+    ///
+    /// 不写进基座目录，`BaseInstall` 仍然只读；缓存丢了只会让下次校验重算。
+    pub fn base_verify_cache_file(&self, game_id: &str, base_id: &str) -> LauncherResult<PathBuf> {
+        let _ = self.base_dir(game_id, base_id)?;
+        Ok(self
+            .root
+            .join(CACHE_DIR)
+            .join(VERIFY_CACHE_DIR)
+            .join(game_id)
+            .join(format!("{base_id}.bin")))
     }
 
     /// 实例的实际运行根。只允许由实例 id 拼，不接受包/用户路径。

@@ -84,19 +84,20 @@ where
         files.push((path.to_path_buf(), target, size));
     }
 
-    std::fs::create_dir_all(dest)
-        .map_err(|err| io_failure("创建基座根目录", dest, &err))?;
+    std::fs::create_dir_all(dest).map_err(|err| io_failure("创建基座根目录", dest, &err))?;
     for dir in &dirs {
         std::fs::create_dir_all(dir).map_err(|err| io_failure("创建基座目录", dir, &err))?;
     }
     let total: u64 = files.iter().map(|(_, _, size)| *size).sum();
     let done = AtomicU64::new(0);
     progress(0, total);
-    files.par_iter().try_for_each(|(from, to, size)| {
-        std::fs::copy(from, to).map_err(|err| io_failure("复制基座文件", to, &err))?;
-        let copied = done.fetch_add(*size, Ordering::Relaxed) + *size;
-        progress(copied, total);
-        Ok(())
+    crate::core::parallel::io_pool().install(|| {
+        files.par_iter().try_for_each(|(from, to, size)| {
+            std::fs::copy(from, to).map_err(|err| io_failure("复制基座文件", to, &err))?;
+            let copied = done.fetch_add(*size, Ordering::Relaxed) + *size;
+            progress(copied, total);
+            Ok(())
+        })
     })
 }
 
@@ -196,6 +197,10 @@ pub fn remove_dir(layout: &LauncherLayout, game_id: &str, base_id: &str) {
         if paths::path_has_prefix(&layout.games_dir(), &dir) {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+    // 缓存不在基座目录内；基座删了就把对应的热缓存一起清掉。
+    if let Ok(cache) = layout.base_verify_cache_file(game_id, base_id) {
+        let _ = std::fs::remove_file(cache);
     }
 }
 

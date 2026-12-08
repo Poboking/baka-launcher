@@ -76,20 +76,22 @@ pub(crate) fn build_staging(
         }
 
         // WalkDir 先产出目录再产出其子项；目录已建，这里只做并行链接。
-        files.par_iter().try_for_each(
-            |(source, target)| match std::fs::hard_link(source, target) {
-                Ok(()) => {
-                    linked.fetch_add(1, Ordering::Relaxed);
-                    Ok(())
+        crate::core::parallel::io_pool().install(|| {
+            files.par_iter().try_for_each(|(source, target)| {
+                match std::fs::hard_link(source, target) {
+                    Ok(()) => {
+                        linked.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    }
+                    Err(_) => {
+                        std::fs::copy(source, target)
+                            .map_err(|err| io_failure("复制 overlay 文件", target, &err))?;
+                        copied.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    }
                 }
-                Err(_) => {
-                    std::fs::copy(source, target)
-                        .map_err(|err| io_failure("复制 overlay 文件", target, &err))?;
-                    copied.fetch_add(1, Ordering::Relaxed);
-                    Ok(())
-                }
-            },
-        )
+            })
+        })
     })();
 
     if let Err(err) = result {

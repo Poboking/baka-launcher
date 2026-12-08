@@ -34,6 +34,7 @@ use serde_json::json;
 
 use super::content::{self, parse_iso_ms};
 use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use super::overlay;
 use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredInstance};
 use super::tasks::{self, TaskDto};
@@ -1087,6 +1088,39 @@ pub fn restore(
                         .detail(detail));
                     }
                 };
+            // 启动前快照连带存了 `emuera.config`：存档回退后设置也要对得上。
+            // 配置是最后一步；写失败只影响设置，不回滚已经写回的存档。
+            if let Ok(config) = config_path_for(&layout, instance_id, backup_id) {
+                if config.is_file() {
+                    match std::fs::read(&config) {
+                        Ok(bytes) => {
+                            let config_result = match instance.isolation.as_str() {
+                                "overlay" => overlay::replace_file(
+                                    &layout,
+                                    instance_id,
+                                    "emuera.config",
+                                    &bytes,
+                                ),
+                                "copy" => layout.game_dir(instance_id).and_then(|root| {
+                                    store::atomic_write(&root.join("emuera.config"), &bytes)
+                                }),
+                                // `shared` 的配置属于玩家原目录，不代写。
+                                _ => Ok(()),
+                            };
+                            if let Err(err) = config_result {
+                                eprintln!(
+                                    "[launcher] 恢复配置快照失败：instance={} err={}",
+                                    instance_id, err.message
+                                );
+                            }
+                        }
+                        Err(err) => eprintln!(
+                            "[launcher] 读取配置快照失败：instance={} err={}",
+                            instance_id, err
+                        ),
+                    }
+                }
+            }
             let _ = std::fs::remove_dir_all(&op_dir);
             Ok(json!({
                 "backupId": backup_id,
