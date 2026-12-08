@@ -20,6 +20,7 @@ pub mod commands;
 pub mod content;
 pub mod download;
 pub mod error;
+pub mod gc;
 pub mod install;
 pub mod job;
 pub mod logs;
@@ -173,6 +174,7 @@ impl LauncherHost {
             }
             store::save_registry(&self.layout, &mut registry)?;
         }
+        gc::gc_at_startup(&self.layout);
         Ok(())
     }
 
