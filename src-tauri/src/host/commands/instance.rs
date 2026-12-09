@@ -21,6 +21,39 @@ pub async fn launcher_window_ready(app: tauri::AppHandle) -> LauncherResult<()> 
     Ok(())
 }
 
+/// `launcher_window_background`：把窗口底色换成当前主题的底色。
+///
+/// WebView 提交首帧以前，屏幕上露出的是宿主窗口的底色；`tauri.conf` 只能写死一个值，
+/// 浅色主题冷启动就会先闪一下深色。前端在 show 之前把 `--color-background` 的计算值
+/// 递进来，宿主只做解析与设置，**不复制调色板**——颜色仍然只有 `tokens.css` 一份。
+///
+/// 设置失败不报错：不支持改底色的平台最多退回配置里的颜色，不值得拦住启动。
+#[tauri::command]
+pub async fn launcher_window_background(
+    app: tauri::AppHandle,
+    color: String,
+) -> LauncherResult<()> {
+    use tauri::Manager;
+    let Some([red, green, blue, alpha]) = parse_hex_rgb(&color) else {
+        return Err(internal("窗口底色格式无效").detail(color));
+    };
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_background_color(Some(tauri::window::Color(red, green, blue, alpha)));
+    }
+    Ok(())
+}
+
+/// `#rrggbb` → RGBA。只认这一种写法：前端递的是 CSS 变量的计算值，格式由
+/// `tokens.css` 定死，宿主不需要第二套颜色语法。
+fn parse_hex_rgb(value: &str) -> Option<[u8; 4]> {
+    let body = value.strip_prefix('#').filter(|body| body.len() == 6)?;
+    let mut rgba = [0_u8, 0, 0, 255];
+    for (slot, pair) in rgba.iter_mut().zip(body.as_bytes().chunks(2)) {
+        *slot = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+    }
+    Some(rgba)
+}
+
 /* ------------------------------- 实例 ------------------------------- */
 
 #[tauri::command]

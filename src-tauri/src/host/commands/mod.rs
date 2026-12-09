@@ -258,7 +258,7 @@ pub(crate) fn owned_usage(root: &Path) -> DiskUsageDto {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 69] = [
+pub const COMMAND_NAMES: [&str; 70] = [
     "launcher_game_probe",
     "launcher_game_define",
     "launcher_runtime_list",
@@ -283,6 +283,7 @@ pub const COMMAND_NAMES: [&str; 69] = [
     "launcher_pick_write_root",
     "launcher_pick_archive",
     "launcher_window_ready",
+    "launcher_window_background",
     "launcher_instance_list",
     "launcher_instance_get",
     "launcher_instance_verify",

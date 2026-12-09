@@ -94,6 +94,7 @@ pub fn run() {
             host::commands::launcher_catalog_install,
             host::commands::launcher_pick_write_root,
             host::commands::launcher_window_ready,
+            host::commands::launcher_window_background,
             host::commands::launcher_instance_list,
             host::commands::launcher_instance_get,
             host::commands::launcher_instance_verify,
