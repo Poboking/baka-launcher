@@ -7,7 +7,8 @@ import { useCallback, useEffect, useState } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
 import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
 import { useAsk } from '../components/Ask';
-import { copy, exitReasonText, f, isolationText, overlayModeText, stateText } from '../copy';
+import { copy, exitReasonText, f, stateText } from '../copy';
+import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
 import {
   refreshLibrary,
@@ -185,7 +186,7 @@ export default function InstanceView({
 
   const rename = async () => {
     if (!item) return;
-    const next = await ask.prompt(copy.detail.renamePrompt, item.name);
+    const next = await ask.prompt(detailCopy.renamePrompt, item.name);
     if (next === null) return;
     const name = next.trim();
     if (!name || name === item.name) return;
@@ -202,7 +203,7 @@ export default function InstanceView({
 
   const remove = async () => {
     if (!item) return;
-    if (!(await ask.confirm(f(copy.detail.removeConfirm, { name: item.name })))) return;
+    if (!(await ask.confirm(f(detailCopy.removeConfirm, { name: item.name })))) return;
     setBusy(true);
     try {
       const active = all.find(
@@ -246,8 +247,8 @@ export default function InstanceView({
               className="button ghost tiny name-edit"
               onClick={() => void rename()}
               disabled={busy}
-              aria-label={copy.detail.rename}
-              title={copy.detail.rename}
+              aria-label={detailCopy.rename}
+              title={detailCopy.rename}
             >
               ✎
             </button>
@@ -273,7 +274,7 @@ export default function InstanceView({
             className={tab === entry ? 'tab is-active' : 'tab'}
             onClick={() => setTab(entry)}
           >
-            {copy.detail.tabs[entry]}
+            {detailCopy.tabs[entry]}
           </button>
         ))}
       </nav>
@@ -290,20 +291,20 @@ export default function InstanceView({
             )}
 
             <dl className="kv">
-              <dt>{copy.detail.section.state}</dt>
+              <dt>{detailCopy.section.state}</dt>
               <dd>
                 {isolationText(item.isolation)} · {overlayModeText(item.overlayMode)}
                 {item.baseId ? ` · ${shortHash(item.baseId, 8)}` : ''}
               </dd>
 
-              <dt>{copy.detail.section.paths}</dt>
+              <dt>{detailCopy.section.paths}</dt>
               <dd>
                 <button className="link" onClick={() => void openFolder('game')}>
                   {inspection?.paths.gameRoot ?? item.gameRoot}
                 </button>
               </dd>
 
-              <dt>{copy.detail.section.executable}</dt>
+              <dt>{detailCopy.section.executable}</dt>
               <dd>
                 {item.executable.relativePath}
                 {inspection?.executable.sha256 ? (
@@ -311,22 +312,22 @@ export default function InstanceView({
                 ) : null}
               </dd>
 
-              <dt>{copy.detail.section.runtime}</dt>
+              <dt>{detailCopy.section.runtime}</dt>
               <dd>
                 {item.runtime
                   ? inspection?.runtime.capabilities
-                    ? `${copy.detail.runtimeEmuera} · ${item.runtime.id}`
-                    : copy.detail.runtimeBundled
-                  : copy.detail.runtimeDirect}
+                    ? `${detailCopy.runtimeEmuera} · ${item.runtime.id}`
+                    : detailCopy.runtimeBundled
+                  : detailCopy.runtimeDirect}
               </dd>
 
-              <dt>{copy.detail.section.disk}</dt>
-              <dd title={copy.detail.section.diskHint}>
+              <dt>{detailCopy.section.disk}</dt>
+              <dd title={detailCopy.section.diskHint}>
                 {usage ? formatBytes(usage.bytes) : '—'}
                 <span className="mono"> · {f(copy.library.launchCount, { count: item.launchCount })}</span>
               </dd>
 
-              <dt>{copy.detail.section.lastExit}</dt>
+              <dt>{detailCopy.section.lastExit}</dt>
               <dd>
                 {item.lastExit
                   ? `${exitReasonText(item.lastExit.reason)} · ${formatDate(item.lastExit.endedAt)}`
@@ -338,14 +339,14 @@ export default function InstanceView({
                 {verify ? (
                   verify.ok ? (
                     <>
-                      <span className="ok">{copy.detail.verifyOk}</span>
+                      <span className="ok">{detailCopy.verifyOk}</span>
                       {verifyMs !== null && (
                         <span className="muted"> · {(verifyMs / 1000).toFixed(1)} s</span>
                       )}
                     </>
                   ) : (
                     <span className="bad">
-                      {f(copy.detail.verifyBad, { count: verify.findings.length })}
+                      {f(detailCopy.verifyBad, { count: verify.findings.length })}
                     </span>
                   )
                 ) : (
@@ -361,14 +362,14 @@ export default function InstanceView({
                     <span className="mono">{finding.path}</span>
                     <span className="muted">
                       {' · '}
-                      {copy.detail.finding[finding.kind as keyof typeof copy.detail.finding] ??
+                      {detailCopy.finding[finding.kind as keyof typeof detailCopy.finding] ??
                         finding.kind}
                     </span>
                   </li>
                 ))}
                 {verify.findings.length > 20 && (
                   <li className="muted">
-                    {f(copy.detail.findingsMore, {
+                    {f(detailCopy.findingsMore, {
                       shown: 20,
                       total: verify.findings.length,
                     })}
@@ -379,10 +380,10 @@ export default function InstanceView({
 
             <div className="row">
               <button className="button" onClick={() => void runVerify(false)} disabled={busy}>
-                {verifyBusy === 'quick' ? copy.detail.verifying : copy.actions.verify}
+                {verifyBusy === 'quick' ? detailCopy.verifying : copy.actions.verify}
               </button>
               <button className="button" onClick={() => void runVerify(true)} disabled={busy}>
-                {verifyBusy === 'deep' ? copy.detail.verifying : copy.actions.verifyDeep}
+                {verifyBusy === 'deep' ? detailCopy.verifying : copy.actions.verifyDeep}
               </button>
               <button className="button" onClick={() => void openBases()} disabled={busy || running}>
                 {copy.actions.versions}

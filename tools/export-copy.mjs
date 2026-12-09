@@ -1,14 +1,20 @@
 // 把玩家可见文案压成「键 → 文本」清单，交给 GPT 润色。
-// 只读 src/copy/zh-CN.json，因此不存在第二份文案源。
+// 只读 src/copy/ 下的两份 JSON（详情页那份单独成文件，免得挤进首屏主包），
+// 因此不存在第二份文案源。
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const source = resolve(root, 'src/copy/zh-CN.json');
+const sources = ['src/copy/zh-CN.json', 'src/copy/zh-CN.detail.json'].map((name) =>
+  resolve(root, name),
+);
 const target = resolve(root, 'copy/zh-CN.json');
 
-const dict = JSON.parse(await readFile(source, 'utf8'));
+const parts = await Promise.all(
+  sources.map(async (path) => JSON.parse(await readFile(path, 'utf8'))),
+);
+const dict = Object.assign({}, ...parts);
 
 function flatten(value, prefix = '') {
   const rows = [];

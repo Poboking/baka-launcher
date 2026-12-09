@@ -8,6 +8,7 @@ import { pick, saves as saveApi } from '../../api/client';
 import type { SaveBackup, SaveImportPlan, SaveListing } from '../../api/types';
 import { useAsk } from '../../components/Ask';
 import { copy, f } from '../../copy';
+import { backupReasonText, savesCopy } from '../../copy/detail';
 import { formatBytes, formatDate } from '../../lib/format';
 import { refreshTasks, reportFrom } from '../../store/launcher';
 
@@ -59,7 +60,7 @@ export default function SavesPanel({
   };
 
   const restore = async (backupItem: SaveBackup) => {
-    if (!(await ask.confirm(f(copy.saves.restoreConfirm, { label: backupItem.label })))) return;
+    if (!(await ask.confirm(f(savesCopy.restoreConfirm, { label: backupItem.label })))) return;
     setBusy(true);
     try {
       await saveApi.restore(instanceId, backupItem.id);
@@ -73,7 +74,7 @@ export default function SavesPanel({
   };
 
   const remove = async (backupItem: SaveBackup) => {
-    if (!(await ask.confirm(f(copy.saves.deleteConfirm, { label: backupItem.label })))) return;
+    if (!(await ask.confirm(f(savesCopy.deleteConfirm, { label: backupItem.label })))) return;
     setBusy(true);
     try {
       await saveApi.deleteBackup(instanceId, backupItem.id);
@@ -126,7 +127,7 @@ export default function SavesPanel({
 
   const adoptSource = async () => {
     const count = listing?.sourcePending ?? 0;
-    if (!(await ask.confirm(f(copy.saves.adoptConfirm, { count })))) return;
+    if (!(await ask.confirm(f(savesCopy.adoptConfirm, { count })))) return;
     setBusy(true);
     try {
       await saveApi.adoptSource(instanceId);
@@ -145,7 +146,7 @@ export default function SavesPanel({
     <div className="stack">
       <div className="row">
         <button className="button primary" onClick={() => void backup()} disabled={busy || running}>
-          {copy.saves.backupAll}
+          {savesCopy.backupAll}
         </button>
         <button className="button ghost" onClick={() => void startImport()} disabled={busy || running}>
           {copy.actions.import}
@@ -155,11 +156,11 @@ export default function SavesPanel({
         </button>
         {(listing?.sourcePending ?? 0) > 0 && (
           <button className="button ghost" onClick={() => void adoptSource()} disabled={busy || running}>
-            {f(copy.saves.adoptSource, { count: listing?.sourcePending ?? 0 })}
+            {f(savesCopy.adoptSource, { count: listing?.sourcePending ?? 0 })}
           </button>
         )}
         <span className="muted">
-          {f(copy.saves.entries, { count: entries.length })} · {formatBytes(totalBytes)}
+          {f(savesCopy.entries, { count: entries.length })} · {formatBytes(totalBytes)}
         </span>
       </div>
 
@@ -173,7 +174,7 @@ export default function SavesPanel({
         </ul>
       )}
 
-      {entries.length === 0 && <div className="empty-inline">{copy.saves.empty}</div>}
+      {entries.length === 0 && <div className="empty-inline">{savesCopy.empty}</div>}
 
       {entries.length > 0 && (
         <ul className="rows">
@@ -194,10 +195,10 @@ export default function SavesPanel({
       )}
 
       <h3 className="section-title">
-        {copy.saves.backups}
+        {savesCopy.backups}
         {backups !== null && backups.length > 0 && (
           <span className="muted">
-            {f(copy.saves.backupsSummary, {
+            {f(savesCopy.backupsSummary, {
               count: backups.length,
               size: formatBytes(backups.reduce((sum, item) => sum + item.bytes, 0)),
             })}
@@ -206,7 +207,7 @@ export default function SavesPanel({
       </h3>
 
       {backups !== null && backups.length === 0 && (
-        <div className="empty-inline">{copy.saves.noBackups}</div>
+        <div className="empty-inline">{savesCopy.noBackups}</div>
       )}
 
       {backups !== null && backups.length > 0 && (
@@ -216,12 +217,12 @@ export default function SavesPanel({
               <div className="row-main">
                 <div className="row-title">
                   <span>{backupItem.label || backupItem.id}</span>
-                  <span className="mono muted">{backupItem.reason}</span>
+                  <span className="muted">{backupReasonText(backupItem.reason)}</span>
                 </div>
                 <div className="row-sub">
                   <span>{formatDate(backupItem.createdAt)}</span>
                   <span>
-                    {f(copy.saves.entries, { count: backupItem.entryCount })} ·{' '}
+                    {f(savesCopy.entries, { count: backupItem.entryCount })} ·{' '}
                     {formatBytes(backupItem.bytes)}
                   </span>
                 </div>
@@ -250,17 +251,17 @@ export default function SavesPanel({
       {plan && (
         <div className="overlay" role="dialog" aria-modal="true">
           <div className="dialog">
-            <h2>{copy.saves.importTitle}</h2>
+            <h2>{savesCopy.importTitle}</h2>
             <div className="plan">
               <div>
-                {f(copy.saves.importPlan, {
+                {f(savesCopy.importPlan, {
                   count: plan.entryCount,
                   size: formatBytes(plan.totalBytes),
                 })}
               </div>
               {plan.overwrites.length > 0 && (
                 <div className="bad">
-                  {f(copy.saves.importOverwrite, { count: plan.overwrites.length })}
+                  {f(savesCopy.importOverwrite, { count: plan.overwrites.length })}
                 </div>
               )}
             </div>

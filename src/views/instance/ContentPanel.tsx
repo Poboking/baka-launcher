@@ -13,6 +13,7 @@ import type {
 } from '../../api/types';
 import { useAsk } from '../../components/Ask';
 import { copy, f } from '../../copy';
+import { conflictKindText, contentCopy } from '../../copy/detail';
 import { formatBytes, formatDate } from '../../lib/format';
 import { refreshTasks, reportFrom } from '../../store/launcher';
 
@@ -129,7 +130,7 @@ export default function ContentPanel({
   };
 
   const uninstall = async (pack: InstalledContent) => {
-    if (!(await ask.confirm(f(copy.content.confirmUninstall, { name: pack.manifest.name }))))
+    if (!(await ask.confirm(f(contentCopy.confirmUninstall, { name: pack.manifest.name }))))
       return;
     setBusy(true);
     try {
@@ -176,8 +177,8 @@ export default function ContentPanel({
         {issues && (
           <span className="muted">
             {issues.length === 0
-              ? copy.content.diagnoseClean
-              : f(copy.content.issues, { count: issues.length })}
+              ? contentCopy.diagnoseClean
+              : f(contentCopy.issues, { count: issues.length })}
           </span>
         )}
       </div>
@@ -195,8 +196,8 @@ export default function ContentPanel({
 
       {packs !== null && ordered.length === 0 && (
         <div className="empty-inline">
-          <div>{copy.content.empty}</div>
-          <div className="muted">{copy.content.hint}</div>
+          <div>{contentCopy.empty}</div>
+          <div className="muted">{contentCopy.hint}</div>
         </div>
       )}
 
@@ -213,19 +214,19 @@ export default function ContentPanel({
                   <span>{pack.manifest.id}</span>
                   {lockById.get(pack.manifest.id) && (
                     <span className="pill">
-                      {f(copy.content.fromWorkshop, {
+                      {f(contentCopy.fromWorkshop, {
                         source: sourceNames[lockById.get(pack.manifest.id)!.sourceId] ??
                           lockById.get(pack.manifest.id)!.sourceId,
                       })}
                     </span>
                   )}
                   <span>
-                    {f(copy.content.files, { count: pack.ownedFiles.length })} ·{' '}
+                    {f(contentCopy.files, { count: pack.ownedFiles.length })} ·{' '}
                     {formatBytes(
                       pack.manifest.files.reduce((sum, file) => sum + file.size, 0),
                     )}
                   </span>
-                  <span>{f(copy.content.installedAt, { date: formatDate(pack.installedAt) })}</span>
+                  <span>{f(contentCopy.installedAt, { date: formatDate(pack.installedAt) })}</span>
                 </div>
               </div>
               <div className="row-actions">
@@ -269,19 +270,19 @@ export default function ContentPanel({
         <div className="overlay" role="dialog" aria-modal="true">
           <div className="dialog wide">
             <h2>
-              {f(copy.content.planTitle, {
+              {f(contentCopy.planTitle, {
                 name: plan.manifest.name || plan.manifest.id,
               })}
             </h2>
             <div className="plan">
-              <div>{f(copy.content.planAdd, { count: plan.additions.length })}</div>
-              <div>{f(copy.content.planOverwrite, { count: plan.overwrites.length })}</div>
+              <div>{f(contentCopy.planAdd, { count: plan.additions.length })}</div>
+              <div>{f(contentCopy.planOverwrite, { count: plan.overwrites.length })}</div>
               {plan.conflicts.length > 0 && (
-                <div className="bad">{f(copy.content.planConflict, { count: plan.conflicts.length })}</div>
+                <div className="bad">{f(contentCopy.planConflict, { count: plan.conflicts.length })}</div>
               )}
               {plan.missingRequirements.length > 0 && (
                 <div className="bad">
-                  {f(copy.content.planMissing, { list: plan.missingRequirements.join('、') })}
+                  {f(contentCopy.planMissing, { list: plan.missingRequirements.join('、') })}
                 </div>
               )}
             </div>
@@ -295,7 +296,7 @@ export default function ContentPanel({
                     </span>
                     <span className="muted">
                       {' '}
-                      · {conflict.kind}
+                      · {conflictKindText(conflict.kind)}
                       {conflict.existingPackId ? ` · ${conflict.existingPackId}` : ''}
                     </span>
                   </li>
@@ -319,7 +320,7 @@ export default function ContentPanel({
                 onClick={() => void apply(plan.conflicts.length > 0)}
                 disabled={busy}
               >
-                {plan.conflicts.length > 0 ? copy.content.applyOverwrite : copy.content.apply}
+                {plan.conflicts.length > 0 ? contentCopy.applyOverwrite : contentCopy.apply}
               </button>
               <button className="button ghost" onClick={() => setPlan(null)}>
                 {copy.actions.cancel}

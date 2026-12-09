@@ -1,0 +1,93 @@
+{
+  "detail": {
+    "tabs": {
+      "overview": "概览",
+      "content": "内容包",
+      "saves": "存档",
+      "logs": "日志"
+    },
+    "section": {
+      "state": "状态",
+      "paths": "位置",
+      "executable": "程序",
+      "runtime": "运行环境",
+      "disk": "占用",
+      "diskHint": "不含与基座共享的游戏文件",
+      "lastExit": "上次退出",
+      "verify": "校验"
+    },
+    "rename": "改名",
+    "isolation": {
+      "overlay": "独立目录",
+      "copy": "完整副本",
+      "shared": "原位运行"
+    },
+    "overlayMode": {
+      "hardlink": "硬链接",
+      "copy": "复制"
+    },
+    "conflictKind": {
+      "otherPack": "已被其他包占用",
+      "caseCollision": "大小写冲突",
+      "baseFile": "覆盖基座文件"
+    },
+    "backupReason": {
+      "manual": "手动",
+      "auto": "自动",
+      "preRestore": "恢复前",
+      "prePlugin": "装包前",
+      "preLaunch": "启动前"
+    },
+    "findingsMore": "仅显示前 {shown} 条，共 {total} 处",
+    "renamePrompt": "新名字（最多 30 字）",
+    "runtimeDirect": "直接运行",
+    "runtimeEmuera": "Emuera",
+    "runtimeBundled": "随游戏自带",
+    "disk": "占用 {size}",
+    "lastExit": "上次退出：{reason}",
+    "verifyOk": "文件与清单一致",
+    "verifyBad": "有 {count} 处与清单不一致",
+    "verifying": "校验中…",
+    "finding": {
+      "missing": "缺失",
+      "size_changed": "大小变了",
+      "hash_changed": "内容变了",
+      "extra": "多出来的文件"
+    },
+    "removeConfirm": "移除「{name}」？实例目录会被删除，存档备份会另存一份，源游戏目录不受影响。",
+    "removeFilesConfirm": "移除「{name}」并删除实例文件？"
+  },
+  "content": {
+    "empty": "没有内容包",
+    "hint": "安装 ZIP 内容包，或去工坊挑一个。",
+    "installedAt": "安装于 {date}",
+    "fromWorkshop": "工坊 · {source}",
+    "files": "{count} 个文件",
+    "planTitle": "安装「{name}」",
+    "planAdd": "新增 {count} 个文件",
+    "planOverwrite": "覆盖 {count} 个文件",
+    "planConflict": "{count} 处冲突",
+    "planMissing": "缺少依赖：{list}",
+    "apply": "安装",
+    "applyOverwrite": "覆盖冲突并安装",
+    "conflictAbort": "冲突项默认跳过安装",
+    "diagnoseClean": "没有发现问题",
+    "issues": "{count} 个问题",
+    "confirmUninstall": "卸载「{name}」？它写过的文件会被还原。"
+  },
+  "saves": {
+    "empty": "没有存档",
+    "backups": "备份",
+    "backupsSummary": "{count} 份 · {size}",
+    "noBackups": "没有备份",
+    "backupAll": "备份当前存档",
+    "entries": "{count} 个文件",
+    "restoreConfirm": "恢复「{label}」？当前存档会先自动备份。",
+    "deleteConfirm": "删除备份「{label}」？",
+    "importTitle": "导入存档",
+    "importPlan": "{count} 个文件，{size}",
+    "importOverwrite": "将覆盖 {count} 个文件",
+    "adoptSource": "取回源存档（{count}）",
+    "adoptConfirm": "把源目录的 {count} 个存档搬进实例？当前存档会先备份。"
+  }
+}
