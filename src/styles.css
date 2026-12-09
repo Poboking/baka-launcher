@@ -608,12 +608,25 @@ body {
   font-size: 13px;
 }
 
+/* 包行里嵌的技术字段：不套卡片框，只留对齐；长哈希允许断行。 */
+.kv.tight {
+  padding: 6px 0 0;
+  border: 0;
+  background: none;
+  font-size: 12px;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 4px 12px;
+}
+
+.kv.tight dd {
+  word-break: break-all;
+}
+
 .detail summary {
   color: var(--faint);
   font-size: 12px;
   cursor: pointer;
-  list-style: none;
-}
+  list-style: none;}
 
 .detail summary::-webkit-details-marker {
   display: none;
@@ -631,8 +644,7 @@ body {
   margin: 6px 0 0;
   padding: 8px 10px;
   max-height: 180px;
-  overflow: auto;
-  border-radius: var(--radius-sm);
+  overflow: auto;  border-radius: var(--radius-sm);
   background: var(--ink-0);
   color: var(--muted);
   font-family: 'JetBrains Mono', ui-monospace, monospace;

@@ -135,7 +135,14 @@
     "kindDir": "本地目录",
     "kindHttps": "HTTPS",
     "pickIndexDir": "选择索引目录",
-    "more": "还有 {total} 个，继续显示"
+    "more": "还有 {total} 个，继续显示",
+    "fieldOrder": "加载顺序",
+    "fieldSha": "SHA-256",
+    "fieldUrl": "下载地址",
+    "fieldHomepage": "主页",
+    "fieldLicense": "许可",
+    "fieldTags": "标签",
+    "fieldLabels": "包信息"
   },
   "logs": {
     "empty": "还没有运行记录",

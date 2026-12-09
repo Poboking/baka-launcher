@@ -166,6 +166,38 @@ function PackageRow({
             </span>
           )}
         </div>
+        {/* 信任要看得到出处：包 ID、哈希、下载地址都摊在这里，不给"神秘包"。 */}
+        <details className="detail">
+          <summary>{copy.workshop.fieldLabels}</summary>
+          <dl className="kv tight">
+            <dt>{copy.workshop.fields.id}</dt>
+            <dd className="mono">{item.id}</dd>
+            <dt>{copy.workshop.fieldOrder}</dt>
+            <dd className="mono">{item.loadOrder}</dd>
+            <dt>{copy.workshop.fieldSha}</dt>
+            <dd className="mono">{item.sha256}</dd>
+            <dt>{copy.workshop.fieldUrl}</dt>
+            <dd className="mono">{item.downloadUrl}</dd>
+            {item.license && (
+              <>
+                <dt>{copy.workshop.fieldLicense}</dt>
+                <dd>{item.license}</dd>
+              </>
+            )}
+            {item.homepage && (
+              <>
+                <dt>{copy.workshop.fieldHomepage}</dt>
+                <dd className="mono">{item.homepage}</dd>
+              </>
+            )}
+            {item.tags.length > 0 && (
+              <>
+                <dt>{copy.workshop.fieldTags}</dt>
+                <dd>{item.tags.join('、')}</dd>
+              </>
+            )}
+          </dl>
+        </details>
       </div>
       <div className="row-actions">
         {installed && (
