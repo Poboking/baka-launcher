@@ -47,7 +47,8 @@ export const library = {
     }),
   update: (instanceId: string, patch: Record<string, unknown>) =>
     call<InstanceDto>('launcher_instance_update', { instanceId, patch }),
-  remove: (instanceId: string, deleteFiles: boolean, keepBackups = false) =>
+  /** 移除实例。默认把存档备份另存一份：删掉的东西玩家再也拿不回来，而备份很便宜。 */
+  remove: (instanceId: string, deleteFiles: boolean, keepBackups = true) =>
     call<void>('launcher_instance_remove', { instanceId, deleteFiles, keepBackups }),
   duplicate: (instanceId: string, name?: string) =>
     call<{ instance: InstanceDto; task: TaskDto | null }>('launcher_instance_duplicate', {

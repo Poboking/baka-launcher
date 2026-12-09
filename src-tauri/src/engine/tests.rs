@@ -2134,6 +2134,29 @@ fn crash_exit_code_is_classified_as_crashed() {
 /* ------------------------------- 实例复制 ------------------------------- */
 
 #[test]
+fn prune_trash_keeps_the_newest_twenty() {
+    let app = TestDir::new("trash-app");
+    let (host, _events) = test_host(app.path());
+    host.layout.ensure_root().unwrap();
+    let trash = host.layout.trash_dir();
+    for index in 0..22u32 {
+        let stamp = trash.join(format!("20261209T020{index:02}00.000"));
+        std::fs::create_dir_all(stamp.join("instance")).unwrap();
+    }
+    crate::host::commands::prune_trash(&host.layout);
+    let left: Vec<String> = std::fs::read_dir(&trash)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(left.len(), 20, "回收目录只留最近 20 份");
+    assert!(
+        !left.iter().any(|name| name.contains("T020000")),
+        "被删的必须是最旧的两份"
+    );
+}
+
+#[test]
 fn remove_instance_deletes_files_then_drops_registry_entry() {
     let app = TestDir::new("remove-app");
     let source = TestDir::new("remove-src");

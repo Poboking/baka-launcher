@@ -617,6 +617,9 @@ pub(crate) fn remove_instance(
         }
     }
     host.emit_instance_change("removed", instance_id);
+    if delete_files && keep_backups {
+        prune_trash(&layout);
+    }
     eprintln!(
         "[launcher] 实例已移除：{}（{}）",
         instance.id,
@@ -629,9 +632,34 @@ pub(crate) fn remove_instance(
     Ok(())
 }
 
+/// 回收目录只留最近 20 份：玩家要翻旧存档还翻得到，磁盘不会无限长。
+///
+/// 目录名是 `session_stamp`（字典序即时间序）。清理失败只记账——它不能挡住移除本身。
+pub(crate) fn prune_trash(layout: &crate::engine::paths::LauncherLayout) {
+    const KEEP: usize = 20;
+    let root = layout.trash_dir();
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let mut stamps: Vec<std::path::PathBuf> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    if stamps.len() <= KEEP {
+        return;
+    }
+    let overflow = stamps.len() - KEEP;
+    stamps.sort();
+    for path in stamps.into_iter().take(overflow) {
+        if std::fs::remove_dir_all(&path).is_err() {
+            eprintln!("[launcher] 回收目录清理失败：{}", path.display());
+        }
+    }
+}
+
 #[tauri::command]
-pub async fn launcher_instance_duplicate(
-    state: HostState<'_>,
+pub async fn launcher_instance_duplicate(    state: HostState<'_>,
     instance_id: String,
     name: Option<String>,
 ) -> LauncherResult<CreationDto> {
