@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use serde_json::Value;
 
+fn default_include_saves() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateInstanceRequest {
@@ -19,7 +23,8 @@ pub struct CreateInstanceRequest {
     #[allow(dead_code)]
     pub candidate_id: String,
     pub isolation: String,
-    #[serde(default)]
+    /// 把源目录的存档根一并带进实例。默认带：玩家从本地目录导入，多半是想接着玩。
+    #[serde(default = "default_include_saves")]
     pub include_saves: bool,
     #[serde(default)]
     pub runtime_id: Option<String>,

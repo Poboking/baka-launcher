@@ -357,6 +357,7 @@ pub fn enqueue_overlay(
     base_id: &str,
     source: PathBuf,
     skip_roots: Vec<PathBuf>,
+    adopt_saves: bool,
     cleanup_staging: Option<PathBuf>,
 ) -> TaskDto {
     let task = TaskDto {
@@ -397,6 +398,7 @@ pub fn enqueue_overlay(
             base_worker,
             source,
             skip_roots,
+            adopt_saves,
             cancel,
             cleanup_staging,
         )
@@ -800,6 +802,7 @@ fn run_overlay(
     base_id: String,
     source: PathBuf,
     skip_roots: Vec<PathBuf>,
+    adopt_saves: bool,
     cancel: Arc<AtomicBool>,
     cleanup_staging: Option<PathBuf>,
 ) {
@@ -879,6 +882,10 @@ fn run_overlay(
         emit_task(&host, &dto);
         let base_files = host.layout.base_files_dir(&game_id, &base_id)?;
         let report = overlay::materialize(&host.layout, &instance_id, &base_files)?;
+        // 源目录里的存档抄进 overlay（copy 而非 link：sav/ 会被游戏原地覆盖写）。
+        if adopt_saves {
+            overlay::adopt_save_roots(&host.layout, &instance_id, &source, &skip_roots)?;
+        }
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(
                 super::error::ErrorCode::TaskCancelled,
@@ -1096,6 +1103,8 @@ fn run_install(
                 .map(PathBuf::from)
                 .unwrap_or_default(),
             skip,
+            // 工坊包里的存档不属于玩家，安装时一律不采纳。
+            false,
             Some(staging.clone()),
         );
         Ok((instance.id, overlay.id))

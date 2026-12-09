@@ -57,7 +57,7 @@ export function eraRequest(
     gameId: ERA_GAME_ID,
     candidateId,
     isolation: 'overlay',
-    includeSaves: false,
+    includeSaves: true,
     runtimeId,
   };
 }

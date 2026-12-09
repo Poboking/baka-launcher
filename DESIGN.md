@@ -234,6 +234,7 @@ Emuera 的 `emuera.config` 只认 exe 同目录，所以隔离必须是完整根
 3. 按 `content.lock.json` 加载顺序覆盖：目标存在且是硬链接 → 先 unlink，再写包内文件。
 4. 写 lockfile，`overlay.staging` 原子换成 `overlay/`。
 5. 存档根不参与内容替换；`savePolicy=overlay` 时切基座会把旧根里的存档目录原样搬进新暂存，再换根。
+6. 从本地目录导入默认带源目录的 `sav/`（`includeSaves`，缺省 true）：**复制**进 `overlay/sav/`，绝不硬链接——`sav/` 是 Emuera 唯一原地覆盖写的目录（§1.4）。基座始终不含存档；工坊安装不采纳包内存档。
 
 建实例 IPC 目标 ≤300 ms：命令只落 `state=preparing` 并返回任务，基座导入与硬链接在后台任务完成。后台物化同卷 16k 文件约 6–7 s（24 线程，Defender 开启）；跨卷按数据量回退复制。启动不复制。
 

@@ -651,7 +651,7 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
         game_id: "eratw".to_string(),
         candidate_id: String::new(),
         isolation: "overlay".to_string(),
-        include_saves: false,
+        include_saves: true,
         runtime_id: None,
         locale: None,
         encoding: None,
@@ -706,7 +706,13 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
 
     let overlay = host.layout.overlay_dir(&instance.id).unwrap();
     assert!(overlay.join("ERB").join("main.ERB").is_file());
-    assert!(!overlay.join("sav").exists(), "存档根进了 overlay");
+    // 风险：导入带 sav/ 时用了硬链接，游戏一存档就写穿源游戏目录（§1.4）。
+    assert_eq!(
+        std::fs::read(overlay.join("sav").join("slot1.dat")).unwrap(),
+        b"save",
+        "源存档没被带进 overlay"
+    );
+    std::fs::write(overlay.join("sav").join("slot1.dat"), b"played").unwrap();
     assert_eq!(
         std::fs::read(source.join("sav").join("slot1.dat")).unwrap(),
         b"save",

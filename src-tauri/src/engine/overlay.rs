@@ -274,6 +274,69 @@ pub fn detach_linked_files(
     Ok(detached)
 }
 
+/// 把源游戏目录里的存档根抄进 overlay（对应 `includeSaves`）。
+///
+/// 抄的是**副本**，绝不链接：`sav/` 是 Emuera 唯一原地覆盖写的目录，链接过去存档一次
+/// 就会同时改掉源游戏目录（§1.4）。目标已存在就跳过，重复调用幂等。
+///
+/// 基座里永远没有存档（`base::import` 按 `skip_roots` 跳过），所以玩家从本地目录
+/// 导入一个玩过的游戏时，进度只能靠这一步带过来。
+pub fn adopt_save_roots(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    source: &Path,
+    roots: &[std::path::PathBuf],
+) -> LauncherResult<u64> {
+    let overlay = layout.overlay_dir(instance_id)?;
+    if !overlay.is_dir() {
+        return Ok(0);
+    }
+    let mut copied = 0u64;
+    for root in roots {
+        let Ok(rel) = root.strip_prefix(source) else {
+            continue;
+        };
+        let Ok(rel) = paths::normalize_relative(&rel.to_string_lossy()) else {
+            continue;
+        };
+        let from = source.join(&rel);
+        let to = overlay.join(&rel);
+        if from.is_dir() {
+            for entry in WalkDir::new(&from).follow_links(false) {
+                let entry = entry.map_err(|err| {
+                    internal("遍历源存档目录失败").detail(format!("{}：{err}", from.display()))
+                })?;
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let Ok(inner) = entry.path().strip_prefix(&from) else {
+                    continue;
+                };
+                let target = to.join(inner);
+                if target.exists() {
+                    continue;
+                }
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|err| io_failure("创建 overlay 存档目录", parent, &err))?;
+                }
+                std::fs::copy(entry.path(), &target)
+                    .map_err(|err| io_failure("复制 overlay 存档文件", &target, &err))?;
+                copied += 1;
+            }
+        } else if from.is_file() && !to.exists() {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| io_failure("创建 overlay 存档目录", parent, &err))?;
+            }
+            std::fs::copy(&from, &to)
+                .map_err(|err| io_failure("复制 overlay 存档文件", &to, &err))?;
+            copied += 1;
+        }
+    }
+    Ok(copied)
+}
+
 /// 把 `.overlay.staging/` 原子换到 `overlay/`；旧 overlay 先挪到 `.overlay.old-*`。
 pub(crate) fn commit_staging(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<()> {
     let staging = layout.overlay_staging_dir(instance_id)?;

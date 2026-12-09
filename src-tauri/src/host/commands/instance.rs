@@ -432,6 +432,8 @@ fn create_overlay_instance(
     source: PathBuf,
     name: String,
 ) -> LauncherResult<CreationDto> {
+    // 本地目录导入：源目录的 sav/ 一并带进 overlay（默认带，见 CreateInstanceRequest）。
+    let adopt_saves = request.include_saves;
     let (instance, base_id, skip) =
         register_overlay_instance(host, request, profile, source.clone(), name)?;
     let task = tasks::enqueue_overlay(
@@ -441,6 +443,7 @@ fn create_overlay_instance(
         &base_id,
         source,
         skip,
+        adopt_saves,
         None,
     );
     Ok(CreationDto {
