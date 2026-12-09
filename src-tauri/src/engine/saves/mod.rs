@@ -32,6 +32,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::archive::{self, StagingLimits};
 use super::content::{self, parse_iso_ms};
 use super::overlay;
 use super::paths::{self, LauncherLayout};
@@ -39,7 +40,6 @@ use super::store::{self, StoredInstance};
 use super::tasks::{self, TaskDto};
 use super::trust;
 use super::{iso_from_unix_ms, iso_now, unix_ms, LauncherHost};
-use super::archive::{self, StagingLimits};
 use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 
 mod backup;
@@ -47,10 +47,10 @@ mod import;
 
 use backup::create_backup;
 
-pub use backup::{backup, backups, delete_backup, restore, snapshot_before_launch};
-pub use import::{apply_import, plan_import};
 #[cfg(test)]
 pub use backup::prune_backups;
+pub use backup::{backup, backups, delete_backup, restore, snapshot_before_launch};
+pub use import::{apply_import, plan_import};
 
 /* ------------------------------- 常量 ------------------------------- */
 

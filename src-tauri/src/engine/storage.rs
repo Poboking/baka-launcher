@@ -80,7 +80,6 @@ pub fn invalidate_state() {
     *state_cache().lock().unwrap_or_else(|err| err.into_inner()) = None;
 }
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MigrationJournal {
@@ -264,14 +263,12 @@ fn same_path(left: &Path, right: &Path) -> bool {
 pub fn state(layout: &LauncherLayout) -> StorageStateDto {
     // 指针只有几十字节，读它比缓存失效漏判便宜：玩家改过盘但数据根本身没变时，
     // 也要让「自动选择」提示立刻消失。
-    let chosen_by_user = store::read_json::<StorageConfig>(
-        &layout.config_root().join(STORAGE_FILE),
-        "数据目录",
-    )
-    .ok()
-    .flatten()
-    .map(|config| config.chosen_by_user)
-    .unwrap_or(false);
+    let chosen_by_user =
+        store::read_json::<StorageConfig>(&layout.config_root().join(STORAGE_FILE), "数据目录")
+            .ok()
+            .flatten()
+            .map(|config| config.chosen_by_user)
+            .unwrap_or(false);
     {
         let cache = state_cache().lock().unwrap_or_else(|err| err.into_inner());
         if let Some(hit) = cache.as_ref() {
@@ -387,10 +384,7 @@ pub fn ensure_idle(host: &LauncherHost) -> LauncherResult<()> {
     ensure_idle_except(host, None)
 }
 
-pub(crate) fn ensure_idle_except(
-    host: &LauncherHost,
-    ignore: Option<&str>,
-) -> LauncherResult<()> {
+pub(crate) fn ensure_idle_except(host: &LauncherHost, ignore: Option<&str>) -> LauncherResult<()> {
     if !host.running_map().is_empty() {
         return Err(
             LauncherErrorDto::new(ErrorCode::InstanceBusy, "还有实例在运行，不能迁移")
@@ -474,7 +468,8 @@ where
             done = done.saturating_add(copied);
             progress(done.min(total_bytes), total_bytes);
         };
-        if let Err(err) = move_entry_with(&from.join(name), &target.join(name), *bytes, &mut advance)
+        if let Err(err) =
+            move_entry_with(&from.join(name), &target.join(name), *bytes, &mut advance)
         {
             let problems = rollback_migration(&from, &target, &names);
             let detail = if problems.is_empty() {
@@ -640,11 +635,7 @@ fn move_across_volumes(
     Ok(())
 }
 
-fn copy_tree(
-    from: &Path,
-    to: &Path,
-    on_bytes: &mut dyn FnMut(u64),
-) -> LauncherResult<()> {
+fn copy_tree(from: &Path, to: &Path, on_bytes: &mut dyn FnMut(u64)) -> LauncherResult<()> {
     std::fs::create_dir_all(to).map_err(|err| io_failure("创建迁移暂存目录", to, &err))?;
     for entry in WalkDir::new(from).follow_links(false) {
         let entry = entry.map_err(|err| {
@@ -874,13 +865,18 @@ mod tests {
         assert_eq!(report.entries, 1);
         assert_eq!(last.0, last.1, "终态进度必须走到 100%");
         assert!(last.1 >= 1024);
-        assert!(target.join(paths::INSTANCES_DIR).join("abc/save.dat").exists());
-        assert!(!root.join(paths::INSTANCES_DIR).exists(), "成功后旧条目必须消失");
+        assert!(target
+            .join(paths::INSTANCES_DIR)
+            .join("abc/save.dat")
+            .exists());
+        assert!(
+            !root.join(paths::INSTANCES_DIR).exists(),
+            "成功后旧条目必须消失"
+        );
 
-        let pointer: StorageConfig =
-            store::read_json(&root.join(STORAGE_FILE), "数据目录")
-                .expect("读指针")
-                .expect("指针必须存在");
+        let pointer: StorageConfig = store::read_json(&root.join(STORAGE_FILE), "数据目录")
+            .expect("读指针")
+            .expect("指针必须存在");
         assert_eq!(PathBuf::from(pointer.data_root), target);
         assert!(pointer.chosen_by_user);
         assert!(state(&LauncherLayout::with_roots(&root, &target)).chosen_by_user);

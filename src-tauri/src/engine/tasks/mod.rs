@@ -180,10 +180,11 @@ pub fn list(host: &LauncherHost) -> Vec<TaskDto> {
 pub fn cancel(host: &LauncherHost, task_id: &str) -> LauncherResult<()> {
     let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
     let Some(slot) = tasks.get(task_id) else {
-        return Err(
-            LauncherErrorDto::new(crate::core::error::ErrorCode::Internal, "找不到这个任务")
-                .detail(format!("taskId={task_id}")),
-        );
+        return Err(LauncherErrorDto::new(
+            crate::core::error::ErrorCode::Internal,
+            "找不到这个任务",
+        )
+        .detail(format!("taskId={task_id}")));
     };
     if matches!(
         slot.dto.state.as_str(),
@@ -195,9 +196,8 @@ pub fn cancel(host: &LauncherHost, task_id: &str) -> LauncherResult<()> {
     Ok(())
 }
 
-
-mod workers;
 mod shared;
+mod workers;
 
 pub(crate) use shared::*;
 pub use workers::*;
@@ -211,7 +211,11 @@ pub struct TaskHandle {
 ///
 /// 给"自有执行体"的任务用（工坊安装等）：登记与广播只此一份，执行体自己
 /// `sched::submit` 后负责落终态。
-pub fn enqueue(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> (TaskDto, Arc<AtomicBool>) {
+pub fn enqueue(
+    host: &LauncherHost,
+    instance_id: Option<&str>,
+    kind: &str,
+) -> (TaskDto, Arc<AtomicBool>) {
     enqueue_with_cancel(host, instance_id, kind, true)
 }
 
@@ -333,4 +337,3 @@ pub fn cancel_task(host: &LauncherHost, mut dto: TaskDto, message: &str) -> Task
     store_task(host, dto.clone());
     dto
 }
-

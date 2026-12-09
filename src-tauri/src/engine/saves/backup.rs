@@ -353,9 +353,8 @@ pub(super) fn extract_backup(
     std::fs::create_dir_all(into).map_err(|e| io_failure("创建暂存目录", into, &e))?;
     let container = into.join(STAGING_CONTAINER);
     std::fs::copy(zip_path, &container).map_err(|e| io_failure("抄入暂存区", &container, &e))?;
-    let extracted =
-        archive::extract_staging(into, STAGING_CONTAINER, STAGING_UNPACKED, limits)
-            .map_err(archive_error)?;
+    let extracted = archive::extract_staging(into, STAGING_CONTAINER, STAGING_UNPACKED, limits)
+        .map_err(archive_error)?;
     let _ = std::fs::remove_file(&container);
     Ok(extracted
         .entries
@@ -498,7 +497,11 @@ pub fn restore(
 
         // [3] 解包 + 逐条核哈希
         let limits = default_staging_limits()?;
-        let stamp = format!("{}-{:04}", crate::engine::session_stamp(), host.next_seq() % 10_000);
+        let stamp = format!(
+            "{}-{:04}",
+            crate::engine::session_stamp(),
+            host.next_seq() % 10_000
+        );
         let staging = layout.staging_plan_dir(instance_id, &format!("restore-{stamp}"))?;
         let result = (|| -> LauncherResult<serde_json::Value> {
             extract_backup(

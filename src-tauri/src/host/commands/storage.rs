@@ -22,7 +22,10 @@ type HostState<'a> = State<'a, Arc<LauncherHost>>;
 #[tauri::command]
 pub async fn launcher_storage_state(state: HostState<'_>) -> LauncherResult<StorageStateDto> {
     let layout = state.inner().layout.clone();
-    block("launcher_storage_state", move || Ok(storage::state(&layout))).await
+    block("launcher_storage_state", move || {
+        Ok(storage::state(&layout))
+    })
+    .await
 }
 
 /// 清理无主实例目录、无主事务、过期暂存与多余回收站。返回实际释放的字节数。

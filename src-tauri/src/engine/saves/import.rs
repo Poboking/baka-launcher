@@ -1,7 +1,9 @@
 //! 存档导入：预检计划与两阶段落盘。
 
+use super::backup::{
+    create_backup, extract_backup, rollback_writes, task_error, write_backup_files,
+};
 use super::*;
-use super::backup::{create_backup, extract_backup, rollback_writes, task_error, write_backup_files};
 
 /* ------------------------------- 导入 ------------------------------- */
 
@@ -278,7 +280,11 @@ pub fn apply_import(
             .filter(|file| !skips.contains(&format!("{}/{}", file.root_id, file.path)))
             .cloned()
             .collect();
-        let stamp = format!("{}-{:04}", crate::engine::session_stamp(), host.next_seq() % 10_000);
+        let stamp = format!(
+            "{}-{:04}",
+            crate::engine::session_stamp(),
+            host.next_seq() % 10_000
+        );
         let op_dir = layout
             .save_backups_dir(&instance_id)?
             .join(format!("rollback-{stamp}"));
