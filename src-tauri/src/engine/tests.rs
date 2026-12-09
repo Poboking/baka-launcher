@@ -2133,6 +2133,55 @@ fn crash_exit_code_is_classified_as_crashed() {
 
 /* ------------------------------- 实例复制 ------------------------------- */
 
+/// 风险：「重新准备」对好实例也放行，会把玩家手工放进 overlay 的文件抹掉。
+#[test]
+fn repair_refuses_an_instance_that_is_not_incomplete() {
+    let app = TestDir::new("repair-app");
+    let source = TestDir::new("repair-src");
+    let (host, _events) = test_host(app.path());
+    host.layout.ensure_root().unwrap();
+    std::fs::write(source.join("game.exe"), b"fake-exe").unwrap();
+    approve_once(&host, source.path());
+    let request = crate::host::commands::CreateInstanceRequest {
+        name: "好好的实例".to_string(),
+        source_root: source.path().to_string_lossy().to_string(),
+        adapter_id: "test-adapter".to_string(),
+        game_id: "test-game".to_string(),
+        candidate_id: "c1".to_string(),
+        isolation: "shared".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::host::commands::LaunchProfileDto {
+        candidate_id: "c1".to_string(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: "game.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: Vec::new(),
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let creation = crate::host::commands::create_instance(&host, request, profile).unwrap();
+    let id = creation.instance.instance.id.clone();
+    let err = super::rollback::repair_incomplete(&host, &id, None).expect_err("ready 实例不许重修");
+    assert_eq!(err.code, crate::engine::error::ErrorCode::InstanceNotReady.as_str());
+    assert_eq!(
+        store::load_instance(&host.layout, &id).unwrap().state,
+        "ready",
+        "拒绝时状态不许被改"
+    );
+}
+
 #[test]
 fn prune_trash_keeps_the_newest_twenty() {
     let app = TestDir::new("trash-app");

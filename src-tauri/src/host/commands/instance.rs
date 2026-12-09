@@ -845,6 +845,30 @@ pub async fn launcher_base_switch(
     .await
 }
 
+/// 重新准备一个 `incomplete` 实例（上次创建/复制被打断后的唯一出路）。
+#[tauri::command]
+pub async fn launcher_instance_repair(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<tasks::TaskDto> {
+    let host = state.inner().clone();
+    block("launcher_instance_repair", move || {
+        let instance = store::load_instance(&host.layout, &instance_id)?;
+        if instance.state != "incomplete" || instance.isolation != "overlay" {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::InstanceNotReady,
+                "这个实例没有待修复的准备过程",
+            )
+            .detail(format!(
+                "state={} isolation={}",
+                instance.state, instance.isolation
+            )));
+        }
+        Ok(tasks::enqueue_repair(&host, &instance_id))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn launcher_restore_points(
     state: HostState<'_>,

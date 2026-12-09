@@ -50,6 +50,9 @@ export const library = {
   /** 移除实例。默认把存档备份另存一份：删掉的东西玩家再也拿不回来，而备份很便宜。 */
   remove: (instanceId: string, deleteFiles: boolean, keepBackups = true) =>
     call<void>('launcher_instance_remove', { instanceId, deleteFiles, keepBackups }),
+  /** 上次准备被打断（state=incomplete）时的唯一出路：按基座重建实例目录。 */
+  repair: (instanceId: string) =>
+    call<TaskDto>('launcher_instance_repair', { instanceId }),
   duplicate: (instanceId: string, name?: string) =>
     call<{ instance: InstanceDto; task: TaskDto | null }>('launcher_instance_duplicate', {
       instanceId,

@@ -89,7 +89,8 @@
     "save-backup": "备份存档",
     "save-restore": "恢复存档",
     "save-import": "导入存档",
-    "workshop-install": "安装工坊包"
+    "workshop-install": "安装工坊包",
+    "instance-repair": "重新准备"
   },
   "tasks": {
     "title": "任务",
@@ -182,7 +183,9 @@
     "duplicateLinking": "正在铺实例文件",
     "duplicateCopying": "正在复制实例自有文件",
     "duplicateDone": "副本已就绪",
-    "duplicateCancelled": "已取消"
+    "duplicateCancelled": "已取消",
+    "repairing": "正在重新准备实例",
+    "repairDone": "实例已重新准备好"
   },
   "misc": {
     "details": "技术详情",

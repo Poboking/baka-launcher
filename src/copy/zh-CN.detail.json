@@ -55,7 +55,11 @@
       "extra": "多出来的文件"
     },
     "removeConfirm": "移除「{name}」？实例目录会被删除，存档备份会另存一份，源游戏目录不受影响。",
-    "removeFilesConfirm": "移除「{name}」并删除实例文件？"
+    "removeFilesConfirm": "移除「{name}」并删除实例文件？",
+    "repair": "重新准备",
+    "repairing": "准备中…",
+    "repairConfirm": "「{name}」上次准备没有做完。重新准备会按游戏基座重建实例目录，你自己放进去的文件会丢失。继续？",
+    "incompleteHint": "上次准备没有做完，这个实例还不能启动。"
   },
   "content": {
     "empty": "没有内容包",

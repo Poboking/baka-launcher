@@ -356,6 +356,104 @@ pub fn restore_last(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResu
     Ok(instance)
 }
 
+/// 收口一个 `incomplete` 实例（上次创建/复制被打断，没有线程能替它收尾）。
+///
+/// 两种情形分开处理，因为代价差得很远：
+/// - overlay 已经在且游戏程序在：只把状态改回 `ready`。文件是全的，重建没有意义。
+/// - overlay 缺：从基座重新物化，再把已启用的内容包按 loadOrder 重放回去。
+///   这条会丢掉玩家手工塞进 overlay 的文件，所以界面上必须先问一句。
+pub fn repair_incomplete(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    progress: Option<&(dyn Fn(u64, u64) + Sync)>,
+) -> LauncherResult<StoredInstance> {
+    let layout = host.layout.clone();
+    let mut instance = store::load_instance(&layout, instance_id)?;
+    if instance.state != "incomplete" {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::InstanceNotReady,
+            "这个实例没有待修复的准备过程",
+        )
+        .detail(format!("state={}", instance.state)));
+    }
+    if instance.isolation != "overlay" {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::PlatformUnsupported,
+            "只有隔离实例支持重新准备",
+        )
+        .detail(format!("isolation={}", instance.isolation)));
+    }
+    content::ensure_stopped(host, instance_id)?;
+    // 半截的 staging 一定不会有用了：repair 要么不用它，要么重建。
+    overlay::discard_staging(&layout, instance_id);
+
+    let overlay_root = layout.overlay_dir(instance_id)?;
+    let exe_present = paths::resolve_relative(&overlay_root, &instance.executable.relative_path)
+        .map(|path| path.is_file())
+        .unwrap_or(false);
+
+    if !exe_present {
+        let base_id = instance.base_id.clone().ok_or_else(|| {
+            LauncherErrorDto::new(ErrorCode::InstanceNotReady, "实例没有可用的基座")
+                .detail(format!("instance={instance_id}"))
+        })?;
+        let base = store::load_base(&layout, &instance.game_id, &base_id)?;
+        let base_files = layout.base_files_dir(&base.game_id, &base.id)?;
+        if !base_files.is_dir() {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::InstanceNotReady,
+                "基座文件缺失，无法重新准备",
+            )
+            .detail(base_files.display().to_string()));
+        }
+        if overlay_root.exists() {
+            // 残缺的 overlay 挪走而不是原地改：失败时还能放回来。
+            let broken = layout
+                .overlay_dir(instance_id)?
+                .with_extension("broken");
+            let _ = std::fs::rename(&overlay_root, &broken);
+        }
+        let report = overlay::build_staging(&layout, instance_id, &base_files, progress)?;
+        let staging_root = layout.overlay_staging_dir(instance_id)?;
+        let exe = paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
+        if !exe.is_file() {
+            overlay::discard_staging(&layout, instance_id);
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ExecutableInvalid,
+                "基座里没有这个游戏程序",
+            )
+            .detail(format!(
+                "base={} exe={}",
+                base.id, instance.executable.relative_path
+            )));
+        }
+        reapply_packs(&layout, &instance, &staging_root)?;
+        overlay::commit_staging(&layout, instance_id)?;
+        instance.overlay_mode = if report.copied > report.detached {
+            "copy".to_string()
+        } else {
+            "hardlink".to_string()
+        };
+    }
+
+    let root = layout.overlay_dir(instance_id)?;
+    let target = process::resolve_executable(&instance, &root)?;
+    let digest = trust::sha256_file(&target)?;
+    instance.executable.sha256 = Some(digest.sha256.clone());
+    instance.executable_trust = Some(trust::make_auto_trust(&digest, &super::iso_now()));
+    instance.state = "ready".to_string();
+    instance.updated_at = super::iso_now();
+    host.with_manifest(|layout| {
+        store::save_instance(layout, &instance)?;
+        let mut registry = store::load_registry(layout)?;
+        registry.upsert(instance.registry_entry());
+        store::save_registry(layout, &mut registry)?;
+        Ok(())
+    })?;
+    host.emit_instance_change("updated", instance_id);
+    Ok(instance)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

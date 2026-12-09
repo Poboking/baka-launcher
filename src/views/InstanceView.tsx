@@ -201,6 +201,23 @@ export default function InstanceView({
     }
   };
 
+  // 上次准备被打断的实例：唯一出路是按基座重建。重建会丢手工塞进 overlay 的文件，
+  // 所以先问一句，再交给任务中心（可能要搬一两万个文件）。
+  const repair = async () => {
+    if (!item) return;
+    if (!(await ask.confirm(f(detailCopy.repairConfirm, { name: item.name })))) return;
+    setBusy(true);
+    try {
+      await libraryApi.repair(instanceId);
+      await refreshTasks();
+      await refreshLibrary();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const remove = async () => {
     if (!item) return;
     if (!(await ask.confirm(f(detailCopy.removeConfirm, { name: item.name })))) return;
@@ -256,13 +273,19 @@ export default function InstanceView({
           <span className="detail-sub">{item.executable.relativePath}</span>
         </div>
         <span className={`pill state-${state}`}>{stateText(state)}</span>
-        <button
-          className={running ? 'button' : 'button primary launch'}
-          onClick={() => void toggle()}
-          disabled={busy || (item.state !== 'ready' && !running)}
-        >
-          {running ? copy.actions.stop : copy.actions.start}
-        </button>
+        {item.state === 'incomplete' && !running ? (
+          <button className="button primary launch" onClick={() => void repair()} disabled={busy}>
+            {busy ? detailCopy.repairing : detailCopy.repair}
+          </button>
+        ) : (
+          <button
+            className={running ? 'button' : 'button primary launch'}
+            onClick={() => void toggle()}
+            disabled={busy || (item.state !== 'ready' && !running)}
+          >
+            {running ? copy.actions.stop : copy.actions.start}
+          </button>
+        )}
       </header>
 
       <nav className="tabs" role="tablist">
@@ -282,6 +305,12 @@ export default function InstanceView({
       <div className="tab-body">
         {tab === 'overview' && (
           <div className="stack">
+            {item.state === 'incomplete' && (
+              <ul className="warns">
+                <li>{detailCopy.incompleteHint}</li>
+              </ul>
+            )}
+
             {inspection && inspection.warnings.length > 0 && (
               <ul className="warns">
                 {inspection.warnings.map((warning) => (

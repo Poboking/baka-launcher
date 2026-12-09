@@ -102,6 +102,7 @@ pub fn run() {
             host::commands::launcher_instance_create,
             host::commands::launcher_instance_update,
             host::commands::launcher_instance_remove,
+            host::commands::launcher_instance_repair,
             host::commands::launcher_instance_duplicate,
             host::commands::launcher_instance_open_folder,
             host::commands::launcher_base_list,
