@@ -4,7 +4,7 @@
  * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每张卡片的「启动」是主操作。
  * 卡片自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { catalog, games, library as libraryApi, pick, process as processApi } from '../api/client';
 import type { EraCandidate, InstanceDto } from '../api/types';
@@ -109,6 +109,31 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
   const { items, loaded, error } = useLibrary();
   const [busy, setBusy] = useState<string | null>(null);
   const [pending, setPending] = useState<{ dir: string; candidates: EraCandidate[] } | null>(null);
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<'recent' | 'name'>('recent');
+
+  // 只有一两个实例时搜索与排序都是噪音；到六个以上才值得占一行。
+  const crowded = items.length >= 6;
+  const shown = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    const list = needle
+      ? items.filter((item) =>
+          `${item.name} ${item.gameId} ${item.executable.relativePath}`
+            .toLowerCase()
+            .includes(needle),
+        )
+      : items.slice();
+    if (sort === 'name') {
+      list.sort((left, right) => left.name.localeCompare(right.name, 'zh-Hans'));
+    } else {
+      list.sort((left, right) =>
+        (right.lastLaunchedAt ?? right.createdAt).localeCompare(
+          left.lastLaunchedAt ?? left.createdAt,
+        ),
+      );
+    }
+    return list;
+  }, [items, query, sort]);
 
   const create = useCallback(async (dir: string, candidate: EraCandidate) => {
     setBusy('create');
@@ -201,6 +226,34 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
         </div>
       </header>
 
+      {crowded && (
+        <div className="list-tools">
+          <input
+            className="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={copy.library.search}
+            aria-label={copy.library.search}
+          />
+          <div className="segmented">
+            {(['recent', 'name'] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={sort === option ? 'seg is-active' : 'seg'}
+                onClick={() => setSort(option)}
+              >
+                {option === 'recent' ? copy.library.sortRecent : copy.library.sortName}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {crowded && loaded && shown.length === 0 && query.trim() !== '' && (
+        <div className="empty-inline">{copy.library.noMatch}</div>
+      )}
+
       {!loaded && <Loading />}
 
       {/* 读失败不是「没有实例」：空态会让人以为库被清空了，得说清并给重试。 */}
@@ -237,9 +290,9 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
         </div>
       )}
 
-      {items.length > 0 && (
+      {shown.length > 0 && (
         <div className="cards">
-          {items.map((item) => (
+          {shown.map((item) => (
             <InstanceCard key={item.id} item={item} onOpen={() => onOpen(item.id)} />
           ))}
         </div>

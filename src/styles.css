@@ -792,6 +792,30 @@ body {
 
 /* ------------------------------- 日志 ------------------------------- */
 
+/* 实例多了才有的一行：搜索占满剩余宽度，排序是个小药丸。 */
+.list-tools {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.list-tools .search {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--ink-1);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
+
+.list-tools .search:focus {
+  outline: none;
+  border-color: #2c3341;
+}
+
 .segmented {
   display: inline-flex;
   border: 1px solid var(--line);

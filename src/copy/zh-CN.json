@@ -52,7 +52,11 @@
     "count": "{count} 个实例",
     "launchCount": "启动 {count} 次",
     "never": "从未启动",
-    "pid": "PID {pid}"
+    "pid": "PID {pid}",
+    "search": "搜索实例",
+    "sortRecent": "最近启动",
+    "sortName": "名称",
+    "noMatch": "没有匹配的实例"
   },
   "state": {
     "idle": "未启动",
