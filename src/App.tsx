@@ -10,6 +10,7 @@ import { process as processApi } from './api/client';
 import { bootstrap, reportError, useLibrary } from './store/launcher';
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
+import { useTheme } from './theme/ThemeProvider';
 import LibraryView from './views/LibraryView';
 
 const InstanceView = lazy(() => import('./views/InstanceView'));
@@ -48,6 +49,10 @@ export function ErrorNotice() {
 export default function App() {
   const [route, setRoute] = useState<Route>({ kind: 'library' });
   const { confirm: askConfirm, node: askNode } = useAsk();
+  const { pref, cycle: cycleTheme } = useTheme();
+  const prefName = copy.theme[pref];
+  const themeGlyph =
+    pref === 'system' ? '◔' : pref === 'light' ? '○' : pref === 'midnight' ? '◑' : '◐';
 
   useEffect(() => {
     // 窗口以 visible:false 起步：等到 React 首帧真的画到屏上才亮窗，而不是干等任务栏。
@@ -123,7 +128,21 @@ export default function App() {
           {copy.nav.tasks}
         </button>
 
-        <div className="rail-foot">{copy.app.tagline}</div>
+        <div className="rail-tail">
+          <button
+            type="button"
+            className="rail-theme"
+            title={f(copy.theme.switch, { name: prefName })}
+            aria-label={f(copy.theme.switch, { name: prefName })}
+            onClick={cycleTheme}
+          >
+            <span className="rail-glyph" aria-hidden="true">
+              {themeGlyph}
+            </span>
+            {prefName}
+          </button>
+          <div className="rail-foot">{copy.app.tagline}</div>
+        </div>
       </nav>
 
       <main className="stage">

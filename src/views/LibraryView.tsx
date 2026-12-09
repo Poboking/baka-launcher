@@ -16,8 +16,14 @@ import Loading from '../components/Loading';
 
 const ONLINE_PACKAGE = 'eratheworld.zip';
 
-// 卡片左侧色带：同一台游戏永远是同一个色，换实例一眼能分。
-const TONES = ['#f2a3bd', '#7aa2f7', '#7ddba4', '#e6a15c', '#b48ef0'];
+// 卡片左侧色带：同一台游戏永远是同一个色，换实例一眼能分。色值只从 token 取。
+const TONES = [
+  'var(--color-accent)',
+  'var(--color-success)',
+  'var(--color-warning)',
+  'var(--color-danger)',
+  'color-mix(in srgb, var(--color-accent) 55%, var(--color-warning))',
+];
 
 function toneOf(item: InstanceDto): string {
   let hash = 0;

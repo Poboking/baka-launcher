@@ -1,9 +1,22 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Baka Launcher</title>
+    <script>
+      // 首帧之前定主题：localStorage → data-theme，避免深色底闪一下再变白。
+      try {
+        var pref = localStorage.getItem('baka.theme') || 'dark';
+        var theme = pref;
+        if (pref === 'system') {
+          theme = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+        }
+        document.documentElement.setAttribute('data-theme', theme);
+      } catch (error) {
+        /* 读不到就用 html 上的默认值 */
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>

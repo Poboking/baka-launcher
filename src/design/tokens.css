@@ -1,0 +1,245 @@
+/* ============================================================================
+ * Design Token —— 四层
+ *
+ *   L1 Primitive   原语：色板、间距、字号、圆角、动效。只有数值，没有用途。
+ *   L2 Semantic    契约：background / surface / text / border / accent / status。
+ *                  组件只认这一层，永远不写具体颜色。
+ *   L3 Theme       映射：dark / light / midnight 把同一份契约填满。
+ *                  新增主题只补 L3，L4 一行不动。
+ *   L4 Component   组件：styles.css 里只有 var(--color-*) / var(--space-*)。
+ *
+ * 契约（每个主题必须补齐，共 26 个键）：
+ *   --color-background        --color-surface           --color-surface-raised
+ *   --color-surface-hover     --color-text-primary      --color-text-secondary
+ *   --color-text-tertiary     --color-border            --color-border-subtle
+ *   --color-border-strong     --color-accent            --color-accent-hover
+ *   --color-accent-soft       --color-on-accent         --color-success
+ *   --color-success-soft      --color-warning           --color-warning-soft
+ *   --color-danger            --color-danger-soft       --color-focus-ring
+ *   --color-scrim             --color-glow-1            --color-glow-2
+ *   --shadow-1                --shadow-2
+ *
+ * 间距基准 2px：--space-n = n × 2px。
+ * ========================================================================== */
+
+:root {
+  /* ---------- L1 色板 ---------- */
+  /* 墨：深灰蓝，主底色 */
+  --palette-ink-950: #0e1015;
+  --palette-ink-900: #161922;
+  --palette-ink-850: #1c2029;
+  --palette-ink-800: #232734;
+  /* 纸：浅色底 */
+  --palette-paper-50: #ffffff;
+  --palette-paper-100: #f6f7fa;
+  --palette-paper-200: #eef0f5;
+  --palette-paper-300: #e2e6ef;
+  --palette-paper-900: #20212a;
+  /* 夜：午夜色底 */
+  --palette-night-950: #080b16;
+  --palette-night-900: #11182a;
+  --palette-night-850: #17203a;
+  --palette-night-800: #1e2947;
+  /* 落樱：识别色 */
+  --palette-sakura-300: #f7c0d2;
+  --palette-sakura-400: #f0a0ba;
+  --palette-sakura-600: #c8426b;
+  --palette-sakura-700: #b23559;
+  /* 月：午夜色强调 */
+  --palette-lunar-300: #a7c0ff;
+  --palette-lunar-400: #6c9dff;
+  /* 文本 */
+  --palette-snow-50: #eef0f6;
+  --palette-snow-100: #e9edff;
+  --palette-slate-400: #9aa6c8;
+  --palette-slate-500: #8b93a7;
+  --palette-slate-550: #6b7485;
+  --palette-slate-600: #5b6273;
+  --palette-slate-700: #5f6675;
+  /* 状态 */
+  --palette-green-400: #6fd6a3;
+  --palette-green-600: #16855a;
+  --palette-amber-400: #e8b566;
+  --palette-amber-600: #9a5f0d;
+  --palette-red-400: #ea5f7d;
+  --palette-red-600: #c8324f;
+
+  /* ---------- L1 间距：2px 网格 ---------- */
+  --space-px: 1px;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 10px;
+  --space-6: 12px;
+  --space-7: 14px;
+  --space-8: 16px;
+  --space-9: 18px;
+  --space-10: 20px;
+  --space-11: 22px;
+  --space-12: 24px;
+  --space-13: 26px;
+  --space-14: 28px;
+  --space-16: 32px;
+  --space-20: 40px;
+
+  /* ---------- L1 字体 ---------- */
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-base: 14px;
+  --text-lg: 15px;
+  --text-xl: 16px;
+  --text-2xl: 20px;
+  --leading-tight: 1.2;
+  --leading-snug: 1.5;
+  --leading-normal: 1.55;
+  --leading-relaxed: 1.7;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --tracking-tight: 0.01em;
+  --tracking-wide: 0.04em;
+  --tracking-wider: 0.08em;
+  --font-sans: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', 'Consolas', monospace;
+
+  /* ---------- L1 圆角 ---------- */
+  --radius-2xs: 2px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-full: 999px;
+
+  /* ---------- L1 动效 ---------- */
+  --dur-0: 60ms;
+  --dur-1: 120ms;
+  --dur-2: 150ms;
+  --dur-3: 200ms;
+  --dur-4: 300ms;
+  --dur-5: 450ms;
+  --ease-ui: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.3, 1);
+
+  /* ---------- L3 组件别名：与主题无关 ---------- */
+  --radius-card: 14px;
+  --radius-button: 9px;
+}
+
+/* ============================================================================
+ * L3 主题映射
+ * 顺序有意义：同特异性下后定义者生效，所以 :root 兜底 dark，浅色/夜在后面覆盖。
+ * ========================================================================== */
+
+:root,
+[data-theme='dark'] {
+  --color-background: var(--palette-ink-950);
+  --color-surface: var(--palette-ink-900);
+  --color-surface-raised: var(--palette-ink-850);
+  --color-surface-hover: var(--palette-ink-800);
+
+  --color-text-primary: var(--palette-snow-50);
+  --color-text-secondary: var(--palette-slate-500);
+  --color-text-tertiary: var(--palette-slate-700);
+
+  --color-border: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+  --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+  --color-border-strong: color-mix(in srgb, var(--color-text-primary) 15%, transparent);
+
+  --color-accent: var(--palette-sakura-400);
+  --color-accent-hover: var(--palette-sakura-300);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 15%, transparent);
+  --color-on-accent: #171018;
+
+  --color-success: var(--palette-green-400);
+  --color-success-soft: color-mix(in srgb, var(--color-success) 14%, transparent);
+  --color-warning: var(--palette-amber-400);
+  --color-warning-soft: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  --color-danger: var(--palette-red-400);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 14%, transparent);
+
+  --color-focus-ring: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  --color-scrim: color-mix(in srgb, var(--color-background) 80%, transparent);
+  --color-glow-1: color-mix(in srgb, var(--color-accent) 7%, transparent);
+  --color-glow-2: color-mix(in srgb, var(--color-accent) 4%, transparent);
+
+  --shadow-1: 0 12px 30px rgb(0 0 0 / 0.38);
+  --shadow-2: 0 22px 56px rgb(0 0 0 / 0.46);
+
+  color-scheme: dark;
+}
+
+[data-theme='light'] {
+  --color-background: var(--palette-paper-100);
+  --color-surface: var(--palette-paper-50);
+  --color-surface-raised: var(--palette-paper-200);
+  --color-surface-hover: var(--palette-paper-300);
+
+  --color-text-primary: var(--palette-paper-900);
+  --color-text-secondary: var(--palette-slate-600);
+  --color-text-tertiary: var(--palette-slate-550);
+
+  --color-border: color-mix(in srgb, var(--color-text-primary) 12%, transparent);
+  --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+  --color-border-strong: color-mix(in srgb, var(--color-text-primary) 20%, transparent);
+
+  --color-accent: var(--palette-sakura-600);
+  --color-accent-hover: var(--palette-sakura-700);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  --color-on-accent: #ffffff;
+
+  --color-success: var(--palette-green-600);
+  --color-success-soft: color-mix(in srgb, var(--color-success) 12%, transparent);
+  --color-warning: var(--palette-amber-600);
+  --color-warning-soft: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  --color-danger: var(--palette-red-600);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 12%, transparent);
+
+  --color-focus-ring: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  --color-scrim: color-mix(in srgb, var(--color-text-primary) 42%, transparent);
+  --color-glow-1: color-mix(in srgb, var(--color-accent) 6%, transparent);
+  --color-glow-2: color-mix(in srgb, var(--color-accent) 3%, transparent);
+
+  --shadow-1: 0 10px 24px rgb(23 26 38 / 0.08);
+  --shadow-2: 0 20px 48px rgb(23 26 38 / 0.14);
+
+  color-scheme: light;
+}
+
+[data-theme='midnight'] {
+  --color-background: var(--palette-night-950);
+  --color-surface: var(--palette-night-900);
+  --color-surface-raised: var(--palette-night-850);
+  --color-surface-hover: var(--palette-night-800);
+
+  --color-text-primary: var(--palette-snow-100);
+  --color-text-secondary: var(--palette-slate-400);
+  --color-text-tertiary: #6b7699;
+
+  --color-border: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
+  --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+  --color-border-strong: color-mix(in srgb, var(--color-text-primary) 18%, transparent);
+
+  --color-accent: var(--palette-lunar-400);
+  --color-accent-hover: var(--palette-lunar-300);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  --color-on-accent: #08101f;
+
+  --color-success: var(--palette-green-400);
+  --color-success-soft: color-mix(in srgb, var(--color-success) 15%, transparent);
+  --color-warning: var(--palette-amber-400);
+  --color-warning-soft: color-mix(in srgb, var(--color-warning) 15%, transparent);
+  --color-danger: var(--palette-red-400);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 15%, transparent);
+
+  --color-focus-ring: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  --color-scrim: color-mix(in srgb, var(--color-background) 80%, transparent);
+  --color-glow-1: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  --color-glow-2: color-mix(in srgb, var(--color-accent) 4%, transparent);
+
+  --shadow-1: 0 12px 30px rgb(0 0 0 / 0.42);
+  --shadow-2: 0 22px 56px rgb(0 0 0 / 0.5);
+
+  color-scheme: dark;
+}

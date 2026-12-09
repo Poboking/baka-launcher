@@ -198,6 +198,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     catalogEntryId: null,
   }),
   launcher_app_info: () => ({ version: '0.1.0', platform: 'win32' }),
+  /** 假宿主没有窗口可上色；列进来是为了不触发「未覆盖命令」告警。 */
+  launcher_window_background: () => null,
 };
 
 export function installMock() {

@@ -12,6 +12,14 @@
     "workshop": "工坊",
     "tasks": "任务"
   },
+  "theme": {
+    "label": "外观",
+    "dark": "深色",
+    "light": "浅色",
+    "midnight": "午夜",
+    "system": "跟随系统",
+    "switch": "切换外观（当前：{name}）"
+  },
   "actions": {
     "addGame": "添加游戏",
     "installOnline": "在线安装",

@@ -3,6 +3,9 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import App from './App';
 import ErrorBoundary from './components/ErrorBoundary';
+import { ThemeProvider } from './theme/ThemeProvider';
+import { syncWindowBackground } from './theme/window';
+import './design/tokens.css';
 import './styles.css';
 
 /**
@@ -18,7 +21,9 @@ async function boot() {
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
       <ErrorBoundary>
-        <App />
+        <ThemeProvider>
+          <App />
+        </ThemeProvider>
       </ErrorBoundary>
     </StrictMode>,
   );
@@ -31,7 +36,8 @@ async function boot() {
    */
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
-      void invoke('launcher_window_ready').catch(() => {});
+      // 先让宿主把窗口底色换成当前主题再 show：否则浅色主题的第一帧是深色底。
+      void syncWindowBackground().then(() => invoke('launcher_window_ready').catch(() => {}));
     });
   });
 }
