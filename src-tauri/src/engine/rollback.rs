@@ -10,10 +10,10 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
-use super::error::{io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredInstance};
 use super::{base, content, overlay, process, transaction, trust, LauncherHost};
+use crate::core::error::{io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize)]

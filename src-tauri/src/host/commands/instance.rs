@@ -3,57 +3,6 @@
 use super::*;
 use crate::engine::process;
 
-/* ------------------------------- 窗口 ------------------------------- */
-
-/// `launcher_window_ready`：前端首帧画完后的"可以显示了"。
-///
-/// 窗口在 `tauri.conf` 里是 `visible:false`，前端用这一条命令负责 show：
-/// 放在前端是为了等 React 真正提交完首帧；写成一个宿主命令是为了**不把
-/// `@tauri-apps/api/window` 拖进主包**（+16 KB raw 就为了调一次 show 不划算）。
-#[tauri::command]
-pub async fn launcher_window_ready(app: tauri::AppHandle) -> LauncherResult<()> {
-    use tauri::Manager;
-    if let Some(window) = app.get_webview_window("main") {
-        return window
-            .show()
-            .map_err(|err| internal("显示窗口失败").detail(err.to_string()));
-    }
-    Ok(())
-}
-
-/// `launcher_window_background`：把窗口底色换成当前主题的底色。
-///
-/// WebView 提交首帧以前，屏幕上露出的是宿主窗口的底色；`tauri.conf` 只能写死一个值，
-/// 浅色主题冷启动就会先闪一下深色。前端在 show 之前把 `--color-background` 的计算值
-/// 递进来，宿主只做解析与设置，**不复制调色板**——颜色仍然只有 `tokens.css` 一份。
-///
-/// 设置失败不报错：不支持改底色的平台最多退回配置里的颜色，不值得拦住启动。
-#[tauri::command]
-pub async fn launcher_window_background(
-    app: tauri::AppHandle,
-    color: String,
-) -> LauncherResult<()> {
-    use tauri::Manager;
-    let Some([red, green, blue, alpha]) = parse_hex_rgb(&color) else {
-        return Err(internal("窗口底色格式无效").detail(color));
-    };
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_background_color(Some(tauri::window::Color(red, green, blue, alpha)));
-    }
-    Ok(())
-}
-
-/// `#rrggbb` → RGBA。只认这一种写法：前端递的是 CSS 变量的计算值，格式由
-/// `tokens.css` 定死，宿主不需要第二套颜色语法。
-fn parse_hex_rgb(value: &str) -> Option<[u8; 4]> {
-    let body = value.strip_prefix('#').filter(|body| body.len() == 6)?;
-    let mut rgba = [0_u8, 0, 0, 255];
-    for (slot, pair) in rgba.iter_mut().zip(body.as_bytes().chunks(2)) {
-        *slot = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
-    }
-    Some(rgba)
-}
-
 /* ------------------------------- 实例 ------------------------------- */
 
 #[tauri::command]
@@ -420,7 +369,7 @@ pub(crate) fn create_instance(
         // 建目录放在**写清单之前**——否则建不出来时会留下一个已登记的"准备中"僵尸实例。
         let dest = host.layout.game_dir(&id)?;
         std::fs::create_dir_all(&dest)
-            .map_err(|err| crate::engine::error::io_failure("创建实例游戏目录", &dest, &err))?;
+            .map_err(|err| crate::core::error::io_failure("创建实例游戏目录", &dest, &err))?;
     }
     store::save_instance(&host.layout, &instance)?;
     {
@@ -614,9 +563,9 @@ pub(crate) fn remove_instance(
                     .join(crate::engine::session_stamp())
                     .join(instance_id);
                 std::fs::create_dir_all(&trash)
-                    .map_err(|e| crate::engine::error::io_failure("创建回收目录", &trash, &e))?;
+                    .map_err(|e| crate::core::error::io_failure("创建回收目录", &trash, &e))?;
                 std::fs::rename(&backups, trash.join("backups")).map_err(|e| {
-                    crate::engine::error::io_failure("移动备份到回收目录", &backups, &e)
+                    crate::core::error::io_failure("移动备份到回收目录", &backups, &e)
                 })?;
             }
         }
@@ -630,7 +579,7 @@ pub(crate) fn remove_instance(
                 .detail(root.display().to_string()));
             }
             std::fs::remove_dir_all(&root)
-                .map_err(|e| crate::engine::error::io_failure("删除实例目录", &root, &e))?;
+                .map_err(|e| crate::core::error::io_failure("删除实例目录", &root, &e))?;
         }
     }
     // 删文件成功之后才摘索引：反过来做失败时会把实例变成"没人认领的目录"
@@ -764,7 +713,7 @@ pub(crate) fn duplicate_instance(
     if source.isolation == "copy" {
         let dest = host.layout.game_dir(&id)?;
         std::fs::create_dir_all(&dest)
-            .map_err(|err| crate::engine::error::io_failure("创建实例游戏目录", &dest, &err))?;
+            .map_err(|err| crate::core::error::io_failure("创建实例游戏目录", &dest, &err))?;
     }
     store::save_instance(&host.layout, &instance)?;
     {
@@ -952,7 +901,7 @@ pub async fn launcher_instance_open_folder(
             }
         };
         std::fs::create_dir_all(&target)
-            .map_err(|e| crate::engine::error::io_failure("创建目录", &target, &e))?;
+            .map_err(|e| crate::core::error::io_failure("创建目录", &target, &e))?;
         let shown = target.display().to_string();
         if let Some(problem) = crate::platform::shell::unc_path_problem(&shown) {
             return Err(internal(problem));
@@ -962,28 +911,4 @@ pub async fn launcher_instance_open_folder(
             .map_err(|e| internal("无法打开系统资源管理器").detail(e.to_string()))
     })
     .await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_hex_rgb;
-
-    /// 风险：畸形输入被当成颜色接受，窗口底色变成任意值（或解析时 panic）。
-    #[test]
-    fn hex_color_accepts_only_six_digit_rgb() {
-        assert_eq!(parse_hex_rgb("#0e1015"), Some([14, 16, 21, 255]));
-        assert_eq!(parse_hex_rgb("#FFFFFF"), Some([255, 255, 255, 255]));
-
-        for bad in [
-            "",
-            "#",
-            "#0e101",
-            "#0e1015ff",
-            "0e1015",
-            "#gggggg",
-            "#0e101g",
-        ] {
-            assert_eq!(parse_hex_rgb(bad), None, "{bad:?} 不该被接受");
-        }
-    }
 }

@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 
-use super::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::LauncherLayout;
+use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 
 const SOURCE: &str = "https://erag.eu.org/touhou/";
 const SERIES: &str = "touhou";

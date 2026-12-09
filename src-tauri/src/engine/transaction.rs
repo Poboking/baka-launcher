@@ -31,10 +31,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
-use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredInstance};
 use super::{iso_now, LauncherHost};
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 
 pub const TRANSACTION_SCHEMA_VERSION: u32 = 1;
 const KEEP_TRANSACTIONS: usize = 10;

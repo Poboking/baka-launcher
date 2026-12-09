@@ -21,7 +21,7 @@ mod imp {
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     };
 
-    use crate::engine::error::{internal, LauncherResult};
+    use crate::core::error::{internal, LauncherResult};
 
     /// Job 句柄的 RAII 壳。
     ///
@@ -125,7 +125,7 @@ mod imp {
 mod imp {
     use std::sync::Arc;
 
-    use crate::engine::error::{platform_unsupported, LauncherResult};
+    use crate::core::error::{platform_unsupported, LauncherResult};
 
     pub struct JobHandle;
 

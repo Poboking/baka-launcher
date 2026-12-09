@@ -6,7 +6,7 @@ import type {
   ContentPlan,
   CreateInstanceRequest,
   Diagnosis,
-  EraCandidate,
+  CandidateExecutable,
   FileRef,
   GameDefinition,
   Inspection,
@@ -169,7 +169,7 @@ export const pick = {
 };
 
 export const games = {
-  probe: (dir: string) => call<EraCandidate[]>('launcher_game_probe', { dir }),
+  probe: (dir: string) => call<CandidateExecutable[]>('launcher_game_probe', { dir }),
   define: (gameId: string) => call<GameDefinition>('launcher_game_define', { gameId }),
 };
 

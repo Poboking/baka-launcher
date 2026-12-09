@@ -15,13 +15,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::error::LauncherResult;
-use crate::platform::job::STOP_EXIT_CODE;
 use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredExecutable, StoredInstance, StoredLock, StoredTrust};
 use super::trust;
 use super::{EmitFn, LauncherHost};
+use crate::core::error::LauncherResult;
 use crate::core::manifest::Manifest;
+use crate::platform::job::STOP_EXIT_CODE;
 
 const ROLE_ENV: &str = "KOJO_LAUNCHER_ROLE";
 const DIR_ENV: &str = "KOJO_LAUNCHER_DIR";
@@ -2172,7 +2172,7 @@ fn repair_refuses_an_instance_that_is_not_incomplete() {
     let creation = crate::host::commands::create_instance(&host, request, profile).unwrap();
     let id = creation.instance.instance.id.clone();
     let err = super::rollback::repair_incomplete(&host, &id, None).expect_err("ready 实例不许重修");
-    assert_eq!(err.code, crate::engine::error::ErrorCode::InstanceNotReady.as_str());
+    assert_eq!(err.code, crate::core::error::ErrorCode::InstanceNotReady.as_str());
     assert_eq!(
         store::load_instance(&host.layout, &id).unwrap().state,
         "ready",

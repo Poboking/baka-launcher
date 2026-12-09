@@ -6,12 +6,12 @@
 use serde::Serialize;
 
 use crate::games::definition;
-use crate::games::era::{self, EraCandidate};
+use crate::games::CandidateExecutable;
 
 /// `launcher_game_probe({ dir })`：列举目录里的可启动候选。
 #[tauri::command]
-pub async fn launcher_game_probe(dir: String) -> Result<Vec<EraCandidate>, String> {
-    era::probe_candidates(&dir)
+pub async fn launcher_game_probe(dir: String) -> Result<Vec<CandidateExecutable>, String> {
+    crate::games::probe(&dir)
 }
 
 #[derive(Debug, Clone, Serialize)]

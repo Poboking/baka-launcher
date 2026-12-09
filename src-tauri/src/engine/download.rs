@@ -12,7 +12,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
-use super::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,7 +46,8 @@ fn read_meta(path: &Path) -> ResumeMeta {
 fn write_meta(path: &Path, meta: &ResumeMeta) -> LauncherResult<()> {
     let bytes = serde_json::to_vec(meta)
         .map_err(|err| internal("写入断点信息失败").detail(err.to_string()))?;
-    std::fs::write(path, bytes).map_err(|err| super::error::io_failure("写入断点信息", path, &err))
+    std::fs::write(path, bytes)
+        .map_err(|err| crate::core::error::io_failure("写入断点信息", path, &err))
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
@@ -61,12 +62,12 @@ fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
 /// 流式 SHA-1（小写十六进制）。
 pub fn sha1_file(path: &Path) -> LauncherResult<String> {
     let mut file = std::fs::File::open(path)
-        .map_err(|err| super::error::io_failure("打开下载文件", path, &err))?;
+        .map_err(|err| crate::core::error::io_failure("打开下载文件", path, &err))?;
     let mut hasher = Sha1::new();
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let read = std::io::Read::read(&mut file, &mut buffer)
-            .map_err(|err| super::error::io_failure("读取下载文件", path, &err))?;
+            .map_err(|err| crate::core::error::io_failure("读取下载文件", path, &err))?;
         if read == 0 {
             break;
         }
@@ -145,7 +146,7 @@ pub async fn download(
         std::fs::OpenOptions::new()
             .append(true)
             .open(&part)
-            .map_err(|err| super::error::io_failure("打开断点文件", &part, &err))?
+            .map_err(|err| crate::core::error::io_failure("打开断点文件", &part, &err))?
     } else if status == reqwest::StatusCode::OK {
         resumed_from = 0;
         meta = ResumeMeta {
@@ -163,7 +164,7 @@ pub async fn download(
         };
         write_meta(&meta_file, &meta)?;
         std::fs::File::create(&part)
-            .map_err(|err| super::error::io_failure("创建下载文件", &part, &err))?
+            .map_err(|err| crate::core::error::io_failure("创建下载文件", &part, &err))?
     } else if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resumed_from > 0 {
         let _ = std::fs::remove_file(&part);
         let _ = std::fs::remove_file(&meta_file);
@@ -182,12 +183,12 @@ pub async fn download(
         }
         let chunk = chunk.map_err(|err| internal("下载中断").detail(err.to_string()))?;
         std::io::Write::write_all(&mut file, &chunk)
-            .map_err(|err| super::error::io_failure("写入下载文件", &part, &err))?;
+            .map_err(|err| crate::core::error::io_failure("写入下载文件", &part, &err))?;
         done += chunk.len() as u64;
         progress(done, total);
     }
     std::io::Write::flush(&mut file)
-        .map_err(|err| super::error::io_failure("刷新下载文件", &part, &err))?;
+        .map_err(|err| crate::core::error::io_failure("刷新下载文件", &part, &err))?;
     drop(file);
 
     if let Some(expected) = expected_sha1 {
@@ -204,7 +205,7 @@ pub async fn download(
     }
 
     std::fs::rename(&part, dest)
-        .map_err(|err| super::error::io_failure("提交下载文件", dest, &err))?;
+        .map_err(|err| crate::core::error::io_failure("提交下载文件", dest, &err))?;
     let _ = std::fs::remove_file(&meta_file);
     Ok(DownloadReport {
         bytes: done,

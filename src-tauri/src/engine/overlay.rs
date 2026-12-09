@@ -15,9 +15,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rayon::prelude::*;
 use walkdir::WalkDir;
 
-use super::error::{internal, io_failure, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::store;
+use crate::core::error::{internal, io_failure, LauncherResult};
 
 /// 只保护小文件：超过这个体积的多半是数据，不是配置。
 const DETACHED_MAX_BYTES: u64 = 512 * 1024;

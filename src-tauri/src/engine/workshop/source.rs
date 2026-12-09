@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::{self, LauncherLayout};
 use crate::engine::signed::TrustedKey;
 

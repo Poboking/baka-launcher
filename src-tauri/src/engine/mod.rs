@@ -15,7 +15,6 @@ pub mod base;
 pub mod catalog;
 pub mod content;
 pub mod download;
-pub mod error;
 pub mod gc;
 pub mod install;
 pub mod instance;
@@ -49,10 +48,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
 
-use self::error::LauncherResult;
 use self::paths::LauncherLayout;
 use self::process::{ProcessStatusDto, RunningProc};
 use self::tasks::TaskSlot;
+use crate::core::error::LauncherResult;
 
 /* ------------------------------- 事件 ------------------------------- */
 

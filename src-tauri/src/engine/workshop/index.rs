@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use serde::{Deserialize, Serialize};
 
 use super::source::{WorkshopSourceDto, INDEX_FILE, INDEX_SIGNATURE_FILE};
-use crate::engine::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::{self, LauncherLayout};
 use crate::engine::signed::{self, TrustedKey};
 

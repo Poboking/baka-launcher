@@ -33,7 +33,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::content::{self, parse_iso_ms};
-use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::overlay;
 use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredInstance};
@@ -41,6 +40,7 @@ use super::tasks::{self, TaskDto};
 use super::trust;
 use super::{iso_from_unix_ms, iso_now, unix_ms, LauncherHost};
 use super::archive::{self, StagingLimits};
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 
 /* ------------------------------- 常量 ------------------------------- */
 
@@ -696,15 +696,15 @@ pub fn adopt_source_saves(
     for (target, file) in changes {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|err| crate::engine::error::io_failure("创建存档目录", parent, &err))?;
+                .map_err(|err| crate::core::error::io_failure("创建存档目录", parent, &err))?;
         }
         if target.is_file() {
             // 覆盖前先 unlink：目标可能是指向基座的硬链接，原地写会改到别人的文件。
             std::fs::remove_file(&target)
-                .map_err(|err| crate::engine::error::io_failure("替换存档文件", &target, &err))?;
+                .map_err(|err| crate::core::error::io_failure("替换存档文件", &target, &err))?;
         }
         std::fs::copy(&file.absolute, &target)
-            .map_err(|err| crate::engine::error::io_failure("复制存档文件", &file.absolute, &err))?;
+            .map_err(|err| crate::core::error::io_failure("复制存档文件", &file.absolute, &err))?;
         adopted += 1;
     }
     host.emit_instance_change("state", instance_id);

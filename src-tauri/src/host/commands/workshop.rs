@@ -7,7 +7,7 @@
 
 use tauri::State;
 
-use crate::engine::error::LauncherResult;
+use crate::core::error::LauncherResult;
 use crate::engine::iso_now;
 use crate::engine::workshop::index::{self, IndexPackageDto, WorkshopIndexDto};
 use crate::engine::workshop::install::{self, WorkshopInstallReportDto, WorkshopUpdateDto};
@@ -84,8 +84,8 @@ pub async fn launcher_workshop_sync(
             index::fetch_https(&client, &source.location).await?
         }
         other => {
-            return Err(crate::engine::error::LauncherErrorDto::new(
-                crate::engine::error::ErrorCode::SourceNotApproved,
+            return Err(crate::core::error::LauncherErrorDto::new(
+                crate::core::error::ErrorCode::SourceNotApproved,
                 "这个源类型暂不支持同步",
             )
             .detail(other.to_string()))
@@ -143,8 +143,8 @@ pub async fn launcher_workshop_package(
     block("launcher_workshop_package", move || {
         let source = source::get(&host.layout, &source_id)?;
         let index = index::read_cached_arc(&host.layout, &source)?.ok_or_else(|| {
-            crate::engine::error::LauncherErrorDto::new(
-                crate::engine::error::ErrorCode::SourceNotApproved,
+            crate::core::error::LauncherErrorDto::new(
+                crate::core::error::ErrorCode::SourceNotApproved,
                 "这个源还没有同步过索引",
             )
             .detail(source_id.clone())
@@ -152,8 +152,8 @@ pub async fn launcher_workshop_package(
         search::find(&index.packages, &package_id, version.as_deref())
             .cloned()
             .ok_or_else(|| {
-                crate::engine::error::LauncherErrorDto::new(
-                    crate::engine::error::ErrorCode::ArchiveInvalid,
+                crate::core::error::LauncherErrorDto::new(
+                    crate::core::error::ErrorCode::ArchiveInvalid,
                     "索引里没有这个包",
                 )
                 .detail(package_id.clone())

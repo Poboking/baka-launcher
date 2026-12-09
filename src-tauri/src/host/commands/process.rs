@@ -153,10 +153,10 @@ pub async fn launcher_log_export(
     block("launcher_log_export 写入", move || {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| crate::engine::error::io_failure("创建导出目录", parent, &e))?;
+                .map_err(|e| crate::core::error::io_failure("创建导出目录", parent, &e))?;
         }
         std::fs::write(&path, &bytes)
-            .map_err(|e| crate::engine::error::io_failure("写入导出文件", &path, &e))?;
+            .map_err(|e| crate::core::error::io_failure("写入导出文件", &path, &e))?;
         Ok(Some(path.to_string_lossy().to_string()))
     })
     .await

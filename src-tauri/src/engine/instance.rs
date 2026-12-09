@@ -5,10 +5,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::error::LauncherResult;
 use super::request::{CreateInstanceRequest, LaunchProfileDto};
 use super::store::{self, StoredExecutable, StoredInstance};
 use super::{base, iso_now, new_instance_id, paths, process, LauncherHost};
+use crate::core::error::LauncherResult;
 
 /// 新建 overlay 实例：先落 `preparing` 清单并返回后台任务所需的三元组。
 ///
@@ -119,7 +119,7 @@ pub(crate) fn register_duplicate(
     let base_id = source
         .base_id
         .as_deref()
-        .ok_or_else(|| super::error::internal("overlay 实例缺少 baseId").detail(source.id.clone()))?;
+        .ok_or_else(|| crate::core::error::internal("overlay 实例缺少 baseId").detail(source.id.clone()))?;
     let base = store::load_base(&layout, &source.game_id, base_id)?;
     let base_files = layout.base_files_dir(&base.game_id, &base.id)?;
     let source_overlay = layout.overlay_dir(&source.id)?;
@@ -174,7 +174,7 @@ pub(crate) fn finish_duplicate(
 ) -> LauncherResult<()> {
     let layout = host.layout.clone();
     let cancelled_err = || {
-        super::error::LauncherErrorDto::new(super::error::ErrorCode::TaskCancelled, "已取消")
+        crate::core::error::LauncherErrorDto::new(crate::core::error::ErrorCode::TaskCancelled, "已取消")
     };
     if cancelled() {
         return Err(cancelled_err());
@@ -246,29 +246,29 @@ pub(crate) fn copy_own_files(from: &std::path::Path, to: &std::path::Path) -> La
         depth: usize,
     ) -> LauncherResult<()> {
         if depth > 32 {
-            return Err(super::error::internal("实例目录层级过深，已停止复制")
+            return Err(crate::core::error::internal("实例目录层级过深，已停止复制")
                 .detail(from.display().to_string()));
         }
         let entries = std::fs::read_dir(from)
-            .map_err(|err| super::error::io_failure("读取实例 overlay", from, &err))?;
+            .map_err(|err| crate::core::error::io_failure("读取实例 overlay", from, &err))?;
         for entry in entries {
             let entry = entry
-                .map_err(|err| super::error::io_failure("遍历实例 overlay", from, &err))?;
+                .map_err(|err| crate::core::error::io_failure("遍历实例 overlay", from, &err))?;
             let meta = entry.metadata().map_err(|err| {
-                super::error::io_failure("读取实例文件属性", &entry.path(), &err)
+                crate::core::error::io_failure("读取实例文件属性", &entry.path(), &err)
             })?;
             let source_path = entry.path();
             let relative = source_path
                 .strip_prefix(base)
                 .map_err(|_| {
-                    super::error::internal("overlay 路径无法相对化")
+                    crate::core::error::internal("overlay 路径无法相对化")
                         .detail(source_path.display().to_string())
                 })?
                 .to_path_buf();
             let target = to.join(&relative);
             if meta.is_dir() {
                 std::fs::create_dir_all(&target)
-                    .map_err(|err| super::error::io_failure("创建副本目录", &target, &err))?;
+                    .map_err(|err| crate::core::error::io_failure("创建副本目录", &target, &err))?;
                 walk(base, &source_path, to, depth + 1)?;
                 continue;
             }
@@ -290,10 +290,10 @@ pub(crate) fn copy_own_files(from: &std::path::Path, to: &std::path::Path) -> La
             }
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
-                    .map_err(|err| super::error::io_failure("创建副本目录", parent, &err))?;
+                    .map_err(|err| crate::core::error::io_failure("创建副本目录", parent, &err))?;
             }
             std::fs::copy(&source_path, &target)
-                .map_err(|err| super::error::io_failure("复制实例自有文件", &source_path, &err))?;
+                .map_err(|err| crate::core::error::io_failure("复制实例自有文件", &source_path, &err))?;
         }
         Ok(())
     }

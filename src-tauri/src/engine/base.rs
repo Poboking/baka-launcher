@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rayon::prelude::*;
 use walkdir::WalkDir;
 
-use super::error::{internal, io_failure, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::store::{self, BaseInstall};
+use crate::core::error::{internal, io_failure, LauncherResult};
 use crate::core::manifest::Manifest;
 
 /// 新基座 id：`base_<uuid>`，目录名形状与实例 id 同源。

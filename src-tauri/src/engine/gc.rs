@@ -6,8 +6,8 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use super::error::{io_failure, LauncherResult};
 use super::paths::LauncherLayout;
+use crate::core::error::{io_failure, LauncherResult};
 
 const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 

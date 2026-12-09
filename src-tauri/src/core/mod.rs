@@ -3,6 +3,7 @@
 //! P0 只落 `schema` 与最小 `model`；后续 manifest、hash、catalog 解析、迁移都进这里。
 
 pub mod base;
+pub mod error;
 pub mod manifest;
 pub mod model;
 pub mod parallel;

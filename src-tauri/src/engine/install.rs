@@ -4,8 +4,8 @@
 
 use std::path::{Path, PathBuf};
 
-use super::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::{self, LauncherLayout};
+use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 
 const ARCHIVE_NAME: &str = "package.zip";
 const EXTRACT_DIR: &str = "source";
@@ -56,7 +56,7 @@ fn extract_archive(
     use std::io::Read;
 
     let file = std::fs::File::open(archive_path)
-        .map_err(|err| super::error::io_failure("打开安装包", archive_path, &err))?;
+        .map_err(|err| crate::core::error::io_failure("打开安装包", archive_path, &err))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|err| {
         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包无法解压").detail(err.to_string())
     })?;
@@ -67,7 +67,7 @@ fn extract_archive(
         );
     }
     std::fs::create_dir_all(target)
-        .map_err(|err| super::error::io_failure("创建解压目录", target, &err))?;
+        .map_err(|err| crate::core::error::io_failure("创建解压目录", target, &err))?;
 
     let mut total = 0u64;
     for index in 0..archive.len() {
@@ -95,7 +95,7 @@ fn extract_archive(
         let is_dir = entry.is_dir();
         if is_dir {
             std::fs::create_dir_all(target.join(&relative))
-                .map_err(|err| super::error::io_failure("创建解压目录", target, &err))?;
+                .map_err(|err| crate::core::error::io_failure("创建解压目录", target, &err))?;
             continue;
         }
         if let Some(mode) = entry.unix_mode() {
@@ -114,13 +114,13 @@ fn extract_archive(
         let out_path = target.join(&relative);
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|err| super::error::io_failure("创建解压目录", parent, &err))?;
+                .map_err(|err| crate::core::error::io_failure("创建解压目录", parent, &err))?;
         }
         let mut out = std::fs::File::create(&out_path)
-            .map_err(|err| super::error::io_failure("创建解压文件", &out_path, &err))?;
+            .map_err(|err| crate::core::error::io_failure("创建解压文件", &out_path, &err))?;
         let allowed = max_unpacked_bytes - total;
         let written = std::io::copy(&mut entry.take(allowed + 1), &mut out)
-            .map_err(|err| super::error::io_failure("写入解压文件", &out_path, &err))?;
+            .map_err(|err| crate::core::error::io_failure("写入解压文件", &out_path, &err))?;
         if written > allowed {
             return Err(LauncherErrorDto::new(
                 ErrorCode::ArchiveLimit,
@@ -137,7 +137,7 @@ pub fn strip_single_wrapper(source: &Path) -> LauncherResult<PathBuf> {
     let mut dirs = Vec::new();
     let mut files = 0usize;
     let entries = std::fs::read_dir(source)
-        .map_err(|err| super::error::io_failure("读取解压目录", source, &err))?;
+        .map_err(|err| crate::core::error::io_failure("读取解压目录", source, &err))?;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if name == "__MACOSX" || name == ".DS_Store" {
@@ -214,7 +214,7 @@ pub fn cleanup_staging(layout: &LauncherLayout, path: &Path) -> LauncherResult<(
     match std::fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(super::error::io_failure("清理安装暂存", path, &err)),
+        Err(err) => Err(crate::core::error::io_failure("清理安装暂存", path, &err)),
     }
 }
 

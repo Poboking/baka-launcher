@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use super::index::IndexPackageDto;
-use crate::engine::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::LauncherLayout;
 
 /// 2 = 锁条目带 `sourceId` / `signer`（v1 锁照读不误，缺的字段是空串）。

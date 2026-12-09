@@ -17,10 +17,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredInstance};
 use super::{unix_ms, LauncherHost, EVENT_LOG};
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 
 /// 事件合并阈值（契约常量）。
 pub const LOG_EMIT_BYTES: usize = 64 * 1024;

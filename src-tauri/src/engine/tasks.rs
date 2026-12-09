@@ -19,11 +19,11 @@ use serde_json::{json, Value};
 use walkdir::WalkDir;
 
 use super::catalog::CatalogEntryDto;
-use super::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::sched::{self, Lane, Priority};
 use super::store;
 use super::{base, download, install, overlay, process, trust};
 use super::{iso_now, LauncherHost, EVENT_TASK};
+use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 
 /// 任务进度（`LauncherTask.progress` 同形）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -182,7 +182,7 @@ pub fn cancel(host: &LauncherHost, task_id: &str) -> LauncherResult<()> {
     let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
     let Some(slot) = tasks.get(task_id) else {
         return Err(
-            LauncherErrorDto::new(super::error::ErrorCode::Internal, "找不到这个任务")
+            LauncherErrorDto::new(crate::core::error::ErrorCode::Internal, "找不到这个任务")
                 .detail(format!("taskId={task_id}")),
         );
     };
@@ -853,7 +853,7 @@ fn run_overlay(
     let result: LauncherResult<()> = (|| {
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(
-                super::error::ErrorCode::TaskCancelled,
+                crate::core::error::ErrorCode::TaskCancelled,
                 "已取消",
             ));
         }
@@ -868,7 +868,7 @@ fn run_overlay(
         )?;
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(
-                super::error::ErrorCode::TaskCancelled,
+                crate::core::error::ErrorCode::TaskCancelled,
                 "已取消",
             ));
         }
@@ -888,7 +888,7 @@ fn run_overlay(
         }
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(
-                super::error::ErrorCode::TaskCancelled,
+                crate::core::error::ErrorCode::TaskCancelled,
                 "已取消",
             ));
         }
@@ -1001,7 +1001,7 @@ fn run_install(
     };
     let result: LauncherResult<(String, String)> = (|| {
         std::fs::create_dir_all(&staging)
-            .map_err(|err| super::error::io_failure("创建安装暂存目录", &staging, &err))?;
+            .map_err(|err| crate::core::error::io_failure("创建安装暂存目录", &staging, &err))?;
         let url = entry
             .download_url
             .clone()
@@ -1243,7 +1243,7 @@ fn run_copy(
             Ok(())
         })();
         if let Err(err) = result {
-            failure = Some(super::error::io_failure("复制文件", &target, &err));
+            failure = Some(crate::core::error::io_failure("复制文件", &target, &err));
             break;
         }
         done = done.saturating_add(*size);
@@ -1452,7 +1452,7 @@ pub fn cancel_task(host: &LauncherHost, mut dto: TaskDto, message: &str) -> Task
     dto.state = "cancelled".to_string();
     dto.ended_at = Some(iso_now());
     dto.error = Some(LauncherErrorDto::new(
-        super::error::ErrorCode::TaskCancelled,
+        crate::core::error::ErrorCode::TaskCancelled,
         message.to_string(),
     ));
     dto.result = None;

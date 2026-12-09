@@ -17,13 +17,13 @@ use serde_json::Value;
 use tauri::State;
 use tauri_plugin_opener::OpenerExt;
 
+use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::core::manifest::{Finding, Manifest, VerifyCache};
 use crate::engine::base;
 use crate::engine::catalog::CatalogPageDto;
 use crate::engine::content::{
     ContentPlanDto, DiagnosisDto, FileRefDto, InstalledContentDto, PlanOptionsDto, ResolutionDto,
 };
-use crate::engine::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::logs::{self, LogPageDto, LogQuery, LogSessionDto};
 use crate::engine::paths::{self, LauncherLayout};
 use crate::engine::process::ProcessStatusDto;
@@ -46,6 +46,7 @@ mod instance;
 mod process;
 mod runtime;
 mod saves;
+mod window;
 mod workshop;
 
 pub use catalog::*;
@@ -55,6 +56,7 @@ pub use instance::*;
 pub use process::*;
 pub use runtime::*;
 pub use saves::*;
+pub use window::*;
 pub use workshop::*;
 
 type HostState<'a> = State<'a, Arc<LauncherHost>>;

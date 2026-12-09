@@ -6,7 +6,7 @@
 //!
 //! 公钥坏掉（长度不对、曲线点非法）一律当"这个 key 不存在"跳过，不静默当成验证通过。
 
-use crate::engine::error::{ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 
 pub(crate) const ED25519_SIGNATURE_LEN: usize = 64;
 pub(crate) const ED25519_PUBLIC_KEY_LEN: usize = 32;

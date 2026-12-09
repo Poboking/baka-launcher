@@ -18,7 +18,7 @@ use super::index::IndexPackageDto;
 use super::resolve::{self, ContentLockDto, LockPackageDto};
 use super::source::WorkshopSourceDto;
 use super::verify::{self, PackageGate};
-use crate::engine::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::{self, LauncherLayout};
 use crate::engine::tasks::{self, TaskDto, TaskProgressDto};
 use crate::engine::{content, download, install, sched, store, trust, LauncherHost};

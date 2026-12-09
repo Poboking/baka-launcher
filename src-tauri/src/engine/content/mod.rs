@@ -42,10 +42,10 @@ use std::path::Path;
 #[cfg(test)]
 use serde_json::Value;
 
-pub(crate) use crate::engine::archive::{self, StagingLimits};
-pub(crate) use crate::engine::error::{
+pub(crate) use crate::core::error::{
     internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult,
 };
+pub(crate) use crate::engine::archive::{self, StagingLimits};
 pub(crate) use crate::engine::paths::{self, LauncherLayout};
 pub(crate) use crate::engine::process;
 pub(crate) use crate::engine::store::{self, StoredInstance};

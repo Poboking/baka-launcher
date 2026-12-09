@@ -16,7 +16,7 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use super::error::{ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 
 pub const LAUNCHER_DIR: &str = "launcher";
 pub const REGISTRY_FILE: &str = "registry.json";
@@ -338,7 +338,7 @@ impl LauncherLayout {
             self.workshop_dir(),
         ] {
             std::fs::create_dir_all(&dir)
-                .map_err(|e| super::error::io_failure("创建启动器目录", &dir, &e))?;
+                .map_err(|e| crate::core::error::io_failure("创建启动器目录", &dir, &e))?;
         }
         Self::sweep_stale_temps(&self.root);
         Ok(())
@@ -570,7 +570,7 @@ impl LauncherLayout {
             self.transactions_dir(id)?,
         ] {
             std::fs::create_dir_all(&dir)
-                .map_err(|e| super::error::io_failure("创建实例目录", &dir, &e))?;
+                .map_err(|e| crate::core::error::io_failure("创建实例目录", &dir, &e))?;
         }
         Ok(root)
     }

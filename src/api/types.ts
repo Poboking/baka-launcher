@@ -104,7 +104,7 @@ export interface TaskDto {
   cancellable: boolean;
 }
 
-export interface EraCandidate {
+export interface CandidateExecutable {
   id: string;
   relativePath: string;
   arch: string | null;

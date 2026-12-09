@@ -27,13 +27,15 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::core::runtime::{LaunchSpec, PrepareContext};
-use super::error::{io_failure, platform_unsupported, ErrorCode, LauncherErrorDto, LauncherResult};
-use crate::platform::job::{JobHandle, STOP_EXIT_CODE};
 use super::logs;
 use super::paths;
 use super::store::{self, StoredExit, StoredInstance, StoredLock};
 use super::{iso_now, LauncherHost, EVENT_PROCESS};
+use crate::core::error::{
+    io_failure, platform_unsupported, ErrorCode, LauncherErrorDto, LauncherResult,
+};
+use crate::core::runtime::{LaunchSpec, PrepareContext};
+use crate::platform::job::{JobHandle, STOP_EXIT_CODE};
 
 /// 优雅期缺省值（契约常量 5 s）：`WM_CLOSE` 之后等游戏自己退出的上限。
 pub const DEFAULT_STOP_TIMEOUT_MS: u64 = 5_000;
@@ -574,7 +576,7 @@ fn spawn(spec: &LaunchSpec, session_id: String) -> LauncherResult<Spawned> {
         if let Err(detail) = sys::resume_process_threads(pid) {
             sys::terminate_pid(pid);
             let _ = child.wait();
-            return Err(super::error::internal("恢复挂起进程失败").detail(detail));
+            return Err(crate::core::error::internal("恢复挂起进程失败").detail(detail));
         }
     }
 
@@ -851,13 +853,13 @@ fn attach(
         store::clear_lock(&host.layout, &cleanup_instance, &cleanup_session);
         let mut failed = ProcessStatusDto::idle(&cleanup_instance);
         failed.last_error =
-            Some(super::error::internal("启动监视线程失败").detail(err.to_string()));
+            Some(crate::core::error::internal("启动监视线程失败").detail(err.to_string()));
         // 与 `monitor_loop` 末尾同一形状：终态快照必须先落进 last，再摘运行表。
         // 摘表是等待方（`stop_blocking` 的 `wait_turned_down`）唯一的信号，
         // 那之后 `status()` 读 last 必须已经是终态，而不是别人早先写的 running/stopping。
         host.set_status(failed);
         host.finish_running(&cleanup_instance, &cleanup_session);
-        return Err(super::error::internal("启动监视线程失败").detail(err.to_string()));
+        return Err(crate::core::error::internal("启动监视线程失败").detail(err.to_string()));
     }
 
     Ok(status)

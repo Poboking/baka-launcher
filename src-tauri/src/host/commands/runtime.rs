@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::State;
 
-use crate::engine::error::{ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::runtime::package::{self, InstalledRuntimeDto, TrustedKeyDto};
 use crate::engine::LauncherHost;
 

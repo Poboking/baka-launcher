@@ -9,10 +9,10 @@ use serde_json::json;
 
 use super::content;
 use super::content_tests::{content_root_json, save_root_json, test_host, write_zip, TestDir};
-use super::error::ErrorCode;
 use super::saves::{self, SaveBackupRequestDto, SaveExportRequestDto, SaveFileRefDto};
 use super::store;
 use super::LauncherHost;
+use crate::core::error::ErrorCode;
 use std::sync::Arc;
 
 /// 一个 copy 实例 + 一个存档根 `saves`（`instances/{id}/game/saves/`）。

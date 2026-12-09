@@ -21,9 +21,9 @@ use crate::core::schema::{
     migrate_approvals, migrate_base, migrate_instance, migrate_lock, migrate_registry, SchemaError,
 };
 
-use super::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use super::paths::{self, LauncherLayout};
 use super::process;
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 
 pub use crate::core::base::BaseInstall;
 pub use crate::core::model::{ContentLock, RuntimeRef};

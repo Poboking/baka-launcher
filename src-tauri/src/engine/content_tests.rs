@@ -12,11 +12,11 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use super::content::{self, ResolutionDto};
-use super::error::ErrorCode;
 use super::paths;
 use super::store;
 use super::trust;
 use super::{EmitFn, LauncherHost};
+use crate::core::error::ErrorCode;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 

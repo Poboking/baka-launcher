@@ -7,7 +7,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { catalog, games, library as libraryApi, pick, process as processApi } from '../api/client';
-import type { EraCandidate, InstanceDto } from '../api/types';
+import type { CandidateExecutable, InstanceDto } from '../api/types';
 import { copy, f, stateText, taskLine } from '../copy';
 import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../lib/era';
 import { lastSegment } from '../lib/format';
@@ -116,7 +116,7 @@ function InstanceCard({ item, onOpen }: { item: InstanceDto; onOpen: () => void 
 export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }) {
   const { items, loaded, error } = useLibrary();
   const [busy, setBusy] = useState<string | null>(null);
-  const [pending, setPending] = useState<{ dir: string; candidates: EraCandidate[] } | null>(null);
+  const [pending, setPending] = useState<{ dir: string; candidates: CandidateExecutable[] } | null>(null);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'recent' | 'name'>('recent');
 
@@ -143,7 +143,7 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     return list;
   }, [items, query, sort]);
 
-  const create = useCallback(async (dir: string, candidate: EraCandidate) => {
+  const create = useCallback(async (dir: string, candidate: CandidateExecutable) => {
     setBusy('create');
     try {
       const def = await eraDefinition();

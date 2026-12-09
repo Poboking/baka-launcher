@@ -14,10 +14,10 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 
-use super::error::{io_failure, LauncherResult};
 #[cfg(test)]
-use super::error::{ErrorCode, LauncherErrorDto};
+use crate::core::error::{ErrorCode, LauncherErrorDto};
 use super::store::StoredTrust;
+use crate::core::error::{io_failure, LauncherResult};
 
 /// 流式哈希的块大小（64 KiB：大 exe 不整包读进内存）。
 const HASH_CHUNK: usize = 64 * 1024;

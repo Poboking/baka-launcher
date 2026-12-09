@@ -14,8 +14,8 @@ use std::io::Read;
 use std::path::Path;
 
 use super::super::signed::{self, TrustedKey};
+use crate::core::error::{io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::content::PackManifestDto;
-use crate::engine::error::{io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths;
 
 /// 对外包清单（`P5-0` 冻结：对外一律 `baka.package.json`，内部暂存仍写 `pack.json`）。

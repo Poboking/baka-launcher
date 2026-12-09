@@ -13,7 +13,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 
-use super::error::{ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 
 /// 后台面的优先级。`Ord` 越小越急，闸门按这个顺序放行。
 ///

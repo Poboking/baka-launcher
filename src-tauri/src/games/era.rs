@@ -10,23 +10,13 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use serde::Serialize;
-
 use super::definition::{self, GameDefinition};
+use super::CandidateExecutable;
 use crate::core::runtime::{
     LaunchSpec, PrepareContext, PrepareError, ProbeIssue, RuntimeCapabilities, RuntimeDriver,
 };
 use crate::engine::process::{build_env, resolve_executable_in, validate_argv};
 use crate::engine::runtime as registry;
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EraCandidate {
-    pub id: String,
-    pub relative_path: String,
-    pub arch: Option<String>,
-    pub recommended: bool,
-}
 
 fn arch_of(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
@@ -61,12 +51,15 @@ fn slug_of(name: &str) -> String {
 /// 列举目录根层的候选可执行体：已知档位在前（定义里的顺序），其余按文件名排序。
 ///
 /// 判定完全来自 `games/eratw.json`：前缀 / 后缀决定"算不算候选"，`known` 决定"哪档是推荐的"。
-pub fn probe_candidates(dir: &str) -> Result<Vec<EraCandidate>, String> {
+pub fn probe_candidates(dir: &str) -> Result<Vec<CandidateExecutable>, String> {
     let def = definition::get("eratw")?;
     probe_candidates_of(dir, def)
 }
 
-pub fn probe_candidates_of(dir: &str, def: &GameDefinition) -> Result<Vec<EraCandidate>, String> {
+pub fn probe_candidates_of(
+    dir: &str,
+    def: &GameDefinition,
+) -> Result<Vec<CandidateExecutable>, String> {
     let root = Path::new(dir);
     if !root.is_dir() {
         return Err(format!("目录不可用：{dir}"));
@@ -94,13 +87,13 @@ pub fn probe_candidates_of(dir: &str, def: &GameDefinition) -> Result<Vec<EraCan
         }
     }
 
-    let mut out: Vec<EraCandidate> = Vec::new();
+    let mut out: Vec<CandidateExecutable> = Vec::new();
     let mut claimed: Vec<String> = Vec::new();
 
     for known in &exec.known {
         if let Some(hit) = names.iter().find(|n| n.eq_ignore_ascii_case(&known.file)) {
             claimed.push(hit.to_ascii_lowercase());
-            out.push(EraCandidate {
+            out.push(CandidateExecutable {
                 id: known.id.clone(),
                 relative_path: hit.clone(),
                 arch: known.arch.clone(),
@@ -120,7 +113,7 @@ pub fn probe_candidates_of(dir: &str, def: &GameDefinition) -> Result<Vec<EraCan
             id = format!("{id_prefix}-{}-{n}", slug_of(&name));
             n += 1;
         }
-        out.push(EraCandidate {
+        out.push(CandidateExecutable {
             id,
             relative_path: name.clone(),
             arch: arch_of(&name).map(str::to_string),
