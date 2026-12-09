@@ -212,6 +212,24 @@ pub struct TaskHandle {
 /// 给"自有执行体"的任务用（工坊安装等）：登记与广播只此一份，执行体自己
 /// `sched::submit` 后负责落终态。
 pub fn enqueue(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> (TaskDto, Arc<AtomicBool>) {
+    enqueue_with_cancel(host, instance_id, kind, true)
+}
+
+/// 不可取消的任务（数据目录迁移）：搬到一半取消会留下两棵根，回滚比拒绝更贵。
+pub fn enqueue_uncancellable(
+    host: &LauncherHost,
+    instance_id: Option<&str>,
+    kind: &str,
+) -> (TaskDto, Arc<AtomicBool>) {
+    enqueue_with_cancel(host, instance_id, kind, false)
+}
+
+fn enqueue_with_cancel(
+    host: &LauncherHost,
+    instance_id: Option<&str>,
+    kind: &str,
+    cancellable: bool,
+) -> (TaskDto, Arc<AtomicBool>) {
     let dto = TaskDto {
         id: new_task_id(host),
         kind: kind.to_string(),
@@ -223,7 +241,7 @@ pub fn enqueue(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> (T
         ended_at: None,
         error: None,
         result: None,
-        cancellable: true,
+        cancellable,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(

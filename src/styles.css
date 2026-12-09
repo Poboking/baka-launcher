@@ -1261,3 +1261,9 @@ body {
 .storage-note {
   color: var(--color-success);
 }
+
+.storage-hint {
+  flex-basis: 100%;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}

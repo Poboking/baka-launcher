@@ -14,7 +14,8 @@
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -28,7 +29,10 @@ use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, Laun
 pub const STORAGE_FILE: &str = "storage.json";
 /// 迁移台账：进程在搬家中途被杀时，下次启动靠它把已经搬走的条目搬回去。
 const MIGRATION_FILE: &str = "storage-migration.json";
-const STORAGE_SCHEMA_VERSION: u32 = 1;
+const STORAGE_SCHEMA_VERSION: u32 = 2;
+/// 盘点缓存：库页反复挂载不该把 5 GB 目录重扫一遍。15 s 足够新鲜，
+/// 清理/迁移后立即失效，不靠轮询。
+const STATE_TTL: Duration = Duration::from_secs(15);
 
 /// 会跟着数据根走的顶层条目。`window.json` 与 `storage.json` 不在其中。
 const MOVABLE: [&str; 12] = [
@@ -51,7 +55,31 @@ const MOVABLE: [&str; 12] = [
 struct StorageConfig {
     schema_version: u32,
     data_root: String,
+    /// 首次自动选盘为 false；玩家点过迁移后为 true，界面据此收起“自动选择”提示。
+    #[serde(default)]
+    chosen_by_user: bool,
 }
+
+#[derive(Clone)]
+struct CachedState {
+    data_root: PathBuf,
+    config_root: PathBuf,
+    chosen_by_user: bool,
+    at: Instant,
+    dto: StorageStateDto,
+}
+
+static STATE_CACHE: OnceLock<Mutex<Option<CachedState>>> = OnceLock::new();
+
+fn state_cache() -> &'static Mutex<Option<CachedState>> {
+    STATE_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// 清理/迁移改过盘之后调用；下次盘点必须重扫。
+pub fn invalidate_state() {
+    *state_cache().lock().unwrap_or_else(|err| err.into_inner()) = None;
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,6 +112,8 @@ pub struct StorageStateDto {
     pub config_root: String,
     /// 数据根仍与配置根同处 AppData（旧布局，需要迁移）。
     pub legacy: bool,
+    /// 数据根是玩家自己选的（否则是首次启动自动选盘）。
+    pub chosen_by_user: bool,
     pub on_system_drive: bool,
     pub total_bytes: u64,
     pub total_files: u64,
@@ -133,7 +163,7 @@ pub fn resolve(config_root: &Path) -> LauncherResult<ResolvedRoot> {
     } else {
         crate::platform::fs::suggested_data_root()
     };
-    write_pointer(config_root, &data_root)?;
+    write_pointer(config_root, &data_root, false)?;
     Ok(ResolvedRoot {
         layout: LauncherLayout::with_roots(config_root, &data_root),
         legacy,
@@ -168,12 +198,13 @@ fn recover_migration(config_root: &Path) -> LauncherResult<()> {
     Err(internal("上次数据迁移未完成，自动回滚失败").detail(problems.join("；")))
 }
 
-fn write_pointer(config_root: &Path, data_root: &Path) -> LauncherResult<()> {
+fn write_pointer(config_root: &Path, data_root: &Path, chosen_by_user: bool) -> LauncherResult<()> {
     store::write_json(
         &config_root.join(STORAGE_FILE),
         &StorageConfig {
             schema_version: STORAGE_SCHEMA_VERSION,
             data_root: data_root.to_string_lossy().to_string(),
+            chosen_by_user,
         },
     )
 }
@@ -231,6 +262,40 @@ fn same_path(left: &Path, right: &Path) -> bool {
 /* ------------------------------- 盘点 ------------------------------- */
 
 pub fn state(layout: &LauncherLayout) -> StorageStateDto {
+    // 指针只有几十字节，读它比缓存失效漏判便宜：玩家改过盘但数据根本身没变时，
+    // 也要让「自动选择」提示立刻消失。
+    let chosen_by_user = store::read_json::<StorageConfig>(
+        &layout.config_root().join(STORAGE_FILE),
+        "数据目录",
+    )
+    .ok()
+    .flatten()
+    .map(|config| config.chosen_by_user)
+    .unwrap_or(false);
+    {
+        let cache = state_cache().lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(hit) = cache.as_ref() {
+            if hit.data_root == layout.root()
+                && hit.config_root == layout.config_root()
+                && hit.chosen_by_user == chosen_by_user
+                && hit.at.elapsed() < STATE_TTL
+            {
+                return hit.dto.clone();
+            }
+        }
+    }
+    let dto = compute_state(layout, chosen_by_user);
+    *state_cache().lock().unwrap_or_else(|err| err.into_inner()) = Some(CachedState {
+        data_root: layout.root().to_path_buf(),
+        config_root: layout.config_root().to_path_buf(),
+        chosen_by_user,
+        at: Instant::now(),
+        dto: dto.clone(),
+    });
+    dto
+}
+
+fn compute_state(layout: &LauncherLayout, chosen_by_user: bool) -> StorageStateDto {
     let mut areas = Vec::new();
     let covered = [
         paths::INSTANCES_DIR,
@@ -274,6 +339,7 @@ pub fn state(layout: &LauncherLayout) -> StorageStateDto {
         data_root: layout.root().to_string_lossy().to_string(),
         config_root: layout.config_root().to_string_lossy().to_string(),
         legacy: same_path(layout.root(), layout.config_root()),
+        chosen_by_user,
         on_system_drive: is_on_system_drive(layout.root()),
         total_bytes,
         total_files,
@@ -314,27 +380,47 @@ fn is_on_system_drive(_path: &Path) -> bool {
 
 /* ------------------------------- 迁移 ------------------------------- */
 
-/// 把当前数据根整体搬到 `target`。调用方必须先确认没有实例在跑、没有活跃任务。
-pub fn migrate(host: &LauncherHost, target: &Path) -> LauncherResult<MigrationReportDto> {
+/// 迁移前闸：没有实例在跑、没有别的任务在排队/执行。
+///
+/// `ignore` 给迁移任务自己用——它已经在任务表里，不能把自己判成忙。
+pub fn ensure_idle(host: &LauncherHost) -> LauncherResult<()> {
+    ensure_idle_except(host, None)
+}
+
+pub(crate) fn ensure_idle_except(
+    host: &LauncherHost,
+    ignore: Option<&str>,
+) -> LauncherResult<()> {
     if !host.running_map().is_empty() {
         return Err(
             LauncherErrorDto::new(ErrorCode::InstanceBusy, "还有实例在运行，不能迁移")
                 .detail("先停止所有游戏再试"),
         );
     }
-    {
-        let tasks = host.tasks.lock().unwrap_or_else(|err| err.into_inner());
-        if tasks
-            .values()
-            .any(|slot| matches!(slot.dto.state.as_str(), "queued" | "running"))
-        {
-            return Err(
-                LauncherErrorDto::new(ErrorCode::TaskBusy, "还有任务在执行，不能迁移")
-                    .detail("等任务结束后再试"),
-            );
-        }
+    let tasks = host.tasks.lock().unwrap_or_else(|err| err.into_inner());
+    if tasks.iter().any(|(id, slot)| {
+        Some(id.as_str()) != ignore && matches!(slot.dto.state.as_str(), "queued" | "running")
+    }) {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::TaskBusy, "还有任务在执行，不能迁移")
+                .detail("等任务结束后再试"),
+        );
     }
+    Ok(())
+}
 
+/// 把当前数据根整体搬到 `target`。调用方必须先确认没有实例在跑、没有活跃任务。
+///
+/// `progress(done_bytes, total_bytes)` 只做展示：跨卷复制按文件累加，同卷 rename
+/// 按顶层条目一次性累加；不参与任何判定。
+pub fn migrate<F>(
+    host: &LauncherHost,
+    target: &Path,
+    mut progress: F,
+) -> LauncherResult<MigrationReportDto>
+where
+    F: FnMut(u64, u64),
+{
     let from = host.layout.root().to_path_buf();
     let target = normalize_root(target);
     validate_target(&from, host.layout.config_root(), &target)?;
@@ -360,12 +446,19 @@ pub fn migrate(host: &LauncherHost, target: &Path) -> LauncherResult<MigrationRe
         }
     }
 
-    let names: Vec<String> = MOVABLE
-        .iter()
-        .filter(|name| from.join(name).exists())
-        .map(|name| name.to_string())
-        .collect();
-    let (bytes, files) = scan_bytes(&from);
+    let mut entries: Vec<(String, u64, u64)> = Vec::new();
+    for name in MOVABLE {
+        let path = from.join(name);
+        if !path.exists() {
+            continue;
+        }
+        let (bytes, files) = scan_bytes(&path);
+        entries.push((name.to_string(), bytes, files));
+    }
+    let names: Vec<String> = entries.iter().map(|(name, _, _)| name.clone()).collect();
+    let total_bytes: u64 = entries.iter().map(|(_, bytes, _)| *bytes).sum();
+    let total_files: u64 = entries.iter().map(|(_, _, files)| *files).sum();
+    progress(0, total_bytes);
     let journal = MigrationJournal {
         schema_version: STORAGE_SCHEMA_VERSION,
         from: from.to_string_lossy().to_string(),
@@ -375,8 +468,14 @@ pub fn migrate(host: &LauncherHost, target: &Path) -> LauncherResult<MigrationRe
     store::write_json(&host.layout.config_root().join(MIGRATION_FILE), &journal)?;
 
     let mut moved = 0u32;
-    for name in &names {
-        if let Err(err) = move_entry(&from.join(name), &target.join(name)) {
+    let mut done = 0u64;
+    for (name, bytes, _) in &entries {
+        let mut advance = |copied: u64| {
+            done = done.saturating_add(copied);
+            progress(done.min(total_bytes), total_bytes);
+        };
+        if let Err(err) = move_entry_with(&from.join(name), &target.join(name), *bytes, &mut advance)
+        {
             let problems = rollback_migration(&from, &target, &names);
             let detail = if problems.is_empty() {
                 format!("已回滚 {} 项", moved)
@@ -387,7 +486,7 @@ pub fn migrate(host: &LauncherHost, target: &Path) -> LauncherResult<MigrationRe
         }
         moved += 1;
     }
-    if let Err(err) = write_pointer(host.layout.config_root(), &target) {
+    if let Err(err) = write_pointer(host.layout.config_root(), &target, true) {
         let problems = rollback_migration(&from, &target, &names);
         let detail = if problems.is_empty() {
             "指针写入失败，已回滚".to_string()
@@ -397,10 +496,11 @@ pub fn migrate(host: &LauncherHost, target: &Path) -> LauncherResult<MigrationRe
         return Err(err.detail(detail));
     }
     let _ = std::fs::remove_file(host.layout.config_root().join(MIGRATION_FILE));
+    invalidate_state();
     Ok(MigrationReportDto {
         data_root: target.to_string_lossy().to_string(),
-        bytes,
-        files,
+        bytes: total_bytes,
+        files: total_files,
         entries: moved,
     })
 }
@@ -460,6 +560,15 @@ fn validate_target(from: &Path, config_root: &Path, target: &Path) -> LauncherRe
 }
 
 fn move_entry(from: &Path, to: &Path) -> LauncherResult<()> {
+    move_entry_with(from, to, 0, &mut |_| {})
+}
+
+fn move_entry_with(
+    from: &Path,
+    to: &Path,
+    entry_bytes: u64,
+    on_bytes: &mut dyn FnMut(u64),
+) -> LauncherResult<()> {
     if to.exists() {
         return Err(
             LauncherErrorDto::new(ErrorCode::PathEscape, "目标位置已有同名数据")
@@ -474,12 +583,15 @@ fn move_entry(from: &Path, to: &Path) -> LauncherResult<()> {
     // ERROR_NOT_SAME_DEVICE（本机 C: → D: 实测 os error 5），只认错误码会误报成"拒绝访问"。
     if same_volume(from, to) {
         match std::fs::rename(from, to) {
-            Ok(()) => return Ok(()),
+            Ok(()) => {
+                on_bytes(entry_bytes);
+                return Ok(());
+            }
             Err(err) if is_cross_device(&err) => {}
             Err(err) => return Err(io_failure("移动数据目录", from, &err)),
         }
     }
-    move_across_volumes(from, to)
+    move_across_volumes(from, to, on_bytes)
 }
 
 #[cfg(windows)]
@@ -499,7 +611,11 @@ fn same_volume(_left: &Path, _right: &Path) -> bool {
     true
 }
 
-fn move_across_volumes(from: &Path, to: &Path) -> LauncherResult<()> {
+fn move_across_volumes(
+    from: &Path,
+    to: &Path,
+    on_bytes: &mut dyn FnMut(u64),
+) -> LauncherResult<()> {
     let staging = to.with_file_name(format!(
         ".{}.baka-moving",
         to.file_name()
@@ -507,7 +623,7 @@ fn move_across_volumes(from: &Path, to: &Path) -> LauncherResult<()> {
             .unwrap_or_else(|| "data".to_string())
     ));
     let _ = remove_path(&staging);
-    copy_tree(from, &staging)?;
+    copy_tree(from, &staging, on_bytes)?;
     let source = scan_bytes(from);
     let copied = scan_bytes(&staging);
     if source != copied {
@@ -524,7 +640,11 @@ fn move_across_volumes(from: &Path, to: &Path) -> LauncherResult<()> {
     Ok(())
 }
 
-fn copy_tree(from: &Path, to: &Path) -> LauncherResult<()> {
+fn copy_tree(
+    from: &Path,
+    to: &Path,
+    on_bytes: &mut dyn FnMut(u64),
+) -> LauncherResult<()> {
     std::fs::create_dir_all(to).map_err(|err| io_failure("创建迁移暂存目录", to, &err))?;
     for entry in WalkDir::new(from).follow_links(false) {
         let entry = entry.map_err(|err| {
@@ -553,6 +673,7 @@ fn copy_tree(from: &Path, to: &Path) -> LauncherResult<()> {
         if entry.file_type().is_file() {
             std::fs::copy(entry.path(), &target)
                 .map_err(|err| io_failure("复制迁移文件", &target, &err))?;
+            on_bytes(entry.metadata().map(|meta| meta.len()).unwrap_or(0));
         }
     }
     Ok(())
@@ -577,6 +698,7 @@ fn is_cross_device(err: &std::io::Error) -> bool {
 /// 判据比 UI 更保守：带清单的、在注册表里的、一小时内的目录一律不动；
 /// 只有无主且已经放够一小时的才删——正在安装的实例不会中招。
 pub fn clean(host: &LauncherHost) -> LauncherResult<CleanReportDto> {
+    invalidate_state();
     let layout = host.layout.clone();
     let mut report = CleanReportDto {
         bytes: 0,
@@ -657,6 +779,7 @@ pub fn clean(host: &LauncherHost) -> LauncherResult<CleanReportDto> {
         report.staging = removed as u32;
     }
     super::instance::prune_trash(&layout);
+    invalidate_state();
     Ok(report)
 }
 
@@ -680,6 +803,8 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
     use crate::engine::tests::TestDir;
 
     /// 风险：旧布局被当成"全新安装"重新选盘，已有实例留在 AppData 没人认领。
@@ -697,10 +822,68 @@ mod tests {
 
         let moved = app.join("moved");
         std::fs::create_dir_all(&moved).expect("建新根");
-        write_pointer(&config, &moved).expect("写指针");
+        write_pointer(&config, &moved, true).expect("写指针");
         let again = resolve(&config).expect("再解析");
         assert_eq!(again.layout.root(), moved.as_path());
         assert!(!again.legacy);
+        assert!(state(&again.layout).chosen_by_user, "玩家选过的根要带标记");
+    }
+
+    /// 风险：库页每次挂载都重扫 5 GB；或清理/迁移之后仍拿旧读数。
+    #[test]
+    fn state_is_cached_until_invalidated() {
+        let app = TestDir::new("storage-cache");
+        let layout = LauncherLayout::with_roots(app.path(), app.path());
+        std::fs::write(app.join("first.bin"), vec![1u8; 64]).expect("写文件");
+        let first = state(&layout);
+        assert_eq!(first.total_files, 1);
+
+        std::fs::write(app.join("second.bin"), vec![2u8; 64]).expect("写文件");
+        let cached = state(&layout);
+        assert_eq!(cached.total_files, 1, "15 s 内应命中缓存");
+
+        invalidate_state();
+        let refreshed = state(&layout);
+        assert_eq!(refreshed.total_files, 2, "失效后必须重扫");
+    }
+
+    /// 风险：迁移只搬了一半却写了指针；或进度条永远停在 0，玩家以为卡死。
+    #[test]
+    fn migrate_moves_entries_reports_progress_and_switches_pointer() {
+        let app = TestDir::new("storage-migrate");
+        let data = app.join("data");
+        let root = data.join("launcher");
+        std::fs::create_dir_all(root.join(paths::INSTANCES_DIR).join("abc")).expect("建实例目录");
+        std::fs::write(
+            root.join(paths::INSTANCES_DIR).join("abc/save.dat"),
+            vec![3u8; 1024],
+        )
+        .expect("写存档");
+
+        crate::games::register_drivers();
+        let host = LauncherHost::new(
+            &data,
+            Arc::new(|_: &str, _: serde_json::Value| {}),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        );
+        let target = app.join("moved");
+        let mut last = (0u64, 0u64);
+        let report = migrate(&host, &target, |done, total| last = (done, total)).expect("迁移");
+
+        assert_eq!(report.entries, 1);
+        assert_eq!(last.0, last.1, "终态进度必须走到 100%");
+        assert!(last.1 >= 1024);
+        assert!(target.join(paths::INSTANCES_DIR).join("abc/save.dat").exists());
+        assert!(!root.join(paths::INSTANCES_DIR).exists(), "成功后旧条目必须消失");
+
+        let pointer: StorageConfig =
+            store::read_json(&root.join(STORAGE_FILE), "数据目录")
+                .expect("读指针")
+                .expect("指针必须存在");
+        assert_eq!(PathBuf::from(pointer.data_root), target);
+        assert!(pointer.chosen_by_user);
+        assert!(state(&LauncherLayout::with_roots(&root, &target)).chosen_by_user);
     }
 
     /// 风险：迁移覆盖已有目录，或复制校验失败后把源删了。

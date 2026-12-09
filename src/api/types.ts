@@ -209,6 +209,7 @@ export interface StorageState {
   dataRoot: string;
   configRoot: string;
   legacy: boolean;
+  chosenByUser: boolean;
   onSystemDrive: boolean;
   totalBytes: number;
   totalFiles: number;
@@ -221,13 +222,6 @@ export interface StorageClean {
   orphans: number;
   snapshots: number;
   staging: number;
-}
-
-export interface StorageMigration {
-  dataRoot: string;
-  bytes: number;
-  files: number;
-  entries: number;
 }
 
 export interface PackManifest {

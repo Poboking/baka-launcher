@@ -24,7 +24,6 @@ import type {
   SaveListing,
   SourceAdopt,
   StorageClean,
-  StorageMigration,
   StorageState,
   TaskDto,
   DiskUsage,
@@ -195,8 +194,8 @@ export const catalog = {
 export const storage = {
   state: () => call<StorageState>('launcher_storage_state'),
   clean: () => call<StorageClean>('launcher_storage_clean'),
-  /** 原生目录对话框在命令内部；返回 null = 用户取消。 */
-  migrate: () => call<StorageMigration | null>('launcher_storage_migrate'),
+  /** 原生目录对话框在命令内部；返回 null = 用户取消，否则是已入队的迁移任务。 */
+  migrate: () => call<TaskDto | null>('launcher_storage_migrate'),
 };
 
 /* --------------------------------- 工坊 --------------------------------- */

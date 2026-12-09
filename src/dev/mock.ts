@@ -128,6 +128,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     dataRoot: 'D:\\BakaLauncher',
     configRoot: 'C:\\Users\\player\\AppData\\Roaming\\dev.poboking.baka\\launcher',
     legacy: false,
+    chosenByUser: false,
     onSystemDrive: false,
     totalBytes: 1946157056,
     totalFiles: 16233,
