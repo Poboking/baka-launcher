@@ -114,7 +114,7 @@ pub(crate) fn enqueue_install(
         );
     }
     let instance = store::load_instance(layout, instance_id)?;
-    let index = super::index::read_cached(layout, &source)?.ok_or_else(|| {
+    let index = super::index::read_cached_arc(layout, &source)?.ok_or_else(|| {
         LauncherErrorDto::new(ErrorCode::SourceNotApproved, "这个源还没有同步过索引")
             .detail(format!("sourceId={source_id}"))
     })?;
@@ -167,7 +167,7 @@ fn run_install(
     host: Arc<LauncherHost>,
     task_id: String,
     source: WorkshopSourceDto,
-    index: super::index::WorkshopIndexDto,
+    index: Arc<super::index::WorkshopIndexDto>,
     instance_id: String,
     resolved: Vec<LockPackageDto>,
     cancel: Arc<AtomicBool>,

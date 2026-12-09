@@ -6,7 +6,9 @@
 //! 缓存落点 `launcher/workshop/cache/<source>/{index.json,index.sig}`：启动不读，进工坊
 //! 视图才懒加载；源删掉缓存一起清，重建只靠一次同步。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -177,17 +179,39 @@ fn write_cache(
 }
 
 /// 读缓存（不做网络）：离线打开工坊也能看见上次的清单。
-pub(crate) fn read_cached(
+///
+/// 验签 + 解析结果按「签名文件内容 + 索引长度/修改时间」缓存在进程内。
+///
+/// 搜索每敲一个字都会走这里；不缓存就要每次重读几 MB、重跑一遍 Ed25519。
+/// 缓存键里放签名内容而不是只有 mtime：签名变了必须重验，这是唯一真实的信任输入。
+pub(crate) fn read_cached_arc(
     layout: &LauncherLayout,
     source: &WorkshopSourceDto,
-) -> LauncherResult<Option<WorkshopIndexDto>> {
+) -> LauncherResult<Option<Arc<WorkshopIndexDto>>> {
     let (index_path, sig_path) = cache_pair(layout, &source.id)?;
     if !index_path.is_file() || !sig_path.is_file() {
         return Ok(None);
     }
-    let bytes = std::fs::read(&index_path).map_err(|err| io_failure("读取索引缓存", &index_path, &err))?;
     let signature_text = std::fs::read_to_string(&sig_path)
         .map_err(|err| io_failure("读取索引签名", &sig_path, &err))?;
+    let meta = std::fs::metadata(&index_path)
+        .map_err(|err| io_failure("读取索引缓存", &index_path, &err))?;
+    // 键用签名文件路径：它已唯一标识「哪台机、哪个源」，比裸 source id 稳。
+    let cache_key = sig_path.to_string_lossy().to_string();
+    let stamp = Stamp {
+        signature: signature_text.trim().to_string(),
+        len: meta.len(),
+        mtime: meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|delta| delta.as_nanos() as u64)
+            .unwrap_or(0),
+    };
+    if let Some(index) = cache_get(&cache_key, &stamp) {
+        return Ok(Some(index));
+    }
+    let bytes = std::fs::read(&index_path).map_err(|err| io_failure("读取索引缓存", &index_path, &err))?;
     let keys = super::source::keys_of(layout, &source.id)?;
     verify(keys, &bytes, &signature_text, &source.id)?;
     let index: WorkshopIndexDto = serde_json::from_slice(&bytes)
@@ -195,7 +219,34 @@ pub(crate) fn read_cached(
     if let Some(problem) = index_problem(&index, &source.id) {
         return Err(LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "索引缓存不可用").detail(problem));
     }
+    let index = Arc::new(index);
+    cache_put(cache_key, stamp, Arc::clone(&index));
     Ok(Some(index))
+}
+
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    signature: String,
+    len: u64,
+    mtime: u64,
+}
+
+fn cache() -> &'static Mutex<HashMap<String, (Stamp, Arc<WorkshopIndexDto>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Stamp, Arc<WorkshopIndexDto>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn cache_get(key: &str, stamp: &Stamp) -> Option<Arc<WorkshopIndexDto>> {
+    let guard = cache().lock().ok()?;
+    let (cached, index) = guard.get(key)?;
+    (cached == stamp).then(|| Arc::clone(index))
+}
+
+fn cache_put(key: String, stamp: Stamp, index: Arc<WorkshopIndexDto>) {
+    if let Ok(mut guard) = cache().lock() {
+        // 一个源只留一条；源删了缓存跟着重写时被覆盖。
+        guard.insert(key, (stamp, index));
+    }
 }
 
 /// 本地目录源：`<dir>/index.json` + `<dir>/index.sig`。
@@ -356,6 +407,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
+    /// 风险：进程内缓存不看磁盘变化，同步完还是旧清单——搜索会给出已经不存在的包。
+    #[test]
+    fn cache_follows_a_resynced_index() {
+        let layout = layout("resync");
+        let source = source(&layout);
+        let bytes = index_bytes(&source.id);
+        let signature = hex::encode(SigningKey::from_bytes(&[11u8; 32]).sign(&bytes).to_bytes());
+        accept(&layout, &source, &bytes, &signature).expect("落缓存");
+        let first = read_cached_arc(&layout, &source).expect("读缓存").expect("有缓存");
+        assert_eq!(first.packages.len(), 1);
+
+        // 同步拿到新索引：多了一个包、签名也换了，缓存必须跟着换。
+        let mut doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let mut extra = doc["packages"][0].clone();
+        extra["id"] = serde_json::Value::String("era-second-mod".to_string());
+        extra["downloadUrl"] = serde_json::Value::String("packages/era-second-mod-1.0.0.zip".to_string());
+        doc["packages"].as_array_mut().unwrap().push(extra);
+        let newer = serde_json::to_vec(&doc).unwrap();
+        let newer_sig = hex::encode(SigningKey::from_bytes(&[11u8; 32]).sign(&newer).to_bytes());
+        accept(&layout, &source, &newer, &newer_sig).expect("落新缓存");
+
+        let second = read_cached_arc(&layout, &source).expect("读缓存").expect("有缓存");
+        assert_eq!(second.packages.len(), 2, "同步后的索引不能还读旧缓存");
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
     /// 缓存必须能离线读回，且读回时照样验签。
     #[test]
     fn cache_roundtrip_verifies_again() {
@@ -364,12 +441,15 @@ mod tests {
         let bytes = index_bytes(&source.id);
         let signature = hex::encode(SigningKey::from_bytes(&[11u8; 32]).sign(&bytes).to_bytes());
         accept(&layout, &source, &bytes, &signature).expect("落缓存");
-        let cached = read_cached(&layout, &source).expect("读缓存").expect("有缓存");
+        let cached = read_cached_arc(&layout, &source).expect("读缓存").expect("有缓存");
         assert_eq!(cached.packages.len(), 1);
         assert_eq!(cached.packages[0].load_order, 10);
         let (_, sig_path) = cache_pair(&layout, &source.id).unwrap();
         std::fs::write(&sig_path, hex::encode([0u8; 64])).unwrap();
-        assert!(read_cached(&layout, &source).is_err(), "缓存签名坏了必须报错");
+        assert!(
+            read_cached_arc(&layout, &source).is_err(),
+            "缓存签名坏了必须重验并报错"
+        );
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }

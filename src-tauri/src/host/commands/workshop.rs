@@ -118,7 +118,7 @@ pub async fn launcher_workshop_search(
     let host = state.inner().clone();
     block("launcher_workshop_search", move || {
         let source = source::get(&host.layout, &source_id)?;
-        let Some(index) = index::read_cached(&host.layout, &source)? else {
+        let Some(index) = index::read_cached_arc(&host.layout, &source)? else {
             return Ok(Vec::new());
         };
         Ok(search::search(
@@ -142,7 +142,7 @@ pub async fn launcher_workshop_package(
     let host = state.inner().clone();
     block("launcher_workshop_package", move || {
         let source = source::get(&host.layout, &source_id)?;
-        let index = index::read_cached(&host.layout, &source)?.ok_or_else(|| {
+        let index = index::read_cached_arc(&host.layout, &source)?.ok_or_else(|| {
             crate::engine::error::LauncherErrorDto::new(
                 crate::engine::error::ErrorCode::SourceNotApproved,
                 "这个源还没有同步过索引",
@@ -207,7 +207,7 @@ pub async fn launcher_workshop_updates(
     let host = state.inner().clone();
     block("launcher_workshop_updates", move || {
         let source = source::get(&host.layout, &source_id)?;
-        let Some(index) = index::read_cached(&host.layout, &source)? else {
+        let Some(index) = index::read_cached_arc(&host.layout, &source)? else {
             return Ok(Vec::new());
         };
         install::updates(&host.layout, &instance_id, &index.packages)
