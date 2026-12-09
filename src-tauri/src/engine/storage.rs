@@ -179,14 +179,15 @@ fn write_pointer(config_root: &Path, data_root: &Path) -> LauncherResult<()> {
 }
 
 fn validate_absolute_root(raw: &str) -> LauncherResult<PathBuf> {
-    let path = PathBuf::from(raw);
+    let path = normalize_root(&PathBuf::from(raw));
+    let shown = path.to_string_lossy();
     if raw.trim().is_empty() || !path.is_absolute() {
         return Err(
             LauncherErrorDto::new(ErrorCode::PathEscape, "数据目录不是绝对路径")
                 .detail(raw.to_string()),
         );
     }
-    if raw.starts_with(r"\\") {
+    if shown.starts_with(r"\\") {
         return Err(
             LauncherErrorDto::new(ErrorCode::PathEscape, "数据目录不能是网络路径")
                 .detail(raw.to_string()),
@@ -205,6 +206,22 @@ fn validate_absolute_root(raw: &str) -> LauncherResult<PathBuf> {
         );
     }
     Ok(path)
+}
+
+/// 去掉 Windows verbatim 前缀：原生目录对话框与 `canonicalize` 都可能给出 `\\?\D:\…`，
+/// 这种路径不能直接写进指针（下次启动会被当成网络路径拒绝），落盘前统一成 DOS 形态。
+fn normalize_root(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.as_os_str().to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
@@ -319,10 +336,11 @@ pub fn migrate(host: &LauncherHost, target: &Path) -> LauncherResult<MigrationRe
     }
 
     let from = host.layout.root().to_path_buf();
-    validate_target(&from, host.layout.config_root(), target)?;
-    std::fs::create_dir_all(target).map_err(|err| io_failure("创建数据目录", target, &err))?;
+    let target = normalize_root(target);
+    validate_target(&from, host.layout.config_root(), &target)?;
+    std::fs::create_dir_all(&target).map_err(|err| io_failure("创建数据目录", &target, &err))?;
     // 上次跨卷复制留下的半成品可以安全丢弃：源目录在提交前一直没动。
-    if let Ok(entries) = std::fs::read_dir(target) {
+    if let Ok(entries) = std::fs::read_dir(&target) {
         for entry in entries.flatten() {
             if entry
                 .file_name()
@@ -333,7 +351,7 @@ pub fn migrate(host: &LauncherHost, target: &Path) -> LauncherResult<MigrationRe
             }
         }
     }
-    if let Ok(mut entries) = std::fs::read_dir(target) {
+    if let Ok(mut entries) = std::fs::read_dir(&target) {
         if entries.next().is_some() {
             return Err(
                 LauncherErrorDto::new(ErrorCode::PathEscape, "目标目录不是空的")
@@ -359,7 +377,7 @@ pub fn migrate(host: &LauncherHost, target: &Path) -> LauncherResult<MigrationRe
     let mut moved = 0u32;
     for name in &names {
         if let Err(err) = move_entry(&from.join(name), &target.join(name)) {
-            let problems = rollback_migration(&from, target, &names);
+            let problems = rollback_migration(&from, &target, &names);
             let detail = if problems.is_empty() {
                 format!("已回滚 {} 项", moved)
             } else {
@@ -369,8 +387,8 @@ pub fn migrate(host: &LauncherHost, target: &Path) -> LauncherResult<MigrationRe
         }
         moved += 1;
     }
-    if let Err(err) = write_pointer(host.layout.config_root(), target) {
-        let problems = rollback_migration(&from, target, &names);
+    if let Err(err) = write_pointer(host.layout.config_root(), &target) {
+        let problems = rollback_migration(&from, &target, &names);
         let detail = if problems.is_empty() {
             "指针写入失败，已回滚".to_string()
         } else {
@@ -452,36 +470,58 @@ fn move_entry(from: &Path, to: &Path) -> LauncherResult<()> {
         std::fs::create_dir_all(parent)
             .map_err(|err| io_failure("创建目标父目录", parent, &err))?;
     }
-    match std::fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        Err(err) if is_cross_device(&err) => {
-            let staging = to.with_file_name(format!(
-                ".{}.baka-moving",
-                to.file_name()
-                    .map(|name| name.to_string_lossy().to_string())
-                    .unwrap_or_else(|| "data".to_string())
-            ));
-            let _ = remove_path(&staging);
-            copy_tree(from, &staging)?;
-            let source = scan_bytes(from);
-            let copied = scan_bytes(&staging);
-            if source != copied {
-                let _ = remove_path(&staging);
-                return Err(
-                    LauncherErrorDto::new(ErrorCode::Internal, "复制校验失败，原目录未动").detail(
-                        format!(
-                            "src={}B/{}f dst={}B/{}f",
-                            source.0, source.1, copied.0, copied.1
-                        ),
-                    ),
-                );
-            }
-            std::fs::rename(&staging, to).map_err(|err| io_failure("提交迁移目录", to, &err))?;
-            remove_path(from).map_err(|err| io_failure("删除旧数据目录", from, &err))?;
-            Ok(())
+    // 跨卷时不试 `rename`：Windows 对目录跨卷可能返回 ERROR_ACCESS_DENIED 而不是
+    // ERROR_NOT_SAME_DEVICE（本机 C: → D: 实测 os error 5），只认错误码会误报成"拒绝访问"。
+    if same_volume(from, to) {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_cross_device(&err) => {}
+            Err(err) => return Err(io_failure("移动数据目录", from, &err)),
         }
-        Err(err) => Err(io_failure("移动数据目录", from, &err)),
     }
+    move_across_volumes(from, to)
+}
+
+#[cfg(windows)]
+fn same_volume(left: &Path, right: &Path) -> bool {
+    use std::path::Component;
+    match (left.components().next(), right.components().next()) {
+        (Some(Component::Prefix(a)), Some(Component::Prefix(b))) => {
+            a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+        }
+        _ => false,
+    }
+}
+
+/// 非 Windows 让 `rename` 自己决定；跨卷时它会给出 EXDEV，再走复制。
+#[cfg(not(windows))]
+fn same_volume(_left: &Path, _right: &Path) -> bool {
+    true
+}
+
+fn move_across_volumes(from: &Path, to: &Path) -> LauncherResult<()> {
+    let staging = to.with_file_name(format!(
+        ".{}.baka-moving",
+        to.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "data".to_string())
+    ));
+    let _ = remove_path(&staging);
+    copy_tree(from, &staging)?;
+    let source = scan_bytes(from);
+    let copied = scan_bytes(&staging);
+    if source != copied {
+        let _ = remove_path(&staging);
+        return Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "复制校验失败，原目录未动").detail(format!(
+                "src={}B/{}f dst={}B/{}f",
+                source.0, source.1, copied.0, copied.1
+            )),
+        );
+    }
+    std::fs::rename(&staging, to).map_err(|err| io_failure("提交迁移目录", to, &err))?;
+    remove_path(from).map_err(|err| io_failure("删除旧数据目录", from, &err))?;
+    Ok(())
 }
 
 fn copy_tree(from: &Path, to: &Path) -> LauncherResult<()> {
@@ -683,6 +723,38 @@ mod tests {
         std::fs::write(from.join("keep.txt"), b"keep").expect("写文件");
         assert!(move_entry(&from, &to).is_err(), "目标已存在必须拒绝");
         assert!(from.join("keep.txt").exists(), "拒绝时源目录不能动");
+    }
+
+    /// 风险：Windows 目录跨卷 `rename` 会返回 ERROR_ACCESS_DENIED（不是 EXDEV），
+    /// 只认错误码会把正常迁移误判成权限失败；或复制校验失败后把源目录删了。
+    ///
+    /// 真机跑：`$env:BAKA_TEST_OTHER_VOLUME='D:\'`，再 `--ignored`。
+    #[test]
+    #[ignore = "需要第二块固定盘：设置 BAKA_TEST_OTHER_VOLUME 后手动跑"]
+    fn cross_volume_move_copies_verifies_and_removes_source() {
+        let Some(other) = std::env::var_os("BAKA_TEST_OTHER_VOLUME") else {
+            return;
+        };
+        let from = TestDir::new("cross-volume");
+        std::fs::create_dir_all(from.join("nested")).expect("建源树");
+        std::fs::write(from.join("nested/big.bin"), vec![7u8; 3 * 1024 * 1024]).expect("写大文件");
+        std::fs::write(from.join("note.txt"), b"hello").expect("写小文件");
+        let to = PathBuf::from(other).join(format!("baka-move-test-{}", std::process::id()));
+        let _ = remove_path(&to);
+
+        move_entry(from.path(), &to).expect("跨卷移动必须成功");
+        assert!(!from.path().exists(), "提交后源目录必须删掉");
+        assert_eq!(
+            std::fs::metadata(to.join("nested/big.bin"))
+                .expect("读回大文件")
+                .len(),
+            3 * 1024 * 1024
+        );
+        assert_eq!(
+            std::fs::read(to.join("note.txt")).expect("读回小文件"),
+            b"hello"
+        );
+        remove_path(&to).expect("清理目标");
     }
 
     /// 风险：迁移到一半进程被杀，下次启动既找不到旧实例、也不知道它们在新根。
