@@ -76,6 +76,8 @@ export const process = {
   status: (instanceId: string) => call<ProcessStatus>('launcher_process_status', { instanceId }),
   start: (instanceId: string) => call<ProcessStatus>('launcher_start', { instanceId }),
   stop: (instanceId: string) => call<ProcessStatus>('launcher_stop', { instanceId }),
+  /** 玩家确认过「游戏还在跑也要关」：放行关窗并退出宿主。 */
+  close: () => call<void>('launcher_app_close'),
 };
 
 /* --------------------------------- 任务 --------------------------------- */

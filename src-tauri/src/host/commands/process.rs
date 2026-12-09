@@ -46,6 +46,15 @@ pub async fn launcher_process_list(state: HostState<'_>) -> LauncherResult<Vec<P
     Ok(process::list(&host))
 }
 
+/// 玩家已经确认「游戏还在跑也要关」：放行关窗，然后退出整个宿主。
+///
+/// 退出会把 Job 一起关掉，游戏进程随之结束——这正是确认框说清楚的那件事。
+#[tauri::command]
+pub fn launcher_app_close(app: tauri::AppHandle) {
+    crate::allow_close();
+    app.exit(0);
+}
+
 /* ------------------------------- 日志 ------------------------------- */
 
 #[tauri::command]

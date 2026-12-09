@@ -5,8 +5,10 @@
  * 首屏只加载库（主包预算 ≤250 KB raw）。
  */
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { copy, errorText } from './copy';
+import { copy, errorText, f } from './copy';
+import { process as processApi } from './api/client';
 import { bootstrap, reportError, useLibrary } from './store/launcher';
+import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
 import LibraryView from './views/LibraryView';
 
@@ -45,10 +47,31 @@ export function ErrorNotice() {
 
 export default function App() {
   const [route, setRoute] = useState<Route>({ kind: 'library' });
+  const { confirm: askConfirm, node: askNode } = useAsk();
 
   useEffect(() => {
     void bootstrap();
   }, []);
+
+  // 宿主拦下了关窗：有游戏在跑。问一句再关——关启动器会连带结束它们。
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    void (async () => {
+      const { listen } = await import('@tauri-apps/api/event').catch(() => ({ listen: null }));
+      if (!listen || !alive) return;
+      unlisten = await listen<{ count: number }>('baka:launcher-close', async (event) => {
+        const count = event.payload?.count ?? 0;
+        if (await askConfirm(f(copy.dialog.closeRunning, { count }))) {
+          await processApi.close().catch(() => undefined);
+        }
+      });
+    })();
+    return () => {
+      alive = false;
+      unlisten?.();
+    };
+  }, [askConfirm]);
 
   const onLibrary = route.kind === 'library' || route.kind === 'instance';
 
@@ -105,6 +128,7 @@ export default function App() {
       </main>
 
       <ErrorNotice />
+      {askNode}
     </div>
   );
 }

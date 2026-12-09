@@ -220,7 +220,8 @@
     "pickSaveArchiveTitle": "选择存档包",
     "loading": "正在读取",
     "ok": "确定",
-    "cancel": "取消"
+    "cancel": "取消",
+    "closeRunning": "还有 {count} 个游戏在运行，关闭启动器会一并结束它们。"
   },
   "candidates": {
     "recommended": "推荐"

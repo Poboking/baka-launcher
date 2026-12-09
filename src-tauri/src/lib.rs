@@ -4,7 +4,27 @@ mod games;
 mod host;
 mod platform;
 
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use tauri::{Emitter, Manager};
+
+/// 关窗放行标记：前端确认过「游戏还在跑，仍然关闭」之后才置位。
+static CLOSE_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn allow_close() {
+    CLOSE_ALLOWED.store(true, Ordering::SeqCst);
+}
+
+/// 有进程在跑的实例数（`starting` / `stopping` 也算：它们随时会变成 running）。
+fn live_instance_count(app: &tauri::AppHandle) -> usize {
+    let Some(host) = app.try_state::<std::sync::Arc<engine::LauncherHost>>() else {
+        return 0;
+    };
+    engine::process::list(&host)
+        .iter()
+        .filter(|status| matches!(status.state.as_str(), "running" | "starting" | "stopping"))
+        .count()
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -57,6 +77,7 @@ pub fn run() {
             host::commands::launcher_runtime_remove,
             host::commands::launcher_runtime_keys,
             host::commands::launcher_runtime_add_key,
+            host::commands::launcher_app_close,
             host::commands::launcher_workshop_sources,
             host::commands::launcher_workshop_source_add,
             host::commands::launcher_workshop_source_remove,
@@ -141,9 +162,20 @@ fn attach_geometry_memory(app: &tauri::App) {
     let watcher = window.clone();
     let watched_file = file.clone();
     window.on_window_event(move |event| {
-        if let tauri::WindowEvent::CloseRequested { .. } = event {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
             if let Some(geometry) = current_geometry(&watcher) {
                 platform::window::write(&watched_file, &geometry);
+            }
+            // 关启动器 = 关 Job = 连带结束游戏进程。玩家没意识到这一点，
+            // 关个启动器就把一局游戏（和没存的进度）送走了。有进程在跑就先问一句。
+            if !CLOSE_ALLOWED.load(Ordering::SeqCst) {
+                let running = live_instance_count(watcher.app_handle());
+                if running > 0 {
+                    api.prevent_close();
+                    let _ = watcher
+                        .app_handle()
+                        .emit("baka:launcher-close", serde_json::json!({ "count": running }));
+                }
             }
         }
     });
