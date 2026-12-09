@@ -639,13 +639,7 @@ pub fn start_blocking(
         ),
     }
 
-    // 启动前快照：只写 `backups/saves/`，不碰游戏目录；失败只记日志，不阻断启动。
-    if let Err(err) = super::saves::snapshot_before_launch(host, &instance) {
-        eprintln!(
-            "[launcher] 启动前存档快照失败：instance={} err={} detail={:?}",
-            instance_id, err.message, err.detail
-        );
-    }
+    // 启动前快照已挪到 spawn 之后提交（见 `start_blocking`）：它不该占 spawn 前的时钟。
 
     let spawned = match prepare_and_spawn(host, &instance) {
         Ok(spawned) => spawned,
@@ -660,6 +654,48 @@ pub fn start_blocking(
             return Err(err);
         }
     };
+
+    // 启动前快照挪到进程起来之后：读+哈希+zip+prune 是几十毫秒的活，
+    // 挡在 spawn 前就是白等一段「点了没反应」。Emuera 真写存档在几秒之后，
+    // 这时候拍到的仍然是启动前的内容；失败也不该阻断启动。
+    {
+        let snapshot_host = host.clone();
+        let snapshot_instance = instance.clone();
+        let fell_back = super::sched::submit(
+            super::sched::Lane::Io,
+            super::sched::Priority::Background,
+            move || {
+                if let Err(err) =
+                    super::saves::snapshot_before_launch(&snapshot_host, &snapshot_instance)
+                {
+                    eprintln!(
+                        "[launcher] 启动前存档快照失败：instance={} err={} detail={:?}",
+                        snapshot_instance.id, err.message, err.detail
+                    );
+                }
+            },
+        );
+        if fell_back.is_err() {
+            // 闸满了也要拍：宁可慢一拍，不能让玩家失去回退点。
+            let snapshot_host = host.clone();
+            let snapshot_instance = instance.clone();
+            if let Err(err) = std::thread::Builder::new()
+                .name("saves-prelaunch".to_string())
+                .spawn(move || {
+                    if let Err(err) =
+                        super::saves::snapshot_before_launch(&snapshot_host, &snapshot_instance)
+                    {
+                        eprintln!(
+                            "[launcher] 启动前存档快照失败：instance={} err={} detail={:?}",
+                            snapshot_instance.id, err.message, err.detail
+                        );
+                    }
+                })
+            {
+                eprintln!("[launcher] 启动前存档快照线程起不来：instance={instance_id} err={err}");
+            }
+        }
+    }
 
     attach(host, &instance, spawned)
 }
