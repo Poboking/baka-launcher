@@ -428,7 +428,9 @@ async function cmdServe(flags) {
   // 并同步改 devCsp —— 不然 HMR 的 ws 会被 CSP 拦掉，热更静默失效。
   const vitePort = Number(flags['vite-port'] || 1421);
   const existing = readSession();
-  if (existing && page_target_alive(await pageTarget(existing.cdpPort || cdpPort))) {
+  // web 会话（9334）和真壳会话（9333）是两条独立回路，web 还在跑不代表真壳在跑；
+  // 不区分模式的话 `serve` 会看到 9334 有人应答就以为"已在跑"，直接返回什么都不做。
+  if (existing && existing.mode !== 'web' && page_target_alive(await pageTarget(existing.cdpPort || cdpPort))) {
     console.log(`已在跑（pid ${existing.pid}, CDP ${existing.cdpPort}）——先 stop 或直接 status`);
     return 0;
   }
