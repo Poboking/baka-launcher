@@ -118,6 +118,7 @@ export default function App() {
           )}
           {route.kind === 'instance' && (
             <InstanceView
+              key={route.id}
               instanceId={route.id}
               onBack={() => setRoute({ kind: 'library' })}
             />

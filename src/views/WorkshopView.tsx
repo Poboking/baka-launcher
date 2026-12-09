@@ -199,6 +199,31 @@ export default function WorkshopView() {
   const ask = useAsk();
 
   const active = sources.find((source) => source.id === activeId) ?? sources[0];
+  // 实例清单被改（装完包/卸完包）就是「已安装」该重取的信号；
+  // 任务终态只刷库，不刷这里的药丸，切页才会变——那正是这条要治的病。
+  const revision = instances.find((item) => item.id === instanceId)?.updatedAt ?? '';
+
+  const loadSources = useCallback(async () => {
+    const list = await shopApi.sources();
+    setSources(list);
+    return list;
+  }, []);
+
+  /** 加完源就地刷新并同步一次：玩家不该为了看见刚才那行去重开页面。 */
+  const afterSourceAdded = useCallback(async () => {
+    setAdding(false);
+    try {
+      const list = await loadSources();
+      const added = list[list.length - 1];
+      if (!added) return;
+      setActiveId(added.id);
+      await shopApi.sync(added.id);
+      setPackages(await shopApi.search(added.id, ''));
+      await loadSources();
+    } catch (raw) {
+      reportFrom(raw);
+    }
+  }, [loadSources]);
 
   useEffect(() => {
     void (async () => {
@@ -233,7 +258,7 @@ export default function WorkshopView() {
 
   useEffect(() => {
     void reloadInstalled();
-  }, [reloadInstalled]);
+  }, [reloadInstalled, revision]);
 
   const runSearch = useCallback(
     async (sourceId: string, text: string) => {
@@ -407,7 +432,7 @@ export default function WorkshopView() {
         </div>
       </header>
 
-      {adding && <SourceForm onDone={() => setAdding(false)} />}
+      {adding && <SourceForm onDone={() => void afterSourceAdded()} />}
 
       {sources.length > 1 && (
         <div className="segmented">

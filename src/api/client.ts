@@ -135,7 +135,8 @@ export const saves = {
 export const logs = {
   sessions: (instanceId: string) =>
     call<LogSession[]>('launcher_log_sessions', { instanceId }),
-  tail: (instanceId: string, sessionId?: string, maxBytes = 256 * 1024) =>
+  /** 每流一次只拉 64 KB 原文：两条流 base64 合计约 171 KB，留在单次 IPC 预算里。 */
+  tail: (instanceId: string, sessionId?: string, maxBytes = 64 * 1024) =>
     call<LogPage>('launcher_log_tail', {
       instanceId,
       query: { sessionId, maxBytes },
