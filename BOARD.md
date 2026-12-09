@@ -3,6 +3,8 @@
 > 基线：`2026-12-09` 夜间长途轮次。P0–P4 已收口；本表只列未完成项。
 > 状态口径：`待设计` / `待认领` / `在办` / `待验收` / `BLOCKED(外部)`。完成后从本表删除，回执写进提交信息。
 > 事实来源：`DESIGN.md` §5/§9/§10/§11/§12/§13/§16、`README.md`、当前代码审计。
+>
+> **接手点（2026-12-09 深夜）**：`D-1` 调试工具链（`ba232a2`）与 vite watch 修复（`6bb300b`）已落地；下个会话直接取 §1 的 `待认领` 行，前端验证一律走 §8 的 `web` 回路（2 s，不编译 Rust）。`T-33` 等用户拍板，不要自行决定。
 
 ## 0. 基线
 
@@ -12,9 +14,10 @@
 - 冷启动（`tools/coldstart.ps1`，release，到窗口出现）：热 156 / 170 / 171 ms；构建后首次 668 ms（16.7 MB exe 冷页缓存）。
 - 命令面：`lib.rs` 与 `COMMAND_NAMES` 双向对齐，69 条。
 - 性能：定点事务后装包 32 ms 快照 + 232 ms 应用 + 41 ms 提交（原 155–220 s），卸包 3 s（原 155 s）；建基座顺手落校验缓存，首次快速校验 45 s → 1.1 s；热校验 1.1 s（≤1.5 s 达标）；5000/16000 文件 overlay 物化全 hardlink（`tools/perf.ps1`）；1 万包内存搜索 <50 ms（单测闸）；实例占用只算独占字节，条目 16155 → 41、读数 604 MB → 1.0 MB（原详情形每开一次扫 3–6 s）。
-- 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 工坊（源·搜索·安装）/ 任务中心四视图；玩家可见文案 266 条，主包 248.33 KB raw / 78.81 KB gzip（预算 250/90；详情页三段文案已拆到懒加载 chunk）。
+- 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 工坊（源·搜索·安装）/ 任务中心四视图；玩家可见文案 266 条，主包 248.37 KB raw / 78.82 KB gzip（预算 250/90；详情页三段文案已拆到懒加载 chunk）。
 - 日志：解码单源在 Rust（实例声明 → 严格 UTF-8 → GB18030），事件与分页都送文本；面板消费 `baka:launcher-log`，Emuera 这类 stdout 恒空的运行时首屏直接铺 `emuera.log`。
 - 导入：本地目录默认带源 `sav/`（复制，不链接），基座始终不含存档。
+- 调试：`tools/debug.mjs`（CDP，`web` 回路 2 s 到界面、零 Rust 编译；`serve` 回路才起真壳）+ `src/dev/mock.ts` 浏览器假宿主。见 §8。
 
 ## 1. 在办
 
@@ -25,6 +28,10 @@
 | **P7-5** | 存档/日志界面：备份/恢复/导入/导出、会话/分页/导出、从源目录取回存档、游戏自己的日志 | 完成 |
 | **P7-6** | 主包 246.30 KB raw / 78.34 KB gzip（预算 250/90）；文案导出 222 条无差异；冷启动热 156–171 ms（预算 400 ms） | 完成 |
 | **R-1** | capability 只有 `core:default` + 关闭/最小化/最大化/拖动 四条窗口权限；CSP 显式且 `object-src/base-uri/form-action/frame-ancestors` 全锁 | 完成 |
+| **T-6** | 内容列表替诊断算账：内容页不再逐个包跑问题扫描，问题计数与列表同源 | 待认领 |
+| **T-29** | 长列表虚拟化：阈值 >60 才虚拟化（工坊现已用分步渲染顶住） | 待认领 |
+| **T-30** | 首屏骨架：库/详情打开时不闪一帧空白 | 待认领 |
+| **T-33** | CSV 追加型 Mod 的合并语义（`sav/` 之外的 `csv/` 落盘冲突）——**等用户拍板，不得自行决定** | `BLOCKED(用户裁定)` |
 
 ## 1.1 已知限制（不是待办，是口径）
 
@@ -88,3 +95,25 @@
 - 工坊只收游戏内容：PE 家族、脚本宿主、快捷方式、JAR 一律在包闸拒；运行时包只走 `launcher/runtime/*` 的签名链路。
 - 日志解码只在 Rust 做一套（`decode_text`），TS 侧不再保留 base64 + TextDecoder 的第二实现；会话文件仍写原始字节，导出诊断包不丢信息。
 - 本地目录导入默认带源 `sav/`，但只复制不硬链接；工坊安装不采纳包内存档。
+- 调试分两条回路：`web`（vite + 无头 Edge + 假宿主，不编译 Rust）是前端验收的默认入口；只有真 IPC、窗口行为、打包产物才回 `serve`（真壳 + CDP）。
+- vite 不监视 `src-tauri/`、`dist/`、`copy/`、`.baka-debug/`：`target/` 的几十万个产物会让 chokidar 建索引十几秒，期间 dev server 已 listen 但请求全部不回包（曾长期被误判成 WebView2 渲染器卡死）。
+
+## 8. 调试（下个会话从这里开始）
+
+**先读这段再动手，别走 `tauri build --debug` 的老路。**
+
+| 回路 | 命令 | 代价 | 什么时候用 |
+|---|---|---|---|
+| web | `node tools/debug.mjs web` | ~2 s，不碰 Rust | 前端 99% 的验收：布局、文案、交互、状态、日志渲染 |
+| serve | `node tools/debug.mjs serve` | Rust 增量编译 | 真 IPC、窗口显示时机、打包产物、宿主命令面 |
+| 收尾 | `node tools/debug.mjs stop` | — | 默认连 vite 一起收（`--keep-vite` 才留） |
+
+子命令：`eval "<js>"` / `wait "<js>" --timeout ms` / `click <sel>` / `type "<文本>"` / `key <enter|escape|tab>` / `shot <out.png> [--full]` / `dom [--testid]` / `invoke <命令> [JSON]` / `console` / `nav <url>` / `reload` / `status` / `log [n]`。
+
+- 会话状态在 `.baka-debug/session.json`（`BAKA_DEBUG_SESSION` 可改），日志 `.baka-debug/dev.log`、`.baka-debug/vite.log`，Edge 画像 `.baka-debug/edge`，WebView2 画像 `.baka-debug/wv2`。`.baka-debug/` 已进 `.gitignore`。
+- 无头是硬要求：一律 `spawn({ detached: true, windowsHide: true })`，不弹控制台。`detached` 不开会被调用方 shell 收尾连带 kill（现象：exe 在跑、端口没人听、白屏）。
+- 就绪判定必须是「HTTP 200 + `index.html` 形状 + `#root` 有子节点」，不是「端口在听」。判据错了后面所有自动化都是白跑。
+- `1420` 常被别的项目占用（本仓库 `strictPort`）。`serve` 用 `--vite-port 1421` 并生成 `.baka-debug/tauri.dev.json` 覆盖 `build.devUrl` / `beforeDevCommand` / `devCsp`（CSP 里的 1420 必须同步换，否则 HMR 的 ws 被拦、热更静默失效）。
+- 每个调试会话用独立 `cacheDir`（`.baka-debug/vite-cache`，配置由 `tools/debug.mjs` 生成）。共用 `node_modules/.vite` 时，多实例抢 deps 缓存会一起卡死。
+- 两个 CDP 客户端坑，改这段代码前先读：① Node 侧 WebSocket 收到的是二进制帧，不转文本时 `JSON.parse` 静默失败、所有请求"超时"；② `Runtime.evaluate` 的 `awaitPromise` 参数在本机 Edge/WebView2 上会挂死，且 `returnByValue` 会把 promise 序列化成 `{}` 判不出 subtype —— 必须"先不带 returnByValue 取 RemoteObject → 判 subtype → `Runtime.awaitPromise`"。
+- 假宿主 `src/dev/mock.ts`：覆盖 `instance_list/instance_get/instance_usage/process_list/task_list/log_*/saves_*/content_*/workshop_*/game_define/app_info`；未覆盖的返回 `null` 并 `console.warn`（"哪块界面还依赖宿主"当场暴露）。注入点在 `src/main.tsx` 的 `boot()`，条件 `import.meta.env.DEV && ?mock=1`，生产构建被摇掉（主包 248.37 KB raw 已含此改动）。
