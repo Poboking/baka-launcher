@@ -103,6 +103,8 @@ pub(crate) fn register_overlay_instance(
 pub(crate) struct DuplicateSpec {
     pub base_files: PathBuf,
     pub source_overlay: PathBuf,
+    /// 源实例的 `content/`：内容锁与归属表在 overlay 之外，得单独带走。
+    pub source_id: String,
 }
 
 /// 复制实例的登记：落一份 `preparing` 清单 + 建目录骨架。
@@ -155,6 +157,7 @@ pub(crate) fn register_duplicate(
         DuplicateSpec {
             base_files,
             source_overlay,
+            source_id: source.id.clone(),
         },
     ))
 }
@@ -186,6 +189,13 @@ pub(crate) fn finish_duplicate(
     // 基座里没有的东西才是「这个实例自己的」：Mod 覆盖、工坊包、存档。
     // 副本必须把这些也带走，否则名字叫「副本」、跑起来却是干净实例。
     copy_own_files(&spec.source_overlay, &new_overlay)?;
+    // `content/` 是 overlay 的兄弟目录，不在上面那遍扫描里：
+    // 漏了它，副本的 `content.lock.json` 会说装了包，而归属表与文件都不在，
+    // diagnose 会把每一个包都报成缺失。
+    let source_content = layout.content_dir(&spec.source_id)?;
+    if source_content.is_dir() {
+        copy_own_files(&source_content, &layout.content_dir(instance_id)?)?;
+    }
 
     host.with_manifest(|layout| {
         let mut instance = store::load_instance(layout, instance_id)?;

@@ -1085,6 +1085,14 @@ fn overlay_duplicate_carries_instance_own_files() {
     std::fs::write(overlay.join("ERB").join("EXTRA.ERB"), b"extra mod").unwrap();
     std::fs::create_dir_all(overlay.join("sav")).unwrap();
     std::fs::write(overlay.join("sav").join("slot1.dat"), b"progress").unwrap();
+    // content/ 是 overlay 的兄弟目录：漏带就会出现「副本显示装了包、文件却不存在」。
+    let source_content = host.layout.content_dir(&id).unwrap();
+    std::fs::create_dir_all(&source_content).unwrap();
+    std::fs::write(
+        source_content.join("content.lock.json"),
+        b"{\"schemaVersion\":2}",
+    )
+    .unwrap();
 
     let dup = crate::host::commands::duplicate_instance(&host, &id, Some("副本".into()))
         .expect("复制 overlay 实例");
@@ -1096,6 +1104,17 @@ fn overlay_duplicate_carries_instance_own_files() {
         std::fs::read(dup_overlay.join("ERB").join("EXTRA.ERB")).unwrap(),
         b"extra mod",
         "副本没带上实例自有的 Mod 文件"
+    );
+    assert_eq!(
+        std::fs::read(
+            host.layout
+                .content_dir(&dup.instance.instance.id)
+                .unwrap()
+                .join("content.lock.json")
+        )
+        .unwrap(),
+        b"{\"schemaVersion\":2}",
+        "副本没带上内容锁"
     );
     assert_eq!(
         std::fs::read(dup_overlay.join("sav").join("slot1.dat")).unwrap(),
