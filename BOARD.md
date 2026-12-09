@@ -12,7 +12,9 @@
 - 冷启动（`tools/coldstart.ps1`，release，到窗口出现）：热 156 / 170 / 171 ms；构建后首次 668 ms（16.7 MB exe 冷页缓存）。
 - 命令面：`lib.rs` 与 `COMMAND_NAMES` 双向对齐，69 条。
 - 性能：定点事务后装包 32 ms 快照 + 232 ms 应用 + 41 ms 提交（原 155–220 s），卸包 3 s（原 155 s）；建基座顺手落校验缓存，首次快速校验 45 s → 1.1 s；热校验 1.1 s（≤1.5 s 达标）；5000/16000 文件 overlay 物化全 hardlink（`tools/perf.ps1`）；1 万包内存搜索 <50 ms（单测闸）；实例占用只算独占字节，条目 16155 → 41、读数 604 MB → 1.0 MB（原详情形每开一次扫 3–6 s）。
-- 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 工坊（源·搜索·安装）/ 任务中心四视图；玩家可见文案 266 条，主包 248.55 KB raw / 78.92 KB gzip（预算 250/90，余量 1.4 KB；详情页三段文案已拆到懒加载 chunk）。
+- 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 工坊（源·搜索·安装）/ 任务中心四视图；玩家可见文案 266 条，主包 248.33 KB raw / 78.81 KB gzip（预算 250/90；详情页三段文案已拆到懒加载 chunk）。
+- 日志：解码单源在 Rust（实例声明 → 严格 UTF-8 → GB18030），事件与分页都送文本；面板消费 `baka:launcher-log`，Emuera 这类 stdout 恒空的运行时首屏直接铺 `emuera.log`。
+- 导入：本地目录默认带源 `sav/`（复制，不链接），基座始终不含存档。
 
 ## 1. 在办
 
@@ -26,11 +28,10 @@
 
 ## 1.1 已知限制（不是待办，是口径）
 
-- 导入本地目录不带存档：`overlay_create_keeps_source_read_only_and_saves_out_of_base` 断言 `!overlay/sav`；要带存档得先改这条口径。
 - `shared` 隔离的写入要逐根（`instanceId, rootId`）原生授权，目前没有授权界面，只有 `overlay`/`copy` 能一步到底。
 - 工坊安装任务曾在界面长时间显示「排队中」而实际已在跑/已完成；本轮已修 `update_progress` 不同步 `state` 的根因，真机不再复现。
 - `duplicate_cancel_discards_copy_and_keeps_base` 在全量并行跑时偶发失败，单跑与紧接的复跑都绿（150/150）；未定位，先记为 flaky，不靠加重试掩盖。
-- overlay 里的 `sav/` 在物化时仍是硬链接，靠启动前 `detach_save_roots` 拆开；如果玩家绕过启动器直接双击 overlay 里的 exe，这条保护不生效。
+- 老实例（新导入口径之前建的）`sav/` 仍是基座硬链接，靠启动前 `detach_save_roots` 拆开；绕过启动器直接双击 overlay 里的 exe 时这条保护不生效。新导入的存档一律是独立副本。
 
 
 ## 2. P5 创意工坊
@@ -63,8 +64,6 @@
 
 | ID | 任务 | 验收判据 | 主要落点 | 状态 |
 |---|---|---|---|---|
-| **X-6** | 文档与契约漂移清零 | `archive.rs` 头部已清；`DESIGN` 命令条数 / `RuntimeDriver` / `GameDefinition` §11 / §12 并发闸已对齐；**遗留**：日志解码口径（见 X-7） | `DESIGN.md`、`README.md` | 在办 |
-| **X-7** | 日志解码口径裁定 | `DESIGN.md` §12 与 `AGENTS.md` §3 要求「Rust 侧解码 + 60 KB 文本页」，实现与既有测试是「base64 原始字节 + TS 解码」。两条口径不能同时成立；改动会触碰既有测试，需先裁定 | `engine/logs.rs`、`engine/tests.rs`、`src/lib/format.ts` | 待设计（需裁定） |
 
 ## 6. 发布
 
@@ -87,3 +86,5 @@
 - 第三方运行时的参数只走清单模板四个占位符，永不进 shell；缺 JDK 只报 `unavailable`，不代装。
 - 工坊索引不引 SQLite：万级条目载进内存全扫即亚毫秒，缓存可删可重建；bundled SQLite 只换来几 MB 包体和一条 DB 生命周期。
 - 工坊只收游戏内容：PE 家族、脚本宿主、快捷方式、JAR 一律在包闸拒；运行时包只走 `launcher/runtime/*` 的签名链路。
+- 日志解码只在 Rust 做一套（`decode_text`），TS 侧不再保留 base64 + TextDecoder 的第二实现；会话文件仍写原始字节，导出诊断包不丢信息。
+- 本地目录导入默认带源 `sav/`，但只复制不硬链接；工坊安装不采纳包内存档。
