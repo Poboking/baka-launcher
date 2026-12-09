@@ -207,6 +207,73 @@ pub fn detach_top_level_files(
     Ok(detached)
 }
 
+/// 启动前自愈：把存档目录里还挂在基座上的文件拆成独立副本。
+///
+/// `sav/` 是 Emuera 唯一会**原地覆盖写**的目录：它打开目标文件直接 truncate，
+/// 不会 unlink。链接还留着的时候存档一次，就等于同时改掉基座和源游戏目录的存档——
+/// 这是 §1.4 唯一还没有人守的缺口（顶层文件由 `detach_top_level_files` 守）。
+///
+/// 拆法是"读→断链→写回"，不去基座找原件：这样基座被用户删掉也不会把存档一起丢掉。
+pub fn detach_save_roots(
+    layout: &LauncherLayout,
+    instance: &store::StoredInstance,
+) -> LauncherResult<u64> {
+    if instance.base_id.is_none() {
+        return Ok(0);
+    }
+    let rels: Vec<String> = instance
+        .save_roots
+        .iter()
+        .filter_map(|root| root.get("relativePath").and_then(|rel| rel.as_str()))
+        .map(str::to_string)
+        .collect();
+    detach_linked_files(layout, &instance.id, &rels)
+}
+
+/// 把 `overlay/<rel>` 里链接数 > 1 的文件换成独立副本；返回拆开几个。
+pub fn detach_linked_files(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    rels: &[String],
+) -> LauncherResult<u64> {
+    let overlay = layout.overlay_dir(instance_id)?;
+    if !overlay.is_dir() {
+        return Ok(0);
+    }
+    let mut detached = 0u64;
+    for rel in rels {
+        let Ok(rel) = super::paths::normalize_relative(rel) else {
+            continue;
+        };
+        let dir = overlay.join(&rel);
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in walkdir::WalkDir::new(&dir).follow_links(false) {
+            let Ok(entry) = entry else { continue };
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let path = entry.path();
+            if crate::platform::fs::link_count(path).unwrap_or(0) <= 1 {
+                continue;
+            }
+            // 先把内容落进同目录的新文件，再断链、改名顶上：
+            // 中途失败时原链接还在，存档不会凭空消失。
+            let tmp = tempfile::NamedTempFile::new_in(&dir)
+                .map_err(|err| io_failure("创建拆链临时文件", &dir, &err))?;
+            std::fs::copy(path, tmp.path())
+                .map_err(|err| io_failure("复制 overlay 存档文件", path, &err))?;
+            std::fs::remove_file(path)
+                .map_err(|err| io_failure("拆开 overlay 存档文件", path, &err))?;
+            tmp.persist(path)
+                .map_err(|err| io_failure("替换 overlay 存档文件", path, &err.error))?;
+            detached += 1;
+        }
+    }
+    Ok(detached)
+}
+
 /// 把 `.overlay.staging/` 原子换到 `overlay/`；旧 overlay 先挪到 `.overlay.old-*`。
 pub(crate) fn commit_staging(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<()> {
     let staging = layout.overlay_staging_dir(instance_id)?;
@@ -297,6 +364,44 @@ mod tests {
             std::fs::read(base.join("ERB").join("main.ERB")).unwrap(),
             b"base",
             "基座被覆盖写"
+        );
+    }
+
+    /// 风险：`sav/` 里的存档还是基座硬链接时，Emuera 原地存档会写穿到基座与源游戏目录。
+    #[test]
+    fn detach_save_roots_unlinks_before_the_game_writes() {
+        let app = TestDir::new("sav-app");
+        let base = TestDir::new("sav-base");
+        std::fs::create_dir_all(base.join("sav")).unwrap();
+        std::fs::write(base.join("sav").join("save00.sav"), b"original").unwrap();
+
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        layout.ensure_instance_dirs("id-sav").unwrap();
+        materialize(&layout, "id-sav", base.path()).unwrap();
+
+        let overlay = layout.overlay_dir("id-sav").unwrap();
+        let save = overlay.join("sav").join("save00.sav");
+        assert!(
+            crate::platform::fs::link_count(&save).unwrap_or(0) > 1,
+            "前提：物化后存档是硬链接"
+        );
+
+        let rels = vec!["sav".to_string()];
+        assert_eq!(detach_linked_files(&layout, "id-sav", &rels).unwrap(), 1);
+        assert_eq!(
+            crate::platform::fs::link_count(&save).unwrap_or(0),
+            1,
+            "拆开之后必须只剩自己这一条链接"
+        );
+        assert_eq!(std::fs::read(&save).unwrap(), b"original", "内容不能丢");
+
+        // 游戏存档 = 原地覆盖写。拆开后基座那份不能变。
+        std::fs::write(&save, b"player save").unwrap();
+        assert_eq!(
+            std::fs::read(base.join("sav").join("save00.sav")).unwrap(),
+            b"original",
+            "源游戏的存档被写坏"
         );
     }
 }

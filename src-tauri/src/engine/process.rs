@@ -629,6 +629,15 @@ pub fn start_blocking(
             instance_id, err.message, err.detail
         );
     }
+    // 存档目录同理，而且更要紧：Emuera 存档是原地覆盖，链接还在就会写穿到源游戏。
+    match super::overlay::detach_save_roots(&host.layout, &instance) {
+        Ok(0) => {}
+        Ok(count) => eprintln!("[launcher] 拆开 {count} 个挂在基座上的存档"),
+        Err(err) => eprintln!(
+            "[launcher] 拆开 overlay 存档失败：instance={} err={} detail={:?}",
+            instance_id, err.message, err.detail
+        ),
+    }
 
     // 启动前快照：只写 `backups/saves/`，不碰游戏目录；失败只记日志，不阻断启动。
     if let Err(err) = super::saves::snapshot_before_launch(host, &instance) {
