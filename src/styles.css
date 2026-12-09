@@ -399,6 +399,18 @@ body {
   transition: border-color 0.15s ease;
   content-visibility: auto;
   contain-intrinsic-size: 132px;
+  position: relative;
+  overflow: hidden;
+}
+
+/* 每张卡左侧一根 2px 色带：实例多了也能一眼认出「刚才那颗」。 */
+.card::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--tone, var(--azure));
+  opacity: 0.75;
 }
 
 .card:hover {

@@ -5,6 +5,7 @@
  * 卡片自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
 import { useCallback, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { catalog, games, library as libraryApi, pick, process as processApi } from '../api/client';
 import type { EraCandidate, InstanceDto } from '../api/types';
 import { copy, f, stateText, taskLine } from '../copy';
@@ -14,6 +15,17 @@ import { refreshLibrary, refreshTasks, reportFrom, reportError, useLibrary, useP
 import Loading from '../components/Loading';
 
 const ONLINE_PACKAGE = 'eratheworld.zip';
+
+// 卡片左侧色带：同一台游戏永远是同一个色，换实例一眼能分。
+const TONES = ['#f2a3bd', '#7aa2f7', '#7ddba4', '#e6a15c', '#b48ef0'];
+
+function toneOf(item: InstanceDto): string {
+  let hash = 0;
+  for (const char of `${item.name}${item.gameId}`) {
+    hash = (hash * 31 + (char.codePointAt(0) ?? 0)) % 9973;
+  }
+  return TONES[hash % TONES.length];
+}
 
 function StatePill({ state }: { state: string }) {
   return <span className={`pill state-${state}`}>{stateText(state)}</span>;
@@ -46,7 +58,7 @@ function InstanceCard({ item, onOpen }: { item: InstanceDto; onOpen: () => void 
   };
 
   return (
-    <article className="card">
+    <article className="card" style={{ '--tone': toneOf(item) } as CSSProperties}>
       <div className="card-head">
         <button className="card-title" onClick={onOpen}>
           <h2>{item.name}</h2>
