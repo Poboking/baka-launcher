@@ -174,6 +174,17 @@ export function useTasks() {
   return useSyncExternalStore(taskStore.subscribe, taskStore.get);
 }
 
+/** 数据目录迁移期间锁住写操作；快照是布尔值，10 Hz 进度不会带着库页重渲染。 */
+export function useStorageMigrating() {
+  return useSyncExternalStore(taskStore.subscribe, () =>
+    taskStore.get().all.some(
+      (task) =>
+        task.kind === 'storage-migrate' &&
+        (task.state === 'queued' || task.state === 'running'),
+    ),
+  );
+}
+
 export function useTaskFor(instanceId: string) {
   return useSyncExternalStore(
     taskStore.subscribe,

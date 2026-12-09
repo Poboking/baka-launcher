@@ -11,7 +11,13 @@ import type { CandidateExecutable } from '../../api/types';
 import { copy } from '../../copy';
 import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../../lib/era';
 import { lastSegment } from '../../lib/format';
-import { refreshLibrary, refreshTasks, reportError, reportFrom } from '../../store/launcher';
+import {
+  refreshLibrary,
+  refreshTasks,
+  reportError,
+  reportFrom,
+  useStorageMigrating,
+} from '../../store/launcher';
 
 const ONLINE_PACKAGE = 'eratheworld.zip';
 
@@ -20,6 +26,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
   const [pending, setPending] = useState<{ dir: string; candidates: CandidateExecutable[] } | null>(
     null,
   );
+  const migrating = useStorageMigrating();
 
   const create = async (dir: string, candidate: CandidateExecutable) => {
     setBusy('create');
@@ -98,7 +105,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
           <button
             className="button primary"
             onClick={() => void installOnline()}
-            disabled={busy !== null}
+            disabled={busy !== null || migrating}
           >
             {copy.actions.installOnline}
           </button>
@@ -106,7 +113,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
         <button
           className="button"
           onClick={() => void addGame()}
-          disabled={busy !== null}
+          disabled={busy !== null || migrating}
         >
           {variant === 'header' ? copy.actions.addGame : copy.actions.chooseFolder}
         </button>
@@ -114,7 +121,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
           <button
             className="button ghost"
             onClick={() => void installOnline()}
-            disabled={busy !== null}
+            disabled={busy !== null || migrating}
           >
             {copy.actions.installOnline}
           </button>
@@ -130,7 +137,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
                 <button
                   key={candidate.id}
                   className="option"
-                  disabled={busy !== null}
+                  disabled={busy !== null || migrating}
                   onClick={() => void create(pending.dir, candidate)}
                 >
                   <span>{candidate.relativePath}</span>

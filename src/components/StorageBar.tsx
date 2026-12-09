@@ -10,7 +10,7 @@ import { storage as storageApi } from '../api/client';
 import type { StorageState } from '../api/types';
 import { copy, f } from '../copy';
 import { formatBytes } from '../lib/format';
-import { refreshTasks, reportFrom, useTasks } from '../store/launcher';
+import { refreshTasks, reportFrom, useStorageMigrating } from '../store/launcher';
 import { useAsk } from './Ask';
 
 export default function StorageBar() {
@@ -18,9 +18,7 @@ export default function StorageBar() {
   const [busy, setBusy] = useState<'clean' | 'migrate' | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const ask = useAsk();
-  const migrating = useTasks().all.some(
-    (task) => task.kind === 'storage-migrate' && (task.state === 'queued' || task.state === 'running'),
-  );
+  const migrating = useStorageMigrating();
 
   useEffect(() => {
     let alive = true;

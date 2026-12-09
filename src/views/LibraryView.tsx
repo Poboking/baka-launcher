@@ -10,7 +10,15 @@ import { process as processApi } from '../api/client';
 import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
 import { lastSegment } from '../lib/format';
-import { refreshLibrary, refreshTasks, reportFrom, useLibrary, useProcess, useTaskFor } from '../store/launcher';
+import {
+  refreshLibrary,
+  refreshTasks,
+  reportFrom,
+  useLibrary,
+  useProcess,
+  useStorageMigrating,
+  useTaskFor,
+} from '../store/launcher';
 import Loading from '../components/Loading';
 
 // 数据目录条在首屏折叠线以下，且要扫一遍数据根：按需加载，不占主包预算。
@@ -38,7 +46,15 @@ function StatePill({ state }: { state: string }) {
   return <span className={`pill state-${state}`}>{stateText(state)}</span>;
 }
 
-function InstanceCard({ item, onOpen }: { item: InstanceDto; onOpen: () => void }) {
+function InstanceCard({
+  item,
+  onOpen,
+  locked,
+}: {
+  item: InstanceDto;
+  onOpen: () => void;
+  locked: boolean;
+}) {
   const status = useProcess(item.id);
   const task = useTaskFor(item.id);
   const [busy, setBusy] = useState(false);
@@ -102,7 +118,7 @@ function InstanceCard({ item, onOpen }: { item: InstanceDto; onOpen: () => void 
         <button
           className={running ? 'button' : 'button primary launch'}
           onClick={() => void toggle()}
-          disabled={busy || item.state !== 'ready'}
+          disabled={busy || locked || item.state !== 'ready'}
         >
           {running ? copy.actions.stop : copy.actions.start}
         </button>
@@ -116,6 +132,7 @@ function InstanceCard({ item, onOpen }: { item: InstanceDto; onOpen: () => void 
 
 export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }) {
   const { items, loaded, error } = useLibrary();
+  const migrating = useStorageMigrating();
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'recent' | 'name'>('recent');
 
@@ -212,7 +229,7 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
       {shown.length > 0 && (
         <div className="cards">
           {shown.map((item) => (
-            <InstanceCard key={item.id} item={item} onOpen={() => onOpen(item.id)} />
+            <InstanceCard key={item.id} item={item} onOpen={() => onOpen(item.id)} locked={migrating} />
           ))}
         </div>
       )}
