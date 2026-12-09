@@ -172,7 +172,7 @@ src-tauri/src/
   games/       # 内置 GameDefinition 与可选 adapter
 ```
 
-依赖只允许 `UI → host → engine → core`；`core` 不 import `tauri`、`rfd`、`windows-sys`。`engine` 不持有 `AppHandle`，事件经 `EmitFn` 回调由 `host` 注入；Tauri 异步运行时仅作为调度器留在 `tasks`。命令名与 IPC 形状保持稳定，当前 44 条。
+依赖只允许 `UI → host → engine → core`；`core` 不 import `tauri`、`rfd`、`windows-sys`。`engine` 不持有 `AppHandle`，事件经 `EmitFn` 回调由 `host` 注入；Tauri 异步运行时仅作为调度器留在 `tasks`。命令名与 IPC 形状保持稳定，当前 67 条。
 
 命令面新增但保持粒度：
 
