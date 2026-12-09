@@ -13,7 +13,7 @@ import type {
 } from '../../api/types';
 import { useAsk } from '../../components/Ask';
 import { copy, f } from '../../copy';
-import { conflictKindText, contentCopy } from '../../copy/detail';
+import { conflictKindText, contentCopy, detailCopy } from '../../copy/detail';
 import { formatBytes, formatDate } from '../../lib/format';
 import { refreshTasks, reportFrom } from '../../store/launcher';
 
@@ -301,6 +301,14 @@ export default function ContentPanel({
                     </span>
                   </li>
                 ))}
+                {plan.conflicts.length > 40 && (
+                  <li className="muted">
+                    {f(detailCopy.findingsMore, {
+                      shown: 40,
+                      total: plan.conflicts.length,
+                    })}
+                  </li>
+                )}
               </ul>
             )}
 

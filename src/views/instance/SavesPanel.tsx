@@ -191,6 +191,15 @@ export default function SavesPanel({
               </div>
             </li>
           ))}
+          {entries.length > 200 && (
+            <li className="row-item">
+              <div className="row-sub">
+                <span>
+                  {f(savesCopy.filesMore, { shown: 200, total: entries.length })}
+                </span>
+              </div>
+            </li>
+          )}
         </ul>
       )}
 
