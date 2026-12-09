@@ -963,3 +963,27 @@ pub async fn launcher_instance_open_folder(
     })
     .await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hex_rgb;
+
+    /// 风险：畸形输入被当成颜色接受，窗口底色变成任意值（或解析时 panic）。
+    #[test]
+    fn hex_color_accepts_only_six_digit_rgb() {
+        assert_eq!(parse_hex_rgb("#0e1015"), Some([14, 16, 21, 255]));
+        assert_eq!(parse_hex_rgb("#FFFFFF"), Some([255, 255, 255, 255]));
+
+        for bad in [
+            "",
+            "#",
+            "#0e101",
+            "#0e1015ff",
+            "0e1015",
+            "#gggggg",
+            "#0e101g",
+        ] {
+            assert_eq!(parse_hex_rgb(bad), None, "{bad:?} 不该被接受");
+        }
+    }
+}
