@@ -644,7 +644,7 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
 
     let host = test_host(app.path()).0;
     approve_once(&host, source.path());
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "overlay".to_string(),
         source_root: source.path().to_string_lossy().to_string(),
         adapter_id: "eratw".to_string(),
@@ -657,7 +657,7 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: String::new(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "Emuera.exe".to_string(),
@@ -679,7 +679,7 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let instance_id = created.instance.instance.id.clone();
     assert!(created.task.is_some(), "overlay 创建必须返回后台任务");
     assert!(wait_until(
@@ -719,7 +719,7 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
         "源根被写"
     );
 
-    let dup = crate::host::commands::duplicate_instance(&host, &instance.id, Some("副本".into()))
+    let dup = crate::engine::instance::duplicate_instance(&host, &instance.id, Some("副本".into()))
         .expect("复制 overlay 实例");
     assert_eq!(dup.instance.instance.base_id, instance.base_id);
     assert_eq!(dup.instance.instance.isolation, "overlay");
@@ -732,7 +732,7 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
         .join("main.ERB")
         .is_file());
 
-    let report = crate::host::commands::verify_instance(&host, &instance.id).expect("校验基座");
+    let report = crate::engine::instance::verify_instance(&host, &instance.id).expect("校验基座");
     assert!(report.ok, "{:?}", report.findings);
     assert!(report.identity_matches);
     assert!(
@@ -744,7 +744,7 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
     );
 
     std::fs::remove_file(base_files.join("ERB").join("main.ERB")).unwrap();
-    let broken = crate::host::commands::verify_instance(&host, &instance.id).expect("校验损坏基座");
+    let broken = crate::engine::instance::verify_instance(&host, &instance.id).expect("校验损坏基座");
     assert!(!broken.ok);
     assert!(broken
         .findings
@@ -756,7 +756,7 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
     );
 
     // 基座回收：只剩一个引用时保留，最后一个引用移除后删目录。
-    crate::host::commands::remove_instance(&host, &instance.id, true, false).expect("移除原实例");
+    crate::engine::instance::remove_instance(&host, &instance.id, true, false).expect("移除原实例");
     assert!(
         host.layout
             .base_dir(&base.game_id, &base.id)
@@ -764,7 +764,7 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
             .is_dir(),
         "副本还在引用基座"
     );
-    crate::host::commands::remove_instance(&host, &dup.instance.instance.id, true, false)
+    crate::engine::instance::remove_instance(&host, &dup.instance.instance.id, true, false)
         .expect("移除副本");
     assert!(
         !host
@@ -815,7 +815,7 @@ fn overlay_copies_top_level_config_so_game_writes_stay_local() {
 
     let host = test_host(app.path()).0;
     approve_once(&host, source.path());
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "config".to_string(),
         source_root: source.path().to_string_lossy().to_string(),
         adapter_id: "eratw".to_string(),
@@ -828,7 +828,7 @@ fn overlay_copies_top_level_config_so_game_writes_stay_local() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: String::new(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "Emuera.exe".to_string(),
@@ -844,7 +844,7 @@ fn overlay_copies_top_level_config_so_game_writes_stay_local() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let instance_id = created.instance.instance.id.clone();
     assert!(wait_until(
         || store::load_instance(&host.layout, &instance_id)
@@ -883,7 +883,7 @@ fn overlay_copies_extensionless_top_level_file_so_game_writes_stay_local() {
 
     let host = test_host(app.path()).0;
     approve_once(&host, source.path());
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "profile".to_string(),
         source_root: source.path().to_string_lossy().to_string(),
         adapter_id: "eratw".to_string(),
@@ -896,7 +896,7 @@ fn overlay_copies_extensionless_top_level_file_so_game_writes_stay_local() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: String::new(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "Emuera.exe".to_string(),
@@ -913,7 +913,7 @@ fn overlay_copies_extensionless_top_level_file_so_game_writes_stay_local() {
         warnings: Vec::new(),
     };
     let created =
-        crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+        crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let instance_id = created.instance.instance.id.clone();
     assert!(wait_until(
         || store::load_instance(&host.layout, &instance_id)
@@ -955,7 +955,7 @@ fn adopt_source_saves_writes_instance_copy_and_never_touches_source() {
 
     let host = test_host(app.path()).0;
     approve_once(&host, source.path());
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "adopt".to_string(),
         source_root: source.path().to_string_lossy().to_string(),
         adapter_id: "eratw".to_string(),
@@ -968,7 +968,7 @@ fn adopt_source_saves_writes_instance_copy_and_never_touches_source() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: String::new(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "Emuera.exe".to_string(),
@@ -990,7 +990,7 @@ fn adopt_source_saves_writes_instance_copy_and_never_touches_source() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let instance_id = created.instance.instance.id.clone();
     assert!(wait_until(
         || store::load_instance(&host.layout, &instance_id)
@@ -1041,7 +1041,7 @@ fn overlay_duplicate_carries_instance_own_files() {
 
     let host = test_host(app.path()).0;
     approve_once(&host, source.path());
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "own".to_string(),
         source_root: source.path().to_string_lossy().to_string(),
         adapter_id: "eratw".to_string(),
@@ -1054,7 +1054,7 @@ fn overlay_duplicate_carries_instance_own_files() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: String::new(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "Emuera.exe".to_string(),
@@ -1076,7 +1076,7 @@ fn overlay_duplicate_carries_instance_own_files() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let id = created.instance.instance.id.clone();
     assert!(wait_until(
         || store::load_instance(&host.layout, &id)
@@ -1100,7 +1100,7 @@ fn overlay_duplicate_carries_instance_own_files() {
     )
     .unwrap();
 
-    let dup = crate::host::commands::duplicate_instance(&host, &id, Some("副本".into()))
+    let dup = crate::engine::instance::duplicate_instance(&host, &id, Some("副本".into()))
         .expect("复制 overlay 实例");
     let dup_overlay = host
         .layout
@@ -1149,7 +1149,7 @@ fn duplicate_cancel_discards_copy_and_keeps_base() {
 
     let host = test_host(app.path()).0;
     approve_once(&host, source.path());
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "src".to_string(),
         source_root: source.path().to_string_lossy().to_string(),
         adapter_id: "eratw".to_string(),
@@ -1162,7 +1162,7 @@ fn duplicate_cancel_discards_copy_and_keeps_base() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: String::new(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "Emuera.exe".to_string(),
@@ -1178,7 +1178,7 @@ fn duplicate_cancel_discards_copy_and_keeps_base() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例");
+    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let id = created.instance.instance.id.clone();
     assert!(wait_until(
         || store::load_instance(&host.layout, &id)
@@ -1231,7 +1231,7 @@ fn interrupted_preparing_is_marked_incomplete() {
     instance.state = "preparing".to_string();
     store::save_instance(&host.layout, &instance).unwrap();
 
-    let err = crate::host::commands::remove_instance(&host, "id-recover", true, false).unwrap_err();
+    let err = crate::engine::instance::remove_instance(&host, "id-recover", true, false).unwrap_err();
     assert_eq!(err.code, "LAUNCHER_INSTANCE_BUSY");
 
     host.recover_interrupted().unwrap();
@@ -2140,7 +2140,7 @@ fn repair_refuses_an_instance_that_is_not_incomplete() {
     host.layout.ensure_root().unwrap();
     std::fs::write(source.join("game.exe"), b"fake-exe").unwrap();
     approve_once(&host, source.path());
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "好好的实例".to_string(),
         source_root: source.path().to_string_lossy().to_string(),
         adapter_id: "test-adapter".to_string(),
@@ -2153,7 +2153,7 @@ fn repair_refuses_an_instance_that_is_not_incomplete() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: "c1".to_string(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "game.exe".to_string(),
@@ -2169,7 +2169,7 @@ fn repair_refuses_an_instance_that_is_not_incomplete() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let creation = crate::host::commands::create_instance(&host, request, profile).unwrap();
+    let creation = crate::engine::instance::create_instance(&host, request, profile).unwrap();
     let id = creation.instance.instance.id.clone();
     let err = super::rollback::repair_incomplete(&host, &id, None).expect_err("ready 实例不许重修");
     assert_eq!(err.code, crate::core::error::ErrorCode::InstanceNotReady.as_str());
@@ -2190,7 +2190,7 @@ fn prune_trash_keeps_the_newest_twenty() {
         let stamp = trash.join(format!("20261209T020{index:02}00.000"));
         std::fs::create_dir_all(stamp.join("instance")).unwrap();
     }
-    crate::host::commands::prune_trash(&host.layout);
+    crate::engine::instance::prune_trash(&host.layout);
     let left: Vec<String> = std::fs::read_dir(&trash)
         .unwrap()
         .flatten()
@@ -2212,7 +2212,7 @@ fn remove_instance_deletes_files_then_drops_registry_entry() {
     std::fs::write(source.join("game.exe"), b"fake-exe").unwrap();
     approve_once(&host, source.path());
 
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "待删实例".to_string(),
         source_root: source.path().to_string_lossy().to_string(),
         adapter_id: "test-adapter".to_string(),
@@ -2225,7 +2225,7 @@ fn remove_instance_deletes_files_then_drops_registry_entry() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: "c1".to_string(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "game.exe".to_string(),
@@ -2241,13 +2241,13 @@ fn remove_instance_deletes_files_then_drops_registry_entry() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let creation = crate::host::commands::create_instance(&host, request, profile).unwrap();
+    let creation = crate::engine::instance::create_instance(&host, request, profile).unwrap();
     let id = creation.instance.instance.id.clone();
     assert!(creation.task.is_none(), "shared 实例不产生复制任务");
     let root = host.layout.instance_root(&id).unwrap();
     assert!(root.is_dir());
 
-    crate::host::commands::remove_instance(&host, &id, true, false).unwrap();
+    crate::engine::instance::remove_instance(&host, &id, true, false).unwrap();
     assert!(!root.exists(), "实例目录必须删掉");
     assert!(
         store::load_registry(&host.layout)
@@ -2276,7 +2276,7 @@ fn copy_instance_task_completes_and_marks_ready() {
     std::fs::write(source.join("run.log"), b"skip me").unwrap();
     approve_once(&host, source.path());
 
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "复制实例".to_string(),
         source_root: source.path().to_string_lossy().to_string(),
         adapter_id: "test-adapter".to_string(),
@@ -2289,7 +2289,7 @@ fn copy_instance_task_completes_and_marks_ready() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: "c1".to_string(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "game.exe".to_string(),
@@ -2305,7 +2305,7 @@ fn copy_instance_task_completes_and_marks_ready() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let creation = crate::host::commands::create_instance(&host, request, profile).unwrap();
+    let creation = crate::engine::instance::create_instance(&host, request, profile).unwrap();
     let task = creation.task.expect("copy 实例必须返回任务");
     assert_eq!(task.kind, "instance-copy");
     let id = creation.instance.instance.id.clone();
@@ -2427,7 +2427,7 @@ fn smoke_real_eratw_launch() {
         candidate.relative_path, candidate.recommended
     );
 
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "eratw-smoke".to_string(),
         source_root: dir.clone(),
         adapter_id: "eratw".to_string(),
@@ -2441,7 +2441,7 @@ fn smoke_real_eratw_launch() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: candidate.id.clone(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: candidate.relative_path.clone(),
@@ -2464,7 +2464,7 @@ fn smoke_real_eratw_launch() {
         warnings: Vec::new(),
     };
 
-    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例失败");
+    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例失败");
     let id = created.instance.instance.id.clone();
     assert!(created.task.is_some(), "overlay 创建必须返回后台任务");
     assert!(
@@ -2544,7 +2544,7 @@ fn smoke_real_eratw_content_pack() {
             "writableInShared": false
         })
     };
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: "eratw-pack".to_string(),
         source_root: dir.clone(),
         adapter_id: "eratw".to_string(),
@@ -2557,7 +2557,7 @@ fn smoke_real_eratw_content_pack() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: candidate.id.clone(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: candidate.relative_path.clone(),
@@ -2579,7 +2579,7 @@ fn smoke_real_eratw_content_pack() {
         content_roots: vec![content_root("erb", "ERB"), content_root("csv", "CSV")],
         warnings: Vec::new(),
     };
-    let created = crate::host::commands::create_instance(&host, request, profile).expect("建实例失败");
+    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例失败");
     let id = created.instance.instance.id.clone();
     assert!(
         wait_until(
@@ -2837,7 +2837,7 @@ fn catalog_install_downloads_and_creates_ready_instance() {
         sha1: Some(sha1),
         commit_url: None,
     };
-    let request = crate::host::commands::CreateInstanceRequest {
+    let request = crate::engine::request::CreateInstanceRequest {
         name: String::new(),
         source_root: String::new(),
         adapter_id: "eratw".to_string(),
@@ -2850,7 +2850,7 @@ fn catalog_install_downloads_and_creates_ready_instance() {
         encoding: None,
         notes: None,
     };
-    let profile = crate::host::commands::LaunchProfileDto {
+    let profile = crate::engine::request::LaunchProfileDto {
         candidate_id: "eratw".to_string(),
         executable: crate::engine::request::ExecutableInputDto {
             relative_path: "Emuera_LazyLoadingV3.0_x64.exe".to_string(),

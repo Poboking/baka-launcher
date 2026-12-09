@@ -1,6 +1,21 @@
-//! 实例登记：把 adapter 编译好的 `request + profile` 落成 `preparing` 实例。
+//! 实例域：登记骨架、应用服务与对外投影。
 //!
-//! 这里只写清单、注册表与实例目录骨架；真正的基座导入/overlay 物化由 `tasks` 后台执行。
+//! - `register_*` / `finish_*`：把 adapter 编译好的 `request + profile` 落成 `preparing` 实例；
+//! - `service`：建、改、删、复制、校验这些业务流程（宿主只做参数搬运）；
+//! - `view`：给界面看的 DTO 投影，不含 Tauri 依赖。
+//!
+//! 真正的基座导入 / overlay 物化由 `tasks` 后台执行，本模块不搬大文件。
+
+mod service;
+mod view;
+
+pub use service::{
+    create_instance, duplicate_instance_task, remove_instance, update_instance, verify_instance,
+    verify_instance_deep,
+};
+#[cfg(test)]
+pub use service::{duplicate_instance, prune_trash};
+pub use view::{instance_dto, CreationDto, InstanceDto, InstancePatch, VerifyDto};
 
 use std::path::PathBuf;
 use std::sync::Arc;
