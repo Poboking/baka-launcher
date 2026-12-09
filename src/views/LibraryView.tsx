@@ -62,19 +62,21 @@ function InstanceCard({ item, onOpen }: { item: InstanceDto; onOpen: () => void 
       <div className="card-head">
         <button className="card-title" onClick={onOpen}>
           <h2>{item.name}</h2>
-          <span className="card-path">{lastSegment(item.gameRoot)}</span>
+          {/* gameRoot 的最后一段就是内部的 overlay 目录名，不该上界面：显示来源目录。 */}
+          {item.sourceRoot && <span className="card-path">{lastSegment(item.sourceRoot)}</span>}
         </button>
         <StatePill state={state} />
       </div>
 
       <div className="card-meta">
         <span>{item.executable.relativePath}</span>
-        <span>{f(copy.library.launchCount, { count: item.launchCount })}</span>
-        {running && status?.pid ? (
-          <span>{f(copy.library.pid, { pid: status.pid })}</span>
-        ) : item.launchCount === 0 ? (
+        {/* 「启动 0 次」和「从未启动」说的是同一件事，只留一句。 */}
+        {item.launchCount > 0 ? (
+          <span>{f(copy.library.launchCount, { count: item.launchCount })}</span>
+        ) : (
           <span>{copy.library.never}</span>
-        ) : null}
+        )}
+        {running && status?.pid && <span>{f(copy.library.pid, { pid: status.pid })}</span>}
       </div>
 
       {task && (
