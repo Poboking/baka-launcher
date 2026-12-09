@@ -1,0 +1,318 @@
+//! 后台任务：P0 只有实例复制 / 复制实例（`enqueue_copy`，异步 + 可取消）；
+//! 内容包与存档的操作走**同步任务**（`begin` / `succeed` / `fail` / `cancel_task`）——
+//! §7.2 那些命令要返回终态 `LauncherTask` 快照（TS 会立刻读 `result.backupId`），
+//! 但取消语义照旧：`launcher_task_cancel` 置同一条槽的标志，执行体在自己的检查点上收工。
+//!
+//! 任务的存在理由：`copy` 档实例要把整棵游戏目录抄进 `instances/{id}/game/`，几 GB 的
+//! 复制不能占着命令线程，也不能让"创建实例"这个动作看起来卡死。于是：
+//! - `launcher_instance_create` 同步建清单（`state=preparing`）并**立即返回任务**；
+//! - 工作线程按文件复制、每 100 ms 报一次进度、任意时刻可取消；
+//! - 成功 → `state=ready`；失败 / 取消 → **删掉整个实例目录并从注册表摘除**（不留半成品）。
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::catalog::CatalogEntryDto;
+use super::sched::{self, Lane, Priority};
+use super::store;
+use super::{base, download, install, overlay, process, trust};
+use super::{iso_now, LauncherHost, EVENT_TASK};
+use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
+
+/// 任务进度（`LauncherTask.progress` 同形）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskProgressDto {
+    pub done: u64,
+    pub total: u64,
+    pub unit: String,
+    pub message: String,
+    /// 玩家可见文案的稳定键；`message` 只作日志/兼容，不直接展示。
+    pub message_key: String,
+}
+
+/// 任务（`LauncherTask` 同形）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskDto {
+    pub id: String,
+    pub kind: String,
+    pub instance_id: Option<String>,
+    pub state: String,
+    pub progress: Option<TaskProgressDto>,
+    pub created_at: String,
+    pub started_at: Option<String>,
+    pub ended_at: Option<String>,
+    pub error: Option<LauncherErrorDto>,
+    pub result: Option<Value>,
+    pub cancellable: bool,
+}
+
+pub struct TaskSlot {
+    pub dto: TaskDto,
+    pub cancel: Arc<AtomicBool>,
+    /// 上次广播进度的时刻（10 Hz 合并用；不落盘、不序列化）。
+    pub last_emit: Instant,
+}
+
+/// 进度事件的合并间隔（契约：≥100 ms）。
+const PROGRESS_INTERVAL_MS: u128 = 100;
+
+/// 终态任务留多少条（够玩家回看上一次装了什么，也不让文件长起来）。
+const HISTORY_KEEP: usize = 40;
+const HISTORY_FILE: &str = "task-history.json";
+
+fn history_path(layout: &super::paths::LauncherLayout) -> std::path::PathBuf {
+    layout.root().join(HISTORY_FILE)
+}
+
+/// 只记终态：正在跑的任务不落盘，重启后也就不会被「复活」成永远 running。
+fn record_history(host: &LauncherHost, task: &TaskDto) {
+    if !matches!(task.state.as_str(), "succeeded" | "failed" | "cancelled") {
+        return;
+    }
+    let path = history_path(&host.layout);
+    let mut items = super::store::read_json::<Vec<TaskDto>>(&path, "任务历史")
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    items.retain(|item| item.id != task.id);
+    items.push(task.clone());
+    items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+    items.truncate(HISTORY_KEEP);
+    // 历史是给人看的小账本，写不出来不该把任务本身弄失败。
+    if let Err(err) = super::store::write_json(&path, &items) {
+        eprintln!("[launcher] 任务历史写不进去：{}", err.message);
+    }
+}
+
+/// 启动时把上轮的终态任务接回任务中心（不动 `queued`/`running`）。
+pub fn load_history(host: &LauncherHost) {
+    let path = history_path(&host.layout);
+    let Ok(Some(items)) = super::store::read_json::<Vec<TaskDto>>(&path, "任务历史") else {
+        return;
+    };
+    let mut tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    for dto in items {
+        if !matches!(dto.state.as_str(), "succeeded" | "failed" | "cancelled") {
+            continue;
+        }
+        tasks.entry(dto.id.clone()).or_insert(TaskSlot {
+            dto,
+            cancel: Arc::new(AtomicBool::new(false)),
+            last_emit: Instant::now(),
+        });
+    }
+}
+
+pub fn new_task_id(host: &LauncherHost) -> String {
+    format!(
+        "task-{}-{}-{:04}",
+        super::session_stamp(),
+        std::process::id(),
+        host.next_seq()
+    )
+}
+
+fn emit_task(host: &LauncherHost, task: &TaskDto) {
+    host.emit_event(EVENT_TASK, json!({ "task": task }));
+}
+
+/// 存并广播（任务表的唯一写入口）。
+fn store_task(host: &LauncherHost, task: TaskDto) {
+    let cancel = host
+        .tasks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&task.id)
+        .map(|slot| slot.cancel.clone())
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
+    host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        task.id.clone(),
+        TaskSlot {
+            dto: task.clone(),
+            cancel,
+            last_emit: Instant::now(),
+        },
+    );
+    emit_task(host, &task);
+    record_history(host, &task);
+}
+
+/// 清掉已经结束的记录：任务中心和盘上的账本一起摘，正在跑的一个不动。
+///
+/// 返回清掉几条；没东西可清也返回 0，不当错误。
+pub fn clear_finished(host: &LauncherHost) -> usize {
+    let mut tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let before = tasks.len();
+    tasks.retain(|_, slot| {
+        !matches!(
+            slot.dto.state.as_str(),
+            "succeeded" | "failed" | "cancelled"
+        )
+    });
+    let removed = before - tasks.len();
+    let remaining: Vec<TaskDto> = tasks.values().map(|slot| slot.dto.clone()).collect();
+    drop(tasks);
+    if removed > 0 {
+        let path = history_path(&host.layout);
+        // 写盘失败只丢这一次清理，不把玩家挡在界面上。
+        if let Err(err) = super::store::write_json(&path, &remaining) {
+            eprintln!("[launcher] 任务历史清不掉：{}", err.message);
+        }
+    }
+    removed
+}
+
+pub fn list(host: &LauncherHost) -> Vec<TaskDto> {
+    let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<TaskDto> = tasks.values().map(|slot| slot.dto.clone()).collect();
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
+    out
+}
+
+/// 取消：只置标记，**回滚由任务自己完成**（契约 §7.2）。终态任务不报错（幂等）。
+pub fn cancel(host: &LauncherHost, task_id: &str) -> LauncherResult<()> {
+    let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = tasks.get(task_id) else {
+        return Err(
+            LauncherErrorDto::new(crate::core::error::ErrorCode::Internal, "找不到这个任务")
+                .detail(format!("taskId={task_id}")),
+        );
+    };
+    if matches!(
+        slot.dto.state.as_str(),
+        "succeeded" | "failed" | "cancelled"
+    ) {
+        return Ok(());
+    }
+    slot.cancel.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+
+mod workers;
+mod shared;
+
+pub(crate) use shared::*;
+pub use workers::*;
+
+pub struct TaskHandle {
+    pub dto: TaskDto,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// 登记一条 `queued` 任务并广播，返回 `(dto, 取消旗)`。
+///
+/// 给"自有执行体"的任务用（工坊安装等）：登记与广播只此一份，执行体自己
+/// `sched::submit` 后负责落终态。
+pub fn enqueue(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> (TaskDto, Arc<AtomicBool>) {
+    let dto = TaskDto {
+        id: new_task_id(host),
+        kind: kind.to_string(),
+        instance_id: instance_id.map(|id| id.to_string()),
+        state: "queued".to_string(),
+        progress: None,
+        created_at: iso_now(),
+        started_at: None,
+        ended_at: None,
+        error: None,
+        result: None,
+        cancellable: true,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        dto.id.clone(),
+        TaskSlot {
+            dto: dto.clone(),
+            cancel: cancel.clone(),
+            last_emit: Instant::now(),
+        },
+    );
+    emit_task(host, &dto);
+    (dto, cancel)
+}
+
+/// 登记一条同步任务（`queued` → 立刻 `running`，并广播一次）。
+pub fn begin(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> TaskHandle {
+    let dto = TaskDto {
+        id: new_task_id(host),
+        kind: kind.to_string(),
+        instance_id: instance_id.map(|id| id.to_string()),
+        state: "running".to_string(),
+        progress: None,
+        created_at: iso_now(),
+        started_at: Some(iso_now()),
+        ended_at: None,
+        error: None,
+        result: None,
+        cancellable: true,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        dto.id.clone(),
+        TaskSlot {
+            dto: dto.clone(),
+            cancel: cancel.clone(),
+            last_emit: Instant::now(),
+        },
+    );
+    emit_task(host, &dto);
+    TaskHandle { dto, cancel }
+}
+
+/// 进度（只在检查点调用；`done`/`total` 单位由调用方给）。
+///
+/// 广播由 `update_progress` 按 10 Hz 合并；这里不再直接发事件，避免一条任务
+/// 在密集检查点上把 IPC 与 React 一起打满。
+pub fn report_progress(
+    host: &LauncherHost,
+    dto: &mut TaskDto,
+    done: u64,
+    total: u64,
+    message: &str,
+) {
+    update_progress(host, dto, done, total, message, "");
+}
+
+/// 终态：成功。返回**落盘后的终态快照**（命令返回它）。
+pub fn succeed(host: &LauncherHost, mut dto: TaskDto, result: Value, message: &str) -> TaskDto {
+    if let Some(progress) = dto.progress.as_mut() {
+        progress.message = message.to_string();
+    }
+    dto.state = "succeeded".to_string();
+    dto.ended_at = Some(iso_now());
+    dto.error = None;
+    dto.result = Some(result);
+    store_task(host, dto.clone());
+    dto
+}
+
+/// 终态：失败（宿主码原样保留，不改成同名近义词）。
+pub fn fail(host: &LauncherHost, mut dto: TaskDto, error: LauncherErrorDto) -> TaskDto {
+    dto.state = "failed".to_string();
+    dto.ended_at = Some(iso_now());
+    dto.error = Some(error);
+    dto.result = None;
+    store_task(host, dto.clone());
+    dto
+}
+
+/// 终态：取消（回滚由执行体自己完成，见 `content::rollback`）。
+pub fn cancel_task(host: &LauncherHost, mut dto: TaskDto, message: &str) -> TaskDto {
+    dto.state = "cancelled".to_string();
+    dto.ended_at = Some(iso_now());
+    dto.error = Some(LauncherErrorDto::new(
+        crate::core::error::ErrorCode::TaskCancelled,
+        message.to_string(),
+    ));
+    dto.result = None;
+    store_task(host, dto.clone());
+    dto
+}
+

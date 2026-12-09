@@ -1,0 +1,209 @@
+use super::super::*;
+
+pub fn enqueue_install(
+    host: &Arc<LauncherHost>,
+    entry: CatalogEntryDto,
+    request: crate::engine::request::CreateInstanceRequest,
+    profile: crate::engine::request::LaunchProfileDto,
+) -> TaskDto {
+    let task = TaskDto {
+        id: new_task_id(host),
+        kind: "install".to_string(),
+        instance_id: None,
+        state: "queued".to_string(),
+        progress: None,
+        created_at: iso_now(),
+        started_at: None,
+        ended_at: None,
+        error: None,
+        result: None,
+        cancellable: true,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
+        task.id.clone(),
+        TaskSlot {
+            dto: task.clone(),
+            cancel: cancel.clone(),
+            last_emit: Instant::now(),
+        },
+    );
+    emit_task(host, &task);
+
+    let host_worker = host.clone();
+    let task_id = task.id.clone();
+    // 安装是下载 + 解压 + 物化一条龙：走 Install 闸（上限 1），不与第二份安装抢磁盘。
+    match sched::submit(Lane::Install, Priority::UserVisible, move || {
+        run_install(host_worker, task_id, entry, request, profile, cancel)
+    }) {
+        Ok(()) => task,
+        Err(err) => fail(host, task, err),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_install(
+    host: Arc<LauncherHost>,
+    task_id: String,
+    entry: CatalogEntryDto,
+    request: crate::engine::request::CreateInstanceRequest,
+    mut profile: crate::engine::request::LaunchProfileDto,
+    cancel: Arc<AtomicBool>,
+) {
+    let mut dto = {
+        let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        match tasks.get(&task_id) {
+            Some(slot) => slot.dto.clone(),
+            None => return,
+        }
+    };
+    dto.state = "running".to_string();
+    dto.started_at = Some(iso_now());
+    dto.progress = Some(TaskProgressDto {
+        done: 0,
+        total: 0,
+        unit: "bytes".to_string(),
+        message: "正在下载安装包".to_string(),
+        message_key: "installDownloading".to_string(),
+    });
+    store_task(&host, dto.clone());
+
+    let staging = match host.layout.install_task_dir(&entry.id) {
+        Ok(path) => path,
+        Err(err) => {
+            finish_install_error(&host, dto, err, &cancel, None);
+            return;
+        }
+    };
+    let result: LauncherResult<(String, String)> = (|| {
+        std::fs::create_dir_all(&staging)
+            .map_err(|err| crate::core::error::io_failure("创建安装暂存目录", &staging, &err))?;
+        let url = entry
+            .download_url
+            .clone()
+            .ok_or_else(|| internal("该条目缺少下载地址"))?;
+        let archive = staging.join("package.zip");
+        let reusable = match (&entry.sha1, archive.exists()) {
+            (Some(expected), true) => download::sha1_file(&archive)
+                .map(|actual| actual.eq_ignore_ascii_case(expected))
+                .unwrap_or(false),
+            _ => false,
+        };
+        if !reusable && archive.exists() {
+            let _ = std::fs::remove_file(&archive);
+        }
+        let client = install::client()?;
+        if !reusable {
+            let progress_task = Arc::new(Mutex::new(dto.clone()));
+            let progress_last = Mutex::new(std::time::Instant::now());
+            let progress_host = host.clone();
+            let progress = |done: u64, total: u64| {
+                report_bounded_progress(
+                    &progress_host,
+                    &progress_task,
+                    &progress_last,
+                    done,
+                    total,
+                    "installDownloading",
+                    "正在下载安装包",
+                );
+            };
+            tauri::async_runtime::block_on(download::download(
+                &client,
+                &url,
+                &archive,
+                entry.sha1.as_deref(),
+                &cancel,
+                &progress,
+            ))?;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+
+        dto.progress = Some(TaskProgressDto {
+            done: 0,
+            total: 0,
+            unit: "files".to_string(),
+            message: "正在校验安装包".to_string(),
+            message_key: "installVerifying".to_string(),
+        });
+        emit_task(&host, &dto);
+
+        let extracted = install::extract(&staging)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        dto.progress = Some(TaskProgressDto {
+            done: 0,
+            total: 0,
+            unit: "files".to_string(),
+            message: "正在准备游戏文件".to_string(),
+            message_key: "installPreparing".to_string(),
+        });
+        emit_task(&host, &dto);
+
+        let root = install::strip_single_wrapper(&extracted)?;
+        let relative = profile.executable.relative_path.trim().to_string();
+        let target_ok = crate::engine::paths::resolve_relative(&root, &relative)
+            .map(|path| path.is_file())
+            .unwrap_or(false);
+        if !target_ok {
+            let probed = install::probe_executable(&root).ok_or_else(|| {
+                LauncherErrorDto::new(ErrorCode::ExecutableInvalid, "安装包中没有找到游戏程序")
+                    .detail(root.display().to_string())
+            })?;
+            profile.executable.relative_path = probed;
+        }
+
+        let name = if request.name.trim().is_empty() {
+            entry.name.clone()
+        } else {
+            request.name.clone()
+        };
+        let (instance, base_id, skip) = crate::engine::instance::register_overlay_instance(
+            &host, request, profile, root, name,
+        )?;
+        if cancel.load(Ordering::SeqCst) {
+            rollback_instance(&host, &instance.id);
+            base::remove_dir(&host.layout, &instance.game_id, &base_id);
+            return Err(cancelled());
+        }
+        let overlay = enqueue_overlay(
+            &host,
+            &instance.id,
+            &instance.game_id,
+            &base_id,
+            instance
+                .source_root
+                .as_deref()
+                .map(PathBuf::from)
+                .unwrap_or_default(),
+            skip,
+            // 工坊包里的存档不属于玩家，安装时一律不采纳。
+            false,
+            Some(staging.clone()),
+        );
+        Ok((instance.id, overlay.id))
+    })();
+
+    match result {
+        Ok((instance_id, overlay_task_id)) => {
+            dto.state = "succeeded".to_string();
+            dto.ended_at = Some(iso_now());
+            dto.progress = Some(TaskProgressDto {
+                done: 0,
+                total: 0,
+                unit: "files".to_string(),
+                message: "安装包已就绪".to_string(),
+                message_key: "installDone".to_string(),
+            });
+            dto.result = Some(json!({
+                "instanceId": instance_id,
+                "taskId": overlay_task_id,
+            }));
+            store_task(&host, dto);
+        }
+        Err(err) => finish_install_error(&host, dto, err, &cancel, Some(&staging)),
+    }
+}
