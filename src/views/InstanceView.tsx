@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
 import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
 import { useAsk } from '../components/Ask';
-import { copy, f, stateText } from '../copy';
+import { copy, exitReasonText, f, stateText } from '../copy';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
 import {
   refreshLibrary,
@@ -323,7 +323,7 @@ export default function InstanceView({
               <dt>{copy.detail.section.lastExit}</dt>
               <dd>
                 {item.lastExit
-                  ? `${item.lastExit.reason} · ${formatDate(item.lastExit.endedAt)}`
+                  ? `${exitReasonText(item.lastExit.reason)} · ${formatDate(item.lastExit.endedAt)}`
                   : '—'}
               </dd>
 

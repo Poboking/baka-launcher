@@ -22,6 +22,13 @@ export function stateText(state: string): string {
   return state in copy.state ? copy.state[state as keyof typeof copy.state] : state;
 }
 
+/** 退出原因：宿主给的是 `user` / `killed` / `crashed` / `exited`，界面上不出现英文。 */
+export function exitReasonText(reason: string): string {
+  return reason in copy.exitReason
+    ? copy.exitReason[reason as keyof typeof copy.exitReason]
+    : reason;
+}
+
 export function taskStateText(state: string): string {
   return state in copy.taskState
     ? copy.taskState[state as keyof typeof copy.taskState]

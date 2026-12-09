@@ -61,6 +61,12 @@
     "exited": "已退出",
     "failed": "启动失败"
   },
+  "exitReason": {
+    "user": "玩家结束",
+    "killed": "强制结束",
+    "crashed": "异常退出",
+    "exited": "正常退出"
+  },
   "taskState": {
     "queued": "排队中",
     "running": "进行中",
