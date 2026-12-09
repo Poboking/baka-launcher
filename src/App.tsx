@@ -50,22 +50,22 @@ export default function App() {
   const { confirm: askConfirm, node: askNode } = useAsk();
 
   useEffect(() => {
-    // 窗口以 visible:false 起步。首屏数据到手（或 600 ms 内实在读不出来）就亮窗，
-    // 不再让玩家对着任务栏空等宿主那 1 秒兜底。
+    // 窗口以 visible:false 起步：等到 React 首帧真的画到屏上才亮窗，而不是干等任务栏。
+    // 不等数据——库页有骨架/占位，先看见界面比先看见数据重要；宿主那 1 秒兜底只管前端崩掉的情况。
     let shown = false;
     const show = () => {
       if (shown) return;
       shown = true;
       void processApi.ready().catch(() => undefined);
     };
-    const timer = window.setTimeout(show, 600);
-    void bootstrap()
-      .catch(() => undefined)
-      .finally(() => {
-        window.clearTimeout(timer);
-        show();
-      });
-    return () => window.clearTimeout(timer);
+    const frame = requestAnimationFrame(() => requestAnimationFrame(show));
+    // 双帧在冷 WebView2 上也可能被拖到两秒后；800 ms 先亮窗，比宿主那 1 秒兜底早一点。
+    const timer = window.setTimeout(show, 800);
+    void bootstrap().catch(() => undefined);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
   }, []);
 
   // 宿主拦下了关窗：有游戏在跑。问一句再关——关启动器会连带结束它们。
