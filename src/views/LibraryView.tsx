@@ -4,20 +4,18 @@
  * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每张卡片的「启动」是主操作。
  * 卡片自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
-import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
+import { lazy, Suspense, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { catalog, games, library as libraryApi, pick, process as processApi } from '../api/client';
-import type { CandidateExecutable, InstanceDto } from '../api/types';
+import { process as processApi } from '../api/client';
+import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
-import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../lib/era';
 import { lastSegment } from '../lib/format';
-import { refreshLibrary, refreshTasks, reportFrom, reportError, useLibrary, useProcess, useTaskFor } from '../store/launcher';
+import { refreshLibrary, refreshTasks, reportFrom, useLibrary, useProcess, useTaskFor } from '../store/launcher';
 import Loading from '../components/Loading';
 
 // 数据目录条在首屏折叠线以下，且要扫一遍数据根：按需加载，不占主包预算。
 const StorageBar = lazy(() => import('../components/StorageBar'));
-
-const ONLINE_PACKAGE = 'eratheworld.zip';
+const LibraryActions = lazy(() => import('./library/LibraryActions'));
 
 // 卡片左侧色带：同一台游戏永远是同一个色，换实例一眼能分。色值只从 token 取。
 const TONES = [
@@ -118,8 +116,6 @@ function InstanceCard({ item, onOpen }: { item: InstanceDto; onOpen: () => void 
 
 export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }) {
   const { items, loaded, error } = useLibrary();
-  const [busy, setBusy] = useState<string | null>(null);
-  const [pending, setPending] = useState<{ dir: string; candidates: CandidateExecutable[] } | null>(null);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'recent' | 'name'>('recent');
 
@@ -146,76 +142,6 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     return list;
   }, [items, query, sort]);
 
-  const create = useCallback(async (dir: string, candidate: CandidateExecutable) => {
-    setBusy('create');
-    try {
-      const def = await eraDefinition();
-      await libraryApi.create(
-        eraRequest(lastSegment(dir), dir, candidate.id, def.runtimeId),
-        eraProfile(def, candidate.id, candidate.relativePath),
-      );
-      setPending(null);
-      await Promise.all([refreshLibrary(), refreshTasks()]);
-    } catch (raw) {
-      reportFrom(raw);
-    } finally {
-      setBusy(null);
-    }
-  }, []);
-
-  const addGame = async () => {
-    try {
-      const dir = await pick.sourceRoot(copy.dialog.pickFolderTitle);
-      if (!dir) return;
-      setBusy('probe');
-      const candidates = await games.probe(dir);
-      if (candidates.length === 0) {
-        reportError({ message: copy.errors.noExecutable });
-        return;
-      }
-      if (candidates.length > 1) {
-        setPending({ dir, candidates });
-        return;
-      }
-      await create(dir, candidates[0]);
-    } catch (raw) {
-      reportFrom(raw);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const installOnline = async () => {
-    setBusy('install');
-    try {
-      const page = await catalog.touhou(false);
-      const entry = page.entries.find(
-        (item) =>
-          item.fileName?.toLowerCase() === ONLINE_PACKAGE && item.downloadUrl && item.sha1,
-      );
-      const def = await eraDefinition();
-      if (!entry) {
-        reportError({ message: copy.errors.noCatalogEntry });
-        return;
-      }
-      const candidate = recommendedCandidate(def);
-      if (!candidate) {
-        reportError({ message: copy.errors.noExecutable });
-        return;
-      }
-      await catalog.install(
-        entry.id,
-        eraRequest(entry.name, '', candidate.id, def.runtimeId),
-        eraProfile(def, candidate.id, candidate.file),
-      );
-      await refreshTasks();
-    } catch (raw) {
-      reportFrom(raw);
-    } finally {
-      setBusy(null);
-    }
-  };
-
   return (
     <div className="view">
       <header className="view-head">
@@ -223,18 +149,9 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
           <h1>{copy.nav.library}</h1>
           <span className="view-sub">{f(copy.library.count, { count: items.length })}</span>
         </div>
-        <div className="view-actions">
-          <button className="button" onClick={() => void addGame()} disabled={busy !== null}>
-            {copy.actions.addGame}
-          </button>
-          <button
-            className="button ghost"
-            onClick={() => void installOnline()}
-            disabled={busy !== null}
-          >
-            {copy.actions.installOnline}
-          </button>
-        </div>
+        <Suspense fallback={<div className="view-actions" />}>
+          <LibraryActions variant="header" />
+        </Suspense>
       </header>
 
       {crowded && (
@@ -286,18 +203,9 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
           <div className="empty-mark">ば</div>
           <div className="empty-title">{copy.library.empty}</div>
           <div className="empty-hint">{copy.library.emptyHint}</div>
-          <div className="empty-actions">
-            <button
-              className="button primary"
-              onClick={() => void installOnline()}
-              disabled={busy !== null}
-            >
-              {copy.actions.installOnline}
-            </button>
-            <button className="button" onClick={() => void addGame()} disabled={busy !== null}>
-              {copy.actions.chooseFolder}
-            </button>
-          </div>
+          <Suspense fallback={<div className="empty-actions" />}>
+            <LibraryActions variant="empty" />
+          </Suspense>
         </div>
       )}
 
@@ -312,30 +220,6 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
       <Suspense fallback={null}>
         <StorageBar />
       </Suspense>
-
-      {pending && (
-        <div className="overlay" role="dialog" aria-modal="true">
-          <div className="dialog">
-            <h2>{copy.dialog.chooseExecutable}</h2>
-            <div className="options">
-              {pending.candidates.map((candidate) => (
-                <button
-                  key={candidate.id}
-                  className="option"
-                  disabled={busy !== null}
-                  onClick={() => void create(pending.dir, candidate)}
-                >
-                  <span>{candidate.relativePath}</span>
-                  {candidate.recommended && <small>{copy.candidates.recommended}</small>}
-                </button>
-              ))}
-            </div>
-            <button className="button ghost" onClick={() => setPending(null)}>
-              {copy.actions.cancel}
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

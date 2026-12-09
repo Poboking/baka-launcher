@@ -11,8 +11,8 @@ import { bootstrap, reportError, useLibrary } from './store/launcher';
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
 import { useTheme } from './theme/ThemeProvider';
-import LibraryView from './views/LibraryView';
 
+const LibraryView = lazy(() => import('./views/LibraryView'));
 const InstanceView = lazy(() => import('./views/InstanceView'));
 const TasksView = lazy(() => import('./views/TasksView'));
 const WorkshopView = lazy(() => import('./views/WorkshopView'));
