@@ -23,6 +23,9 @@ import type {
   SaveImportPlan,
   SaveListing,
   SourceAdopt,
+  StorageClean,
+  StorageMigration,
+  StorageState,
   TaskDto,
   DiskUsage,
   VerifyResult,
@@ -185,6 +188,15 @@ export const catalog = {
   touhou: (force = false) => call<CatalogPage>('launcher_catalog_touhou', { force }),
   install: (entryId: string, request: CreateInstanceRequest, profile: LaunchProfile) =>
     call<TaskDto>('launcher_catalog_install', { entryId, request, profile }),
+};
+
+/* -------------------------------- 数据目录 ------------------------------- */
+
+export const storage = {
+  state: () => call<StorageState>('launcher_storage_state'),
+  clean: () => call<StorageClean>('launcher_storage_clean'),
+  /** 原生目录对话框在命令内部；返回 null = 用户取消。 */
+  migrate: () => call<StorageMigration | null>('launcher_storage_migrate'),
 };
 
 /* --------------------------------- 工坊 --------------------------------- */

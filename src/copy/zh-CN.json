@@ -66,6 +66,20 @@
     "sortName": "名称",
     "noMatch": "没有匹配的实例"
   },
+  "storage": {
+    "label": "数据目录",
+    "systemDrive": "系统盘",
+    "legacy": "旧位置",
+    "migrate": "迁移…",
+    "clean": "清理",
+    "migrating": "迁移中…",
+    "cleaning": "清理中…",
+    "migrateConfirm": "迁移数据目录？实例与基座会搬到新位置，完成后启动器自动重启。",
+    "cleanConfirm": "清理无主实例与过期快照？此操作不可撤销。",
+    "migrateDone": "已迁移到 {path}，正在重启…",
+    "cleanDone": "已释放 {size}",
+    "breakdown": "实例 {instances} · 基座 {games} · 其他 {other}"
+  },
   "state": {
     "idle": "未启动",
     "preparing": "准备中",

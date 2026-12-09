@@ -4,7 +4,7 @@
  * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每张卡片的「启动」是主操作。
  * 卡片自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
-import { useCallback, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { catalog, games, library as libraryApi, pick, process as processApi } from '../api/client';
 import type { CandidateExecutable, InstanceDto } from '../api/types';
@@ -13,6 +13,9 @@ import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../
 import { lastSegment } from '../lib/format';
 import { refreshLibrary, refreshTasks, reportFrom, reportError, useLibrary, useProcess, useTaskFor } from '../store/launcher';
 import Loading from '../components/Loading';
+
+// 数据目录条在首屏折叠线以下，且要扫一遍数据根：按需加载，不占主包预算。
+const StorageBar = lazy(() => import('../components/StorageBar'));
 
 const ONLINE_PACKAGE = 'eratheworld.zip';
 
@@ -305,6 +308,10 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
           ))}
         </div>
       )}
+
+      <Suspense fallback={null}>
+        <StorageBar />
+      </Suspense>
 
       {pending && (
         <div className="overlay" role="dialog" aria-modal="true">

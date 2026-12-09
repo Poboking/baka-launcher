@@ -124,6 +124,23 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     };
   },
   launcher_instance_usage: () => ({ bytes: 2411724, files: 41 }),
+  launcher_storage_state: () => ({
+    dataRoot: 'D:\\BakaLauncher',
+    configRoot: 'C:\\Users\\player\\AppData\\Roaming\\dev.poboking.baka\\launcher',
+    legacy: false,
+    onSystemDrive: false,
+    totalBytes: 1946157056,
+    totalFiles: 16233,
+    areas: [
+      { id: 'instances', bytes: 1288490188, files: 12800 },
+      { id: 'games', bytes: 536870912, files: 3200 },
+      { id: 'trash', bytes: 0, files: 0 },
+      { id: 'cache', bytes: 12582912, files: 120 },
+      { id: 'other', bytes: 108003328, files: 113 },
+    ],
+  }),
+  launcher_storage_clean: () => ({ bytes: 0, files: 0, orphans: 0, snapshots: 0, staging: 0 }),
+  launcher_storage_migrate: () => null,
   launcher_process_list: () => [],
   launcher_task_list: () => [
     {

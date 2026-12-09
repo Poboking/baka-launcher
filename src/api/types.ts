@@ -198,6 +198,38 @@ export interface DiskUsage {
   files: number;
 }
 
+/** 数据根盘点：逻辑字节（硬链接会重复计），只用于展示。 */
+export interface StorageArea {
+  id: string;
+  bytes: number;
+  files: number;
+}
+
+export interface StorageState {
+  dataRoot: string;
+  configRoot: string;
+  legacy: boolean;
+  onSystemDrive: boolean;
+  totalBytes: number;
+  totalFiles: number;
+  areas: StorageArea[];
+}
+
+export interface StorageClean {
+  bytes: number;
+  files: number;
+  orphans: number;
+  snapshots: number;
+  staging: number;
+}
+
+export interface StorageMigration {
+  dataRoot: string;
+  bytes: number;
+  files: number;
+  entries: number;
+}
+
 export interface PackManifest {
   schemaVersion: number;
   id: string;
