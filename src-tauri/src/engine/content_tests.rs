@@ -59,7 +59,7 @@ impl Drop for TestDir {
 
 pub(super) fn test_host(app_data: &Path) -> Arc<LauncherHost> {
     let emit: EmitFn = Arc::new(|_event: &str, _payload: Value| {});
-    LauncherHost::new(app_data, emit)
+    LauncherHost::new(app_data, emit, crate::games::registry(), crate::platform::job::containment())
 }
 
 /// 内容根声明（`ContentRootSpec` 的宿主子集）。

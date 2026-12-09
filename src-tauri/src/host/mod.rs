@@ -3,6 +3,7 @@
 //! 真正的实例、基座、内容包、存档动作在 `engine/`；这里不直接碰盘，也不认识具体游戏。
 
 pub mod commands;
+pub mod window;
 
 use crate::engine;
 

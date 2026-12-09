@@ -1,0 +1,162 @@
+//! 组合根：只负责创建、注册、注入。
+//!
+//! 这里可以知道"有哪些实现"（具体游戏、平台容器、宿主），所以它是唯一允许把
+//! `games::registry()` / `platform::job::containment()` 塞进 `LauncherHost` 的地方。
+//! 业务流程一律不写在这里——setup 里只做装配与恢复。
+
+use std::sync::atomic::Ordering;
+
+use tauri::{Emitter, Manager};
+
+use crate::engine;
+use crate::games;
+use crate::host;
+use crate::platform;
+
+/// `tauri::Builder::setup` 的全部内容。
+pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("取应用数据目录失败：{err}"))?;
+    std::fs::create_dir_all(&app_dir)?;
+
+    // 内置运行时驱动先登记：实例声明 runtimeId 时才有驱动可查。
+    games::register_drivers();
+
+    let host = engine::LauncherHost::new(
+        &app_dir,
+        host::app_emitter(app.handle().clone()),
+        games::registry(),
+        platform::job::containment(),
+    );
+    host.layout
+        .ensure_root()
+        .map_err(|err| format!("初始化启动器目录失败：{}", err.message))?;
+    if let Err(err) = host.recover_interrupted() {
+        eprintln!("[setup] 收口未完成实例失败：{}", err.message);
+    }
+    // 已安装的第三方运行时也在这里登记：实例声明 runtimeId 时才找得到驱动。
+    engine::runtime::package::register_installed(&host.layout);
+    if !app.manage(host) {
+        eprintln!("[setup] 启动器宿主重复登记");
+    }
+
+    // 窗口 `visible:false`：等前端握手再 show，避免"先看见一个空窗口"。
+    attach_geometry_memory(app);
+    spawn_show_fallback(app);
+    Ok(())
+}
+
+/// 故障保护：前端崩在挂载前也要把窗口放出来。正常启动不靠它——握手会比它早。
+fn spawn_show_fallback(app: &tauri::App) {
+    let handle = app.handle().clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(5000));
+        if let Some(window) = handle.get_webview_window("main") {
+            if !window.is_visible().unwrap_or(true) {
+                let _ = window.show();
+            }
+        }
+    });
+}
+
+/// 有进程在跑的实例数（`starting` / `stopping` 也算：它们随时会变成 running）。
+fn live_instance_count(app: &tauri::AppHandle) -> usize {
+    let Some(host) = app.try_state::<std::sync::Arc<engine::LauncherHost>>() else {
+        return 0;
+    };
+    engine::process::list(&host)
+        .iter()
+        .filter(|status| matches!(status.state.as_str(), "running" | "starting" | "stopping"))
+        .count()
+}
+
+fn geometry_file(app: &tauri::App) -> std::path::PathBuf {
+    let app_dir = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    app_dir.join("launcher").join("window.json")
+}
+
+/// 取回上次关窗时的尺寸与位置，并挂上「关窗就记一笔」的监听。
+///
+/// 监听必须先挂、再谈恢复：首次运行没有 window.json，早退绝不能顺手把监听也跳过，
+/// 否则永远是第一次运行。
+fn attach_geometry_memory(app: &tauri::App) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let file = geometry_file(app);
+
+    let watcher = window.clone();
+    let watched_file = file.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            if let Some(geometry) = current_geometry(&watcher) {
+                host::window::write(&watched_file, &geometry);
+            }
+            // 关启动器 = 关 Job = 连带结束游戏进程。玩家没意识到这一点，
+            // 关个启动器就把一局游戏（和没存的进度）送走了。有进程在跑就先问一句。
+            if !crate::close_allowed().load(Ordering::SeqCst) {
+                let running = live_instance_count(watcher.app_handle());
+                if running > 0 {
+                    api.prevent_close();
+                    let _ = watcher
+                        .app_handle()
+                        .emit("baka:launcher-close", serde_json::json!({ "count": running }));
+                }
+            }
+        }
+    });
+
+    let Some(stored) = host::window::read(&file) else {
+        return;
+    };
+    // 以当前所有显示器里最大的那块的逻辑尺寸为上限：拔了副屏也不至于开到看不见的地方。
+    let (mut max_w, mut max_h) = (0.0_f64, 0.0_f64);
+    if let Ok(monitors) = app.available_monitors() {
+        for monitor in monitors {
+            let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
+            max_w = max_w.max(size.width);
+            max_h = max_h.max(size.height);
+        }
+    }
+    let Some(geometry) = stored.sane(max_w.max(1.0), max_h.max(1.0)) else {
+        return;
+    };
+    let _ = window.set_size(tauri::LogicalSize::new(geometry.width, geometry.height));
+    let on_screen = app
+        .available_monitors()
+        .map(|monitors| {
+            monitors.iter().any(|monitor| {
+                let origin = monitor.position().to_logical::<f64>(monitor.scale_factor());
+                let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
+                geometry.x >= origin.x - 32.0
+                    && geometry.y >= origin.y - 32.0
+                    && geometry.x + 128.0 <= origin.x + size.width
+                    && geometry.y + 64.0 <= origin.y + size.height
+            })
+        })
+        .unwrap_or(false);
+    if on_screen {
+        let _ = window.set_position(tauri::LogicalPosition::new(geometry.x, geometry.y));
+    }
+    if geometry.maximized {
+        let _ = window.maximize();
+    }
+}
+
+fn current_geometry(window: &tauri::WebviewWindow) -> Option<host::window::WindowGeometry> {
+    let scale = window.scale_factor().ok()?;
+    let size = window.inner_size().ok()?.to_logical::<f64>(scale);
+    let position = window.outer_position().ok()?.to_logical::<f64>(scale);
+    Some(host::window::WindowGeometry {
+        width: size.width,
+        height: size.height,
+        x: position.x,
+        y: position.y,
+        maximized: window.is_maximized().unwrap_or(false),
+    })
+}

@@ -1,4 +1,7 @@
-//! Job Object 封装（**应用退出即收尸**的唯一手段，§8.2 铁律 2/7）。
+//! 进程容器适配器（**应用退出即收尸**的唯一手段，§8.2 铁律 2/7）。
+//!
+//! 实现的是 `core::ports::process::ProcessContainment`；Engine 只认 Trait，
+//! 不知道 Job Object 的存在。
 //!
 //! 口径（探针实测，见 `launcher_probe.rs` 文件头）：
 //! - `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`：**句柄计数归零**时整棵树被杀 ⇒ 宿主退出（含被强杀）
@@ -8,6 +11,10 @@
 //! - `CreateProcessW` 返回后**先 assign 再 resume**（挂起态窗口 ≤10 ms 就够，见 PITFALLS 221）。
 //!
 //! 非 Windows 一律明确不支持（`LAUNCHER_PLATFORM_UNSUPPORTED`），不做 shell 兜底。
+
+use std::sync::Arc;
+
+use crate::core::ports::process::ContainmentFactory;
 
 #[cfg(windows)]
 mod imp {
@@ -22,6 +29,7 @@ mod imp {
     };
 
     use crate::core::error::{internal, LauncherResult};
+    use crate::core::ports::process::{ContainmentFactory, NativeProcess, ProcessContainment};
 
     /// Job 句柄的 RAII 壳。
     ///
@@ -58,10 +66,12 @@ mod imp {
                 Ok(Arc::new(Self(handle)))
             }
         }
+    }
 
-        /// 把**挂起态**进程挂进 Job（必须先于 `ResumeThread`）。
-        pub fn assign(&self, process: HANDLE) -> LauncherResult<()> {
-            let ok = unsafe { AssignProcessToJobObject(self.0, process) };
+    impl ProcessContainment for JobHandle {
+        fn assign(&self, process: NativeProcess) -> LauncherResult<()> {
+            let handle = process.0 as HANDLE;
+            let ok = unsafe { AssignProcessToJobObject(self.0, handle) };
             if ok == 0 {
                 return Err(internal("把进程挂进 Job 失败")
                     .detail(format!("AssignProcessToJobObject err={}", unsafe {
@@ -71,8 +81,7 @@ mod imp {
             Ok(())
         }
 
-        /// 杀整棵树（`stop` 的唯一动作）；`code` 是树内进程收到的退出码。
-        pub fn terminate(&self, code: u32) -> LauncherResult<()> {
+        fn terminate(&self, code: u32) -> LauncherResult<()> {
             let ok = unsafe { TerminateJobObject(self.0, code) };
             if ok == 0 {
                 return Err(internal("结束进程树失败")
@@ -83,8 +92,7 @@ mod imp {
             Ok(())
         }
 
-        /// Job 里当前挂着的进程数（`stop` 等它归零；`None` = 查询失败）。
-        pub fn process_count(&self) -> Option<u32> {
+        fn process_count(&self) -> Option<u32> {
             #[repr(C)]
             struct IdList {
                 number_of_assigned: u32,
@@ -119,6 +127,15 @@ mod imp {
             unsafe { CloseHandle(self.0) };
         }
     }
+
+    /// Windows 的容器工厂。
+    pub struct SystemContainmentFactory;
+
+    impl ContainmentFactory for SystemContainmentFactory {
+        fn create(&self) -> LauncherResult<Arc<dyn ProcessContainment>> {
+            Ok(JobHandle::create_kill_on_close()?)
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -126,29 +143,37 @@ mod imp {
     use std::sync::Arc;
 
     use crate::core::error::{platform_unsupported, LauncherResult};
+    use crate::core::ports::process::{ContainmentFactory, NativeProcess, ProcessContainment};
 
     pub struct JobHandle;
 
-    impl JobHandle {
-        pub fn create_kill_on_close() -> LauncherResult<Arc<Self>> {
+    impl ProcessContainment for JobHandle {
+        fn assign(&self, _process: NativeProcess) -> LauncherResult<()> {
             Err(platform_unsupported("进程托管"))
         }
 
-        pub fn assign(&self, _process: usize) -> LauncherResult<()> {
+        fn terminate(&self, _code: u32) -> LauncherResult<()> {
             Err(platform_unsupported("进程托管"))
         }
 
-        pub fn terminate(&self, _code: u32) -> LauncherResult<()> {
-            Err(platform_unsupported("进程托管"))
-        }
-
-        pub fn process_count(&self) -> Option<u32> {
+        fn process_count(&self) -> Option<u32> {
             None
+        }
+    }
+
+    /// 非 Windows 没有可用的容器实现：创建即失败，由命令层转成契约错误。
+    pub struct SystemContainmentFactory;
+
+    impl ContainmentFactory for SystemContainmentFactory {
+        fn create(&self) -> LauncherResult<Arc<dyn ProcessContainment>> {
+            Err(platform_unsupported("进程托管"))
         }
     }
 }
 
-pub use imp::JobHandle;
+pub use imp::SystemContainmentFactory;
 
-/// 杀树时写进进程的退出码（`stop` 的标记；真正"为什么停"由停止标记决定，不看码）。
-pub const STOP_EXIT_CODE: u32 = 0x4C41_554E;
+/// 组合根注入用：当前平台唯一的容器工厂。
+pub fn containment() -> Arc<dyn ContainmentFactory> {
+    Arc::new(SystemContainmentFactory)
+}

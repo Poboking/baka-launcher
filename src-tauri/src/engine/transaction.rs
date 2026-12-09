@@ -838,7 +838,7 @@ mod tests {
 
     fn host(app: &TestDir) -> Arc<LauncherHost> {
         let emit: crate::engine::EmitFn = Arc::new(|_, _| {});
-        LauncherHost::new(app.path(), emit)
+        LauncherHost::new(app.path(), emit, crate::games::registry(), crate::platform::job::containment())
     }
 
     #[test]

@@ -11,9 +11,18 @@ use super::*;
 /// 放在前端是为了等 React 真正提交完首帧；写成一个宿主命令是为了**不把
 /// `@tauri-apps/api/window` 拖进主包**（+16 KB raw 就为了调一次 show 不划算）。
 #[tauri::command]
-pub async fn launcher_window_ready(app: tauri::AppHandle) -> LauncherResult<()> {
+pub async fn launcher_window_ready(
+    app: tauri::AppHandle,
+    background: Option<String>,
+) -> LauncherResult<()> {
     use tauri::Manager;
     if let Some(window) = app.get_webview_window("main") {
+        // 底色与 show 同一条命令：两次 IPC 之间窗口可能已经被合成，先露出来的就是旧底色。
+        if let Some(rgba) = background.as_deref().and_then(parse_hex_rgb) {
+            let _ = window.set_background_color(Some(tauri::window::Color(
+                rgba[0], rgba[1], rgba[2], rgba[3],
+            )));
+        }
         return window
             .show()
             .map_err(|err| internal("显示窗口失败").detail(err.to_string()));

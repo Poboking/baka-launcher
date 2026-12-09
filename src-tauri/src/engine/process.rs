@@ -34,8 +34,8 @@ use super::{iso_now, LauncherHost, EVENT_PROCESS};
 use crate::core::error::{
     io_failure, platform_unsupported, ErrorCode, LauncherErrorDto, LauncherResult,
 };
+use crate::core::ports::process::{NativeProcess, ProcessContainment, STOP_EXIT_CODE};
 use crate::core::runtime::{LaunchSpec, PrepareContext};
-use crate::platform::job::{JobHandle, STOP_EXIT_CODE};
 
 /// 优雅期缺省值（契约常量 5 s）：`WM_CLOSE` 之后等游戏自己退出的上限。
 pub const DEFAULT_STOP_TIMEOUT_MS: u64 = 5_000;
@@ -90,7 +90,7 @@ pub struct RunningProc {
     pub session_id: String,
     pub started_at: String,
     pub started: Instant,
-    pub job: Arc<JobHandle>,
+    pub job: Arc<dyn ProcessContainment>,
     pub stop: Arc<StopFlag>,
 }
 
@@ -451,7 +451,7 @@ pub fn resolve_executable_in(game_root: &Path, relative: &str) -> LauncherResult
 
 struct Spawned {
     child: Child,
-    job: Arc<JobHandle>,
+    job: Arc<dyn ProcessContainment>,
     pid: u32,
     /// 本次会话 id：日志文件名、运行锁、事件载荷共用同一枚（不重新生成）。
     session_id: String,
@@ -505,7 +505,7 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
                 .unwrap_or_else(|| format!("runtime={} instance={}", driver.id(), ctx.instance_id)),
         )
     })?;
-    spawn(&spec, new_session_id(host.next_seq()))
+    spawn(host, &spec, new_session_id(host.next_seq()))
 }
 
 /// 实例 → 驱动输入。只做路径解析与字段拷贝，不解释语义。
@@ -536,7 +536,7 @@ fn prepare_context(
 /// `LaunchSpec` → 真进程（第 9 步前半）。**只在阻塞线程里调用**。
 ///
 /// 挂起创建 + Job Object + resume 是平台事实，驱动不碰：驱动只描述"跑什么"。
-fn spawn(spec: &LaunchSpec, session_id: String) -> LauncherResult<Spawned> {
+fn spawn(host: &LauncherHost, spec: &LaunchSpec, session_id: String) -> LauncherResult<Spawned> {
     let mut command = Command::new(&spec.program);
     command
         .args(&spec.args)
@@ -559,7 +559,7 @@ fn spawn(spec: &LaunchSpec, session_id: String) -> LauncherResult<Spawned> {
         command.creation_flags(flags);
     }
 
-    let job = JobHandle::create_kill_on_close()?;
+    let job = host.containment.create()?;
     let mut child = command.spawn().map_err(|err| {
         LauncherErrorDto::new(ErrorCode::ExecutableInvalid, "启动进程失败")
             .detail(format!("{}：{err}", spec.program.display()))
@@ -568,7 +568,7 @@ fn spawn(spec: &LaunchSpec, session_id: String) -> LauncherResult<Spawned> {
 
     #[cfg(windows)]
     {
-        if let Err(err) = job.assign(sys::raw_handle(&child)) {
+        if let Err(err) = job.assign(NativeProcess(sys::raw_handle(&child) as usize)) {
             sys::terminate_pid(pid);
             let _ = child.wait();
             return Err(err.detail(format!("pid={pid} 已被收回")));
@@ -1116,7 +1116,7 @@ fn wait_turned_down(host: &LauncherHost, instance_id: &str, budget: Duration) {
 }
 
 /// 强杀之后等 Job 进程计数归零（有上限：查询失败或死不透都不能把命令挂住）。
-fn wait_job_drained(job: &JobHandle) {
+fn wait_job_drained(job: &Arc<dyn ProcessContainment>) {
     let deadline = Instant::now() + Duration::from_millis(KILL_SETTLE_TIMEOUT_MS);
     loop {
         match job.process_count() {

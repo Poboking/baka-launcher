@@ -52,6 +52,8 @@ use self::paths::LauncherLayout;
 use self::process::{ProcessStatusDto, RunningProc};
 use self::tasks::TaskSlot;
 use crate::core::error::LauncherResult;
+use crate::core::ports::games::GameCatalog;
+use crate::core::ports::process::ContainmentFactory;
 
 /* ------------------------------- 事件 ------------------------------- */
 
@@ -162,10 +164,19 @@ pub struct LauncherHost {
     pub(crate) tasks: Mutex<BTreeMap<String, TaskSlot>>,
     /// 清单读-改-写的串行闸：启动次数、退出记录会从不同线程写同一份 `instance.json`。
     pub(crate) manifest_io: Mutex<()>,
+    /// 游戏定义注册表：Host 只按 id 取定义，不认识具体游戏。
+    pub games: Arc<dyn GameCatalog>,
+    /// 进程容器工厂：Engine 只认端口，不知道 Job Object。
+    pub containment: Arc<dyn ContainmentFactory>,
 }
 
 impl LauncherHost {
-    pub fn new(app_data_dir: &Path, emit: EmitFn) -> Arc<Self> {
+    pub fn new(
+        app_data_dir: &Path,
+        emit: EmitFn,
+        games: Arc<dyn GameCatalog>,
+        containment: Arc<dyn ContainmentFactory>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             layout: LauncherLayout::new(app_data_dir),
             emit,
@@ -174,6 +185,8 @@ impl LauncherHost {
             last: Mutex::new(HashMap::new()),
             tasks: Mutex::new(BTreeMap::new()),
             manifest_io: Mutex::new(()),
+            games,
+            containment,
         })
     }
 

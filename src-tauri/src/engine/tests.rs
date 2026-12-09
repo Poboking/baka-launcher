@@ -21,7 +21,7 @@ use super::trust;
 use super::{EmitFn, LauncherHost};
 use crate::core::error::LauncherResult;
 use crate::core::manifest::Manifest;
-use crate::platform::job::STOP_EXIT_CODE;
+use crate::core::ports::process::STOP_EXIT_CODE;
 
 const ROLE_ENV: &str = "KOJO_LAUNCHER_ROLE";
 const DIR_ENV: &str = "KOJO_LAUNCHER_DIR";
@@ -75,7 +75,7 @@ fn test_host(app_data: &Path) -> (Arc<LauncherHost>, Arc<Mutex<Vec<(String, Valu
     let emit: EmitFn = Arc::new(move |event: &str, payload: Value| {
         writer.lock().unwrap().push((event.to_string(), payload));
     });
-    (LauncherHost::new(app_data, emit), sink)
+    (LauncherHost::new(app_data, emit, crate::games::registry(), crate::platform::job::containment()), sink)
 }
 
 fn wait_until(mut cond: impl FnMut() -> bool, timeout: Duration) -> bool {
