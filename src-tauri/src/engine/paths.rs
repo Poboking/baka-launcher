@@ -307,20 +307,40 @@ pub fn assert_inside_existing(root: &Path, target: &Path) -> LauncherResult<()> 
     Ok(())
 }
 
-/// `<appData>/launcher` 下的全部落点。
+/// 启动器的两棵根：`config_root` 只放指针与窗口状态（KB 级），
+/// `root`（数据根）放实例、基座、缓存等全部大件。
+///
+/// 首次启动由 `engine::storage` 决定数据根；之后以 `config_root/storage.json` 为准。
 #[derive(Clone, Debug)]
 pub struct LauncherLayout {
     root: PathBuf,
+    config_root: PathBuf,
 }
 
 impl LauncherLayout {
+    /// 旧语义：`<appData>/launcher` 既是配置根也是数据根（测试与老布局）。
+    #[cfg(test)]
     pub fn new(app_data_dir: &Path) -> Self {
+        let root = app_data_dir.join(LAUNCHER_DIR);
         Self {
-            root: app_data_dir.join(LAUNCHER_DIR),
+            config_root: root.clone(),
+            root,
         }
     }
 
-    /// 启动器根（`<appData>/launcher`）：诊断与日志用，业务一律走具体落点函数。
+    pub fn with_roots(config_root: &Path, data_root: &Path) -> Self {
+        Self {
+            root: data_root.to_path_buf(),
+            config_root: config_root.to_path_buf(),
+        }
+    }
+
+    /// 配置根：`storage.json` / `window.json` 这类不能跟着数据搬走的小文件。
+    pub fn config_root(&self) -> &Path {
+        &self.config_root
+    }
+
+    /// 启动器根（数据根）：诊断与日志用，业务一律走具体落点函数。
     #[allow(dead_code)]
     pub fn root(&self) -> &Path {
         &self.root

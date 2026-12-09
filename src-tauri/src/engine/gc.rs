@@ -3,10 +3,12 @@
 //! 判据是目录 mtime 超过阈值；启动时传 24h。任务在进程内运行时不会走到这里，
 //! 所以不存在把活跃安装误删的窗口。
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use super::paths::LauncherLayout;
+use super::paths::{self, LauncherLayout};
+use super::store;
 use crate::core::error::{io_failure, LauncherResult};
 
 const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
@@ -67,6 +69,77 @@ fn remove_stale_overlay_staging(layout: &LauncherLayout, max_age: Duration) -> u
     removed
 }
 
+/// 无主实例目录：既不在注册表里，也没有 `instance.json`，且已经放够阈值。
+///
+/// 这是“删实例删到一半 / 安装失败后没人收尾”留下的纯垃圾：清单都没有，
+/// 任何界面都进不去，留着只会让 C 盘和目录扫描一起变慢。
+fn remove_orphan_instances(layout: &LauncherLayout, max_age: Duration) -> usize {
+    let Ok(registry) = store::load_registry(layout) else {
+        return 0;
+    };
+    let known: HashSet<String> = registry
+        .instances
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect();
+    let Ok(entries) = std::fs::read_dir(layout.instances_dir()) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !paths::valid_instance_id(&id) || known.contains(&id) {
+            continue;
+        }
+        if layout
+            .manifest_file(&id)
+            .map(|manifest| manifest.exists())
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        if !stale(&path, max_age) {
+            continue;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+            eprintln!("[launcher] 已清理无主实例目录：{id}");
+        }
+    }
+    removed
+}
+
+/// 没有 `journal.json` 的事务目录：写台账之前就被打断，恢复逻辑永远不会碰它。
+fn remove_junk_transactions(layout: &LauncherLayout, max_age: Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(layout.instances_dir()) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for instance in entries.flatten() {
+        let id = instance.file_name().to_string_lossy().to_string();
+        let Ok(txns) = layout.transactions_dir(&id) else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(&txns) else {
+            continue;
+        };
+        for txn in entries.flatten() {
+            let path = txn.path();
+            if !path.is_dir() || path.join(paths::TRANSACTION_JOURNAL_FILE).exists() {
+                continue;
+            }
+            if stale(&path, max_age) && std::fs::remove_dir_all(&path).is_ok() {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
 /// 清理 `install/{id}/`、基座 `files.staging/`、实例 `.overlay.staging/` 中超过阈值的目录。
 /// 返回清掉的目录数。单个目录删不掉只记日志，不阻断启动。
 pub fn gc_stale(layout: &LauncherLayout, max_age: Duration) -> LauncherResult<usize> {
@@ -96,6 +169,10 @@ pub fn gc_stale(layout: &LauncherLayout, max_age: Duration) -> LauncherResult<us
         ));
     }
     removed += remove_stale_overlay_staging(layout, max_age);
+    // 无主实例目录的门槛单独抬到 24h：调用方传 0（测试或激进清理）也不能
+    // 把刚建了一半的目录当垃圾删掉。
+    removed += remove_orphan_instances(layout, max_age.max(Duration::from_secs(24 * 60 * 60)));
+    removed += remove_junk_transactions(layout, max_age);
     Ok(removed)
 }
 
@@ -170,6 +247,40 @@ mod tests {
         let removed = gc_stale(&layout, Duration::from_secs(3600)).unwrap();
         assert_eq!(removed, 0);
         assert!(fresh.exists());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 风险：把"已登记但清单坏了"的实例当无主目录删掉；或反过来，无主目录永远不回收。
+    #[test]
+    fn removes_only_unindexed_manifestless_instances() {
+        let layout = temp_layout("orphan");
+        let orphan = layout.instances_dir().join("orphan-1");
+        std::fs::create_dir_all(orphan.join("transactions")).unwrap();
+        std::fs::write(orphan.join("transactions/junk.bin"), b"x").unwrap();
+
+        let live = layout.instances_dir().join("live-1");
+        std::fs::create_dir_all(&live).unwrap();
+        std::fs::write(live.join(paths::INSTANCE_MANIFEST), b"{}").unwrap();
+
+        let indexed = layout.instances_dir().join("indexed-1");
+        std::fs::create_dir_all(&indexed).unwrap();
+        let mut registry = store::Registry::default();
+        registry.instances.push(store::RegistryEntry {
+            id: "indexed-1".to_string(),
+            name: "indexed".to_string(),
+            adapter_id: "eratw".to_string(),
+            game_id: "eratw".to_string(),
+            isolation: "overlay".to_string(),
+            state: "ready".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        });
+        store::save_registry(&layout, &mut registry).unwrap();
+
+        let removed = remove_orphan_instances(&layout, Duration::ZERO);
+        assert_eq!(removed, 1, "只该清掉那个无主目录");
+        assert!(!orphan.exists());
+        assert!(live.exists(), "有清单的实例不能动");
+        assert!(indexed.exists(), "注册表里的实例不能动");
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }

@@ -28,6 +28,7 @@ pub mod runtime;
 pub mod saves;
 pub mod sched;
 pub(crate) mod signed;
+pub mod storage;
 pub mod store;
 pub mod tasks;
 pub mod transaction;
@@ -42,7 +43,6 @@ mod save_tests;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -171,14 +171,30 @@ pub struct LauncherHost {
 }
 
 impl LauncherHost {
+    /// 测试与老布局用：`<appData>/launcher` 既是配置根也是数据根。
+    #[cfg(test)]
     pub fn new(
-        app_data_dir: &Path,
+        app_data_dir: &std::path::Path,
+        emit: EmitFn,
+        games: Arc<dyn GameCatalog>,
+        containment: Arc<dyn ContainmentFactory>,
+    ) -> Arc<Self> {
+        Self::with_layout(
+            LauncherLayout::new(app_data_dir),
+            emit,
+            games,
+            containment,
+        )
+    }
+
+    pub fn with_layout(
+        layout: LauncherLayout,
         emit: EmitFn,
         games: Arc<dyn GameCatalog>,
         containment: Arc<dyn ContainmentFactory>,
     ) -> Arc<Self> {
         Arc::new(Self {
-            layout: LauncherLayout::new(app_data_dir),
+            layout,
             emit,
             seq: AtomicU64::new(0),
             running: Mutex::new(HashMap::new()),

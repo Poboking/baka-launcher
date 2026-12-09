@@ -752,6 +752,13 @@ pub fn restore_last(layout: &LauncherLayout, instance_id: &str) -> LauncherResul
     }
 }
 
+pub(crate) fn prune_instance(
+    layout: &LauncherLayout,
+    instance_id: &str,
+) -> LauncherResult<()> {
+    prune_transactions(layout, instance_id, KEEP_TRANSACTIONS)
+}
+
 fn prune_transactions(
     layout: &LauncherLayout,
     instance_id: &str,

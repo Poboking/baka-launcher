@@ -21,11 +21,22 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|err| format!("取应用数据目录失败：{err}"))?;
     std::fs::create_dir_all(&app_dir)?;
 
+    // 配置根只放指针与窗口状态；实例/基座按 `storage.json` 落到数据根（默认不在系统盘）。
+    let config_root = app_dir.join(engine::paths::LAUNCHER_DIR);
+    let resolved = engine::storage::resolve(&config_root)
+        .map_err(|err| format!("初始化数据目录失败：{}", err.message))?;
+    if resolved.legacy {
+        eprintln!(
+            "[setup] 数据目录仍在 AppData（旧布局）：{}",
+            resolved.layout.root().display()
+        );
+    }
+
     // 内置运行时驱动先登记：实例声明 runtimeId 时才有驱动可查。
     games::register_drivers();
 
-    let host = engine::LauncherHost::new(
-        &app_dir,
+    let host = engine::LauncherHost::with_layout(
+        resolved.layout,
         host::app_emitter(app.handle().clone()),
         games::registry(),
         platform::job::containment(),

@@ -96,6 +96,9 @@ pub fn run() {
             host::commands::launcher_save_import,
             host::commands::launcher_save_apply_import,
             host::commands::launcher_save_export,
+            host::commands::launcher_storage_state,
+            host::commands::launcher_storage_clean,
+            host::commands::launcher_storage_migrate,
         ])
         .run(tauri::generate_context!())
         .expect("Baka Launcher 启动失败");

@@ -9,12 +9,13 @@
 mod service;
 mod view;
 
+#[cfg(test)]
+pub use service::duplicate_instance;
+pub(crate) use service::prune_trash;
 pub use service::{
     create_instance, duplicate_instance_task, remove_instance, update_instance, verify_instance,
     verify_instance_deep,
 };
-#[cfg(test)]
-pub use service::{duplicate_instance, prune_trash};
 pub use view::{instance_dto, CreationDto, InstanceDto, InstancePatch, VerifyDto};
 
 use std::path::PathBuf;
