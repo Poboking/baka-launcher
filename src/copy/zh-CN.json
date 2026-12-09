@@ -28,6 +28,8 @@
     "retry": "重试",
     "verify": "快速校验",
     "verifyDeep": "完整校验",
+    "restoring": "恢复中…",
+    "duplicating": "复制中…",
     "installPack": "安装内容包",
     "enable": "启用",
     "disable": "停用",
@@ -45,6 +47,7 @@
   },
   "library": {
     "empty": "还没有实例",
+    "loadFailed": "实例清单没读出来",
     "emptyHint": "从本地目录导入，或在线安装 eraTW。",
     "count": "{count} 个实例",
     "launchCount": "启动 {count} 次",
@@ -94,7 +97,8 @@
     "count": "{count} 个任务",
     "cancel": "取消任务",
     "clear": "清空已结束",
-    "clearConfirm": "清空已结束的任务记录？"
+    "clearConfirm": "清空已结束的任务记录？",
+    "goneInstance": "已移除的实例"
   },
   "detail": {
     "tabs": {
@@ -114,6 +118,16 @@
       "verify": "校验"
     },
     "rename": "改名",
+    "isolation": {
+      "overlay": "独立目录",
+      "copy": "完整副本",
+      "shared": "原位运行"
+    },
+    "overlayMode": {
+      "hardlink": "硬链接",
+      "copy": "复制"
+    },
+    "findingsMore": "仅显示前 {shown} 条，共 {total} 处",
     "renamePrompt": "新名字（最多 30 字）",
     "runtimeDirect": "直接运行",
     "runtimeEmuera": "Emuera",

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
 import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
 import { useAsk } from '../components/Ask';
-import { copy, exitReasonText, f, stateText } from '../copy';
+import { copy, exitReasonText, f, isolationText, overlayModeText, stateText } from '../copy';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
 import {
   refreshLibrary,
@@ -46,6 +46,8 @@ export default function InstanceView({
   const [bases, setBases] = useState<BaseVersion[] | null>(null);
   const [usage, setUsage] = useState<DiskUsage | null>(null);
   const [busy, setBusy] = useState(false);
+  /** 哪个长操作在跑：按钮上要写清楚，别让界面看起来像卡死。 */
+  const [pending, setPending] = useState<'restore' | 'duplicate' | null>(null);
   const ask = useAsk();
 
   // 面板重取的信号：任务结束（任务中心是唯一进度源）+ 实例清单被改。
@@ -150,6 +152,7 @@ export default function InstanceView({
   const restore = async () => {
     if (!(await ask.confirm(copy.confirm.restore))) return;
     setBusy(true);
+    setPending('restore');
     try {
       const points = await libraryApi.restorePoints(instanceId);
       if (points.length === 0) {
@@ -162,11 +165,13 @@ export default function InstanceView({
       reportFrom(raw);
     } finally {
       setBusy(false);
+      setPending(null);
     }
   };
 
   const duplicate = async () => {
     setBusy(true);
+    setPending('duplicate');
     try {
       await libraryApi.duplicate(instanceId);
       await Promise.all([refreshLibrary(), refreshTasks()]);
@@ -174,6 +179,7 @@ export default function InstanceView({
       reportFrom(raw);
     } finally {
       setBusy(false);
+      setPending(null);
     }
   };
 
@@ -286,7 +292,7 @@ export default function InstanceView({
             <dl className="kv">
               <dt>{copy.detail.section.state}</dt>
               <dd>
-                {item.isolation} · {item.overlayMode}
+                {isolationText(item.isolation)} · {overlayModeText(item.overlayMode)}
                 {item.baseId ? ` · ${shortHash(item.baseId, 8)}` : ''}
               </dd>
 
@@ -360,6 +366,14 @@ export default function InstanceView({
                     </span>
                   </li>
                 ))}
+                {verify.findings.length > 20 && (
+                  <li className="muted">
+                    {f(copy.detail.findingsMore, {
+                      shown: 20,
+                      total: verify.findings.length,
+                    })}
+                  </li>
+                )}
               </ul>
             )}
 
@@ -374,10 +388,10 @@ export default function InstanceView({
                 {copy.actions.versions}
               </button>
               <button className="button" onClick={() => void restore()} disabled={busy || running}>
-                {copy.actions.restore}
+                {pending === 'restore' ? copy.actions.restoring : copy.actions.restore}
               </button>
               <button className="button ghost" onClick={() => void duplicate()} disabled={busy}>
-                {copy.actions.duplicate}
+                {pending === 'duplicate' ? copy.actions.duplicating : copy.actions.duplicate}
               </button>
               <button className="button ghost" onClick={() => void openFolder('logs')}>
                 {copy.actions.openLogs}

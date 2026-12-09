@@ -28,8 +28,11 @@ export default function TasksView() {
     }
   };
 
+  // 实例删了就别拿 UUID 当名字糊在界面上。
   const nameOf = (instanceId: string | null) =>
-    instanceId ? (items.find((item) => item.id === instanceId)?.name ?? instanceId) : '—';
+    instanceId
+      ? (items.find((item) => item.id === instanceId)?.name ?? copy.tasks.goneInstance)
+      : '—';
 
   const finished = all.filter((task) => task.state !== 'queued' && task.state !== 'running');
   const clearFinished = async () => {
@@ -90,6 +93,9 @@ export default function TasksView() {
                     <span className="task-track wide" aria-hidden="true">
                       <span className="task-bar" style={{ width: `${percent}%` }} />
                     </span>
+                  )}
+                  {task.state === 'failed' && task.error && (
+                    <p className="row-error">{task.error.message || copy.errors.generic}</p>
                   )}
                   {task.error && task.error.detail && (
                     <details className="detail">

@@ -94,7 +94,7 @@ function InstanceCard({ item, onOpen }: { item: InstanceDto; onOpen: () => void 
 }
 
 export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }) {
-  const { items, loaded } = useLibrary();
+  const { items, loaded, error } = useLibrary();
   const [busy, setBusy] = useState<string | null>(null);
   const [pending, setPending] = useState<{ dir: string; candidates: EraCandidate[] } | null>(null);
 
@@ -191,7 +191,21 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
 
       {!loaded && <Loading />}
 
-      {loaded && items.length === 0 && (
+      {/* 读失败不是「没有实例」：空态会让人以为库被清空了，得说清并给重试。 */}
+      {loaded && error && items.length === 0 && (
+        <div className="empty">
+          <div className="empty-mark">ば</div>
+          <div className="empty-title">{copy.library.loadFailed}</div>
+          <div className="empty-hint">{error.message || copy.errors.generic}</div>
+          <div className="empty-actions">
+            <button className="button primary" onClick={() => void refreshLibrary()}>
+              {copy.actions.retry}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {loaded && !error && items.length === 0 && (
         <div className="empty">
           <div className="empty-mark">ば</div>
           <div className="empty-title">{copy.library.empty}</div>

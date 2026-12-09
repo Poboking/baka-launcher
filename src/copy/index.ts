@@ -39,6 +39,19 @@ export function kindText(kind: string): string {
   return kind in copy.kind ? copy.kind[kind as keyof typeof copy.kind] : kind;
 }
 
+/** 隔离方式与 overlay 模式：`overlay · hardlink` 这种内部词不上界面。 */
+export function isolationText(isolation: string): string {
+  return isolation in copy.detail.isolation
+    ? copy.detail.isolation[isolation as keyof typeof copy.detail.isolation]
+    : isolation;
+}
+
+export function overlayModeText(mode: string): string {
+  return mode in copy.detail.overlayMode
+    ? copy.detail.overlayMode[mode as keyof typeof copy.detail.overlayMode]
+    : mode;
+}
+
 /** 任务的一行说明：优先用稳定的 `messageKey`，没有就用 kind 标签。 */
 export function taskLine(task: {
   kind: string;
