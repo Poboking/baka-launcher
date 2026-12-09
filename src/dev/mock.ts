@@ -1,0 +1,221 @@
+/**
+ * dev-only 假宿主：浏览器里跑 UI 时顶替 `__TAURI_INTERNALS__.invoke`。
+ *
+ * 只覆盖界面真正读的命令，形状照 `api/types.ts`；没覆盖的返回 `null` 并 console.warn，
+ * 这样"哪块界面还依赖宿主"会当场暴露，而不是白屏。
+ *
+ * 用法：`node tools/debug.mjs web` 起 vite + 无头 Edge，URL 带 `?mock=1`。
+ * 生产构建里 `import.meta.env.DEV` 是字面 false，这段代码整块被摇掉。
+ */
+
+const ISO = '2026-12-09T14:43:00.000Z';
+
+const instance = (
+  id: string,
+  name: string,
+  executable: string,
+  launchCount: number,
+  lastExit: { reason: string; endedAt: string; exitCode: number | null } | null,
+) => ({
+  id,
+  name,
+  adapterId: 'eratw',
+  gameId: 'eratw',
+  createdAt: ISO,
+  updatedAt: ISO,
+  sourceRoot: 'D:\\Game\\eratw\\eratw-sub-modding-eratw4.980-260326-SANYOUSEI(PC)',
+  isolation: 'overlay',
+  state: 'ready',
+  baseId: 'base_dfb',
+  overlayMode: 'hardlink',
+  executable: {
+    relativePath: executable,
+    args: [],
+    env: {},
+    windowMode: 'auto',
+    sha256: '0bc9e0145d51',
+  },
+  runtime: { id: 'emuera', version: '1.824', channel: 'bundled' },
+  saveRoots: [{ id: 'saves', label: 'sav', relativePath: 'sav', format: 'emuera' }],
+  contentRoots: [{ id: 'game', label: '游戏目录', relativePath: '.', accepts: ['erb', 'csv'] }],
+  launchCount,
+  lastLaunchedAt: ISO,
+  lastExit,
+  notes: null,
+  instanceRoot: `C:\\Users\\123\\AppData\\Roaming\\dev.poboking.baka\\launcher\\instances\\${id}`,
+  gameRoot: `C:\\Users\\123\\AppData\\Roaming\\dev.poboking.baka\\launcher\\instances\\${id}\\overlay`,
+});
+
+const instances = [
+  instance('265d8a23', 'eraTW', 'Emuera_LazyLoadingV3.0_x64.exe', 9, {
+    reason: 'crash',
+    endedAt: ISO,
+    exitCode: -1,
+  }),
+  instance('49dada27', 'eraThe World', 'Emuera1824+v15+EMv8c+EEv17.exe', 0, null),
+  instance('7c31b0e4', 'eraTW 副本', 'Emuera_LazyLoadingV3.0_x64.exe', 1, {
+    reason: 'exit',
+    endedAt: ISO,
+    exitCode: 0,
+  }),
+];
+
+const EMUERA_LOG = `# 环境信息
+Emuera.NET 1.824+v22+EMv18+EEv53 Lazyloadingv3.0 NAudio x64 NAudio
+
+# 变体
+eraThe World【画蛇添足版】0.00
+
+# 日志
+
+如果出现了错误，请根据目录下的报错指导文件进行报错
+21547ファイルが確認できデー イニン グテーブルに記録されています
+警告Lv1:EXTRA\\KOUJOU.ERB:第1行:函数"@SYSTEM_TITLE"已经被定义过(TITLE.ERB的3行)
+@SYSTEM_TITLE
+ファイル読み込みが完了しました。経過時間: 8.17秒
+Enterキーまたはクリックで進めます
+「追加口上」样例
+这只是用来验证工坊链路。
+函数结尾发生错误:Emuera.NET 1.824+v22+EMv18+EEv53 Lazyloadingv3.0 NAudio x64 NAudio
+意料之外的脚本结尾
+`;
+
+const session = {
+  id: 'sess-1',
+  instanceId: '265d8a23',
+  startedAt: ISO,
+  endedAt: ISO,
+  exitCode: -1,
+  stdoutBytes: 0,
+  stderrBytes: 0,
+};
+
+const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
+  launcher_instance_list: () => instances,
+  launcher_instance_get: (args) => {
+    const target = instances.find((item) => item.id === args.instanceId) ?? instances[0];
+    return {
+      instance: target,
+      executable: {
+        absolutePath: `${target.gameRoot}\\${target.executable.relativePath}`,
+        exists: true,
+        sha256: '0bc9e0145d51',
+        trusted: true,
+        changedSinceTrust: false,
+      },
+      runtime: {
+        required: target.runtime,
+        resolved: 'emuera',
+        capabilities: {
+          nativeMods: false,
+          sidecarSaves: false,
+          displayList: true,
+          compiledCache: true,
+        },
+      },
+      paths: {
+        instanceRoot: target.instanceRoot,
+        gameRoot: target.gameRoot,
+        saveRoots: [`${target.gameRoot}\\sav`],
+        logDir: `${target.instanceRoot}\\logs`,
+        backupDir: `${target.instanceRoot}\\backups`,
+      },
+      warnings: [],
+    };
+  },
+  launcher_instance_usage: () => ({ bytes: 2411724, files: 41 }),
+  launcher_process_list: () => [],
+  launcher_task_list: () => [
+    {
+      id: 'task-1',
+      kind: 'instance-overlay',
+      instanceId: '265d8a23',
+      state: 'running',
+      progress: { done: 8120, total: 16155, unit: 'files', message: '正在导入游戏文件', messageKey: 'overlayImporting' },
+      createdAt: ISO,
+      startedAt: ISO,
+      endedAt: null,
+      error: null,
+      cancellable: true,
+    },
+    {
+      id: 'task-2',
+      kind: 'workshop-install',
+      instanceId: '265d8a23',
+      state: 'failed',
+      progress: null,
+      createdAt: ISO,
+      startedAt: ISO,
+      endedAt: ISO,
+      error: { code: 'WORKSHOP_SIGNATURE', message: '包签名校验失败', detail: 'sig mismatch at files[12]' },
+      cancellable: false,
+    },
+  ],
+  launcher_log_sessions: () => [session, { ...session, id: 'sess-0', exitCode: 0, startedAt: ISO }],
+  launcher_log_tail: () => ({ session, chunks: [], truncated: false }),
+  launcher_log_read: () => ({ session, chunks: [], truncated: false }),
+  launcher_log_game: () => ({
+    name: 'EMUERA.LOG',
+    text: EMUERA_LOG,
+    bytes: EMUERA_LOG.length,
+    truncated: false,
+  }),
+  launcher_log_export: () => null,
+  launcher_saves_list: () => ({ entries: [], roots: [], warnings: [], sourcePending: 2 }),
+  launcher_saves_backups: () => [],
+  launcher_content_list: () => [
+    {
+      manifest: {
+        id: 'koujou',
+        name: '追加口上',
+        version: '1.2.0',
+        kind: 'erb',
+        files: [{ path: 'ERB/KOUJOU.ERB', size: 12048 }, { path: 'CSV/KOUJOU.csv', size: 2048 }],
+        dependencies: [],
+        conflicts: [],
+      },
+      enabled: true,
+      order: 0,
+      installedAt: ISO,
+      ownedFiles: [
+        { path: 'ERB/KOUJOU.ERB', size: 12048 },
+        { path: 'CSV/KOUJOU.csv', size: 2048 },
+      ],
+      status: 'installed',
+    },
+  ],
+  launcher_content_issues: () => [],
+  launcher_workshop_lock: () => ({ packages: [] }),
+  launcher_workshop_sources: () => [],
+  launcher_workshop_index: () => ({ entries: [], sources: [], updatedAt: ISO }),
+  launcher_game_define: () => ({
+    id: 'eratw',
+    name: 'eraTW',
+    runtimeId: 'emuera',
+    saveRoots: [{ id: 'saves', label: 'sav', relativePath: 'sav', format: 'emuera' }],
+    contentRoots: [{ id: 'game', label: '游戏目录', relativePath: '.', accepts: ['erb', 'csv'] }],
+    executables: [{ id: 'emuera', file: 'Emuera.exe', arch: 'x64', recommended: true }],
+    catalogEntryId: null,
+  }),
+  launcher_app_info: () => ({ version: '0.1.0', platform: 'win32' }),
+};
+
+export function installMock() {
+  const calls: string[] = [];
+  const invoke = async (command: string, args: Record<string, unknown> = {}) => {
+    calls.push(command);
+    const handler = handlers[command];
+    if (!handler) {
+      console.warn(`[mock] 未覆盖的命令：${command}`, args);
+      return null;
+    }
+    return handler(args);
+  };
+  (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+    invoke,
+    transformCallback: () => 0,
+    metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
+  };
+  (window as unknown as Record<string, unknown>).__bakaMockCalls = calls;
+  console.info('[mock] 假宿主已装：界面数据全部来自夹具');
+}

@@ -5,22 +5,35 @@ import App from './App';
 import ErrorBoundary from './components/ErrorBoundary';
 import './styles.css';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>,
-);
-
 /**
- * 窗口在 tauri.conf 里是 `visible:false`：等 React 首帧真正画到屏幕上再 show。
- * 双 rAF 是关键——单帧回调还在提交阶段，屏幕上仍然什么都没有。
- * show 走宿主命令而不是 `@tauri-apps/api/window`：那 16 KB 不值得进主包。
- * 失败不管：Rust 侧 1 s 兜底会把它显示出来。
+ * 浏览器调试（`?mock=1`）要在 React 挂载**之前**把假宿主装好，否则第一次 invoke 已经出去了。
+ * 生产构建里 `import.meta.env.DEV` 是字面 false，整段被摇掉，不会进主包。
  */
-requestAnimationFrame(() => {
+async function boot() {
+  if (import.meta.env.DEV && new URLSearchParams(location.search).has('mock')) {
+    const { installMock } = await import('./dev/mock');
+    installMock();
+  }
+
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </StrictMode>,
+  );
+
+  /**
+   * 窗口在 tauri.conf 里是 `visible:false`：等 React 首帧真正画到屏幕上再 show。
+   * 双 rAF 是关键——单帧回调还在提交阶段，屏幕上仍然什么都没有。
+   * show 走宿主命令而不是 `@tauri-apps/api/window`：那 16 KB 不值得进主包。
+   * 失败不管：Rust 侧 1 s 兜底会把它显示出来。
+   */
   requestAnimationFrame(() => {
-    void invoke('launcher_window_ready');
+    requestAnimationFrame(() => {
+      void invoke('launcher_window_ready').catch(() => {});
+    });
   });
-});
+}
+
+void boot();
