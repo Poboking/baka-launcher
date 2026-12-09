@@ -55,6 +55,17 @@ pub fn launcher_app_close(app: tauri::AppHandle) {
     app.exit(0);
 }
 
+/// 前端首帧已经画出来了：这一刻才亮窗口。
+///
+/// 窗口以 `visible:false` 起步，`lib.rs` 里 1 秒的兜底只是为了「前端挂了也要看得见」；
+/// 正常路径走这里，别让玩家对着任务栏白等那一秒。
+#[tauri::command]
+pub fn launcher_app_show(app: tauri::AppHandle) {
+    if let Some(window) = tauri::Manager::get_webview_window(&app, "main") {
+        let _ = window.show();
+    }
+}
+
 /* ------------------------------- 日志 ------------------------------- */
 
 #[tauri::command]

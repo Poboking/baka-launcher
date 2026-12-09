@@ -78,6 +78,8 @@ export const process = {
   stop: (instanceId: string) => call<ProcessStatus>('launcher_stop', { instanceId }),
   /** 玩家确认过「游戏还在跑也要关」：放行关窗并退出宿主。 */
   close: () => call<void>('launcher_app_close'),
+  /** 首帧已经画好，可以亮窗口了（宿主侧另有 1 秒兜底）。 */
+  ready: () => call<void>('launcher_app_show'),
 };
 
 /* --------------------------------- 任务 --------------------------------- */
