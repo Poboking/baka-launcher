@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import App from './App';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ThemeProvider } from './theme/ThemeProvider';
-import { syncWindowBackground } from './theme/window';
+import { currentBackground } from './desktop/window-appearance';
 import './design/tokens.css';
 import './styles.css';
 
@@ -29,15 +29,13 @@ async function boot() {
   );
 
   /**
-   * 窗口在 tauri.conf 里是 `visible:false`：等 React 首帧真正画到屏幕上再 show。
-   * 双 rAF 是关键——单帧回调还在提交阶段，屏幕上仍然什么都没有。
-   * show 走宿主命令而不是 `@tauri-apps/api/window`：那 16 KB 不值得进主包。
-   * 失败不管：Rust 侧 1 s 兜底会把它显示出来。
+   * 握手：底色 + show 放进同一条命令，避免两次 IPC 之间窗口先露旧底色。
+   * 双 rAF 只是"提交已完成"的近似信号；真正的兜底在宿主（超时 show），
+   * 那是故障保护，不是正常启动流程的一环。
    */
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
-      // 先让宿主把窗口底色换成当前主题再 show：否则浅色主题的第一帧是深色底。
-      void syncWindowBackground().then(() => invoke('launcher_window_ready').catch(() => {}));
+      void invoke('launcher_window_ready', { background: currentBackground() }).catch(() => {});
     });
   });
 }

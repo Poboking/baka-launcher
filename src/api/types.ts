@@ -104,6 +104,14 @@ export interface TaskDto {
   cancellable: boolean;
 }
 
+/** `launcher_snapshot`：一次拿全库/进程/任务；`seq` 是之后事件的水位。 */
+export interface LauncherSnapshot {
+  seq: number;
+  instances: InstanceDto[];
+  processes: ProcessStatus[];
+  tasks: TaskDto[];
+}
+
 export interface CandidateExecutable {
   id: string;
   relativePath: string;

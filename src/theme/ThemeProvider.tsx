@@ -16,7 +16,7 @@ import {
   type ThemeId,
   type ThemePref,
 } from './themes';
-import { syncWindowBackground } from './window';
+import { syncWindowBackground } from '../desktop/window-appearance';
 
 type ThemeContextValue = {
   /** 用户的选择，可能是 system */

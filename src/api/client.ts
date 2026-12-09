@@ -13,6 +13,7 @@ import type {
   InstalledContent,
   InstanceDto,
   LaunchProfile,
+  LauncherSnapshot,
   GameLog,
   LogPage,
   LogSession,
@@ -33,6 +34,13 @@ import type {
 } from './types';
 
 const call = invoke;
+
+/* ------------------------------ 状态快照 ------------------------------ */
+
+export const snapshot = {
+  /** 权威状态一次拿全；事件按 `seq` 追平，快照是恢复的唯一依据。 */
+  get: () => call<LauncherSnapshot>('launcher_snapshot'),
+};
 
 /* --------------------------------- 库 --------------------------------- */
 

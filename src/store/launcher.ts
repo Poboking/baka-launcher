@@ -1,13 +1,23 @@
 /**
  * 三个外部 store（库 / 进程 / 任务）+ 一条事件桥。
  *
- * 为什么不用 Context：进度事件 10 Hz，Context 会让整棵树重渲染。这里每个订阅者只取
+ * **状态所有权**：Rust 宿主是权威源（安装态、运行态、任务态、事务态），这里只是投影。
+ * 恢复顺序固定为「先挂监听 → 再拉快照 → 放行比快照新的事件」；事件带 `seq`，
+ * 晚到的旧事件直接丢弃。不要反过来写成「先拉全量再挂监听」——那中间的窗口就是丢事件窗口。
+ *
+ * 为什么不用 Context：进度事件 10 Hz，Context 会让整棵树重渲染。每个订阅者只取
  * 自己那一片快照，没变就是同一个引用（`useSyncExternalStore` 按 Object.is 比对）。
- * 事件只在 `bootstrap()` 里挂一次；不做全局轮询，窗口聚焦时 reconcile 一次。
+ * 不做全局轮询；窗口聚焦时对一次快照。
  */
 import { useSyncExternalStore } from 'react';
-import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
-import type { InstanceDto, LauncherError, ProcessStatus, TaskDto } from '../api/types';
+import { library as libraryApi, process as processApi, snapshot as snapshotApi, tasks as taskApi } from '../api/client';
+import type {
+  InstanceDto,
+  LauncherError,
+  LauncherSnapshot,
+  ProcessStatus,
+  TaskDto,
+} from '../api/types';
 
 /* -------------------------------- 工具 -------------------------------- */
 
@@ -37,7 +47,7 @@ function createStore<T>(initial: T) {
   };
 }
 
-/* --------------------------------- 库 --------------------------------- */
+/* -------------------------------- 库 -------------------------------- */
 
 interface LibraryState {
   items: InstanceDto[];
@@ -47,12 +57,29 @@ interface LibraryState {
 
 const libraryStore = createStore<LibraryState>({ items: [], loaded: false, error: null });
 
+function applyLibrary(items: InstanceDto[]) {
+  libraryStore.set({ items, loaded: true, error: null });
+}
+
 export async function refreshLibrary() {
   try {
-    const items = await libraryApi.list();
-    libraryStore.set({ items, loaded: true, error: null });
+    applyLibrary(await libraryApi.list());
   } catch (raw) {
     libraryStore.set({ ...libraryStore.get(), loaded: true, error: toError(raw) });
+  }
+}
+
+/**
+ * 事件触发的库刷新：只在水位没被更新事件推进时落地。
+ * 否则更旧的一次拉取会覆盖掉更新事件带来的状态。
+ */
+async function pullLibrary() {
+  const mark = lastSeq;
+  try {
+    const items = await libraryApi.list();
+    if (lastSeq === mark) applyLibrary(items);
+  } catch {
+    // 拉取失败不弹错：下一次事件或聚焦会对回来。
   }
 }
 
@@ -77,12 +104,15 @@ interface ProcessState {
 
 const processStore = createStore<ProcessState>({ byId: {} });
 
+function applyProcesses(list: ProcessStatus[]) {
+  const byId: Record<string, ProcessStatus> = {};
+  for (const status of list) byId[status.instanceId] = status;
+  processStore.set({ byId });
+}
+
 export async function refreshProcesses() {
   try {
-    const list = await processApi.list();
-    const byId: Record<string, ProcessStatus> = {};
-    for (const status of list) byId[status.instanceId] = status;
-    processStore.set({ byId });
+    applyProcesses(await processApi.list());
   } catch {
     // 进程读数拿不到不弹错：实例卡会退回到持久化 state。
   }
@@ -122,9 +152,13 @@ function indexTasks(list: TaskDto[]): TaskState {
   return { all: list, activeByInstance };
 }
 
+function applyTasks(list: TaskDto[]) {
+  taskStore.set(indexTasks(list));
+}
+
 export async function refreshTasks() {
   try {
-    taskStore.set(indexTasks(await taskApi.list()));
+    applyTasks(await taskApi.list());
   } catch {
     // 同上：任务表读不到只影响任务中心，不影响库。
   }
@@ -147,54 +181,102 @@ export function useTaskFor(instanceId: string) {
   );
 }
 
+/* ------------------------------- 同步协议 ------------------------------- */
+
+/** 已处理的最高事件序号；快照把它抬到水位。 */
+let lastSeq = 0;
+/** 快照落地前，事件先排队——它们一定比快照新。 */
+let synced = false;
+const buffered: Array<() => void> = [];
+
+function applySnapshot(snap: LauncherSnapshot) {
+  applyLibrary(snap.instances);
+  applyProcesses(snap.processes);
+  applyTasks(snap.tasks);
+  // 快照水位只升不降：它可能晚于已经处理过的事件返回。
+  lastSeq = Math.max(lastSeq, snap.seq);
+}
+
+/** 拉一次完整快照：启动、重载、窗口聚焦都用它对齐。 */
+export async function resync() {
+  try {
+    applySnapshot(await snapshotApi.get());
+  } catch (raw) {
+    libraryStore.set({ ...libraryStore.get(), loaded: true, error: toError(raw) });
+  }
+}
+
+function acceptEvent(seq: unknown, apply: () => void) {
+  if (typeof seq === 'number') {
+    if (seq <= lastSeq) return;
+    lastSeq = seq;
+  }
+  if (synced) apply();
+  else buffered.push(apply);
+}
+
 /* -------------------------------- 事件桥 -------------------------------- */
 
-interface ProcessEvent {
+interface SeqPayload {
+  seq?: number;
+}
+
+interface ProcessEvent extends SeqPayload {
   status?: ProcessStatus;
 }
 
-interface TaskEvent {
+interface TaskEvent extends SeqPayload {
   task?: TaskDto;
 }
 
 let wired = false;
 
-/** 启动时调用一次：先拉一遍全量，再挂事件。 */
+/** 启动时调用一次：**先挂监听**，再拉快照，最后放行排队事件。 */
 export async function bootstrap() {
-  await Promise.all([refreshLibrary(), refreshProcesses(), refreshTasks()]);
   if (wired) return;
   wired = true;
 
   // 事件模块动态载入：首屏只认 `invoke`，事件桥等第一帧之后再挂（主包预算）。
-  // 事件桥挂不上不是致命错：库/详情仍可手动刷新，只是不自动跟随。
+  // 事件桥挂不上不是致命错：快照仍在，手动刷新也照常工作。
   const { listen } = await import('@tauri-apps/api/event').catch(() => ({ listen: null }));
-  if (!listen) return;
 
-  await Promise.all([
-    listen('baka:launcher-instance', () => {
-      void refreshLibrary();
-    }),
-    listen<ProcessEvent>('baka:launcher-process', (event) => {
-      const status = event.payload?.status;
-      if (status) patchProcess(status);
-    }),
-    listen<TaskEvent>('baka:launcher-task', (event) => {
-      const task = event.payload?.task;
-      if (!task) return;
-      upsertTask(task);
-      if (task.state === 'failed' && task.error) {
-        reportError(task.error);
-      }
-      if (task.state === 'succeeded' || task.state === 'failed' || task.state === 'cancelled') {
-        void refreshLibrary();
-      }
-    }),
-  ]);
+  if (listen) {
+    await Promise.all([
+      listen<SeqPayload>('baka:launcher-instance', (event) => {
+        acceptEvent(event.payload?.seq, () => void pullLibrary());
+      }),
+      listen<ProcessEvent>('baka:launcher-process', (event) => {
+        const status = event.payload?.status;
+        if (status) acceptEvent(event.payload?.seq, () => patchProcess(status));
+      }),
+      listen<TaskEvent>('baka:launcher-task', (event) => {
+        const task = event.payload?.task;
+        if (!task) return;
+        acceptEvent(event.payload?.seq, () => {
+          upsertTask(task);
+          if (task.state === 'failed' && task.error) {
+            reportError(task.error);
+          }
+          if (task.state === 'succeeded' || task.state === 'failed' || task.state === 'cancelled') {
+            void pullLibrary();
+          }
+        });
+      }),
+    ]);
+  }
 
-  // 窗口重新聚焦：一次 reconcile（事件可能因为窗口隐藏被合并掉）。
+  try {
+    applySnapshot(await snapshotApi.get());
+  } catch {
+    // 老宿主或浏览器夹具没有快照命令：退回逐项拉取，语义仍然一致。
+    await Promise.all([refreshLibrary(), refreshProcesses(), refreshTasks()]);
+  }
+
+  synced = true;
+  for (const apply of buffered.splice(0)) apply();
+
+  // 窗口重新聚焦：一次 reconcile（窗口隐藏期间事件可能被合并）。
   window.addEventListener('focus', () => {
-    void refreshLibrary();
-    void refreshProcesses();
-    void refreshTasks();
+    void resync();
   });
 }

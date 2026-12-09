@@ -151,6 +151,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       cancellable: false,
     },
   ],
+  launcher_snapshot: () => ({
+    seq: 1,
+    instances,
+    processes: [],
+    tasks: handlers.launcher_task_list({}),
+  }),
   launcher_log_sessions: () => [session, { ...session, id: 'sess-0', exitCode: 0, startedAt: ISO }],
   launcher_log_tail: () => ({ session, chunks: [], truncated: false }),
   launcher_log_read: () => ({ session, chunks: [], truncated: false }),

@@ -1,26 +1,27 @@
-import { invoke } from '@tauri-apps/api/core';
-
 /**
- * 把当前主题的窗口底色交给宿主。
+ * 宿主窗口外观适配：把解析后的底色交给浏览器外壳。
  *
- * WebView 提交首帧之前，屏幕上露出的是宿主窗口的底色；`tauri.conf` 里只能写死一个值，
- * 浅色主题冷启动就会先闪一下深色。这里读的是 `--color-background` 的计算值，宿主
- * 只负责设置，颜色仍然只有 `tokens.css` 一份。
+ * 主题系统只负责算出语义 Token；知道 `launcher_window_background` 这条命令的只有这里。
+ * 以后再要一个 Web 预览环境，换掉本文件即可，主题实现不用动。
  *
+ * 颜色唯一来源仍是 `tokens.css`：这里读 `--color-background` 的计算值，不复制调色板。
  * 浏览器里（`?mock=1`）没有真实宿主，`invoke` 走夹具，直接跳过。
  */
+import { invoke } from '@tauri-apps/api/core';
 
 type Applied = { color: string; done: Promise<void> };
 
 let applied: Applied | null = null;
 
-function currentBackground(): string | null {
+/** 当前主题底色；读不到合法值就返回 null（宿主保留配置里的颜色）。 */
+export function currentBackground(): string | null {
   const value = getComputedStyle(document.documentElement)
     .getPropertyValue('--color-background')
     .trim();
   return /^#[0-9a-f]{6}$/i.test(value) ? value : null;
 }
 
+/** 主题切换后同步窗口底色；同一颜色只发一次，在途请求复用同一个 promise。 */
 export function syncWindowBackground(): Promise<void> {
   if (!('__TAURI_INTERNALS__' in window)) {
     return Promise.resolve();
@@ -29,14 +30,13 @@ export function syncWindowBackground(): Promise<void> {
   if (!color) {
     return Promise.resolve();
   }
-  // 同一颜色只发一次；在途请求也返回同一个 promise，调用方 await 到的是真正落地的时刻。
   if (applied?.color === color) {
     return applied.done;
   }
   const done = invoke('launcher_window_background', { color }).then(
     () => {},
     () => {
-      // 失败就忘掉，下一次主题切换还能重试。
+      // 失败就忘掉：下一次主题切换还能重试。
       if (applied?.color === color) {
         applied = null;
       }
