@@ -1297,8 +1297,6 @@ fn approvals_are_granular_and_persisted() {
 
 #[test]
 fn log_page_marks_truncation_and_keeps_raw_bytes() {
-    use base64::engine::general_purpose::STANDARD as B64;
-    use base64::Engine;
 
     let app = TestDir::new("logpage");
     let host = test_host(app.path()).0;
@@ -1325,8 +1323,10 @@ fn log_page_marks_truncation_and_keeps_raw_bytes() {
     assert_eq!(page.chunks.len(), 1);
     let chunk = &page.chunks[0];
     assert_eq!(chunk.stream, "stdout");
-    let bytes = B64.decode(&chunk.bytes_base64).unwrap();
-    assert_eq!(bytes, vec![0xFF, b'c', b'd'], "只回尾部且逐字节保真");
+    assert_eq!(
+        chunk.text, "\u{FFFD}cd",
+        "只回尾部；坏字节变替换符而不是丢行"
+    );
     assert!(chunk.truncated);
 }
 
@@ -1334,8 +1334,9 @@ fn log_page_marks_truncation_and_keeps_raw_bytes() {
 #[test]
 fn log_page_stays_within_ipc_budget() {
     assert!(super::logs::DEFAULT_MAX_BYTES <= super::logs::MAX_PAGE_BYTES);
-    // 两条流 × 每流上限 ×（base64 4/3）+ JSON 外壳，仍要留在 256 KB 以内。
-    let worst = super::logs::MAX_PAGE_BYTES * 2 * 4 / 3;
+    // 宿主现在回文本：GBK 的 2 字节变成 UTF-8 的 3 字节，最坏放大 1.5 倍；
+    // 两条流 × 每流上限 × 1.5 + JSON 外壳，仍要留在 256 KB 以内。
+    let worst = super::logs::MAX_PAGE_BYTES * 2 * 3 / 2;
     assert!(
         worst < 256 * 1024,
         "最坏日志页 {worst} 字节，超过单次 IPC 预算"
@@ -1606,8 +1607,6 @@ fn start_stop_lifecycle_clears_lock_and_marks_user_stop() {
 
 #[test]
 fn log_pump_keeps_non_utf8_bytes_and_session_totals() {
-    use base64::engine::general_purpose::STANDARD as B64;
-    use base64::Engine;
 
     let app = TestDir::new("logs");
     let witness = TestDir::new("logs-witness");
@@ -1634,21 +1633,17 @@ fn log_pump_keeps_non_utf8_bytes_and_session_totals() {
     )
     .unwrap();
     assert_eq!(page.chunks.len(), 1);
-    let bytes = B64.decode(&page.chunks[0].bytes_base64).unwrap();
+    let text = &page.chunks[0].text;
     assert!(
-        bytes
-            .windows(20)
-            .any(|window| window == b"[launcher-test]hello"),
+        text.contains("[launcher-test]hello"),
         "stdout 必须带上夹具标记"
     );
     assert!(
-        bytes
-            .windows(4)
-            .any(|window| window == [0xFF, 0xFE, 0x80, b'\n']),
-        "非法 UTF-8 字节必须逐字节保真"
+        text.contains('\u{FFFD}'),
+        "非法 UTF-8 字节变成替换符，不能丢行"
     );
 
-    // 事件通道同样只送原始字节（base64），宿主不解码
+    // 事件通道同样发已解码文本（宿主单源解码）
     let sink = events.lock().unwrap();
     let log_events: Vec<&Value> = sink
         .iter()
@@ -1659,20 +1654,17 @@ fn log_pump_keeps_non_utf8_bytes_and_session_totals() {
     assert!(
         log_events
             .iter()
-            .all(|payload| payload.get("bytesBase64").and_then(Value::as_str).is_some()),
-        "日志事件载荷必须是 bytesBase64 而不是已解码文本"
+            .all(|payload| payload.get("text").and_then(Value::as_str).is_some()),
+        "日志事件载荷必须是已解码文本"
     );
-    let emitted: Vec<u8> = log_events
+    let emitted: String = log_events
         .iter()
         .filter(|payload| payload["sessionId"] == session_id.as_str())
-        .filter_map(|payload| payload["bytesBase64"].as_str())
-        .flat_map(|text| B64.decode(text).unwrap())
+        .filter_map(|payload| payload["text"].as_str())
         .collect();
     assert!(
-        emitted
-            .windows(20)
-            .any(|window| window == b"[launcher-test]hello"),
-        "事件流里也要能拼回同一段字节"
+        emitted.contains("[launcher-test]hello"),
+        "事件流里也要能拼回同一段文本"
     );
     drop(sink);
 

@@ -313,7 +313,8 @@ export interface LogSession {
 export interface LogChunk {
   stream: string;
   ts: number;
-  bytesBase64: string;
+  /** 宿主已解码的文本（编码顺序：实例声明 → 严格 UTF-8 → GB18030）。 */
+  text: string;
   truncated: boolean;
 }
 

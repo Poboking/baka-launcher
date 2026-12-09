@@ -1,14 +1,14 @@
 /**
  * 日志：会话列表 + 尾部文本页。
  *
- * 宿主送原始字节（base64），解码与行切分在这里做：UTF-8 严格失败退 GB18030。
- * 一页默认 256 KB，超出只显示最近一段（`truncated`），不做全量加载。
+ * 宿主单源解码（实例声明 → 严格 UTF-8 → GB18030），这里只做行切分与展示。
+ * 一页默认 64 KB/流，超出只显示最近一段（`truncated`），不做全量加载。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { logs as logApi } from '../../api/client';
 import type { GameLog, LogPage, LogSession } from '../../api/types';
 import { copy, f } from '../../copy';
-import { decodeLogChunk, formatBytes, formatDate } from '../../lib/format';
+import { formatBytes, formatDate } from '../../lib/format';
 import { reportFrom } from '../../store/launcher';
 
 export default function LogsPanel({
@@ -83,7 +83,7 @@ export default function LogsPanel({
   };
 
   const chunk = page?.chunks.find((item) => item.stream === stream) ?? null;
-  const text = chunk ? decodeLogChunk(chunk.bytesBase64) : '';
+  const text = chunk?.text ?? '';
   const hasStream = (name: string) => page?.chunks.some((item) => item.stream === name) ?? false;
 
   return (

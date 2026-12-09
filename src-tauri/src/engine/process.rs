@@ -746,6 +746,8 @@ fn attach(
     }
 
     let counters = Arc::new(logs::StreamCounters::default());
+    // 日志解码的唯一输入：玩家在实例上声明过的编码（没声明就让宿主探测）。
+    let encoding = logs::encoding_hint_of(instance);
     let mut pumps = Vec::new();
     if let Some(stdout) = spawned.child.stdout.take() {
         pumps.push(logs::spawn_pump(
@@ -756,6 +758,7 @@ fn attach(
             logs_dir.join(format!("{session_id}.stdout.log")),
             Box::new(stdout),
             counters.clone(),
+            encoding.clone(),
         ));
     }
     if let Some(stderr) = spawned.child.stderr.take() {
@@ -767,6 +770,7 @@ fn attach(
             logs_dir.join(format!("{session_id}.stderr.log")),
             Box::new(stderr),
             counters.clone(),
+            encoding.clone(),
         ));
     }
 

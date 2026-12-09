@@ -1,8 +1,8 @@
 //! 日志采集与读取（§12.1）。
 //!
 //! 口径：
-//! - **宿主不解码**：泵线程逐块读原始字节、原样写会话文件，事件里带 **base64**；
-//!   解码（BOM / UTF-8 有效性 / fallback）在 TS 侧用既有编码探测单源做——宿主不做第二套；
+//! - **宿主单源解码**：泵线程逐块读、**原样写会话文件**（导出诊断包要字节），发给界面的一律是
+//!   已解码文本；顺序是 实例声明的编码 → 严格 UTF-8 → GB18030（DESIGN §12，X-7 已裁定）；
 //! - **按启动分文件**：`{sessionId}.stdout.log` / `.stderr.log` / `.json`，不覆盖历史；
 //! - **节流**：≥64 KiB 或 ≥100 ms 合并一次事件（10k 行/秒的进程不会把 UI 打爆）；
 //! - **读有上限**：`launcher_log_tail` / `launcher_log_read` 只回尾部一段（默认 1 MiB / 路），
@@ -14,8 +14,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD as B64;
-use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -29,9 +27,9 @@ pub const LOG_EMIT_BYTES: usize = 64 * 1024;
 pub const LOG_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 /// 单条流单次读取的默认页（与实时推送同量级：64 KB 文本）。
 pub const DEFAULT_MAX_BYTES: u64 = 64 * 1024;
-/// 硬上限：两条流的 base64 合计要留在单次 IPC 256 KB 的预算里，
-/// 所以每流最多 88 KB 原文（≈117 KB base64），再多就分页。
-pub const MAX_PAGE_BYTES: u64 = 88 * 1024;
+/// 硬上限：宿主回的是文本，GBK 的 2 字节会变成 UTF-8 的 3 字节（最坏 1.5 倍），
+/// 两条流各 64 KB 原始字节 ⇒ 最坏 192 KB 文本，仍留在单次 IPC 256 KB 的预算里。
+pub const MAX_PAGE_BYTES: u64 = 64 * 1024;
 
 /// 两条流的累计字节数（泵线程写、监视线程在会话收尾时读）。
 #[derive(Debug, Default)]
@@ -71,14 +69,71 @@ pub struct LogSessionDto {
     pub stderr_bytes: u64,
 }
 
-/// 一块**原始字节**（宿主不解码；`stream` 告诉前端该用哪条解码通道）。
+/// 一块**已解码文本**：解码单源在宿主，界面拿到的就是能直接画的字符串。
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LogChunkDto {
     pub stream: String,
     pub ts: u64,
-    pub bytes_base64: String,
+    pub text: String,
     pub truncated: bool,
+}
+
+/// 读日志时的编码输入。摘要读不到就当没声明：日志页不该因为摘要坏了而打不开。
+fn encoding_of_instance(layout: &LauncherLayout, instance_id: &str) -> Option<String> {
+    store::load_instance(layout, instance_id)
+        .ok()
+        .and_then(|instance| encoding_hint_of(&instance))
+}
+
+/// 实例声明的编码（`encoding` 是自由形状：字符串，或对象里带 `name`/`label` 之类）。
+pub(crate) fn encoding_hint_of(instance: &StoredInstance) -> Option<String> {
+    match instance.encoding.as_ref()? {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Object(map) => map.values().find_map(|value| value.as_str())
+            .map(str::to_string),
+        _ => None,
+    }
+}
+
+/// 编码名 → encoding_rs 句柄。认不出来就当没声明，走探测。
+fn encoding_of(hint: Option<&str>) -> Option<&'static encoding_rs::Encoding> {
+    let hint = hint?.trim().to_ascii_lowercase();
+    if hint.is_empty() {
+        return None;
+    }
+    if hint.contains("shift")
+        || hint.contains("sjis")
+        || hint.contains("cp932")
+        || hint.contains("jis")
+    {
+        return Some(encoding_rs::SHIFT_JIS);
+    }
+    if hint.contains("gb") || hint.contains("18030") || hint.contains("936") {
+        return Some(encoding_rs::GB18030);
+    }
+    if hint.contains("utf") {
+        return Some(encoding_rs::UTF_8);
+    }
+    None
+}
+
+/// 字节 → 文本。宿主不再把原始字节丢给前端：era 游戏的日志是 UTF-8 与 GBK 混着长的。
+///
+/// 顺序（DESIGN §12）：实例声明 → 严格 UTF-8 → GB18030。声明只 win 在"玩家明确选过"，
+/// 探测只对未声明的实例生效；坏字节一律替换符，不抛错、不吞行。
+pub(crate) fn decode_text(bytes: &[u8], hint: Option<&str>) -> String {
+    if let Some(encoding) = encoding_of(hint) {
+        let (text, _, _) = encoding.decode(bytes);
+        return text.into_owned();
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => {
+            let (text, _, _) = encoding_rs::GB18030.decode(bytes);
+            text.into_owned()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -326,6 +381,7 @@ fn file_ts_ms(path: &Path) -> u64 {
 fn page_of(
     layout: &LauncherLayout,
     instance_id: &str,
+    encoding: Option<&str>,
     session: LogSessionDto,
     query: &LogQuery,
 ) -> LauncherResult<LogPageDto> {
@@ -351,7 +407,7 @@ fn page_of(
         chunks.push(LogChunkDto {
             stream: stream.to_string(),
             ts: file_ts_ms(&path),
-            bytes_base64: B64.encode(&bytes),
+            text: decode_text(&bytes, encoding),
             truncated: cut,
         });
     }
@@ -388,7 +444,7 @@ pub fn tail(
             }
         },
     };
-    page_of(layout, instance_id, session, query)
+    page_of(layout, instance_id, encoding_of_instance(layout, instance_id).as_deref(), session, query)
 }
 
 /// 按 `sessionId` 读（`launcher_log_read`）：会话必须属于某个实例。
@@ -398,7 +454,7 @@ pub fn read(
     query: &LogQuery,
 ) -> LauncherResult<LogPageDto> {
     let (instance_id, session) = find_session(layout, session_id)?;
-    page_of(layout, &instance_id, session, query)
+    page_of(layout, &instance_id, encoding_of_instance(layout, &instance_id).as_deref(), session, query)
 }
 
 /// 导出用的字节块（原生保存对话框由命令层弹，**写盘与对话框同一命令**）。
@@ -472,7 +528,9 @@ pub fn export_bytes(
 
 /* ------------------------------- 日志泵 ------------------------------- */
 
-/// 起一条泵线程：逐块读 → 写会话文件 → 节流发事件（base64，宿主不解码）。
+/// 起一条泵线程：逐块读 → 原样写会话文件 → 节流发事件（**已解码文本**）。
+///
+/// 文件里仍是原始字节（导出的诊断包要字节原样）；解码只发生在发给界面这一层。
 pub fn spawn_pump(
     host: Arc<LauncherHost>,
     instance_id: String,
@@ -481,6 +539,7 @@ pub fn spawn_pump(
     path: PathBuf,
     mut reader: Box<dyn Read + Send>,
     counters: Arc<StreamCounters>,
+    encoding: Option<String>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::Builder::new()
         .name(format!("launcher-log-{stream}-{instance_id}"))
@@ -494,6 +553,8 @@ pub fn spawn_pump(
             };
             let mut buf = vec![0u8; 8 * 1024];
             let mut pending: Vec<u8> = Vec::new();
+            // 块边界可能切在多字节字符中间：UTF-8 路径下把不完整的尾字节留到下一块。
+            let mut carry: Vec<u8> = Vec::new();
             let mut last_emit = Instant::now();
             loop {
                 match reader.read(&mut buf) {
@@ -506,7 +567,16 @@ pub fn spawn_pump(
                         if pending.len() >= LOG_EMIT_BYTES
                             || last_emit.elapsed() >= LOG_EMIT_INTERVAL
                         {
-                            emit_chunk(&host, &instance_id, &session_id, stream, &pending);
+                            emit_chunk(
+                                &host,
+                                &instance_id,
+                                &session_id,
+                                stream,
+                                &pending,
+                                encoding.as_deref(),
+                                &mut carry,
+                                false,
+                            );
                             pending.clear();
                             last_emit = Instant::now();
                         }
@@ -516,27 +586,59 @@ pub fn spawn_pump(
                 }
             }
             if !pending.is_empty() {
-                emit_chunk(&host, &instance_id, &session_id, stream, &pending);
+                emit_chunk(
+                    &host,
+                    &instance_id,
+                    &session_id,
+                    stream,
+                    &pending,
+                    encoding.as_deref(),
+                    &mut carry,
+                    true,
+                );
             }
             let _ = file.flush();
         })
         .expect("日志泵线程必须起得来")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_chunk(
     host: &LauncherHost,
     instance_id: &str,
     session_id: &str,
     stream: &str,
     bytes: &[u8],
+    encoding: Option<&str>,
+    carry: &mut Vec<u8>,
+    flush: bool,
 ) {
+    let mut all = std::mem::take(carry);
+    all.extend_from_slice(bytes);
+    // 只有"没声明编码、且按 UTF-8 只是尾巴没长齐"时才留 carry；真非法字节整块交给探测。
+    let cut = if flush || encoding.is_some() {
+        all.len()
+    } else {
+        match std::str::from_utf8(&all) {
+            Ok(_) => all.len(),
+            Err(err) if err.error_len().is_none() => err.valid_up_to(),
+            Err(_) => all.len(),
+        }
+    };
+    if cut < all.len() {
+        *carry = all[cut..].to_vec();
+    }
+    let text = decode_text(&all[..cut], encoding);
+    if text.is_empty() {
+        return;
+    }
     host.emit_event(
         EVENT_LOG,
         json!({
             "instanceId": instance_id,
             "sessionId": session_id,
             "stream": stream,
-            "bytesBase64": B64.encode(bytes),
+            "text": text,
         }),
     );
 }
