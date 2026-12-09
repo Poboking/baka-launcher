@@ -134,7 +134,8 @@
     },
     "kindDir": "本地目录",
     "kindHttps": "HTTPS",
-    "pickIndexDir": "选择索引目录"
+    "pickIndexDir": "选择索引目录",
+    "more": "还有 {total} 个，继续显示"
   },
   "logs": {
     "empty": "还没有运行记录",

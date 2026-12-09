@@ -185,6 +185,8 @@ function PackageRow({
   );
 }
 
+const VISIBLE_STEP = 60;
+
 export default function WorkshopView() {
   const { items: instances } = useLibrary();
   const [sources, setSources] = useState<WorkshopSource[]>([]);
@@ -196,6 +198,8 @@ export default function WorkshopView() {
   const [installed, setInstalled] = useState<InstalledContent[]>([]);
   const [updates, setUpdates] = useState<WorkshopUpdate[]>([]);
   const [busy, setBusy] = useState<Busy>(null);
+  // 索引里可能上千个包：先画 60 行，玩家要更多再给他。200 行一次铺满只在拖慢首帧。
+  const [visible, setVisible] = useState(VISIBLE_STEP);
   const ask = useAsk();
 
   const active = sources.find((source) => source.id === activeId) ?? sources[0];
@@ -274,6 +278,10 @@ export default function WorkshopView() {
     },
     [],
   );
+
+  useEffect(() => {
+    setVisible(VISIBLE_STEP);
+  }, [packages]);
 
   useEffect(() => {
     if (!active) {
@@ -495,7 +503,7 @@ export default function WorkshopView() {
 
       {active && packages !== null && packages.length > 0 && (
         <ul className="rows">
-          {packages.map((item) => (
+          {packages.slice(0, visible).map((item) => (
             <PackageRow
               key={`${item.id}@${item.version}`}
               item={item}
@@ -507,6 +515,18 @@ export default function WorkshopView() {
               onUninstall={() => void uninstall(item)}
             />
           ))}
+          {packages.length > visible && (
+            <li className="row-item">
+              <div className="row-main">
+                <button
+                  className="button ghost"
+                  onClick={() => setVisible((count) => count + VISIBLE_STEP)}
+                >
+                  {f(copy.workshop.more, { total: packages.length - visible })}
+                </button>
+              </div>
+            </li>
+          )}
         </ul>
       )}
 
