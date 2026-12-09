@@ -5,7 +5,7 @@
  * 首屏只加载库（主包预算 ≤250 KB raw）。
  */
 import { lazy, Suspense, useEffect, useState } from 'react';
-import { copy, errorText, f } from './copy';
+import { copy, errorHeadline, f } from './copy';
 import { process as processApi } from './api/client';
 import { bootstrap, reportError, useLibrary } from './store/launcher';
 import { useAsk } from './components/Ask';
@@ -29,17 +29,16 @@ export function ErrorNotice() {
   return (
     <div className="notice" role="alert">
       <div className="notice-line">
-        {/* 宿主给的是已经写好的玩家话（按场景具体到"这个目录还没经过批准"）；
-            没有 message 才退回按码映射，最后才用通用句。原始错误只在下面的技术详情。 */}
-        <span className="notice-text">{error.message || errorText(error.code)}</span>
+        {/* 主行只认错误码对应的本地文案；宿主 message 是原始排障串，只能进技术详情。 */}
+        <span className="notice-text">{errorHeadline(error)}</span>
         <button className="ghost tiny" onClick={() => reportError(null)}>
           {copy.actions.close}
         </button>
       </div>
-      {error.detail && (
+      {(error.detail || error.message) && (
         <details className="detail">
           <summary>{copy.misc.details}</summary>
-          <pre>{error.detail}</pre>
+          <pre>{[error.message, error.detail].filter(Boolean).join('\n\n')}</pre>
         </details>
       )}
     </div>

@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import { tasks as taskApi } from '../api/client';
 import { useAsk } from '../components/Ask';
-import { copy, f, kindText, taskLine, taskStateText } from '../copy';
+import { copy, errorHeadline, f, kindText, taskLine, taskStateText } from '../copy';
 import { formatDate } from '../lib/format';
 import { refreshTasks, reportFrom, useLibrary, useTasks } from '../store/launcher';
 
@@ -95,7 +95,7 @@ export default function TasksView() {
                     </span>
                   )}
                   {task.state === 'failed' && task.error && (
-                    <p className="row-error">{task.error.message || copy.errors.generic}</p>
+                    <p className="row-error">{errorHeadline(task.error)}</p>
                   )}
                   {task.error && task.error.detail && (
                     <details className="detail">

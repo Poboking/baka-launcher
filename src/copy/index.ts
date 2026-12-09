@@ -18,6 +18,12 @@ export function errorText(code: string | undefined): string {
   return copy.errors.generic;
 }
 
+/** 错误面主文案：先按错误码取本地文案；只有宿主没给码时才退回 message。
+ *  Rust 的 message 是给排障看的原始串，一律进「技术详情」，不上主行。 */
+export function errorHeadline(error: { code?: string; message?: string }): string {
+  return error.code ? errorText(error.code) : error.message || copy.errors.generic;
+}
+
 export function stateText(state: string): string {
   return state in copy.state ? copy.state[state as keyof typeof copy.state] : state;
 }

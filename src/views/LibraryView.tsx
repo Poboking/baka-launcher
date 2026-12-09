@@ -8,7 +8,7 @@ import { useCallback, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { catalog, games, library as libraryApi, pick, process as processApi } from '../api/client';
 import type { CandidateExecutable, InstanceDto } from '../api/types';
-import { copy, f, stateText, taskLine } from '../copy';
+import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
 import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../lib/era';
 import { lastSegment } from '../lib/format';
 import { refreshLibrary, refreshTasks, reportFrom, reportError, useLibrary, useProcess, useTaskFor } from '../store/launcher';
@@ -269,7 +269,7 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
         <div className="empty">
           <div className="empty-mark">ば</div>
           <div className="empty-title">{copy.library.loadFailed}</div>
-          <div className="empty-hint">{error.message || copy.errors.generic}</div>
+          <div className="empty-hint">{errorHeadline(error)}</div>
           <div className="empty-actions">
             <button className="button primary" onClick={() => void refreshLibrary()}>
               {copy.actions.retry}
