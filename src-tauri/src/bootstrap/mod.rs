@@ -31,6 +31,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             resolved.layout.root().display()
         );
     }
+    // WebView2 的 profile/cache 跟着数据根走；窗口配置里 `create:false`，这里手动建。
+    let webview_cache = resolved.layout.root().join("webview");
 
     // 内置运行时驱动先登记：实例声明 runtimeId 时才有驱动可查。
     games::register_drivers();
@@ -53,10 +55,48 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("[setup] 启动器宿主重复登记");
     }
 
+    create_main_window(app, &webview_cache)?;
+
     // 窗口 `visible:false`：等前端握手再 show，避免"先看见一个空窗口"。
     attach_geometry_memory(app);
     spawn_show_fallback(app);
+    drop_legacy_webview_cache(app);
     Ok(())
+}
+
+/// 按 `tauri.conf.json` 的窗口配置建主窗口，只覆盖 WebView2 数据目录。
+fn create_main_window(
+    app: &mut tauri::App,
+    webview_cache: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .cloned()
+        .ok_or("窗口配置缺失：tauri.conf.json 里没有 main 窗口")?;
+    std::fs::create_dir_all(webview_cache)?;
+    tauri::WebviewWindowBuilder::from_config(app, &config)?
+        .data_directory(webview_cache.to_path_buf())
+        .build()?;
+    Ok(())
+}
+
+/// 缓存已经改落数据根之后，把旧 `%LOCALAPPDATA%\...\EBWebView` 清掉。
+///
+/// 只删 WebView2 的缓存目录；窗口状态、存档、实例都不在这里。后台删，不拖首帧。
+fn drop_legacy_webview_cache(app: &tauri::App) {
+    let Ok(local) = app.path().app_local_data_dir() else {
+        return;
+    };
+    let old = local.join("EBWebView");
+    if !old.is_dir() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = std::fs::remove_dir_all(old);
+    });
 }
 
 /// 故障保护：前端崩在挂载前也要把窗口放出来。正常启动不靠它——握手会比它早。
@@ -114,9 +154,10 @@ fn attach_geometry_memory(app: &tauri::App) {
                 let running = live_instance_count(watcher.app_handle());
                 if running > 0 {
                     api.prevent_close();
-                    let _ = watcher
-                        .app_handle()
-                        .emit("baka:launcher-close", serde_json::json!({ "count": running }));
+                    let _ = watcher.app_handle().emit(
+                        "baka:launcher-close",
+                        serde_json::json!({ "count": running }),
+                    );
                 }
             }
         }
