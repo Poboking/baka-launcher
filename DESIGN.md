@@ -108,7 +108,7 @@ data/
   tmp/
 ```
 
-两棵根：配置根 `%APPDATA%\<bundle>\launcher\` 只放 `storage.json`、`window.json` 这类 KB 级状态；上面的 `data/` 是数据根。首次启动选系统盘之外剩余空间最大的固定盘下的 `BakaLauncher`，不把实例写进 Roaming；旧布局原地采纳，由玩家显式迁移（`storage-migration.json` 台账，失败可回滚）。`storage.json` 损坏时 fail-closed，不静默退回系统盘。迁移是后台任务（10 Hz 进度、不可取消、成功后重启），库页盘点 15 s 缓存并在清理/迁移后立即失效。
+两棵根：配置根 `%APPDATA%\<bundle>\launcher\` 只放 `storage.json`、`window.json` 这类 KB 级状态；上面的 `data/` 是数据根。首次启动选系统盘之外剩余空间最大的固定盘下的 `BakaLauncher`，不把实例写进 Roaming；旧布局原地采纳，由玩家显式迁移（`storage-migration.json` 台账，失败可回滚）。`storage.json` 损坏时 fail-closed，不静默退回系统盘。迁移是后台任务（10 Hz 进度、不可取消、成功后重启），库页盘点 15 s 缓存并在清理/迁移后立即失效。WebView2 的 profile/cache 也按数据根落在 `webview/`，不再写 `%LOCALAPPDATA%`；旧缓存目录启动时清掉。
 
 `instance.json`（schemaVersion=2）：
 
