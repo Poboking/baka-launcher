@@ -14,7 +14,7 @@
 //! 实例目录名 = 宿主生成的 id（UUID 形态：ASCII 字母数字 + `-`），**绝不用用户输入拼路径**
 //! （重名 / 中文 / 表情 / `..` 全在这一层无效化）。
 
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 
@@ -196,25 +196,13 @@ pub fn path_has_prefix(root: &Path, target: &Path) -> bool {
         match (root_parts.next(), target_parts.next()) {
             (None, _) => return true,
             (Some(a), Some(b)) => {
-                if !component_eq(a, b) {
+                if !crate::platform::fs::path_component_eq(a, b) {
                     return false;
                 }
             }
             (Some(_), None) => return false,
         }
     }
-}
-
-#[cfg(windows)]
-fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
-    a.as_os_str()
-        .to_string_lossy()
-        .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
-}
-
-#[cfg(not(windows))]
-fn component_eq(a: Component<'_>, b: Component<'_>) -> bool {
-    a.as_os_str() == b.as_os_str()
 }
 
 /// 相对路径 → 绝对路径（不碰盘；只做词法拼装 + 组件级包含复核）。
@@ -239,25 +227,13 @@ pub fn assert_not_reparse(path: &Path) -> LauncherResult<()> {
         // 不存在 = 无话可说（新建落点由调用方自己保证父目录干净）
         Err(_) => return Ok(()),
     };
-    if is_reparse(&meta) {
+    if crate::platform::fs::is_link_like(&meta) {
         return Err(escape(
             "路径是符号链接 / junction，拒绝穿越",
             path.display().to_string(),
         ));
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn is_reparse(meta: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn is_reparse(meta: &std::fs::Metadata) -> bool {
-    meta.file_type().is_symlink()
 }
 
 /// 从 `root` 到 `target` 的**每一段已存在组件**都不得是 reparse point（含 `root` 自己）。

@@ -11,9 +11,10 @@
 use std::collections::BTreeMap;
 
 use crate::core::runtime::{
-    LaunchSpec, PrepareContext, PrepareError, ProbeIssue, RuntimeCapabilities, RuntimeDriver,
+    InProcessSpec, LaunchSpec, PrepareContext, PrepareError, ProbeIssue, RuntimeCapabilities,
+    RuntimeDriver, RuntimePlan, INPROCESS_ENTRY_SYMBOL,
 };
-use crate::core::runtime_pkg::RuntimePackage;
+use crate::core::runtime_pkg::{RuntimeHostKind, RuntimePackage};
 use crate::engine::paths;
 use crate::engine::process::{build_env, validate_argv};
 
@@ -31,9 +32,10 @@ impl ExternalRuntimeDriver {
     }
 
     fn entry_path(&self) -> Result<PathBuf, PrepareError> {
-        let entry = paths::resolve_relative(&self.root, self.package.entry_relative()).map_err(|err| {
-            PrepareError::new("运行时入口路径不可用").detail(err.detail.unwrap_or(err.message))
-        })?;
+        let entry =
+            paths::resolve_relative(&self.root, self.package.entry_relative()).map_err(|err| {
+                PrepareError::new("运行时入口路径不可用").detail(err.detail.unwrap_or(err.message))
+            })?;
         if !entry.is_file() {
             return Err(PrepareError::new("运行时入口文件缺失").detail(entry.display().to_string()));
         }
@@ -123,6 +125,35 @@ impl RuntimeDriver for ExternalRuntimeDriver {
             kill_tree_on_close: true,
         })
     }
+
+    /// 进程内形态：`kind=lib/framework` 的包**只能**走这里。
+    ///
+    /// 三处与进程形态不同，都是形态本身决定的，不是妥协：
+    /// - 没有 argv 模板也能跑（`args` 为空就是空表），所以不套 `expand` 的非空闸；
+    /// - 没有 cwd / env 的概念，运行根直接给 `data_root`；
+    /// - 入口符号是宿主的 C ABI，包清单改不了（改了就是隐式加载任意符号）。
+    fn plan(&self, ctx: &PrepareContext) -> Result<RuntimePlan, PrepareError> {
+        match self.package.host_kind() {
+            RuntimeHostKind::Process => self.prepare(ctx).map(RuntimePlan::Process),
+            RuntimeHostKind::InProcess => {
+                let entry = self.entry_path()?;
+                let args = if self.package.args.is_empty() {
+                    Vec::new()
+                } else {
+                    self.expand(ctx, &entry)?
+                };
+                validate_argv(&args).map_err(|err| {
+                    PrepareError::new(err.message).detail(err.detail.unwrap_or_default())
+                })?;
+                Ok(RuntimePlan::InProcess(InProcessSpec {
+                    data_root: ctx.game_root.clone(),
+                    library: entry,
+                    symbol: INPROCESS_ENTRY_SYMBOL.to_string(),
+                    args,
+                }))
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -171,7 +202,9 @@ mod tests {
         let mut bad = package(vec!["-jar", "{entry}"]);
         bad.entry = "../outside.jar".to_string();
         let driver = ExternalRuntimeDriver::new(bad, root.clone());
-        let err = driver.prepare(&context(game.clone())).expect_err("逃逸入口必须拒");
+        let err = driver
+            .prepare(&context(game.clone()))
+            .expect_err("逃逸入口必须拒");
         assert!(err.message.contains("入口"), "{}", err.message);
 
         let good = package(vec!["-jar", "{entry}", "{gameRoot}", "{instanceId}"]);
@@ -204,6 +237,46 @@ mod tests {
             .prepare(&context(root.clone()))
             .expect_err("空模板必须拒");
         assert!(err.message.contains("参数模板"), "{}", err.message);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 风险：进程内运行时（`kind=lib`）被当成进程起——在禁止 `execve` 的平台上是假成功，
+    /// 在桌面上则会拿 `.so`/`.dylib` 去 `Command::new`，报一句和玩家无关的 OS 错。
+    #[test]
+    fn in_process_package_plans_in_process_not_a_process() {
+        let root = std::env::temp_dir().join(format!("baka-ext-lib-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("libera.so"), b"fake").unwrap();
+        let mut lib = package(Vec::new());
+        lib.kind = "lib".to_string();
+        lib.entry = "libera.so".to_string();
+        let driver = ExternalRuntimeDriver::new(lib, root.clone());
+        let plan = driver
+            .plan(&context(root.clone()))
+            .expect("进程内包必须能出计划");
+        match plan {
+            RuntimePlan::InProcess(spec) => {
+                assert_eq!(spec.data_root, root);
+                assert_eq!(spec.library, root.join("libera.so"));
+                assert_eq!(spec.symbol, INPROCESS_ENTRY_SYMBOL);
+                assert!(spec.args.is_empty(), "没写模板就是空参数，不是错误");
+            }
+            other => panic!("进程内包不许变成进程形态：{}", other.host_kind()),
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 风险：老包（`kind=jar`）走 `plan` 时形态变了，Kotera 桌面链路被静默改道。
+    #[test]
+    fn process_package_plans_as_process() {
+        let root = std::env::temp_dir().join(format!("baka-ext-proc-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("kotera-host.jar"), b"fake").unwrap();
+        let driver = ExternalRuntimeDriver::new(package(vec!["-jar", "{entry}"]), root.clone());
+        let plan = driver
+            .plan(&context(root.clone()))
+            .expect("进程包必须能出计划");
+        assert_eq!(plan.host_kind(), "process");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

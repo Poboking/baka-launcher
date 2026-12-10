@@ -157,7 +157,7 @@ impl RuntimeDriver for EmueraDriver {
                 continue;
             }
             // 只读探针：不写测试文件，避免在玩家存档根里留垃圾。
-            if is_readonly(root) {
+            if crate::platform::fs::is_readonly(root) {
                 issues.push(ProbeIssue {
                     code: "save-root-readonly".to_string(),
                     message: "存档目录只读，存档不会写入".to_string(),
@@ -207,18 +207,6 @@ impl RuntimeDriver for EmueraDriver {
             kill_tree_on_close: true,
         })
     }
-}
-
-#[cfg(windows)]
-fn is_readonly(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .map(|meta| meta.permissions().readonly())
-        .unwrap_or(false)
-}
-
-#[cfg(not(windows))]
-fn is_readonly(_path: &Path) -> bool {
-    false
 }
 
 /// 组合根调用：把内置驱动登记进引擎注册表（宿主不 import 具体驱动）。

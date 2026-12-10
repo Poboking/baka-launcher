@@ -19,7 +19,8 @@ use serde::{Deserialize, Serialize};
 use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::core::runtime::RuntimeCapabilities;
 use crate::core::runtime_pkg::{
-    RuntimeFile, RuntimePackage, MANIFEST_NAME, PLACEHOLDERS, RUNTIME_PKG_SCHEMA, SIGNATURE_NAME,
+    RuntimeFile, RuntimeHostKind, RuntimePackage, MANIFEST_NAME, PLACEHOLDERS, RUNTIME_PKG_SCHEMA,
+    SIGNATURE_NAME,
 };
 use crate::engine::signed;
 use crate::engine::{paths, store, trust};
@@ -223,7 +224,10 @@ fn manifest_problem(package: &RuntimePackage) -> Option<String> {
         return Some(format!("运行时版本形状非法：{}", package.version));
     }
     if package.kind != "jar" && package.kind != "exe" {
-        return Some(format!("kind 只认 jar / exe，读到 {}", package.kind));
+        return Some(format!(
+            "kind 只认 jar / exe / lib / framework，读到 {}",
+            package.kind
+        ));
     }
     if package.files.is_empty() {
         return Some("files 不能为空".to_string());
@@ -547,6 +551,12 @@ fn evaluate(dir: &Path, package: &RuntimePackage) -> (bool, Vec<String>) {
             Some(min) => format!("需要 JDK {min} 或更高版本（本机没找到 java）"),
             None => "需要 JDK（本机没找到 java）".to_string(),
         });
+    }
+    // 进程内包能装、能校验、能回滚，但**本机承载器**是另一回事：如实标不可用。
+    if package.host_kind() == RuntimeHostKind::InProcess
+        && !crate::platform::caps::current().inprocess_host
+    {
+        issues.push("本机还不能承载进程内运行时（缺加载器 / 画面面 / 输入转发）".to_string());
     }
     let available = issues.is_empty();
     (available, issues)

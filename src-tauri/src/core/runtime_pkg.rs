@@ -58,8 +58,74 @@ impl RuntimePackage {
         &self.entry
     }
 
+    /// 宿主形态：**由 `kind` 派生**，不额外占字段。
+    ///
+    /// 这样 `schemaVersion=1` 的老包（`jar` / `exe`）不需要迁移就落在进程形态；
+    /// 新包用 `lib`（C ABI 动态库）或 `framework`（平台包入口）声明进程内形态。
+    /// 老启动器读到未知 `kind` 会直接拒装（`manifest_problem`），不会误当 exe 起。
+    pub fn host_kind(&self) -> RuntimeHostKind {
+        match self.kind.as_str() {
+            "lib" | "framework" => RuntimeHostKind::InProcess,
+            _ => RuntimeHostKind::Process,
+        }
+    }
+
     /// `id@version`：装到盘上的目录名与驱动 id 都从这里来。
     pub fn tag(&self) -> String {
         format!("{}@{}", self.id, self.version)
+    }
+}
+
+/// 运行时包的宿主形态（与 `core::runtime::RuntimePlan` 一一对应）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeHostKind {
+    Process,
+    InProcess,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 风险：给能力位加字段后，旧清单（只写了四个位）被判成坏包，已装运行时全部变不可用。
+    #[test]
+    fn old_manifest_with_partial_capabilities_still_parses() {
+        let raw = r#"{
+            "schemaVersion": 1,
+            "id": "kotera",
+            "version": "0.4.2",
+            "kind": "jar",
+            "entry": "kotera-host.jar",
+            "capabilities": { "nativeMods": true, "compiledCache": true }
+        }"#;
+        let package: RuntimePackage = serde_json::from_str(raw).expect("旧清单必须能读");
+        assert!(package.capabilities.native_mods);
+        assert!(package.capabilities.compiled_cache);
+        // 新增位按缺省补齐，不是解析失败。
+        assert!(!package.capabilities.input_forwarding);
+        assert!(!package.capabilities.save_write_set);
+        assert!(!package.capabilities.native_window);
+        assert_eq!(package.host_kind(), RuntimeHostKind::Process);
+    }
+
+    /// 风险：`kind` 与宿主形态脱钩——进程内包被当进程起，或反之。
+    #[test]
+    fn host_kind_follows_payload_kind() {
+        let mut package = RuntimePackage {
+            schema_version: 1,
+            id: "libera".to_string(),
+            version: "1.0.0".to_string(),
+            kind: "lib".to_string(),
+            entry: "libera.so".to_string(),
+            args: Vec::new(),
+            capabilities: RuntimeCapabilities::default(),
+            files: Vec::new(),
+            requires: RuntimeRequires::default(),
+        };
+        assert_eq!(package.host_kind(), RuntimeHostKind::InProcess);
+        package.kind = "framework".to_string();
+        assert_eq!(package.host_kind(), RuntimeHostKind::InProcess);
+        package.kind = "exe".to_string();
+        assert_eq!(package.host_kind(), RuntimeHostKind::Process);
     }
 }

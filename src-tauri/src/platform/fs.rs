@@ -10,8 +10,9 @@ pub fn link_count(path: &Path) -> Option<u32> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, OPEN_EXISTING,
     };
 
     let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
@@ -39,9 +40,7 @@ pub fn link_count(path: &Path) -> Option<u32> {
 #[cfg(not(windows))]
 pub fn link_count(path: &Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path)
-        .ok()
-        .map(|meta| meta.nlink() as u32)
+    std::fs::metadata(path).ok().map(|meta| meta.nlink() as u32)
 }
 
 /// 数据根默认落点：**系统盘之外**剩余空间最大的固定盘下的 `BakaLauncher`。
@@ -102,21 +101,12 @@ fn best_non_system_drive() -> Option<std::path::PathBuf> {
             continue;
         }
         let (mut available, mut total, mut free) = (0u64, 0u64, 0u64);
-        let ok = unsafe {
-            GetDiskFreeSpaceExW(
-                wide.as_ptr(),
-                &mut available,
-                &mut total,
-                &mut free,
-            )
-        };
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, &mut free) };
         if ok == 0 {
             continue;
         }
-        if best
-            .as_ref()
-            .map_or(true, |(bytes, _)| available > *bytes)
-        {
+        if best.as_ref().map_or(true, |(bytes, _)| available > *bytes) {
             best = Some((available, std::path::PathBuf::from(root)));
         }
     }
@@ -129,4 +119,120 @@ fn local_app_data_root() -> std::path::PathBuf {
         .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
         .unwrap_or_else(std::env::temp_dir);
     base.join("BakaLauncher")
+}
+
+/// 路径是否"链接样"：Windows 看 reparse 属性（符号链接 / junction 都算），
+/// Unix 看 `symlink_metadata` 的文件类型。逃逸面判定只认这一个函数。
+#[cfg(windows)]
+pub fn is_link_like(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+pub fn is_link_like(meta: &std::fs::Metadata) -> bool {
+    meta.file_type().is_symlink()
+}
+
+/// 只读判定（预检用，不写测试文件）。
+///
+/// Windows 的 `readonly` 位只覆盖 FILE_ATTRIBUTE_READONLY；Unix 用它判断 ACL/只读挂载
+/// 会漏，但也不会误报成"可写"——预检宁可少报一条提示，也不能谎报可以存档。
+#[cfg(windows)]
+pub fn is_readonly(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| meta.permissions().readonly())
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn is_readonly(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|meta| meta.permissions().mode() & 0o222 == 0)
+        .unwrap_or(false)
+}
+
+/// 去掉 Windows verbatim 前缀：原生目录对话框与 `canonicalize` 都可能给出 `\\?\D:\…`，
+/// 这种路径不能直接写进指针（下次启动会被当成网络路径拒绝），落盘前统一成 DOS 形态。
+///
+/// 非 Windows 原样返回：`//server/share` 在这里是真正的网络路径，不能剥。
+#[cfg(windows)]
+pub fn normalize_root(path: &Path) -> std::path::PathBuf {
+    let text = path.as_os_str().to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return std::path::PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return std::path::PathBuf::from(rest);
+    }
+    path.to_path_buf()
+}
+
+#[cfg(not(windows))]
+pub fn normalize_root(path: &Path) -> std::path::PathBuf {
+    path.to_path_buf()
+}
+
+/// 数据根是否压在系统盘上（只对 Windows 的多盘语义有意义）。
+#[cfg(windows)]
+pub fn is_on_system_drive(path: &Path) -> bool {
+    use std::path::Component;
+    let Some(Component::Prefix(prefix)) = path.components().next() else {
+        return false;
+    };
+    let drive = prefix.as_os_str().to_string_lossy();
+    std::env::var("SystemDrive")
+        .map(|system| drive.eq_ignore_ascii_case(&system))
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn is_on_system_drive(_path: &Path) -> bool {
+    false
+}
+
+/// 路径组件比较：Windows 大小写不敏感，Unix 敏感。
+///
+/// 这不是"顺手"的差异：`C:\Game` 与 `c:\game` 是同一目录，`/Game` 与 `/game` 不是。
+/// 写域判定如果按 Windows 口径做到 Unix 上，会把两个不同目录判成同一个。
+#[cfg(windows)]
+pub fn path_component_eq(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
+    a.as_os_str()
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+}
+
+#[cfg(not(windows))]
+pub fn path_component_eq(a: std::path::Component<'_>, b: std::path::Component<'_>) -> bool {
+    a.as_os_str() == b.as_os_str()
+}
+
+/// 两个路径是否在同一卷上。Windows 只看盘符前缀；Unix 交给 `rename` 自己给 EXDEV。
+#[cfg(windows)]
+pub fn same_volume(left: &Path, right: &Path) -> bool {
+    use std::path::Component;
+    match (left.components().next(), right.components().next()) {
+        (Some(Component::Prefix(a)), Some(Component::Prefix(b))) => {
+            a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(windows))]
+pub fn same_volume(_left: &Path, _right: &Path) -> bool {
+    true
+}
+
+/// `rename` 的跨卷错误：Windows `ERROR_NOT_SAME_DEVICE`(17)，Unix `EXDEV`(18)。
+#[cfg(windows)]
+pub fn is_cross_device(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(17)
+}
+
+#[cfg(not(windows))]
+pub fn is_cross_device(err: &std::io::Error) -> bool {
+    err.raw_os_error() == Some(18)
 }

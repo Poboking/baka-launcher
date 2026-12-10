@@ -34,8 +34,8 @@ use super::{iso_now, LauncherHost, EVENT_PROCESS};
 use crate::core::error::{
     io_failure, platform_unsupported, ErrorCode, LauncherErrorDto, LauncherResult,
 };
-use crate::core::ports::process::{NativeProcess, ProcessContainment, STOP_EXIT_CODE};
-use crate::core::runtime::{LaunchSpec, PrepareContext};
+use crate::core::ports::process::{ProcessContainment, STOP_EXIT_CODE};
+use crate::core::runtime::{InProcessSpec, LaunchSpec, PrepareContext, RuntimePlan};
 
 /// 优雅期缺省值（契约常量 5 s）：`WM_CLOSE` 之后等游戏自己退出的上限。
 pub const DEFAULT_STOP_TIMEOUT_MS: u64 = 5_000;
@@ -96,228 +96,17 @@ pub struct RunningProc {
 
 /* ------------------------- 平台原语（Windows 真实现） ------------------------- */
 
-#[cfg(windows)]
-mod sys {
-    use std::os::windows::io::AsRawHandle;
+use crate::platform::process as sys;
 
-    use windows_sys::core::BOOL;
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, GetLastError, FILETIME, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM,
-        WAIT_OBJECT_0, WAIT_TIMEOUT,
-    };
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
-    };
-    use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, OpenThread, ResumeThread, TerminateProcess,
-        WaitForSingleObject,
-    };
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
-    };
-
-    const PROCESS_TERMINATE: u32 = 0x0001;
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
-    const SYNCHRONIZE: u32 = 0x0010_0000;
-    const THREAD_SUSPEND_RESUME: u32 = 0x0002;
-
-    /// 进程是否还活着（`WaitForSingleObject(0)` = 未 signaled）。
-    ///
-    /// 生产路径用的是 `process_start_ticks`（存活 + 身份一起答）；本函数留给测试直读。
-    ///
-    /// 判据为什么必须是 signaled 态而不是"能不能 OpenProcess"：进程**终止后**只要还有
-    /// 别人持有它的句柄（测试自己留下的 `Child`、监视线程的句柄……），进程内核对象就还
-    /// 活着，`OpenProcess` + `GetProcessTimes` 照样成功 ⇒ "已死但被引用"会被报成"还活着"。
-    /// 终止的进程对象是 signaled，`WaitForSingleObject(handle, 0)` 立刻返回
-    /// `WAIT_OBJECT_0`，才是真的退出。
-    #[allow(dead_code)] // 只被 `#[cfg(all(windows, test))]` 的再导出消费：非 test 构建里它就是死的
-    pub fn pid_alive(pid: u32) -> bool {
-        unsafe {
-            let handle = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return false;
-            }
-            let wait = WaitForSingleObject(handle, 0);
-            CloseHandle(handle);
-            wait == WAIT_TIMEOUT
-        }
-    }
-
-    /// 进程创建时间（FILETIME ticks）：用来识别 pid 复用，陈旧锁的判据之一。
-    pub fn process_start_ticks(pid: u32) -> Option<u64> {
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return None;
-            }
-            let mut creation: FILETIME = std::mem::zeroed();
-            let mut exit: FILETIME = std::mem::zeroed();
-            let mut kernel: FILETIME = std::mem::zeroed();
-            let mut user: FILETIME = std::mem::zeroed();
-            let ok = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user);
-            CloseHandle(handle);
-            if ok == 0 {
-                return None;
-            }
-            Some(((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64)
-        }
-    }
-
-    /// 强制结束单个进程（只给"挂进 Job 之前失败"的兜底用）。
-    pub fn terminate_pid(pid: u32) {
-        unsafe {
-            let handle = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
-            if handle.is_null() {
-                return;
-            }
-            TerminateProcess(handle, 0xDEAD_10CC);
-            CloseHandle(handle);
-        }
-    }
-
-    /// 枚举该进程的线程并逐个 `ResumeThread`（全文档化路线）。
-    ///
-    /// 探针实测 ≈150 ms（Toolhelp 快照扫全系统）——只在启动时付一次，换取不吃
-    /// ntdll 的未文档化 `NtResumeProcess`。
-    pub fn resume_process_threads(pid: u32) -> Result<u32, String> {
-        let mut found = 0u32;
-        let mut resumed = 0u32;
-        unsafe {
-            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-            if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
-                return Err(format!("CreateToolhelp32Snapshot err={}", GetLastError()));
-            }
-            let mut entry: THREADENTRY32 = std::mem::zeroed();
-            entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
-            let mut more = Thread32First(snapshot, &mut entry);
-            while more != 0 {
-                if entry.th32OwnerProcessID == pid {
-                    found += 1;
-                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
-                    if !thread.is_null() && thread != INVALID_HANDLE_VALUE {
-                        if ResumeThread(thread) != u32::MAX {
-                            resumed += 1;
-                        }
-                        CloseHandle(thread);
-                    }
-                }
-                more = Thread32Next(snapshot, &mut entry);
-            }
-            CloseHandle(snapshot);
-        }
-        if found == 0 {
-            return Err("挂起进程没有任何线程（枚举失败）".to_string());
-        }
-        if resumed != found {
-            return Err(format!("只恢复 {resumed}/{found} 个线程"));
-        }
-        Ok(resumed)
-    }
-
-    /// 一次 `WM_CLOSE` 投递的读数（`posted == 0` ⇒ 没有可投递的目标）。
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    pub struct CloseReport {
-        /// 属于该 pid 的可见顶层窗口数。
-        pub windows: u32,
-        /// 成功投递 `WM_CLOSE` 的窗口数。
-        pub posted: u32,
-    }
-
-    struct CloseVisit {
-        pid: u32,
-        report: CloseReport,
-    }
-
-    /// 优雅停止的第一步：给该 pid 的每个**可见顶层窗口**投一枚 `WM_CLOSE`。
-    ///
-    /// 只看可见顶层窗口：游戏主窗口必然在其中；隐藏的辅助窗口（托盘 / 覆盖层）收到
-    /// `WM_CLOSE` 可能弹出"是否保存"的确认框，反而把对话框交给了看不见的窗口。
-    /// 返回读数而不是 bool：调用方必须把"零窗口"与"投递全被拒"都当成**立刻强杀**的
-    /// 信号——这两种局面在优雅期里不会有任何变化，白等 5 s 只会让用户以为卡死。
-    pub fn post_close_to_pid(pid: u32) -> CloseReport {
-        unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
-            let ctx = &mut *(lparam as *mut CloseVisit);
-            let mut owner = 0u32;
-            GetWindowThreadProcessId(hwnd, &mut owner);
-            if owner == ctx.pid && IsWindowVisible(hwnd) != 0 {
-                ctx.report.windows += 1;
-                if PostMessageW(hwnd, WM_CLOSE, 0, 0) != 0 {
-                    ctx.report.posted += 1;
-                }
-            }
-            1 // 非 0 = 继续枚举
-        }
-        let mut ctx = CloseVisit {
-            pid,
-            report: CloseReport::default(),
-        };
-        unsafe {
-            EnumWindows(Some(visit), &mut ctx as *mut CloseVisit as LPARAM);
-        }
-        ctx.report
-    }
-
-    /// 等进程退出（`true` = 等到了，或者打开句柄时它就已经不在）。
-    ///
-    /// `OpenProcess` 拿不到句柄时用 `process_start_ticks` 复核：区分"进程真的没了"
-    /// （别再等）与"权限不足"（继续等优雅期），别把打开失败当成"已退出"。
-    pub fn wait_process_exit(pid: u32, timeout_ms: u64) -> bool {
-        unsafe {
-            let handle = OpenProcess(SYNCHRONIZE, 0, pid);
-            if handle.is_null() {
-                return process_start_ticks(pid).is_none();
-            }
-            let wait = WaitForSingleObject(handle, timeout_ms.min(u32::MAX as u64 - 1) as u32);
-            CloseHandle(handle);
-            wait == WAIT_OBJECT_0
-        }
-    }
-
-    /// 让 `Child` 的句柄对 `windows-sys` 可见。
-    pub fn raw_handle(child: &std::process::Child) -> HANDLE {
-        child.as_raw_handle() as HANDLE
-    }
-}
-
-#[cfg(not(windows))]
-mod sys {
-    /// 非 Windows 没有窗口概念（命令层在 `platform_gate` 就返回了，这里只为编译同形）。
-    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-    #[allow(dead_code)]
-    pub struct CloseReport {
-        pub windows: u32,
-        pub posted: u32,
-    }
-
-    pub fn pid_alive(_pid: u32) -> bool {
-        false
-    }
-    pub fn process_start_ticks(_pid: u32) -> Option<u64> {
-        None
-    }
-    pub fn terminate_pid(_pid: u32) {}
-    pub fn resume_process_threads(_pid: u32) -> Result<u32, String> {
-        Err("unsupported".to_string())
-    }
-    #[allow(dead_code)]
-    pub fn post_close_to_pid(_pid: u32) -> CloseReport {
-        CloseReport::default()
-    }
-    #[allow(dead_code)]
-    pub fn wait_process_exit(_pid: u32, _timeout_ms: u64) -> bool {
-        false
-    }
-}
-
-/// 测试专用的"残留进程"探针（只认 signaled 态，见 `sys::pid_alive` 的注释）。
+/// 测试专用的"残留进程"探针（只认 signaled 态，见 `platform::process::pid_alive` 的注释）。
 ///
 /// 为什么门控在 `all(windows, test)`：非 test 构建里没人用它（生产判据是
 /// `process_start_ticks`），无门控的 `pub(crate) use` 会凭空招来一枚
 /// `unused_imports`；非 Windows 目标上 `launcher::tests` 整个文件是
 /// `#![cfg(windows)]` 的，也不该看到这个再导出。
 #[cfg(all(windows, test))]
-pub(crate) use sys::pid_alive;
-pub(crate) use sys::process_start_ticks;
+pub(crate) use crate::platform::process::pid_alive;
+pub(crate) use crate::platform::process::process_start_ticks;
 
 fn platform_gate() -> LauncherResult<()> {
     if cfg!(windows) {
@@ -499,13 +288,38 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
             issue.detail
         );
     }
-    let spec = driver.prepare(&ctx).map_err(|err| {
+    let plan = driver.plan(&ctx).map_err(|err| {
         LauncherErrorDto::new(ErrorCode::ExecutableInvalid, err.message).detail(
             err.detail
                 .unwrap_or_else(|| format!("runtime={} instance={}", driver.id(), ctx.instance_id)),
         )
     })?;
-    spawn(host, &spec, new_session_id(host.next_seq()))
+    // 宿主形态的**唯一**分叉点：这里之外没有第二个 `if 平台` 或 `if 运行时`。
+    // 形态读数进宿主日志：排"这台机器为什么起不来"第一眼看的就是它。
+    eprintln!(
+        "[launcher] 运行时形态 {}（driver={} instance={}）",
+        plan.host_kind(),
+        driver.id(),
+        ctx.instance_id
+    );
+    let session_id = new_session_id(host.next_seq());
+    match plan {
+        RuntimePlan::Process(spec) => spawn(host, &spec, session_id),
+        RuntimePlan::InProcess(spec) => Err(in_process_unsupported(driver.id(), &spec)),
+    }
+}
+
+/// 进程内形态：本机还没有承载器（加载器 / 画面面 / 输入转发三件套缺一不可）。
+///
+/// 明确拒绝，不退回"把库当 exe 起"这类假成功——那会在玩家机器上变成白屏。
+fn in_process_unsupported(driver_id: &str, spec: &InProcessSpec) -> LauncherErrorDto {
+    LauncherErrorDto::new(ErrorCode::PlatformUnsupported, "本机还不能承载进程内运行时").detail(
+        format!(
+            "driver={driver_id} library={} symbol={}：缺少加载器/画面面/输入转发，未做 shell 兜底",
+            spec.library.display(),
+            spec.symbol
+        ),
+    )
 }
 
 /// 实例 → 驱动输入。只做路径解析与字段拷贝，不解释语义。
@@ -547,17 +361,7 @@ fn spawn(host: &LauncherHost, spec: &LaunchSpec, session_id: String) -> Launcher
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_SUSPENDED: u32 = 0x0000_0004;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let mut flags = CREATE_SUSPENDED;
-        if spec.window_mode == "hidden" {
-            flags |= CREATE_NO_WINDOW;
-        }
-        command.creation_flags(flags);
-    }
+    sys::configure_spawn(&mut command, &spec.window_mode);
 
     let job = host.containment.create()?;
     let mut child = command.spawn().map_err(|err| {
@@ -565,20 +369,7 @@ fn spawn(host: &LauncherHost, spec: &LaunchSpec, session_id: String) -> Launcher
             .detail(format!("{}：{err}", spec.program.display()))
     })?;
     let pid = child.id();
-
-    #[cfg(windows)]
-    {
-        if let Err(err) = job.assign(NativeProcess(sys::raw_handle(&child) as usize)) {
-            sys::terminate_pid(pid);
-            let _ = child.wait();
-            return Err(err.detail(format!("pid={pid} 已被收回")));
-        }
-        if let Err(detail) = sys::resume_process_threads(pid) {
-            sys::terminate_pid(pid);
-            let _ = child.wait();
-            return Err(crate::core::error::internal("恢复挂起进程失败").detail(detail));
-        }
-    }
+    sys::adopt(&*job, &mut child, pid)?;
 
     Ok(Spawned {
         child,

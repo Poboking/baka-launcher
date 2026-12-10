@@ -13,7 +13,7 @@
 //! 并校验文件数/字节数，成功后才删源目录。指针最后写——中途失败，旧根仍然完整。
 
 use std::collections::HashSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -242,20 +242,9 @@ fn validate_absolute_root(raw: &str) -> LauncherResult<PathBuf> {
     Ok(path)
 }
 
-/// 去掉 Windows verbatim 前缀：原生目录对话框与 `canonicalize` 都可能给出 `\\?\D:\…`，
-/// 这种路径不能直接写进指针（下次启动会被当成网络路径拒绝），落盘前统一成 DOS 形态。
+/// 去掉 Windows verbatim 前缀的实现在 `platform::fs`：这是平台事实，不是存储逻辑。
 fn normalize_root(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let text = path.as_os_str().to_string_lossy();
-        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{rest}"));
-        }
-        if let Some(rest) = text.strip_prefix(r"\\?\") {
-            return PathBuf::from(rest);
-        }
-    }
-    path.to_path_buf()
+    crate::platform::fs::normalize_root(path)
 }
 
 fn same_path(left: &Path, right: &Path) -> bool {
@@ -363,20 +352,9 @@ fn scan_bytes(root: &Path) -> (u64, u64) {
     (bytes, files)
 }
 
-#[cfg(windows)]
+/// 系统盘判定在 `platform::fs`：盘符是 Windows 概念，非 Windows 恒 false。
 fn is_on_system_drive(path: &Path) -> bool {
-    let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return false;
-    };
-    let drive = prefix.as_os_str().to_string_lossy();
-    std::env::var("SystemDrive")
-        .map(|system| drive.eq_ignore_ascii_case(&system))
-        .unwrap_or(false)
-}
-
-#[cfg(not(windows))]
-fn is_on_system_drive(_path: &Path) -> bool {
-    false
+    crate::platform::fs::is_on_system_drive(path)
 }
 
 /* ------------------------------- 迁移 ------------------------------- */
@@ -580,34 +558,17 @@ fn move_entry_with(
     }
     // 跨卷时不试 `rename`：Windows 对目录跨卷可能返回 ERROR_ACCESS_DENIED 而不是
     // ERROR_NOT_SAME_DEVICE（本机 C: → D: 实测 os error 5），只认错误码会误报成"拒绝访问"。
-    if same_volume(from, to) {
+    if crate::platform::fs::same_volume(from, to) {
         match std::fs::rename(from, to) {
             Ok(()) => {
                 on_bytes(entry_bytes);
                 return Ok(());
             }
-            Err(err) if is_cross_device(&err) => {}
+            Err(err) if crate::platform::fs::is_cross_device(&err) => {}
             Err(err) => return Err(io_failure("移动数据目录", from, &err)),
         }
     }
     move_across_volumes(from, to, on_bytes)
-}
-
-#[cfg(windows)]
-fn same_volume(left: &Path, right: &Path) -> bool {
-    use std::path::Component;
-    match (left.components().next(), right.components().next()) {
-        (Some(Component::Prefix(a)), Some(Component::Prefix(b))) => {
-            a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
-        }
-        _ => false,
-    }
-}
-
-/// 非 Windows 让 `rename` 自己决定；跨卷时它会给出 EXDEV，再走复制。
-#[cfg(not(windows))]
-fn same_volume(_left: &Path, _right: &Path) -> bool {
-    true
 }
 
 fn move_across_volumes(
@@ -672,18 +633,6 @@ fn copy_tree(from: &Path, to: &Path, on_bytes: &mut dyn FnMut(u64)) -> LauncherR
         }
     }
     Ok(())
-}
-
-#[cfg(windows)]
-fn is_cross_device(err: &std::io::Error) -> bool {
-    // ERROR_NOT_SAME_DEVICE
-    err.raw_os_error() == Some(17)
-}
-
-#[cfg(not(windows))]
-fn is_cross_device(err: &std::io::Error) -> bool {
-    // EXDEV
-    err.raw_os_error() == Some(18)
 }
 
 /* ------------------------------- 清理 ------------------------------- */
