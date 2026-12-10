@@ -11,6 +11,7 @@ import Loading from '../components/Loading';
 import { copy, exitReasonText, f, stateText } from '../copy';
 import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
+import { usePlatformCaps } from '../lib/caps';
 import {
   refreshLibrary,
   refreshProcesses,
@@ -36,6 +37,8 @@ export default function InstanceView({
   onBack: () => void;
 }) {
   const { items, loaded } = useLibrary();
+  // 平台能力位：只用来决定入口出不出现，不参与任何业务判断。
+  const caps = usePlatformCaps();
   const item = items.find((entry) => entry.id === instanceId);
   const status = useProcess(instanceId);
   const { all } = useTasks();
@@ -334,9 +337,13 @@ export default function InstanceView({
 
               <dt>{detailCopy.section.paths}</dt>
               <dd>
-                <button className="link" onClick={() => void openFolder('game')}>
-                  {inspection?.paths.gameRoot ?? item.gameRoot}
-                </button>
+                {caps.revealInFolder ? (
+                  <button className="link" onClick={() => void openFolder('game')}>
+                    {inspection?.paths.gameRoot ?? item.gameRoot}
+                  </button>
+                ) : (
+                  <span className="mono">{inspection?.paths.gameRoot ?? item.gameRoot}</span>
+                )}
               </dd>
 
               <dt>{detailCopy.section.executable}</dt>
@@ -429,9 +436,11 @@ export default function InstanceView({
               <button className="button ghost" onClick={() => void duplicate()} disabled={busy}>
                 {pending === 'duplicate' ? copy.actions.duplicating : copy.actions.duplicate}
               </button>
-              <button className="button ghost" onClick={() => void openFolder('logs')}>
-                {copy.actions.openLogs}
-              </button>
+              {caps.revealInFolder ? (
+                <button className="button ghost" onClick={() => void openFolder('logs')}>
+                  {copy.actions.openLogs}
+                </button>
+              ) : null}
               <button className="button danger" onClick={() => void remove()} disabled={busy}>
                 {copy.actions.remove}
               </button>

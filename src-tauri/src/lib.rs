@@ -25,6 +25,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| bootstrap::setup(app))
         .invoke_handler(tauri::generate_handler![
+            host::commands::launcher_platform_caps,
             host::commands::launcher_game_probe,
             host::commands::launcher_game_define,
             host::commands::launcher_runtime_list,

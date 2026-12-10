@@ -460,3 +460,20 @@ export interface WorkshopLock {
   resolvedAt: string;
   packages: WorkshopLockPackage[];
 }
+
+
+/**
+ * `launcher_platform_caps`：宿主能力位。
+ *
+ * 只回答"本机能不能"，不回答"是什么系统"——界面按位隐藏入口，不写平台判断。
+ * 缺省全为 false：拿不到就当成不能，不假装成功。
+ */
+export interface PlatformCaps {
+  processLaunch: boolean;
+  inprocessHost: boolean;
+  hardlink: boolean;
+  revealInFolder: boolean;
+  nativeDialog: boolean;
+  windowGeometry: boolean;
+  driveSelection: boolean;
+}

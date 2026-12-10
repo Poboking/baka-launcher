@@ -225,6 +225,16 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   launcher_app_info: () => ({ version: '0.1.0', platform: 'win32' }),
   /** 假宿主没有窗口可上色；列进来是为了不触发「未覆盖命令」告警。 */
   launcher_window_background: () => null,
+  /** 假宿主按「桌面 + 无进程内承载器」报：与当前唯一发行形态一致。 */
+  launcher_platform_caps: () => ({
+    processLaunch: true,
+    inprocessHost: false,
+    hardlink: true,
+    revealInFolder: true,
+    nativeDialog: true,
+    windowGeometry: true,
+    driveSelection: true,
+  }),
 };
 
 export function installMock() {

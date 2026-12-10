@@ -17,6 +17,7 @@ import type {
   GameLog,
   LogPage,
   LogSession,
+  PlatformCaps,
   ProcessStatus,
   RestorePoint,
   SaveBackup,
@@ -239,4 +240,11 @@ export const workshop = {
     call<WorkshopUpdate[]>('launcher_workshop_updates', { instanceId, sourceId }),
   lock: (instanceId: string) =>
     call<WorkshopLock | null>('launcher_workshop_lock', { instanceId }),
+};
+
+/* ------------------------------ 宿主能力 ------------------------------ */
+
+/** 宿主能力位：一次取回、进程内缓存，不做轮询（能力位在一次会话里不会变）。 */
+export const platformApi = {
+  caps: () => call<PlatformCaps>('launcher_platform_caps'),
 };
