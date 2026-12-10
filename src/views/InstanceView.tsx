@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
 import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
 import { useAsk } from '../components/Ask';
+import Loading from '../components/Loading';
 import { copy, exitReasonText, f, stateText } from '../copy';
 import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
@@ -34,7 +35,7 @@ export default function InstanceView({
   instanceId: string;
   onBack: () => void;
 }) {
-  const { items } = useLibrary();
+  const { items, loaded } = useLibrary();
   const item = items.find((entry) => entry.id === instanceId);
   const status = useProcess(instanceId);
   const { all } = useTasks();
@@ -247,6 +248,11 @@ export default function InstanceView({
             {copy.actions.back}
           </button>
         </header>
+        {loaded ? (
+          <div className="empty-inline">{copy.errors.LAUNCHER_INSTANCE_NOT_FOUND}</div>
+        ) : (
+          <Loading variant="detail" />
+        )}
       </div>
     );
   }

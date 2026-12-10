@@ -177,7 +177,7 @@ export default function SavesPanel({
       {entries.length === 0 && <div className="empty-inline">{savesCopy.empty}</div>}
 
       {entries.length > 0 && (
-        <ul className="rows">
+        <ul className={entries.length > 60 ? 'rows long' : 'rows'}>
           {entries.slice(0, 200).map((entry) => (
             <li key={`${entry.rootId}/${entry.path}`} className="row-item">
               <div className="row-main">
@@ -220,7 +220,7 @@ export default function SavesPanel({
       )}
 
       {backups !== null && backups.length > 0 && (
-        <ul className="rows">
+        <ul className={backups.length > 60 ? 'rows long' : 'rows'}>
           {backups.map((backupItem) => (
             <li key={backupItem.id} className="row-item">
               <div className="row-main">

@@ -158,6 +158,8 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     }
     return list;
   }, [items, query, sort]);
+  // 超过一屏半才值得关掉离屏卡片的布局与绘制；几十张卡片的 DOM 本身不贵。
+  const long = shown.length > 60;
 
   return (
     <div className="view">
@@ -199,7 +201,7 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
         <div className="empty-inline">{copy.library.noMatch}</div>
       )}
 
-      {!loaded && <Loading />}
+      {!loaded && <Loading variant="library" />}
 
       {/* 读失败不是「没有实例」：空态会让人以为库被清空了，得说清并给重试。 */}
       {loaded && error && items.length === 0 && (
@@ -227,7 +229,7 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
       )}
 
       {shown.length > 0 && (
-        <div className="cards">
+        <div className={long ? 'cards long' : 'cards'}>
           {shown.map((item) => (
             <InstanceCard key={item.id} item={item} onOpen={() => onOpen(item.id)} locked={migrating} />
           ))}

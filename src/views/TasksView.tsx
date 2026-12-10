@@ -69,7 +69,7 @@ export default function TasksView() {
       {all.length === 0 && <div className="empty-inline">{copy.tasks.empty}</div>}
 
       {all.length > 0 && (
-        <ul className="rows">
+        <ul className={all.length > 60 ? 'rows long' : 'rows'}>
           {all.map((task) => {
             const percent =
               task.progress && task.progress.total > 0

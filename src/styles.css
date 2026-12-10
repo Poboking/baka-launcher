@@ -403,6 +403,11 @@ body {
   gap: var(--space-6);
 }
 
+/* 超过 60 张才把离屏卡片的布局/绘制关掉；短列表保持原生滚动高度。 */
+.cards.long > .card {
+  contain-intrinsic-size: auto 132px;
+}
+
 .card {
   display: flex;
   flex-direction: column;
@@ -575,6 +580,137 @@ body {
 .loading {
   padding: var(--space-20);
   color: var(--color-text-secondary);
+}
+
+/* ------------------------------- 首屏骨架 ------------------------------- */
+
+.skeleton-view {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-9);
+}
+
+.skeleton-head {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.skeleton-block {
+  display: block;
+  height: 14px;
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+  position: relative;
+  overflow: hidden;
+}
+
+.skeleton-block::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    color-mix(in srgb, var(--color-text-primary) 6%, transparent) 50%,
+    transparent 80%
+  );
+  animation: skeleton-sweep 1.6s var(--ease-ui) infinite;
+}
+
+.skeleton-title {
+  width: 168px;
+  height: 28px;
+}
+
+.skeleton-title.wide {
+  width: 260px;
+}
+
+.skeleton-sub {
+  width: 96px;
+  height: 12px;
+}
+
+.skeleton-cards {
+  display: grid;
+  gap: var(--space-6);
+}
+
+.skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-8) var(--space-9);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.skeleton-card-title {
+  width: 42%;
+  height: 20px;
+}
+
+.skeleton-line {
+  width: 78%;
+  height: 12px;
+}
+
+.skeleton-line.short {
+  width: 46%;
+}
+
+.skeleton-actions {
+  display: flex;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+}
+
+.skeleton-button {
+  width: 84px;
+  height: 30px;
+  border-radius: var(--radius-button);
+  background: var(--color-surface-raised);
+}
+
+.skeleton-button.ghost {
+  width: 64px;
+  background: transparent;
+  border: 1px solid var(--color-border);
+}
+
+.skeleton-tabs {
+  display: flex;
+  gap: var(--space-4);
+}
+
+.skeleton-tab {
+  width: 72px;
+  height: 30px;
+}
+
+.skeleton-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-9);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.skeleton-block.tall {
+  width: 100%;
+  height: 132px;
+  margin-top: var(--space-4);
+}
+
+@keyframes skeleton-sweep {
+  to {
+    transform: translateX(100%);
+  }
 }
 
 .fatal {
@@ -759,6 +895,12 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
+}
+
+/* 工坊/存档/任务的长列表：只让视口附近的行参与布局与绘制。 */
+.rows.long > .row-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 64px;
 }
 
 .row-item {

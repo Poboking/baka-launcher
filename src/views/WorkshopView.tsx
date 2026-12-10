@@ -534,7 +534,7 @@ export default function WorkshopView() {
       )}
 
       {active && packages !== null && packages.length > 0 && (
-        <ul className="rows">
+        <ul className={packages.length > VISIBLE_STEP ? 'rows long' : 'rows'}>
           {packages.slice(0, visible).map((item) => (
             <PackageRow
               key={`${item.id}@${item.version}`}

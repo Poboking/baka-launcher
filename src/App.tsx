@@ -145,7 +145,17 @@ export default function App() {
       </nav>
 
       <main className="stage">
-        <Suspense fallback={<Loading />}>
+        <Suspense
+          fallback={
+            route.kind === 'library' ? (
+              <Loading variant="library" />
+            ) : route.kind === 'instance' ? (
+              <Loading variant="detail" />
+            ) : (
+              <Loading />
+            )
+          }
+        >
           {route.kind === 'library' && (
             <LibraryView onOpen={(id) => setRoute({ kind: 'instance', id })} />
           )}
