@@ -13,6 +13,9 @@ src-tauri/gen/
 
 # Release signing secrets (never commit)
 /BaKa启动器-keys/
+/BaKa启动器-keys-backup/
+*.7z
+BACKUP-PASSWORD.txt
 *.pfx
 *.p12
 *.key
