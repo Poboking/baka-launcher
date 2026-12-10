@@ -10,3 +10,12 @@ src-tauri/gen/
 !.env.example
 .vscode/
 .baka-debug/
+
+# Release signing secrets (never commit)
+/BaKa启动器-keys/
+*.pfx
+*.p12
+*.key
+*.key.pub
+*.sig
+password.txt
