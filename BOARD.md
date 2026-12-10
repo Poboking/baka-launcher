@@ -4,17 +4,17 @@
 > 状态口径：`待设计` / `待认领` / `在办` / `待验收` / `BLOCKED(外部)`。完成后从本表删除，回执写进提交信息。
 > 事实来源：`DESIGN.md` §5/§9/§10/§11/§12/§13/§16、`README.md`、当前代码审计。
 >
-> **接手点（2026-12-10 中午）**：`T-6` / `T-29` / `T-30` 已收口，§1 只剩 `T-33` 等用户拍板；`P6-4` / `R-2` 仍等外部前置。前端验证走 §8 的 `web` 回路（2 s，不编译 Rust）。
+> **接手点（2026-12-10 下午）**：`T-33` 已按「按行合并」落地；`P6-4` 延后，`R-2` 仍等外部证书/更新密钥。前端验证走 §8 的 `web` 回路（2 s，不编译 Rust）。
 
 ## 0. 基线
 
-- 已交付：实例宿主、eraTW 探测与启动（`RuntimeDriver` 驱动层）、进程/日志/存档命令、内容包安装与诊断、wiki 目录清单、P0 schema v2、P1 Base/Instance + overlay、P2 manifest v2 + BLAKE3、P3 在线安装、P4 基座切换/事务/存档快照、P6-1/P6-2 运行时驱动、**P6-3 运行时包验签与安装**、**P6-5 ExternalRuntimeDriver**、P7 壳/详情/任务中心、**X-1 定义驱动**、**X-2 真实包 E2E**、**X-4 并发闸**、**X-5 性能基线**、**P5-0 格式冻结**、**P5-1/P5-2/P5-3/P5-4/P5-5/P5-6 创意工坊**、**P7-4 工坊界面**、**数据根与 WebView2 缓存迁出 AppData**。
-- 验证：`cargo test --lib` 163 passed / 9 ignored；`cargo check` 零 warning；真实语料冒烟 `smoke_real_eratw_launch`（runtime=emuera）与 `smoke_real_eratw_content_pack`（16120 文件全链路）双绿（上一轮基线，本轮未重跑）。
+- 已交付：实例宿主、eraTW 探测与启动（`RuntimeDriver` 驱动层）、进程/日志/存档命令、内容包安装与诊断、wiki 目录清单、P0 schema v2、P1 Base/Instance + overlay、P2 manifest v2 + BLAKE3、P3 在线安装、P4 基座切换/事务/存档快照、P6-1/P6-2 运行时驱动、**P6-3 运行时包验签与安装**、**P6-5 ExternalRuntimeDriver**、P7 壳/详情/任务中心、**X-1 定义驱动**、**X-2 真实包 E2E**、**X-4 并发闸**、**X-5 性能基线**、**P5-0 格式冻结**、**P5-1/P5-2/P5-3/P5-4/P5-5/P5-6 创意工坊**、**P7-4 工坊界面**、**数据根与 WebView2 缓存迁出 AppData**、**T-33 CSV 按行合并**。
+- 验证：`cargo test --lib` 169 passed / 9 ignored；`cargo check` 零 warning；真实语料冒烟 `smoke_real_eratw_launch`（runtime=emuera）与 `smoke_real_eratw_content_pack`（16120 文件全链路）双绿（上一轮基线，本轮未重跑）。
 - 发布：`pnpm tauri build` 出 NSIS `Baka Launcher_0.1.0_x64-setup.exe` 4.48 MiB（工坊签名栈 +0.30 MiB）。
 - 冷启动（`tools/coldstart.ps1`，release，到窗口出现）：热 156 / 170 / 171 ms；构建后首次 668 ms（16.7 MB exe 冷页缓存）。
 - 命令面：`lib.rs` 与 `COMMAND_NAMES` 双向对齐，69 条。
 - 性能：定点事务后装包 32 ms 快照 + 232 ms 应用 + 41 ms 提交（原 155–220 s），卸包 3 s（原 155 s）；建基座顺手落校验缓存，首次快速校验 45 s → 1.1 s；热校验 1.1 s（≤1.5 s 达标）；5000/16000 文件 overlay 物化全 hardlink（`tools/perf.ps1`）；1 万包内存搜索 <50 ms（单测闸）；实例占用只算独占字节，条目 16155 → 41、读数 604 MB → 1.0 MB（原详情形每开一次扫 3–6 s）。
-- 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 工坊（源·搜索·安装）/ 任务中心四视图；玩家可见文案 288 条，主包 247.02 KB raw / 78.64 KB gzip（预算 250/90；详情页三段文案已拆到懒加载 chunk）。
+- 当前产品形态：库 / 实例详情（概览·内容包·存档·日志）/ 工坊（源·搜索·安装）/ 任务中心四视图；玩家可见文案 289 条，主包 247.02 KB raw / 78.64 KB gzip（预算 250/90；详情页三段文案已拆到懒加载 chunk）。
 - 日志：解码单源在 Rust（实例声明 → 严格 UTF-8 → GB18030），事件与分页都送文本；面板消费 `baka:launcher-log`，Emuera 这类 stdout 恒空的运行时首屏直接铺 `emuera.log`。
 - 导入：本地目录默认带源 `sav/`（复制，不链接），基座始终不含存档。
 - 调试：`tools/debug.mjs`（CDP，`web` 回路 2 s 到界面、零 Rust 编译；`serve` 回路才起真壳）+ `src/dev/mock.ts` 浏览器假宿主。见 §8。
@@ -26,9 +26,8 @@
 | **P7-2** | 四区真机逐个点过：装/卸/启停/排序/诊断、改名、校验两颗按钮、清空已结束；宿主链路有真实语料 E2E | 完成 |
 | **P7-3** | 任务中心：进度/取消/终态/清空已结束；事件驱动 + 10 Hz 合并 + 聚焦 reconcile；真机验过取消与清空 | 完成 |
 | **P7-5** | 存档/日志界面：备份/恢复/导入/导出、会话/分页/导出、从源目录取回存档、游戏自己的日志 | 完成 |
-| **P7-6** | 主包 247.02 KB raw / 78.64 KB gzip（预算 250/90）；文案导出 288 条无差异；冷启动热 156–171 ms（预算 400 ms） | 完成 |
+| **P7-6** | 主包 247.02 KB raw / 78.64 KB gzip（预算 250/90）；文案导出 289 条无差异；冷启动热 156–171 ms（预算 400 ms） | 完成 |
 | **R-1** | capability 只有 `core:default` + 关闭/最小化/最大化/拖动 四条窗口权限；CSP 显式且 `object-src/base-uri/form-action/frame-ancestors` 全锁 | 完成 |
-| **T-33** | CSV 追加型 Mod 的合并语义（`sav/` 之外的 `csv/` 落盘冲突）——**等用户拍板，不得自行决定** | `BLOCKED(用户裁定)` |
 
 ## 1.1 已知限制（不是待办，是口径）
 
@@ -55,7 +54,7 @@
 
 | ID | 任务 | 验收判据 | 主要落点 | 状态 |
 |---|---|---|---|---|
-| **P6-4** | KoteraDriver | 外部前置 `kotera-host.jar`；按模板拼参；`compiled/kotera/<erbcc版本>/<源树哈希>/`；能力位 `nativeMods/sidecarSaves/displayList`；无宿主时确定不可用，不伪造成功 | `engine/runtime/kotera.rs`、`games/` | `BLOCKED(外部: kotera-host)` |
+| **P6-4** | KoteraDriver | 外部前置 `kotera-host.jar`；按模板拼参；`compiled/kotera/<erbcc版本>/<源树哈希>/`；能力位 `nativeMods/sidecarSaves/displayList`；无宿主时确定不可用，不伪造成功 | `engine/runtime/kotera.rs`、`games/` | `DEFERRED(用户裁定: 延后)` |
 
 ## 4. P7 前端
 

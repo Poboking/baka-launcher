@@ -402,6 +402,14 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 - 卸载按 lockfile 重算目标态，不做逐文件删除。
 
+### 10.4 CSV 追加型内容的合并
+
+- 游戏定义的内容根可声明 `"mergeMode": "csv-rows"`（eraTW 的 `csv/` 根已声明）；包内目标是 `.csv` 时不再走整文件冲突决议。
+- 语义：基础文件行 + 所有启用包的贡献，按 `loadOrder`/包 id 稳定排序追加；重复的物理行只保留一次。保留基础文件的 UTF-8 BOM 与换行风格。
+- 基线只拍一次：`backups/merge-base/{rootId}/{path}`；之后每个包的 `payload/` 保存自己的原始贡献，`ownership.merge = true` 且 `sha256` 是贡献哈希，不是合成文件哈希。
+- 卸载、停用、启用、基座切换重建都从「基线 + 当前启用贡献」重算，因此不要求按安装逆序操作，也不会把一个包的行当成另一个包的基线。
+- 这是行级合并，不做 CSV 字段解析、不按主键替换；同一个 CSV 需要改既有行时仍应发普通覆盖包，不能靠追加实现。
+
 ---
 
 ## 11. 多游戏：GameDefinition
