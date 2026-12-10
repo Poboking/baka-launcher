@@ -169,6 +169,8 @@ pub struct InstalledContentDto {
     pub installed_at: String,
     pub owned_files: Vec<FileRefDto>,
     pub status: String,
+    /// 与 `diagnose` 同源的问题数：0 = 列表已能证明干净。
+    pub issue_count: u32,
 }
 
 /// 诊断码：契约四项 + 宿主多报的两档（`orphan-file` / `load-order`，TS 映射进 `conflict`）。

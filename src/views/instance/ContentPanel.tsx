@@ -42,6 +42,7 @@ export default function ContentPanel({
         shopApi.lock(instanceId).catch(() => null),
       ]);
       setPacks(list);
+      setIssues(null);
       setLock(locked?.packages ?? []);
     } catch (raw) {
       reportFrom(raw);
@@ -157,6 +158,8 @@ export default function ContentPanel({
   };
 
   const ordered = packs ? [...packs].sort((a, b) => a.order - b.order) : [];
+  // 计数来自列表；「检查冲突」只在列表已经报出问题时才需要展开细节。
+  const issueTotal = packs?.reduce((sum, pack) => sum + pack.issueCount, 0) ?? 0;
 
   // 只有从工坊装的包才在锁里；手装的包没有来源可写，也就不编。
   const lockById = useMemo(() => {
@@ -171,9 +174,11 @@ export default function ContentPanel({
         <button className="button primary" onClick={() => void install()} disabled={busy || running}>
           {copy.actions.installPack}
         </button>
-        <button className="button ghost" onClick={() => void diagnose()} disabled={busy}>
-          {copy.actions.diagnose}
-        </button>
+        {issueTotal > 0 && (
+          <button className="button ghost" onClick={() => void diagnose()} disabled={busy}>
+            {copy.actions.diagnose}
+          </button>
+        )}
         {issues && (
           <span className="muted">
             {issues.length === 0
@@ -202,13 +207,18 @@ export default function ContentPanel({
       )}
 
       {ordered.length > 0 && (
-        <ul className="rows">
+        <ul className={ordered.length > 60 ? 'rows long' : 'rows'}>
           {ordered.map((pack, index) => (
             <li key={pack.manifest.id} className={pack.enabled ? 'row-item' : 'row-item is-off'}>
               <div className="row-main">
                 <div className="row-title">
                   <span>{pack.manifest.name || pack.manifest.id}</span>
                   <span className="mono muted">{pack.manifest.version}</span>
+                  {pack.issueCount > 0 && (
+                    <span className="pill state-failed">
+                      {f(contentCopy.issues, { count: pack.issueCount })}
+                    </span>
+                  )}
                 </div>
                 <div className="row-sub">
                   <span>{pack.manifest.id}</span>

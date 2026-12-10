@@ -182,8 +182,15 @@ pub fn list(
     let instance = store::load_instance(&layout, instance_id)?;
     let packs = load_installed(&layout, instance_id)?;
     let index = ownership_index(&packs);
+    // 计数与诊断同源：列表和「诊断」按钮不可能再说出两套问题数。
+    let issues = scan_issues(&layout, &instance, &packs, &index);
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    for issue in &issues {
+        *counts.entry(issue.pack_id.clone()).or_default() += 1;
+    }
     let mut out = Vec::new();
     for pack in &packs {
+        let issue_count = counts.get(&pack.pack_id).copied().unwrap_or(0);
         let Some(manifest) = pack.manifest.clone() else {
             // 装坏了：不藏起来（铁律 4），用最小形状如实报出
             out.push(InstalledContentDto {
@@ -214,6 +221,7 @@ pub fn list(
                 installed_at: String::new(),
                 owned_files: Vec::new(),
                 status: "broken".to_string(),
+                issue_count,
             });
             continue;
         };
@@ -230,22 +238,14 @@ pub fn list(
                     .collect()
             })
             .unwrap_or_default();
-        let mut status = if pack.ownership.is_none() {
+        // `broken` 只看记录是否完整；`conflict` 覆盖缺文件、哈希变化和归属冲突。
+        let status = if pack.ownership.is_none() {
             "broken"
+        } else if issue_count > 0 {
+            "conflict"
         } else {
             "ok"
         };
-        for file in pack.ownership.iter().flat_map(|doc| doc.files.iter()) {
-            let (present, matches) = file_present(&layout, &instance, file);
-            if !present || !matches {
-                status = "conflict";
-            }
-            if let Some(other) = index.get(&ref_key(&file.root_id, &file.path)) {
-                if other != &pack.pack_id {
-                    status = "conflict";
-                }
-            }
-        }
         out.push(InstalledContentDto {
             manifest,
             enabled: pack.state.as_ref().map(|s| s.enabled).unwrap_or(true),
@@ -257,6 +257,7 @@ pub fn list(
                 .unwrap_or_default(),
             owned_files: owned,
             status: status.to_string(),
+            issue_count,
         });
     }
     out.sort_by(|a, b| {
@@ -273,9 +274,23 @@ pub fn diagnose(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<D
     let instance = store::load_instance(&layout, instance_id)?;
     let packs = load_installed(&layout, instance_id)?;
     let index = ownership_index(&packs);
+    let issues = scan_issues(&layout, &instance, &packs, &index);
+    Ok(DiagnosisDto {
+        instance_id: instance_id.to_string(),
+        issues,
+    })
+}
+
+/// 列表与诊断共用的唯一扫描：问题只在这里算一次口径。
+fn scan_issues(
+    layout: &LauncherLayout,
+    instance: &StoredInstance,
+    packs: &[InstalledPack],
+    index: &HashMap<String, String>,
+) -> Vec<IssueDto> {
     let mut issues: Vec<IssueDto> = Vec::new();
 
-    for pack in &packs {
+    for pack in packs {
         let pack_id = pack.pack_id.clone();
         let Some(ownership) = pack.ownership.as_ref() else {
             issues.push(IssueDto {
@@ -366,7 +381,7 @@ pub fn diagnose(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<D
 
     // 启用顺序异常：并列 order 的已启用包，加载次序不确定（插件侧同一判据）
     let mut by_order: BTreeMap<i64, Vec<String>> = BTreeMap::new();
-    for pack in &packs {
+    for pack in packs {
         let Some(state) = pack.state.as_ref() else {
             continue;
         };
@@ -413,7 +428,7 @@ pub fn diagnose(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<D
 
     // 依赖缺失（按已装清单判；不启用也算"装了"——启停是另一个维度）
     let installed: BTreeSet<String> = packs.iter().map(|pack| pack.pack_id.clone()).collect();
-    for pack in &packs {
+    for pack in packs {
         let Some(manifest) = pack.manifest.as_ref() else {
             continue;
         };
@@ -436,8 +451,5 @@ pub fn diagnose(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<D
             .then_with(|| a.code.cmp(&b.code))
             .then_with(|| a.message.cmp(&b.message))
     });
-    Ok(DiagnosisDto {
-        instance_id: instance_id.to_string(),
-        issues,
-    })
+    issues
 }

@@ -272,6 +272,7 @@ export interface InstalledContent {
   installedAt: string;
   ownedFiles: FileRef[];
   status: string;
+  issueCount: number;
 }
 
 export interface ContentIssue {

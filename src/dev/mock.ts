@@ -206,6 +206,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
         { path: 'CSV/KOUJOU.csv', size: 2048 },
       ],
       status: 'installed',
+      issueCount: 0,
     },
   ],
   launcher_content_issues: () => [],

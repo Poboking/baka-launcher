@@ -59,7 +59,12 @@ impl Drop for TestDir {
 
 pub(super) fn test_host(app_data: &Path) -> Arc<LauncherHost> {
     let emit: EmitFn = Arc::new(|_event: &str, _payload: Value| {});
-    LauncherHost::new(app_data, emit, crate::games::registry(), crate::platform::job::containment())
+    LauncherHost::new(
+        app_data,
+        emit,
+        crate::games::registry(),
+        crate::platform::job::containment(),
+    )
 }
 
 /// 内容根声明（`ContentRootSpec` 的宿主子集）。
@@ -925,6 +930,11 @@ fn diagnose_reports_missing_file_and_hash_mismatch() {
     assert!(codes.contains(&"hash-mismatch"), "{codes:?}");
     let listed = content::list(&host, "inst-diag").expect("列表");
     assert_eq!(listed[0].status, "conflict", "坏掉的包要如实标 conflict");
+    assert_eq!(
+        listed[0].issue_count as usize,
+        report.issues.len(),
+        "列表的 issueCount 必须与诊断同源"
+    );
 }
 
 /* ------------------------------- shared 实例 ------------------------------- */
@@ -1007,6 +1017,7 @@ fn list_reports_installed_pack_shape() {
     assert_eq!(listed[0].owned_files.len(), 1);
     assert_eq!(listed[0].owned_files[0].path, "a.txt");
     assert_eq!(listed[0].status, "ok");
+    assert_eq!(listed[0].issue_count, 0, "干净的列表不该带问题计数");
 }
 
 #[test]
