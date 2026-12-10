@@ -148,6 +148,10 @@ pub fn resolve(config_root: &Path) -> LauncherResult<ResolvedRoot> {
     let pointer = config_root.join(STORAGE_FILE);
     if let Some(config) = store::read_json::<StorageConfig>(&pointer, "数据目录")? {
         let data_root = validate_absolute_root(&config.data_root)?;
+        // 旧指针只缺 `chosenByUser`，原地升版；不重写数据根，也不把玩家选择误判成自动。
+        if config.schema_version < STORAGE_SCHEMA_VERSION {
+            write_pointer(config_root, &data_root, config.chosen_by_user)?;
+        }
         let legacy = same_path(&data_root, config_root);
         return Ok(ResolvedRoot {
             layout: LauncherLayout::with_roots(config_root, &data_root),
@@ -795,12 +799,22 @@ fn remove_path(path: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use std::sync::Mutex;
 
     use crate::engine::tests::TestDir;
+
+    /// 盘点缓存是进程级单例；这几个测试都会 `invalidate_state` 或读同一份缓存，
+    /// 并行跑会互相把对方的 15 s 命中打掉（曾表现为全量套件偶发 2 ≠ 1）。
+    static STATE_LOCK: Mutex<()> = Mutex::new(());
+
+    fn state_guard() -> std::sync::MutexGuard<'static, ()> {
+        STATE_LOCK.lock().unwrap_or_else(|err| err.into_inner())
+    }
 
     /// 风险：旧布局被当成"全新安装"重新选盘，已有实例留在 AppData 没人认领。
     #[test]
     fn legacy_root_is_adopted_and_pointer_wins_afterwards() {
+        let _state = state_guard();
         let app = TestDir::new("storage-resolve");
         let config = app.join("launcher");
         std::fs::create_dir_all(&config).expect("建配置根");
@@ -820,9 +834,37 @@ mod tests {
         assert!(state(&again.layout).chosen_by_user, "玩家选过的根要带标记");
     }
 
+    /// 风险：旧版 `storage.json` 不升版，`chosenByUser` 永远读不到，界面一直说「自动选择」。
+    #[test]
+    fn schema_one_pointer_is_upgraded_without_moving_data() {
+        let _state = state_guard();
+        let app = TestDir::new("storage-upgrade");
+        let config = app.join("launcher");
+        let data = app.join("data");
+        std::fs::create_dir_all(&config).expect("建配置根");
+        store::write_json(
+            &config.join(STORAGE_FILE),
+            &StorageConfig {
+                schema_version: 1,
+                data_root: data.to_string_lossy().to_string(),
+                chosen_by_user: true,
+            },
+        )
+        .expect("写旧指针");
+
+        let resolved = resolve(&config).expect("解析旧指针");
+        assert_eq!(resolved.layout.root(), data.as_path());
+        let upgraded: StorageConfig = store::read_json(&config.join(STORAGE_FILE), "数据目录")
+            .expect("读回")
+            .expect("指针必须存在");
+        assert_eq!(upgraded.schema_version, STORAGE_SCHEMA_VERSION);
+        assert!(upgraded.chosen_by_user, "玩家选择不能被升版抹掉");
+    }
+
     /// 风险：库页每次挂载都重扫 5 GB；或清理/迁移之后仍拿旧读数。
     #[test]
     fn state_is_cached_until_invalidated() {
+        let _state = state_guard();
         let app = TestDir::new("storage-cache");
         let layout = LauncherLayout::with_roots(app.path(), app.path());
         std::fs::write(app.join("first.bin"), vec![1u8; 64]).expect("写文件");
@@ -841,6 +883,7 @@ mod tests {
     /// 风险：迁移只搬了一半却写了指针；或进度条永远停在 0，玩家以为卡死。
     #[test]
     fn migrate_moves_entries_reports_progress_and_switches_pointer() {
+        let _state = state_guard();
         let app = TestDir::new("storage-migrate");
         let data = app.join("data");
         let root = data.join("launcher");
