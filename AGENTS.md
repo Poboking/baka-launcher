@@ -38,7 +38,7 @@
 4. **覆盖硬链接前必须 unlink**：禁止在基座硬链接上原地写；这是保护原游戏目录的底线。
 5. **命令只认 ID**：不接受任意目标路径；写域外只走“原生对话框 + 同一 Rust 命令内写盘”。
 6. **持久化对象带 `schemaVersion`**：迁移幂等；不静默改字段含义。
-7. **运行时走 `RuntimeDriver`**：Emuera、Kotera、第三方运行时都是驱动；不许在宿主里写 `if exe` 分支。
+7. **运行时走 `RuntimeDriver`**：驱动只描述**宿主形态**（`RuntimePlan::Process` / `InProcess`），怎么承载归 `engine`；Emuera、Kotera、外部运行时都是驱动。不许在宿主里写 `if exe` 或 `if 平台` 分支；`core`/`engine` 生产路径不许出现 `#[cfg(windows)]`，平台事实只能落在 `platform/`（详见 `DESIGN.md` §19）。
 8. **不做 OS 容器**：不做 Windows Sandbox、VHDX、Hyper-V、ProjFS 作为运行前提；隔离是目录分层。
 9. **工坊包必须有来源**：官方索引/包签名校验；包内禁止 exe/dll；未签名包不静默直装。
 10. **重试与回滚必须可证明**：不能验证“修好了”的自动修复不许做，改成一条确定指引。
