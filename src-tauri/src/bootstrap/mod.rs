@@ -87,6 +87,11 @@ fn create_main_window(
 ///
 /// 只删 WebView2 的缓存目录；窗口状态、存档、实例都不在这里。后台删，不拖首帧。
 fn drop_legacy_webview_cache(app: &tauri::App) {
+    // 调试壳用 `WEBVIEW2_USER_DATA_FOLDER` 把 profile 指到 `.baka-debug/`；
+    // 这时 `app_local_data_dir` 不是当前 profile，别把正在用的目录删了。
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_some() {
+        return;
+    }
     let Ok(local) = app.path().app_local_data_dir() else {
         return;
     };
