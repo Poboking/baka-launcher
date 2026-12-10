@@ -70,6 +70,7 @@
     "planTitle": "安装「{name}」",
     "planAdd": "新增 {count} 个文件",
     "planOverwrite": "覆盖 {count} 个文件",
+    "planMerge": "按行合并 {count} 个 CSV",
     "planConflict": "{count} 处冲突",
     "planMissing": "缺少依赖：{list}",
     "apply": "安装",

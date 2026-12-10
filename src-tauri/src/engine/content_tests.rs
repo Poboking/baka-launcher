@@ -150,17 +150,25 @@ pub(super) fn make_pack(dir: &TestDir, pack_id: &str, files: &[(&str, &str, &[u8
 
 /// 一个 copy 实例（游戏目录 = `instances/{id}/game/`，由宿主自己建）。
 fn copy_instance(host: &Arc<LauncherHost>, dir: &TestDir, id: &str) -> PathBuf {
+    copy_instance_with_roots(host, dir, id, vec![content_root_json("data", "data")])
+}
+
+fn copy_instance_with_roots(
+    host: &Arc<LauncherHost>,
+    dir: &TestDir,
+    id: &str,
+    roots: Vec<Value>,
+) -> PathBuf {
     let game_root = dir.join("source");
     std::fs::create_dir_all(&game_root).expect("源根");
-    content::install_test_instance(
-        &host.layout,
-        id,
-        &game_root,
-        "copy",
-        vec![content_root_json("data", "data")],
-    )
-    .expect("实例");
+    content::install_test_instance(&host.layout, id, &game_root, "copy", roots).expect("实例");
     host.layout.game_dir(id).expect("游戏目录")
+}
+
+fn csv_root_json() -> Value {
+    let mut root = content_root_json("csv", "csv");
+    root["mergeMode"] = json!("csv-rows");
+    root
 }
 
 /// 一个 overlay 实例：`overlay/` 里给定文件与基座硬链接，模拟真实实例。
@@ -420,6 +428,150 @@ fn apply_writes_files_ownership_and_state() {
         .staging_plan_dir("inst-apply", &plan.plan_id)
         .expect("暂存")
         .exists());
+}
+
+#[test]
+fn overlay_csv_merge_never_writes_base() {
+    // 风险：合并写穿 overlay 的基座硬链接，改坏只读 Base。
+    let dir = TestDir::new("csv-overlay");
+    let host = test_host(dir.path());
+    let base_root = dir.join("base");
+    std::fs::create_dir_all(base_root.join("csv")).expect("基座目录");
+    std::fs::write(base_root.join("csv").join("data.csv"), b"a\n").expect("基座 CSV");
+    content::install_test_instance(
+        &host.layout,
+        "inst-csv-overlay",
+        &base_root,
+        "overlay",
+        vec![csv_root_json()],
+    )
+    .expect("实例");
+    let overlay = host
+        .layout
+        .overlay_dir("inst-csv-overlay")
+        .expect("overlay");
+    std::fs::create_dir_all(overlay.join("csv")).expect("overlay 目录");
+    std::fs::hard_link(
+        base_root.join("csv").join("data.csv"),
+        overlay.join("csv").join("data.csv"),
+    )
+    .expect("硬链接");
+
+    let archive = make_pack(&dir, "demo.csv.overlay", &[("csv", "data.csv", b"b\n")]);
+    let plan =
+        content::plan(&host, "inst-csv-overlay", &archive.to_string_lossy(), None).expect("预检");
+    apply_ok(&host, &plan.plan_id, None);
+
+    assert_eq!(
+        std::fs::read(overlay.join("csv").join("data.csv")).expect("overlay 合并"),
+        b"a\nb\n".to_vec()
+    );
+    assert_eq!(
+        std::fs::read(base_root.join("csv").join("data.csv")).expect("基座 CSV"),
+        b"a\n".to_vec(),
+        "合并写穿了基座硬链接"
+    );
+}
+
+#[test]
+fn csv_pack_appends_rows_and_uninstall_restores_base() {
+    // 风险：把 CSV 当整文件覆盖，会丢掉基础行；卸载时又拿被污染的快照还原。
+    let dir = TestDir::new("csv-merge-one");
+    let host = test_host(dir.path());
+    let game = copy_instance_with_roots(&host, &dir, "inst-csv", vec![csv_root_json()]);
+    std::fs::create_dir_all(game.join("csv")).expect("csv 目录");
+    let base = b"\xEF\xBB\xBFa,b\r\nc,d\r\n".to_vec();
+    std::fs::write(game.join("csv").join("data.csv"), &base).expect("基础 CSV");
+
+    let archive = make_pack(&dir, "demo.csv", &[("csv", "data.csv", b"c,d\r\ne,f\r\n")]);
+    let plan = content::plan(&host, "inst-csv", &archive.to_string_lossy(), None).expect("预检");
+    assert_eq!(plan.merges.len(), 1, "CSV 应走按行合并");
+    assert!(plan.conflicts.is_empty(), "基础 CSV 不再要求覆盖决议");
+
+    apply_ok(&host, &plan.plan_id, None);
+    assert_eq!(
+        std::fs::read(game.join("csv").join("data.csv")).expect("合并结果"),
+        b"\xEF\xBB\xBFa,b\r\nc,d\r\ne,f\r\n".to_vec(),
+        "基础行保留，重复行不重复追加"
+    );
+
+    content::uninstall(&host, "inst-csv", "demo.csv", None).expect("卸载");
+    assert_eq!(
+        std::fs::read(game.join("csv").join("data.csv")).expect("卸载后还原"),
+        base,
+        "卸载必须回到合并前的基础文件"
+    );
+}
+
+#[test]
+fn csv_packs_merge_by_load_order_and_uninstall_one_keeps_the_other() {
+    // 风险：第二个包把第一个包的行当基线，卸掉第一个包时两边都丢行。
+    let dir = TestDir::new("csv-merge-two");
+    let host = test_host(dir.path());
+    let game = copy_instance_with_roots(&host, &dir, "inst-csv2", vec![csv_root_json()]);
+    std::fs::create_dir_all(game.join("csv")).expect("csv 目录");
+    std::fs::write(game.join("csv").join("data.csv"), b"a\n").expect("基础 CSV");
+
+    let first = make_pack(&dir, "demo.csv.one", &[("csv", "data.csv", b"b\n")]);
+    let first_plan =
+        content::plan(&host, "inst-csv2", &first.to_string_lossy(), None).expect("预检一");
+    apply_ok(&host, &first_plan.plan_id, None);
+
+    let second = make_pack(&dir, "demo.csv.two", &[("csv", "data.csv", b"c\n")]);
+    let second_plan =
+        content::plan(&host, "inst-csv2", &second.to_string_lossy(), None).expect("预检二");
+    apply_ok(&host, &second_plan.plan_id, None);
+
+    assert_eq!(
+        std::fs::read(game.join("csv").join("data.csv")).expect("两包合并"),
+        b"a\nb\nc\n".to_vec()
+    );
+    assert!(
+        content::diagnose(&host, "inst-csv2")
+            .expect("诊断")
+            .issues
+            .is_empty(),
+        "多个 merge owner 不应被当成归属冲突"
+    );
+
+    content::uninstall(&host, "inst-csv2", "demo.csv.one", None).expect("卸载第一包");
+    assert_eq!(
+        std::fs::read(game.join("csv").join("data.csv")).expect("第二包还在"),
+        b"a\nc\n".to_vec(),
+        "卸掉前一个包只能移除它自己的行"
+    );
+    assert!(
+        content::diagnose(&host, "inst-csv2")
+            .expect("诊断")
+            .issues
+            .is_empty(),
+        "卸载后不应留下假冲突"
+    );
+}
+
+#[test]
+fn csv_pack_disable_and_enable_recompose_rows() {
+    // 风险：停用走普通撤文件、启用走整文件 payload 重放，会把合并结果打回单包。
+    let dir = TestDir::new("csv-merge-toggle");
+    let host = test_host(dir.path());
+    let game = copy_instance_with_roots(&host, &dir, "inst-csv3", vec![csv_root_json()]);
+    std::fs::create_dir_all(game.join("csv")).expect("csv 目录");
+    std::fs::write(game.join("csv").join("data.csv"), b"a\n").expect("基础 CSV");
+
+    let archive = make_pack(&dir, "demo.csv.toggle", &[("csv", "data.csv", b"b\n")]);
+    let plan = content::plan(&host, "inst-csv3", &archive.to_string_lossy(), None).expect("预检");
+    apply_ok(&host, &plan.plan_id, None);
+
+    content::set_enabled(&host, "inst-csv3", "demo.csv.toggle", false).expect("停用");
+    assert_eq!(
+        std::fs::read(game.join("csv").join("data.csv")).expect("停用后"),
+        b"a\n".to_vec()
+    );
+    content::set_enabled(&host, "inst-csv3", "demo.csv.toggle", true).expect("启用");
+    assert_eq!(
+        std::fs::read(game.join("csv").join("data.csv")).expect("启用后"),
+        b"a\nb\n".to_vec()
+    );
 }
 
 #[test]

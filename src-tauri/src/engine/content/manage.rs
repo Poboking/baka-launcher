@@ -18,7 +18,6 @@ fn withdraw_files(
     only: Option<&BTreeSet<String>>,
 ) -> LauncherResult<(usize, Vec<String>)> {
     let packs = load_installed(layout, &instance.id)?;
-    let index = ownership_index(&packs);
     let mut removed = 0usize;
     let mut notes: Vec<String> = Vec::new();
     for file in &ownership.files {
@@ -28,14 +27,45 @@ fn withdraw_files(
                 continue;
             }
         }
-        if let Some(other) = index.get(&key) {
-            if other != pack_id {
+        if file.merge {
+            let bytes = compose_csv(
+                layout,
+                &instance.id,
+                &file.root_id,
+                &file.path,
+                &packs,
+                Some(pack_id),
+                None,
+            )?;
+            let Ok(root) = write_root(instance, layout, &file.root_id, false) else {
                 notes.push(format!(
-                    "{}/{}：与 {other} 共有，未删除",
+                    "{}/{}：目标根已不可用，未撤下",
                     file.root_id, file.path
                 ));
                 continue;
+            };
+            let target = paths::resolve_relative(&root, &file.path)?;
+            if bytes.is_empty() {
+                if target.is_file() {
+                    std::fs::remove_file(&target)
+                        .map_err(|e| io_failure("移除空的合并 CSV", &target, &e))?;
+                    removed += 1;
+                }
+            } else {
+                store::atomic_write(&target, &bytes)?;
+                removed += 1;
             }
+            continue;
+        }
+        let other = owners_for(&packs, &file.root_id, &file.path)
+            .into_iter()
+            .find(|(id, _)| id != pack_id);
+        if let Some((other, _)) = other {
+            notes.push(format!(
+                "{}/{}：与 {other} 共有，未删除",
+                file.root_id, file.path
+            ));
+            continue;
         }
         let Ok(root) = write_root(instance, layout, &file.root_id, false) else {
             notes.push(format!(
@@ -262,6 +292,7 @@ pub fn set_enabled(
     let cancel = task.cancel.clone();
     let outcome = (|| -> LauncherResult<Value> {
         let instance = store::load_instance(&layout, instance_id)?;
+        let packs = load_installed(&layout, instance_id)?;
         let ownership = load_ownership(&layout, instance_id, pack_id)?.ok_or_else(|| {
             LauncherErrorDto::new(ErrorCode::ContentBroken, "该内容包未安装，无法切换启停")
                 .detail(format!("packId={pack_id}"))
@@ -343,7 +374,27 @@ pub fn set_enabled(
                             snapshot,
                         ));
                     }
-                    store::atomic_write(&target, &bytes)?;
+                    if file.merge {
+                        let merged = compose_csv(
+                            &layout,
+                            instance_id,
+                            &file.root_id,
+                            &file.path,
+                            &packs,
+                            Some(pack_id),
+                            Some((pack_id, state.order, bytes.as_slice())),
+                        )?;
+                        if merged.is_empty() {
+                            if target.exists() {
+                                std::fs::remove_file(&target)
+                                    .map_err(|e| io_failure("移除空的合并 CSV", &target, &e))?;
+                            }
+                        } else {
+                            store::atomic_write(&target, &merged)?;
+                        }
+                    } else {
+                        store::atomic_write(&target, &bytes)?;
+                    }
                     record.written.push(FileRefDto {
                         root_id: file.root_id.clone(),
                         path: file.path.clone(),

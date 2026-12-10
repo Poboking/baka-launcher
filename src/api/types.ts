@@ -259,6 +259,7 @@ export interface ContentPlan {
   targets: { rootId: string; relativePath: string }[];
   additions: FileRef[];
   overwrites: FileRef[];
+  merges: FileRef[];
   conflicts: Conflict[];
   missingRequirements: string[];
   warnings: string[];

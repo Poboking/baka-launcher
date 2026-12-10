@@ -66,6 +66,8 @@ pub const PACK_BACKUPS_SUBDIR: &str = "packs";
 pub const SAVE_BACKUPS_SUBDIR: &str = "saves";
 /// 首次安装前的基础文件快照（升级不覆盖，§10.1 第 [7] 步）。
 pub const ORIGINAL_SNAPSHOT_DIR: &str = "original";
+/// CSV 按行合并的基线（`backups/merge-base/{rootId}/{path}`；不随单个包卸载删除）。
+pub const MERGE_BASE_SUBDIR: &str = "merge-base";
 
 /// 实例 id 的形状闸：宿主生成的 UUID（含 `-`）。任何来自 JS 的 id 都先过这一关——
 /// 它同时是「不能拿它拼出路径逃逸」的判据。
@@ -573,6 +575,18 @@ impl LauncherLayout {
     /// `backups/saves/`：存档备份的唯一落点（**只在实例根内**）。
     pub fn save_backups_dir(&self, id: &str) -> LauncherResult<PathBuf> {
         Ok(self.backups_dir(id)?.join(SAVE_BACKUPS_SUBDIR))
+    }
+
+    /// `backups/merge-base/{rootId}/{path}`：CSV 按行合并的基线。
+    pub fn merge_base_path(&self, id: &str, root_id: &str, path: &str) -> LauncherResult<PathBuf> {
+        if !valid_component(root_id) {
+            return Err(escape(
+                "合并基线的根 id 形状非法",
+                format!("rootId={root_id}"),
+            ));
+        }
+        let dir = self.backups_dir(id)?.join(MERGE_BASE_SUBDIR).join(root_id);
+        resolve_relative(&dir, path)
     }
 
     pub fn lock_file(&self, id: &str) -> LauncherResult<PathBuf> {

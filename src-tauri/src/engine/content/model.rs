@@ -137,6 +137,8 @@ pub struct ContentPlanDto {
     pub targets: Vec<TargetDto>,
     pub additions: Vec<FileRefDto>,
     pub overwrites: Vec<FileRefDto>,
+    /// 按行合并的 CSV（目标可以是基础文件或其它包的合并文件）。
+    pub merges: Vec<FileRefDto>,
     pub conflicts: Vec<ConflictDto>,
     pub missing_requirements: Vec<String>,
     pub warnings: Vec<String>,
@@ -211,9 +213,13 @@ pub struct OwnershipDoc {
 pub struct OwnedFile {
     pub root_id: String,
     pub path: String,
+    /// 合并文件的 sha256 是**本包贡献**的哈希，不是合成后目标的哈希。
     pub sha256: String,
     pub bytes: u64,
     pub written_at: String,
+    /// 目标文件由本包与其它包按行合成；卸载/停用必须重算，不能整文件撤下。
+    #[serde(default)]
+    pub merge: bool,
 }
 
 /// `content/{packId}/state.json`：启停、顺序、安装时刻（UI 与清理策略读它）。
@@ -242,6 +248,8 @@ pub(super) struct StoredPlan {
     pub(super) targets: Vec<TargetDto>,
     pub(super) additions: Vec<FileRefDto>,
     pub(super) overwrites: Vec<FileRefDto>,
+    #[serde(default)]
+    pub(super) merges: Vec<FileRefDto>,
     pub(super) conflicts: Vec<ConflictDto>,
     pub(super) missing_requirements: Vec<String>,
     pub(super) warnings: Vec<String>,
@@ -273,6 +281,9 @@ pub struct ContentRootSpecDto {
     pub accepts: Option<Vec<String>>,
     #[serde(default)]
     pub writable_in_shared: bool,
+    /// `csv-rows`：目标已存在时按物理行追加并去重，而不是整文件覆盖。
+    #[serde(default)]
+    pub merge_mode: Option<String>,
 }
 
 /* ------------------------------- 单飞闸 ------------------------------- */

@@ -1,3 +1,4 @@
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +29,9 @@ pub fn plan(
     }
     std::fs::create_dir_all(&staging).map_err(|e| io_failure("创建暂存目录", &staging, &e))?;
 
-    let outcome = build_plan(&layout, &instance, &archive, &plan_id, &staging, &limits);
+    let outcome = build_plan(
+        host, &layout, &instance, &archive, &plan_id, &staging, &limits,
+    );
     match outcome {
         Ok(stored) => {
             let dto = plan_dto(&plan_id, &stored);
@@ -78,6 +81,7 @@ pub(crate) fn validate_archive_argument(archive_path: &str) -> LauncherResult<Pa
 }
 
 fn build_plan(
+    host: &Arc<LauncherHost>,
     layout: &LauncherLayout,
     instance: &StoredInstance,
     archive: &Path,
@@ -106,11 +110,11 @@ fn build_plan(
             .detail(format!("{}", unpacked.display())));
         }
         (false, false) => {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ArchiveInvalid,
-                "内容包里没有清单",
-            )
-            .detail(format!("{}：缺 pack.json / baka.package.json", unpacked.display())));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "内容包里没有清单").detail(
+                    format!("{}：缺 pack.json / baka.package.json", unpacked.display()),
+                ),
+            );
         }
     };
     let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| {
@@ -139,6 +143,7 @@ fn build_plan(
     let mut staged: Vec<StagedFile> = Vec::new();
     let mut additions: Vec<FileRefDto> = Vec::new();
     let mut overwrites: Vec<FileRefDto> = Vec::new();
+    let mut merges: Vec<FileRefDto> = Vec::new();
     let mut conflicts: Vec<ConflictDto> = Vec::new();
     let mut targets: Vec<TargetDto> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
@@ -147,6 +152,7 @@ fn build_plan(
 
     let packs = load_installed(layout, &instance.id)?;
     let index = ownership_index(&packs);
+    let merge_roots = merge_roots(host, instance);
 
     let mut installed_ids: BTreeSet<String> = packs.iter().map(|p| p.pack_id.clone()).collect();
     installed_ids.remove(&manifest.id);
@@ -250,6 +256,7 @@ fn build_plan(
         }
 
         let owner = index.get(&ref_key(root_id, &path)).cloned();
+        let owners = owners_for(&packs, root_id, &path);
         let filename = target
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
@@ -269,45 +276,58 @@ fn build_plan(
             .detail(target.display().to_string()));
         }
 
-        match (owner.clone(), target.exists(), variant) {
-            (Some(other), _, _) if other != manifest.id => conflicts.push(ConflictDto {
+        let merge_requested = is_merge_candidate(merge_roots.contains(root_id), &path);
+        let all_merge = !owners.is_empty() && owners.iter().all(|(_, merge)| *merge);
+        let self_only = owners.len() == 1 && owners[0].0 == manifest.id;
+        let merge = merge_requested
+            && variant.is_none()
+            && (owners.is_empty() || all_merge || (self_only && owners[0].1));
+
+        if merge {
+            merges.push(FileRefDto {
+                root_id: root_id.to_string(),
+                path: path.clone(),
+            });
+        } else if let Some(other) = owner.as_ref().filter(|id| *id != &manifest.id) {
+            conflicts.push(ConflictDto {
                 root_id: root_id.to_string(),
                 path: path.clone(),
                 kind: "other-pack".to_string(),
-                existing_pack_id: Some(other),
+                existing_pack_id: Some(other.clone()),
                 existing_path: None,
                 resolution: "abort".to_string(),
-            }),
-            (_, false, Some(existing)) => conflicts.push(ConflictDto {
-                root_id: root_id.to_string(),
-                path: path.clone(),
-                kind: "case-collision".to_string(),
-                existing_pack_id: index.get(&ref_key(root_id, &existing)).cloned(),
-                existing_path: Some(existing),
-                resolution: "abort".to_string(),
-            }),
-            (_, false, None) => additions.push(FileRefDto {
-                root_id: root_id.to_string(),
-                path: path.clone(),
-            }),
-            (owner, true, _) => {
-                if owner.as_deref() == Some(manifest.id.as_str()) {
-                    // 自己的旧版本文件：升级覆盖，不算冲突
-                    overwrites.push(FileRefDto {
-                        root_id: root_id.to_string(),
-                        path: path.clone(),
-                    });
-                } else {
-                    conflicts.push(ConflictDto {
-                        root_id: root_id.to_string(),
-                        path: path.clone(),
-                        kind: "base-file".to_string(),
-                        existing_pack_id: None,
-                        existing_path: None,
-                        resolution: "abort".to_string(),
-                    });
-                }
+            });
+        } else if !target.exists() {
+            if let Some(existing) = variant {
+                conflicts.push(ConflictDto {
+                    root_id: root_id.to_string(),
+                    path: path.clone(),
+                    kind: "case-collision".to_string(),
+                    existing_pack_id: index.get(&ref_key(root_id, &existing)).cloned(),
+                    existing_path: Some(existing),
+                    resolution: "abort".to_string(),
+                });
+            } else {
+                additions.push(FileRefDto {
+                    root_id: root_id.to_string(),
+                    path: path.clone(),
+                });
             }
+        } else if owner.as_deref() == Some(manifest.id.as_str()) {
+            // 自己的旧版本文件：升级覆盖，不算冲突
+            overwrites.push(FileRefDto {
+                root_id: root_id.to_string(),
+                path: path.clone(),
+            });
+        } else {
+            conflicts.push(ConflictDto {
+                root_id: root_id.to_string(),
+                path: path.clone(),
+                kind: "base-file".to_string(),
+                existing_pack_id: None,
+                existing_path: None,
+                resolution: "abort".to_string(),
+            });
         }
 
         staged.push(StagedFile {
@@ -353,7 +373,9 @@ fn build_plan(
         .keys()
         .filter(|name| {
             let name = name.as_str();
-            name != MANIFEST_FILE && name != EXTERNAL_MANIFEST_FILE && name != EXTERNAL_SIGNATURE_FILE
+            name != MANIFEST_FILE
+                && name != EXTERNAL_MANIFEST_FILE
+                && name != EXTERNAL_SIGNATURE_FILE
                 && !declared.contains(name)
         })
         .collect();
@@ -403,11 +425,33 @@ fn build_plan(
         targets,
         additions,
         overwrites,
+        merges,
         conflicts,
         missing_requirements,
         warnings,
         staged,
     })
+}
+
+fn merge_roots(host: &Arc<LauncherHost>, instance: &StoredInstance) -> BTreeSet<String> {
+    let mut roots = BTreeSet::new();
+    let mut collect = |specs: &[Value]| {
+        for spec in specs {
+            let Ok(parsed) = serde_json::from_value::<ContentRootSpecDto>(spec.clone()) else {
+                continue;
+            };
+            if parsed.merge_mode.as_deref() == Some("csv-rows") {
+                roots.insert(parsed.id);
+            }
+        }
+    };
+    collect(&instance.content_roots);
+    // 老实例的 contentRoots 是建实例时抄下来的，没有后来新增的 mergeMode；
+    // 定义是唯一权威，在这里补一层，不要求玩家重建实例。
+    if let Ok(def) = host.games.definition(&instance.game_id) {
+        collect(&def.content_roots);
+    }
+    roots
 }
 
 fn validate_manifest(manifest: &PackManifestDto, instance: &StoredInstance) -> LauncherResult<()> {
@@ -462,6 +506,7 @@ fn plan_dto(plan_id: &str, stored: &StoredPlan) -> ContentPlanDto {
         targets: stored.targets.clone(),
         additions: stored.additions.clone(),
         overwrites: stored.overwrites.clone(),
+        merges: stored.merges.clone(),
         conflicts: stored.conflicts.clone(),
         missing_requirements: stored.missing_requirements.clone(),
         warnings: stored.warnings.clone(),

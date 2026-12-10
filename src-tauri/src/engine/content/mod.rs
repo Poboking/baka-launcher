@@ -31,6 +31,7 @@
 //!   没有就 `LAUNCHER_SOURCE_NOT_APPROVED`——不静默跳过、不"先建目录再说"。
 
 mod apply;
+mod csv;
 mod manage;
 mod model;
 mod plan;
@@ -55,6 +56,7 @@ pub(crate) use crate::engine::trust;
 pub(crate) use crate::engine::{iso_from_unix_ms, iso_now, unix_ms, LauncherHost};
 
 pub(crate) use apply::*;
+pub(crate) use csv::*;
 pub(crate) use manage::*;
 pub(crate) use model::*;
 pub(crate) use plan::*;

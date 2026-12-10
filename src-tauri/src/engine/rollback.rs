@@ -6,6 +6,7 @@
 //! - **恢复上次正常状态**：把最近一次已提交事务的操作前快照换回来。它不猜“哪次坏了”，
 //!   只退一格；再点一次继续退到更早的恢复点。
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use serde::Serialize;
@@ -181,9 +182,14 @@ fn reapply_packs(
     staging: &std::path::Path,
 ) -> LauncherResult<usize> {
     let mut written = 0usize;
+    let mut merge_refs: BTreeSet<String> = BTreeSet::new();
     for pack in content::installed_packs_for_rebuild(layout, &instance.id)? {
         let payload = layout.pack_payload_dir(&instance.id, &pack.pack_id)?;
         for file in &pack.files {
+            if file.merge {
+                merge_refs.insert(format!("{}/{}", file.root_id, file.path));
+                continue;
+            }
             let source =
                 paths::resolve_relative(&payload, &format!("{}/{}", file.root_id, file.path))?;
             if !source.is_file() {
@@ -197,7 +203,14 @@ fn reapply_packs(
                     source.display()
                 )));
             }
-            let target = resolve_rebuild_target(staging, instance, file)?;
+            let target = resolve_rebuild_target(
+                staging,
+                instance,
+                &content::FileRefDto {
+                    root_id: file.root_id.clone(),
+                    path: file.path.clone(),
+                },
+            )?;
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent)
                     .map_err(|err| io_failure("创建重放目录", parent, &err))?;
@@ -211,6 +224,32 @@ fn reapply_packs(
                 .map_err(|err| io_failure("重放内容包文件", &target, &err))?;
             written += 1;
         }
+    }
+
+    // CSV 合并目标不能逐个包复制（后一个包会覆盖前一个包的行）；按基线重算一次。
+    for key in merge_refs {
+        let Some((root_id, path)) = key.split_once('/') else {
+            continue;
+        };
+        let file = content::FileRefDto {
+            root_id: root_id.to_string(),
+            path: path.to_string(),
+        };
+        let target = resolve_rebuild_target(staging, instance, &file)?;
+        if target.exists() {
+            std::fs::remove_file(&target)
+                .map_err(|err| io_failure("断开合并目标", &target, &err))?;
+        }
+        let bytes = content::compose_csv_for_path(layout, &instance.id, root_id, path)?;
+        if bytes.is_empty() {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| io_failure("创建合并目录", parent, &err))?;
+        }
+        store::atomic_write(&target, &bytes)?;
+        written += 1;
     }
     Ok(written)
 }
@@ -408,9 +447,7 @@ pub fn repair_incomplete(
         }
         if overlay_root.exists() {
             // 残缺的 overlay 挪走而不是原地改：失败时还能放回来。
-            let broken = layout
-                .overlay_dir(instance_id)?
-                .with_extension("broken");
+            let broken = layout.overlay_dir(instance_id)?.with_extension("broken");
             let _ = std::fs::rename(&overlay_root, &broken);
         }
         let report = overlay::build_staging(&layout, instance_id, &base_files, progress)?;
@@ -531,7 +568,12 @@ mod tests {
         )
         .unwrap();
 
-        let host = crate::engine::LauncherHost::new(app.path(), Arc::new(|_, _| {}), crate::games::registry(), crate::platform::job::containment());
+        let host = crate::engine::LauncherHost::new(
+            app.path(),
+            Arc::new(|_, _| {}),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        );
         switch_base(&host, &instance.id, "base_new").unwrap();
         let overlay = layout.overlay_dir(&instance.id).unwrap();
         assert_eq!(
@@ -614,7 +656,12 @@ mod tests {
         std::fs::create_dir_all(overlay.join("sav")).unwrap();
         std::fs::write(overlay.join("sav").join("save.dat"), b"keep").unwrap();
 
-        let host = crate::engine::LauncherHost::new(app.path(), Arc::new(|_, _| {}), crate::games::registry(), crate::platform::job::containment());
+        let host = crate::engine::LauncherHost::new(
+            app.path(),
+            Arc::new(|_, _| {}),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        );
         assert!(switch_base(&host, &instance.id, "base_bad").is_err());
         assert_eq!(
             std::fs::read(overlay.join("ERB").join("main.ERB")).unwrap(),

@@ -83,6 +83,9 @@ pub struct RootRule {
     pub accepts: Vec<String>,
     #[serde(default)]
     pub writable_in_shared: bool,
+    /// 内容根的落盘合并方式。空 = 普通覆盖；`csv-rows` = 按物理行追加并去重。
+    #[serde(default)]
+    pub merge_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -130,7 +133,10 @@ fn parse_all() -> Result<BTreeMap<String, GameDefinition>, String> {
 
 /// 全部定义（只解析一次；失败结果同样缓存，不反复读盘）。
 pub fn all() -> Result<&'static BTreeMap<String, GameDefinition>, String> {
-    REGISTRY.get_or_init(parse_all).as_ref().map_err(Clone::clone)
+    REGISTRY
+        .get_or_init(parse_all)
+        .as_ref()
+        .map_err(Clone::clone)
 }
 
 /// 按 id 取定义；未知 id 是错误，不是"用默认值"。
@@ -159,10 +165,7 @@ fn valid_token(raw: &str) -> bool {
 /// 定义自检：**只判"能不能安全落地"**，不判产品偏好。
 pub fn validate(def: &GameDefinition) -> Result<(), String> {
     if def.schema_version != 1 {
-        return Err(format!(
-            "schemaVersion 只认 1，读到 {}",
-            def.schema_version
-        ));
+        return Err(format!("schemaVersion 只认 1，读到 {}", def.schema_version));
     }
     if !valid_token(&def.id) {
         return Err(format!("id 形状非法：{}", def.id));
@@ -248,6 +251,13 @@ fn check_roots(what: &str, roots: &[RootRule], content: bool) -> Result<(), Stri
                     return Err(format!("{what}/{} 的 accepts 含未知类型 {kind}", root.id));
                 }
             }
+            if let Some(mode) = root.merge_mode.as_deref() {
+                if mode != "csv-rows" {
+                    return Err(format!("{what}/{} 的 mergeMode 未知：{mode}", root.id));
+                }
+            }
+        } else if root.merge_mode.is_some() {
+            return Err(format!("{what}/{} 是存档根，不能声明 mergeMode", root.id));
         }
     }
     Ok(())

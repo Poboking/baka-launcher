@@ -47,6 +47,9 @@ impl GameCatalog for BuiltinGames {
                     }
                     if content {
                         value["accepts"] = serde_json::json!(root.accepts);
+                        if let Some(mode) = root.merge_mode.as_ref() {
+                            value["mergeMode"] = serde_json::Value::String(mode.clone());
+                        }
                     }
                     value
                 })
@@ -69,10 +72,7 @@ impl GameCatalog for BuiltinGames {
                     recommended: known.recommended,
                 })
                 .collect(),
-            catalog_entry_id: def
-                .catalog
-                .as_ref()
-                .map(|catalog| catalog.entry_id.clone()),
+            catalog_entry_id: def.catalog.as_ref().map(|catalog| catalog.entry_id.clone()),
         })
     }
 }

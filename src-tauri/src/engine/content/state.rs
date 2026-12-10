@@ -94,7 +94,13 @@ pub(super) fn load_installed(
 pub(crate) struct RebuildPack {
     pub pack_id: String,
     pub order: i64,
-    pub files: Vec<FileRefDto>,
+    pub files: Vec<RebuildFile>,
+}
+
+pub(crate) struct RebuildFile {
+    pub root_id: String,
+    pub path: String,
+    pub merge: bool,
 }
 
 pub(crate) fn installed_packs_for_rebuild(
@@ -115,9 +121,10 @@ pub(crate) fn installed_packs_for_rebuild(
                 files: ownership
                     .files
                     .into_iter()
-                    .map(|file| FileRefDto {
+                    .map(|file| RebuildFile {
                         root_id: file.root_id,
                         path: file.path,
+                        merge: file.merge,
                     })
                     .collect(),
             })
@@ -152,11 +159,35 @@ pub(super) fn ownership_index(packs: &[InstalledPack]) -> HashMap<String, String
     index
 }
 
+/// 一个路径的全部 owner（合并文件允许一条路径有多个 owner）。
+pub(super) fn owners_for(
+    packs: &[InstalledPack],
+    root_id: &str,
+    path: &str,
+) -> Vec<(String, bool)> {
+    let key = ref_key(root_id, path);
+    let mut owners = Vec::new();
+    for pack in packs {
+        let Some(ownership) = pack.ownership.as_ref() else {
+            continue;
+        };
+        if let Some(file) = ownership
+            .files
+            .iter()
+            .find(|file| ref_key(&file.root_id, &file.path) == key)
+        {
+            owners.push((pack.pack_id.clone(), file.merge));
+        }
+    }
+    owners
+}
+
 /* ------------------------------- 列表 / 诊断 ------------------------------- */
 
 pub(super) fn file_present(
     layout: &LauncherLayout,
     instance: &StoredInstance,
+    pack_id: &str,
     file: &OwnedFile,
 ) -> (bool, bool) {
     let Ok(root) = write_root(instance, layout, &file.root_id, false) else {
@@ -167,6 +198,22 @@ pub(super) fn file_present(
     };
     if !target.is_file() {
         return (false, false);
+    }
+    if file.merge {
+        // 合并文件的目标是合成结果，不能拿整文件哈希对贡献哈希；
+        // 校验包内副本仍在、且仍是安装时那份贡献。
+        let Ok(payload) = layout.pack_payload_dir(&instance.id, pack_id) else {
+            return (true, false);
+        };
+        let Ok(source) =
+            paths::resolve_relative(&payload, &format!("{}/{}", file.root_id, file.path))
+        else {
+            return (true, false);
+        };
+        return match trust::sha256_file(&source) {
+            Ok(digest) => (true, digest.sha256 == file.sha256),
+            Err(_) => (true, false),
+        };
     }
     match trust::sha256_file(&target) {
         Ok(digest) => (true, digest.sha256 == file.sha256),
@@ -181,9 +228,8 @@ pub fn list(
     let layout = host.layout.clone();
     let instance = store::load_instance(&layout, instance_id)?;
     let packs = load_installed(&layout, instance_id)?;
-    let index = ownership_index(&packs);
     // 计数与诊断同源：列表和「诊断」按钮不可能再说出两套问题数。
-    let issues = scan_issues(&layout, &instance, &packs, &index);
+    let issues = scan_issues(&layout, &instance, &packs);
     let mut counts: HashMap<String, u32> = HashMap::new();
     for issue in &issues {
         *counts.entry(issue.pack_id.clone()).or_default() += 1;
@@ -273,8 +319,7 @@ pub fn diagnose(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<D
     let layout = host.layout.clone();
     let instance = store::load_instance(&layout, instance_id)?;
     let packs = load_installed(&layout, instance_id)?;
-    let index = ownership_index(&packs);
-    let issues = scan_issues(&layout, &instance, &packs, &index);
+    let issues = scan_issues(&layout, &instance, &packs);
     Ok(DiagnosisDto {
         instance_id: instance_id.to_string(),
         issues,
@@ -286,7 +331,6 @@ fn scan_issues(
     layout: &LauncherLayout,
     instance: &StoredInstance,
     packs: &[InstalledPack],
-    index: &HashMap<String, String>,
 ) -> Vec<IssueDto> {
     let mut issues: Vec<IssueDto> = Vec::new();
 
@@ -310,7 +354,7 @@ fn scan_issues(
             });
         }
         for file in &ownership.files {
-            let (present, matches) = file_present(&layout, &instance, file);
+            let (present, matches) = file_present(&layout, &instance, &pack_id, file);
             if !present {
                 issues.push(IssueDto {
                     pack_id: pack_id.clone(),
@@ -326,15 +370,17 @@ fn scan_issues(
                     message: "文件内容已被改动（哈希与安装记录不符）".to_string(),
                 });
             }
-            if let Some(other) = index.get(&ref_key(&file.root_id, &file.path)) {
-                if other != &pack_id {
-                    issues.push(IssueDto {
-                        pack_id: pack_id.clone(),
-                        code: "conflict".to_string(),
-                        path: Some(format!("{}/{}", file.root_id, file.path)),
-                        message: format!("同一路径同时归属 {other}，两个包会互相撤文件"),
-                    });
-                }
+            let owners = owners_for(packs, &file.root_id, &file.path);
+            let other = owners
+                .iter()
+                .find(|(id, merge)| id != &pack_id && (!file.merge || !*merge));
+            if let Some((other, _)) = other {
+                issues.push(IssueDto {
+                    pack_id: pack_id.clone(),
+                    code: "conflict".to_string(),
+                    path: Some(format!("{}/{}", file.root_id, file.path)),
+                    message: format!("同一路径同时归属 {other}，两个包会互相撤文件"),
+                });
             }
         }
         // 孤儿：payload 里有、ownership 里没有（撤销过半截事务的痕迹）

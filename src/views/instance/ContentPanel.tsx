@@ -287,6 +287,9 @@ export default function ContentPanel({
             <div className="plan">
               <div>{f(contentCopy.planAdd, { count: plan.additions.length })}</div>
               <div>{f(contentCopy.planOverwrite, { count: plan.overwrites.length })}</div>
+              {plan.merges.length > 0 && (
+                <div>{f(contentCopy.planMerge, { count: plan.merges.length })}</div>
+              )}
               {plan.conflicts.length > 0 && (
                 <div className="bad">{f(contentCopy.planConflict, { count: plan.conflicts.length })}</div>
               )}

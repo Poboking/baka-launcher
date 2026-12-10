@@ -44,7 +44,8 @@
         "label": "CSV",
         "relativePath": "CSV",
         "accepts": ["script", "mod", "patch", "data", "resource", "plugin"],
-        "writableInShared": false
+        "writableInShared": false,
+        "mergeMode": "csv-rows"
       }
     ]
   },

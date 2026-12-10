@@ -65,6 +65,8 @@ pub(super) struct OpRecord {
     pub(super) op_dir: Option<PathBuf>,
     /// 本次**新写**的基础快照（只删这些，旧快照一条不动）
     pub(super) created_originals: Vec<PathBuf>,
+    /// 本次新建的 CSV 合并基线（失败/取消时删掉；已存在的基线不动）
+    pub(super) created_merge_bases: Vec<PathBuf>,
     pub(super) pack_dir_existed: bool,
     /// 被 `replace` 拿走归属的 (包 id, 文件)
     pub(super) transfers: Vec<(String, FileRefDto)>,
@@ -123,6 +125,9 @@ pub(super) fn rollback(
     }
     for original in &record.created_originals {
         let _ = std::fs::remove_file(original);
+    }
+    for base in &record.created_merge_bases {
+        let _ = std::fs::remove_file(base);
     }
     if !record.created_originals.is_empty() {
         // 只清空目录（`remove_dir` 遇非空会失败，正好保留旧快照）
@@ -353,6 +358,24 @@ fn run_apply(
     // 计划里"自己的旧文件"要保留在 ownership 里（升级后仍然可卸载）
     let previous = load_ownership(layout, instance_id, &pack_id)?.unwrap_or_default();
     let previous_state = load_state(layout, instance_id, &pack_id)?;
+    let packs = load_installed(layout, instance_id)?;
+    let merge_keys: BTreeSet<String> = stored
+        .merges
+        .iter()
+        .map(|file| ref_key(&file.root_id, &file.path))
+        .collect();
+    let order = previous_state
+        .as_ref()
+        .map(|state| state.order)
+        .unwrap_or_else(|| {
+            packs
+                .iter()
+                .filter_map(|pack| pack.state.as_ref().map(|state| state.order))
+                .max()
+                .unwrap_or(-1)
+                + 1
+        });
+    let merge_enabled = previous_state.as_ref().map(|s| s.enabled).unwrap_or(true);
     let total: u64 = stored.staged.iter().map(|file| file.bytes).sum();
     let mut done: u64 = 0;
 
@@ -374,10 +397,7 @@ fn run_apply(
             }
             let root = write_root(&instance, layout, &file.root_id, false)?;
             let target = paths::resolve_relative(&root, &file.path)?;
-            if !target.exists() {
-                continue;
-            }
-            if !target.is_file() {
+            if target.exists() && !target.is_file() {
                 return Err(RunError::Failed(
                     LauncherErrorDto::new(
                         ErrorCode::ContentConflict,
@@ -385,6 +405,35 @@ fn run_apply(
                     )
                     .detail(target.display().to_string()),
                 ));
+            }
+            let merge = merge_keys.contains(&key);
+            if merge {
+                let base = layout.merge_base_path(instance_id, &file.root_id, &file.path)?;
+                if !base.is_file() {
+                    let other_merge = owners_for(&packs, &file.root_id, &file.path)
+                        .into_iter()
+                        .any(|(id, is_merge)| id != pack_id && is_merge);
+                    if other_merge {
+                        return Err(RunError::Failed(
+                            LauncherErrorDto::new(
+                                ErrorCode::ContentBroken,
+                                "CSV 合并基线丢失，无法安全地继续追加",
+                            )
+                            .detail(format!("{}/{}", file.root_id, file.path)),
+                        ));
+                    }
+                    let bytes = if target.is_file() {
+                        std::fs::read(&target)
+                            .map_err(|e| io_failure("读取待合并 CSV", &target, &e))?
+                    } else {
+                        Vec::new()
+                    };
+                    store::atomic_write(&base, &bytes)?;
+                    record.created_merge_bases.push(base);
+                }
+            }
+            if !target.exists() {
+                continue;
             }
             let snapshot = op_dir.join(&file.root_id).join(&file.path);
             if let Some(parent) = snapshot.parent() {
@@ -400,6 +449,10 @@ fn run_apply(
                 },
                 snapshot,
             ));
+            if merge {
+                // 合并文件由基线 + 贡献重算，不再写单包 original（否则会拍到别的包的行）。
+                continue;
+            }
             // 首装基础快照：只写一次，升级不覆盖（§10.1 第 [7] 步）
             let owned_before = previous
                 .files
@@ -463,7 +516,28 @@ fn run_apply(
             let root = write_root(&instance, layout, &file.root_id, false)?;
             let target = paths::resolve_relative(&root, &file.path)?;
             paths::assert_no_reparse_between(&root, &target)?;
-            store::atomic_write(&target, &bytes)?;
+            let merge = merge_keys.contains(&key);
+            if merge {
+                let merged = compose_csv(
+                    layout,
+                    instance_id,
+                    &file.root_id,
+                    &file.path,
+                    &packs,
+                    Some(&pack_id),
+                    merge_enabled.then_some((pack_id.as_str(), order, bytes.as_slice())),
+                )?;
+                if merged.is_empty() {
+                    if target.exists() {
+                        std::fs::remove_file(&target)
+                            .map_err(|e| io_failure("移除空的合并 CSV", &target, &e))?;
+                    }
+                } else {
+                    store::atomic_write(&target, &merged)?;
+                }
+            } else {
+                store::atomic_write(&target, &bytes)?;
+            }
             let payload = layout
                 .pack_payload_dir(instance_id, &pack_id)?
                 .join(&file.root_id)
@@ -479,6 +553,7 @@ fn run_apply(
                 sha256: file.sha256.clone(),
                 bytes: file.bytes,
                 written_at: iso_now(),
+                merge,
             });
             done = done.saturating_add(file.bytes);
             tasks::report_progress(host, task, done, total, "正在写入内容包文件");
@@ -561,18 +636,6 @@ fn run_apply(
         };
         store::write_json(&pack_dir.join(paths::OWNERSHIP_FILE), &ownership)?;
 
-        let order = previous_state
-            .as_ref()
-            .map(|state| state.order)
-            .unwrap_or_else(|| {
-                load_installed(layout, instance_id)
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|pack| pack.state.as_ref().map(|state| state.order))
-                    .max()
-                    .unwrap_or(-1)
-                    + 1
-            });
         let state = PackStateDoc {
             schema_version: CONTENT_SCHEMA_VERSION,
             pack_id: pack_id.clone(),
