@@ -463,6 +463,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 - React 三个外部 store：library/process/task；selector 订阅；进度只重渲染任务条与对应卡片。
 - 实例 >60 才虚拟列表；卡片固定尺寸 + `content-visibility: auto`；封面懒加载。
 - 路由级 `React.lazy`；主包 ≤250 KB raw / ≤90 KB gzip。
+- **主题只认语义 token**（2026-12-11 裁定）：默认 `ice`（冰蓝，色值按应用图标取样，`--color-background` 是 `#e9f1fd`），另有 `dark`（深墨 + 落樱）与 `midnight`（午夜 + 月蓝）。组件只写 `var(--color-*)`，新增主题只补 `src/design/tokens.css` 的 L3 加 `themes.ts` 的 id；`system` 按 `prefers-color-scheme` 映射到 ice/dark，因此窗口不再写死 `theme: Dark`（写死会让系统偏好永远报暗）。旧的 `light`（灰白 + 落樱）已被 ice 取代：亮色只需要一套，两套亮色只会让人纠结。
 - 启动窗口 `visible:false`，双 rAF 后调宿主命令 `launcher_window_ready` show，Rust 1 s 兜底；show 不走 `@tauri-apps/api/window`（那 16 KB 不值得进主包）；先读磁盘缓存，不等网络。
 - **无边框窗口 + 自绘标题栏**（2026-12-11 裁定）：`decorations:false`，标题栏与窗口按钮全部由 UI 画。动作只有 `launcher_window_action`（`minimize|toggle_maximize|close|toggle_fullscreen`），状态只有 `launcher_window_state`，前端仍不引 `@tauri-apps/api/window`；命令返回**目标形态**而非回读（Win32 异步生效），UI 靠 `resize` 去抖 120 ms 校正。`close` 走 `window.close()`，复用"有游戏在跑先问"的 `CloseRequested` 拦截。拖动/双击最大化靠 `data-tauri-drag-region`（HTCAPTION）。已知代价：没有 Win11 悬停"贴靠布局"浮层（Aero Snap 拖边、Win+方向仍在）；不可见 resize 边框保留（`GetWindowRect` 比 client 大 16×9），DWM 圆角与投影保留。
 

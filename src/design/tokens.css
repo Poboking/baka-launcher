@@ -4,7 +4,7 @@
  *   L1 Primitive   原语：色板、间距、字号、圆角、动效。只有数值，没有用途。
  *   L2 Semantic    契约：background / surface / text / border / accent / status。
  *                  组件只认这一层，永远不写具体颜色。
- *   L3 Theme       映射：dark / light / midnight 把同一份契约填满。
+ *   L3 Theme       映射：ice（默认）/ dark / midnight 把同一份契约填满。
  *                  新增主题只补 L3，L4 一行不动。
  *   L4 Component   组件：styles.css 里只有 var(--color-*) / var(--space-*)。
  *
@@ -19,43 +19,56 @@
  *   --color-focus-ring        --color-scrim             --color-glow-1
  *   --color-glow-2            --shadow-1                --shadow-2
  *
- * 表面阶梯是**有比例约束的**，不是随手挑的四个灰：
+ * 默认主题 ice 的色值不是随手挑的：`src-tauri/icons/source.png` 按 3px 网格统计，
+ * 前四名是 #68a8f8（瓦片蓝，24%）/ #b8d8f8（发色，15%）/ #f8f8f8（雪片）/ #2858b8
+ * （蝴蝶结深蓝）。所以整条 azure 坡道与文字用的墨蓝都落在这两个色相的连线上，
+ * 默认界面 = 图标本身的分层，而不是另一套蓝。
+ *
+ * 表面阶梯是**有比例约束的**，不是随手挑的四个色：
  *   相邻两级的对比度 ≥ 1.10:1（暗色主题尤其重要——阴影在深底上几乎看不见，
  *   层级只能靠亮度差表达）。改色前先算一遍，别凭眼睛。
- *   实测：dark 1.10 / 1.13 / 1.16；light 1.14 / 1.09 / 1.11；midnight 1.14 / 1.11 / 1.13。
+ *   实测：ice 1.14 / 1.10 / 1.12；dark 1.10 / 1.13 / 1.16；midnight 1.14 / 1.11 / 1.13。
  *
- * 文字三级对卡片底色的对比度：primary ≥ 12:1，secondary ≥ 7:1，tertiary ≥ 4.5:1
+ * 文字三级对卡片的对比度：primary ≥ 12:1，secondary ≥ 7:1，tertiary ≥ 4.5:1
  * （12px 的小字也必须过 4.5，别拿"次级信息"当借口）。
+ *   ice 实测：15.76 / 7.16 / 5.36；在背景上还能保持 13.86 / 6.30 / 4.71。
  *
  * 间距基准 2px：--space-n = n × 2px。布局只用 4 的倍数（space-2/4/6/8/10/12/16/20）。
  * ========================================================================== */
 
 :root {
   /* ---------- L1 色板 ---------- */
-  /* 墨：深灰蓝，主底色。阶梯每级都拉开亮度，暗底上的卡片才浮得起来。 */
+  /* 冰：默认主题，取自应用图标的一条 azure 坡道。
+     越往上越亮：050 最浅（浮起面），150 是舞台底，600 是强调色，700 是按下态。 */
+  --palette-azure-050: #f7fbff;
+  --palette-azure-100: #eff5fd;
+  --palette-azure-150: #e9f1fd;
+  --palette-azure-200: #dee9fa;
+  --palette-azure-250: #d8e5f9;
+  --palette-azure-300: #c3d8f7;
+  --palette-azure-400: #68a8f8;
+  --palette-azure-500: #4a8df2;
+  --palette-azure-600: #2e6fe4;
+  --palette-azure-700: #1f5ac9;
+  /* 墨蓝：亮底上的文字色，与冰蓝同族——蓝底压纯黑会脏。 */
+  --palette-navy-900: #0f2244;
+  --palette-navy-600: #44587c;
+  --palette-navy-400: #5a6b8c;
+  /* 墨：深灰蓝，深色主题主底色。阶梯每级都拉开亮度，暗底上的卡片才浮得起来。 */
   --palette-ink-980: #0d1014;
   --palette-ink-960: #11141a;
   --palette-ink-920: #1a1f27;
   --palette-ink-880: #242a33;
   --palette-ink-840: #2d3440;
-  /* 纸：浅色底 */
-  --palette-paper-50: #ffffff;
-  --palette-paper-100: #eef0f4;
-  --palette-paper-150: #e8eaef;
-  --palette-paper-200: #f4f6f9;
-  --palette-paper-300: #e6e9ef;
-  --palette-paper-900: #20232b;
   /* 夜：午夜色底 */
   --palette-night-990: #070a12;
   --palette-night-960: #0b0f1b;
   --palette-night-920: #161d30;
   --palette-night-880: #1d2540;
   --palette-night-840: #252e4d;
-  /* 落樱：识别色 */
+  /* 落樱：深色主题的识别色（默认主题不用，留给愿意换口味的玩家） */
   --palette-sakura-300: #f7c0d2;
   --palette-sakura-400: #f0a0ba;
-  --palette-sakura-600: #c8426b;
-  --palette-sakura-700: #b23559;
   /* 月：午夜色强调 */
   --palette-lunar-300: #a7c0ff;
   --palette-lunar-400: #6c9dff;
@@ -66,15 +79,13 @@
   --palette-slate-400: #9fb0d8;
   --palette-slate-350: #7f8a9c;
   --palette-slate-400-night: #7c8cb4;
-  --palette-slate-450: #4b5364;
-  --palette-slate-500: #68707f;
-  /* 状态 */
+  /* 状态：400 给暗底，700 给亮底（同一语义，两套亮度） */
   --palette-green-400: #6fd6a3;
-  --palette-green-600: #16855a;
   --palette-amber-400: #e8b566;
-  --palette-amber-600: #9a5f0d;
   --palette-red-400: #ea5f7d;
-  --palette-red-600: #c8324f;
+  --palette-jade-700: #0a7a5d;
+  --palette-amber-700: #a86410;
+  --palette-red-700: #d1334f;
 
   /* ---------- L1 间距：2px 网格 ---------- */
   --space-px: 1px;
@@ -145,10 +156,56 @@
 
 /* ============================================================================
  * L3 主题映射
- * 顺序有意义：同特异性下后定义者生效，所以 :root 兜底 dark，浅色/夜在后面覆盖。
+ * 顺序有意义：同特异性下后定义者生效，所以 :root 兜底 ice（默认），其余在后面覆盖。
  * ========================================================================== */
 
 :root,
+[data-theme='ice'] {
+  --color-background: var(--palette-azure-150);
+  --color-surface: #ffffff;
+  --color-surface-raised: var(--palette-azure-100);
+  --color-surface-hover: var(--palette-azure-200);
+  --color-surface-sunken: var(--palette-azure-250);
+
+  --color-text-primary: var(--palette-navy-900);
+  --color-text-secondary: var(--palette-navy-600);
+  --color-text-tertiary: var(--palette-navy-400);
+
+  --color-border: color-mix(in srgb, var(--color-text-primary) 12%, transparent);
+  --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  --color-border-strong: color-mix(in srgb, var(--color-text-primary) 20%, transparent);
+
+  --color-accent: var(--palette-azure-600);
+  --color-accent-hover: var(--palette-azure-700);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 10%, transparent);
+  --color-on-accent: #ffffff;
+
+  --color-success: var(--palette-jade-700);
+  --color-success-soft: color-mix(in srgb, var(--color-success) 12%, transparent);
+  --color-warning: var(--palette-amber-700);
+  --color-warning-soft: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  --color-danger: var(--palette-red-700);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 12%, transparent);
+
+  --color-focus-ring: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  /* 亮底上的遮罩要比暗底更重：底色本来就浅，40% 只会糊出一层灰雾。 */
+  --color-scrim: color-mix(in srgb, var(--palette-navy-900) 46%, transparent);
+  /* 图标瓦片自带一道自上而下的冷光；舞台也留一层同方向的，别让亮底变成一张白纸。
+     别调太亮：卡片是纯白，光晕只负责让空场有纵深。 */
+  --color-glow-1: color-mix(in srgb, var(--palette-azure-400) 22%, transparent);
+  --color-glow-2: color-mix(in srgb, var(--palette-azure-600) 6%, transparent);
+
+  /* 阴影分三层：贴边 1px 定形、中段 8px 定高、外圈 24px 定距。单层大模糊只会糊成一团。 */
+  --shadow-1:
+    0 1px 2px rgb(15 34 68 / 0.06),
+    0 8px 24px -12px rgb(15 34 68 / 0.16);
+  --shadow-2:
+    0 1px 2px rgb(15 34 68 / 0.08),
+    0 24px 64px -20px rgb(15 34 68 / 0.22);
+
+  color-scheme: light;
+}
+
 [data-theme='dark'] {
   --color-background: var(--palette-ink-960);
   --color-surface: var(--palette-ink-920);
@@ -190,48 +247,6 @@
     0 24px 64px -20px rgb(0 0 0 / 0.62);
 
   color-scheme: dark;
-}
-
-[data-theme='light'] {
-  --color-background: var(--palette-paper-100);
-  --color-surface: var(--palette-paper-50);
-  --color-surface-raised: var(--palette-paper-200);
-  --color-surface-hover: var(--palette-paper-300);
-  --color-surface-sunken: var(--palette-paper-150);
-
-  --color-text-primary: var(--palette-paper-900);
-  --color-text-secondary: var(--palette-slate-450);
-  --color-text-tertiary: var(--palette-slate-500);
-
-  --color-border: color-mix(in srgb, var(--color-text-primary) 12%, transparent);
-  --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 7%, transparent);
-  --color-border-strong: color-mix(in srgb, var(--color-text-primary) 20%, transparent);
-
-  --color-accent: var(--palette-sakura-600);
-  --color-accent-hover: var(--palette-sakura-700);
-  --color-accent-soft: color-mix(in srgb, var(--color-accent) 10%, transparent);
-  --color-on-accent: #ffffff;
-
-  --color-success: var(--palette-green-600);
-  --color-success-soft: color-mix(in srgb, var(--color-success) 12%, transparent);
-  --color-warning: var(--palette-amber-600);
-  --color-warning-soft: color-mix(in srgb, var(--color-warning) 12%, transparent);
-  --color-danger: var(--palette-red-600);
-  --color-danger-soft: color-mix(in srgb, var(--color-danger) 12%, transparent);
-
-  --color-focus-ring: color-mix(in srgb, var(--color-accent) 45%, transparent);
-  --color-scrim: color-mix(in srgb, var(--color-text-primary) 40%, transparent);
-  --color-glow-1: color-mix(in srgb, var(--color-accent) 5%, transparent);
-  --color-glow-2: color-mix(in srgb, var(--color-accent) 3%, transparent);
-
-  --shadow-1:
-    0 1px 2px rgb(23 26 38 / 0.06),
-    0 8px 24px -12px rgb(23 26 38 / 0.14);
-  --shadow-2:
-    0 1px 2px rgb(23 26 38 / 0.08),
-    0 24px 64px -20px rgb(23 26 38 / 0.2);
-
-  color-scheme: light;
 }
 
 [data-theme='midnight'] {

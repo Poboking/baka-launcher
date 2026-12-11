@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  DEFAULT_THEME,
   isThemePref,
   nextPref,
   systemTheme,
@@ -37,9 +38,9 @@ function readPref(): ThemePref {
   }
   try {
     const stored = localStorage.getItem(THEME_STORAGE_KEY);
-    return isThemePref(stored) ? stored : 'dark';
+    return isThemePref(stored) ? stored : DEFAULT_THEME;
   } catch {
-    return 'dark';
+    return DEFAULT_THEME;
   }
 }
 
@@ -55,7 +56,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (pref !== 'system') return;
     const query = matchMedia('(prefers-color-scheme: light)');
-    const onChange = () => setSystem(query.matches ? 'light' : 'dark');
+    const onChange = () => setSystem(query.matches ? 'ice' : 'dark');
     onChange();
     query.addEventListener('change', onChange);
     return () => query.removeEventListener('change', onChange);

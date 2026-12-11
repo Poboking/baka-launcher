@@ -14,8 +14,8 @@
   },
   "theme": {
     "label": "外观",
-    "dark": "深色",
-    "light": "浅色",
+    "ice": "冰蓝",
+    "dark": "深墨",
     "midnight": "午夜",
     "system": "跟随系统",
     "switch": "切换外观（当前：{name}）"

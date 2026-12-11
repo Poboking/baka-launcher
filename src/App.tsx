@@ -25,7 +25,7 @@ import {
   IconMonitor,
   IconMoon,
   IconMoonNight,
-  IconSun,
+  IconSnow,
   IconTasks,
   IconUpdate,
   IconWinClose,
@@ -75,9 +75,9 @@ export function ErrorNotice() {
 }
 
 /** 外观按钮的图形跟着当前值走：按钮上只留图形，名字进 title/aria-label。 */
-function ThemeGlyph({ pref }: { pref: 'system' | 'light' | 'dark' | 'midnight' }) {
+function ThemeGlyph({ pref }: { pref: 'system' | 'ice' | 'dark' | 'midnight' }) {
   if (pref === 'system') return <IconMonitor />;
-  if (pref === 'light') return <IconSun />;
+  if (pref === 'ice') return <IconSnow />;
   if (pref === 'midnight') return <IconMoonNight />;
   return <IconMoon />;
 }

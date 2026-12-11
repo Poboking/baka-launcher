@@ -87,6 +87,17 @@ export function IconSun(props: Props) {
   );
 }
 
+/** 冰蓝（默认）：六出雪片，跟应用图标同一枚。 */
+export function IconSnow(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 2.8v18.4M4 7.4l16 9.2M20 7.4 4 16.6" />
+      <path d="M9.4 4.6 12 7.2l2.6-2.6M9.4 19.4 12 16.8l2.6 2.6" />
+      <path d="M5.1 9.6 8.6 9l-.6-3.5M18.9 14.4 15.4 15l.6 3.5M5.1 14.4 8.6 15l-.6 3.5M18.9 9.6 15.4 9l.6-3.5" />
+    </Svg>
+  );
+}
+
 export function IconMoon(props: Props) {
   return (
     <Svg {...props}>
