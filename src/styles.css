@@ -30,60 +30,53 @@ body {
 
 /* ------------------------------- 骨架 ------------------------------- */
 
+/* 图标栏 + 顶栏 + 舞台。栏是"框"，舞台是"纸"，两者靠底色差分层，不靠阴影。 */
 .shell {
   display: grid;
-  grid-template-columns: 176px minmax(0, 1fr);
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
   height: 100%;
 }
 
 .rail {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: var(--space-2);
-  padding: var(--space-10) var(--space-6);
+  padding: var(--space-6) 0 var(--space-8);
   border-right: 1px solid var(--color-border-subtle);
-  background: linear-gradient(180deg, var(--color-glow-2), transparent 200px), var(--color-surface);
+  background: var(--color-surface-sunken);
 }
 
 .brand {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-2) var(--space-4) var(--space-9);
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
-  letter-spacing: var(--tracking-wide);
-}
-
-.brand-glyph {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 30px;
+  height: 30px;
+  margin-bottom: var(--space-6);
   border-radius: var(--radius-md);
   background: var(--color-accent-soft);
   color: var(--color-accent);
-  font-size: var(--text-md);
-}
-
-.brand-name {
+  font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
-  color: var(--color-text-primary);
+  user-select: none;
 }
 
+/* 图标按钮：36 见方，命中区够大，但不给边框——栏本身已经是边界。 */
 .rail-item {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: var(--space-5);
-  padding: var(--space-5) var(--space-5);
-  border: 1px solid transparent;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
   border-radius: var(--radius-button);
   background: transparent;
-  color: var(--color-text-secondary);
-  text-align: left;
+  color: var(--color-text-tertiary);
   cursor: pointer;
-  transition: color var(--dur-1) var(--ease-ui), background var(--dur-1) var(--ease-ui);
+  transition:
+    color var(--dur-1) var(--ease-ui),
+    background var(--dur-1) var(--ease-ui);
 }
 
 .rail-item:hover {
@@ -91,57 +84,105 @@ body {
   background: var(--color-surface-raised);
 }
 
+/* 选中态只靠底色 + 图标变色：栏已经很窄，再加指示条会像渲染毛刺。 */
 .rail-item.is-active {
-  color: var(--color-text-primary);
-  background: var(--color-surface-raised);
-  border-color: var(--color-border);
-  /* 左侧强调用内阴影：不往窗口边缘外溢，避免看起来像渲染毛刺 */
-  box-shadow: inset 2px 0 0 var(--color-accent);
-}
-
-.rail-glyph {
   color: var(--color-accent);
-  font-size: var(--text-2xs);
+  background: var(--color-accent-soft);
 }
 
 .rail-tail {
   margin-top: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2);
 }
 
-/* 外观切换：形态与导航项一致，图标随主题变；文案来自 copy.theme。 */
-.rail-theme {
+.body {
+  display: grid;
+  grid-template-rows: var(--topbar-height) minmax(0, 1fr);
+  min-width: 0;
+}
+
+/* 顶栏：标题在左，全局状态在右。它不滚动，滚动的是它下面的舞台。 */
+.topbar {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  width: 100%;
-  padding: var(--space-3) var(--space-5);
-  border: 1px solid transparent;
-  border-radius: var(--radius-button);
+  padding: 0 var(--space-14);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.topbar-back {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: calc(var(--space-4) * -1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.topbar-back:hover {
+  color: var(--color-text-primary);
+  background: var(--color-surface-raised);
+}
+
+.topbar-title {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.topbar-tail {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-left: auto;
+}
+
+.topbar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 26px;
+  padding: 0 var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-full);
   background: transparent;
   color: var(--color-text-secondary);
   font: inherit;
   font-size: var(--text-sm);
-  text-align: left;
+  white-space: nowrap;
   cursor: pointer;
-  transition:
-    color var(--dur-1) var(--ease-ui),
-    background var(--dur-1) var(--ease-ui);
 }
 
-.rail-theme:hover {
+.topbar-chip:hover {
+  border-color: var(--color-border-strong);
   color: var(--color-text-primary);
-  background: var(--color-surface-hover);
 }
 
-.rail-foot {
-  padding: 0 var(--space-5);
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
-  letter-spacing: var(--tracking-wider);
-  text-transform: uppercase;
+.topbar-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  animation: pulse 2s var(--ease-ui) infinite;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.4;
+  }
 }
 
 .stage {
@@ -149,7 +190,7 @@ body {
   overflow: auto;
   /* 纵向交给 stage 滚；横向一律不滚（宽内容自己缩，别让整页左右晃）。 */
   overflow-x: hidden;
-  padding: var(--space-13) var(--space-16) var(--space-20);
+  padding: var(--space-10) var(--space-14) var(--space-20);
 }
 
 /* ------------------------------- 视图 ------------------------------- */
@@ -157,10 +198,11 @@ body {
 .view {
   display: flex;
   flex-direction: column;
-  gap: var(--space-9);
-  max-width: 1040px;
+  gap: var(--space-8);
+  max-width: 960px;
 }
 
+/* 视图头现在是工具条，不是标题：标题在顶栏，这里只放计数与操作。 */
 .view-head,
 .detail-head {
   display: flex;
@@ -168,8 +210,18 @@ body {
   gap: var(--space-7);
 }
 
-.view-head h1,
+.view-head {
+  min-height: 30px;
+}
+
+.detail-head {
+  padding-bottom: var(--space-2);
+}
+
 .detail-title h1 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
   margin: 0;
   font-size: var(--text-2xl);
   font-weight: var(--weight-semibold);
@@ -177,12 +229,6 @@ body {
 }
 
 /* 改名：平时几乎看不见，指过去才亮，别和「启动」抢注意力。 */
-.detail-title h1 {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-}
-
 .name-edit {
   padding: var(--space-px) var(--space-3);
   font-size: var(--text-md);
@@ -197,20 +243,25 @@ body {
 
 .view-sub,
 .detail-sub {
-  color: var(--color-text-secondary);
+  color: var(--color-text-tertiary);
   font-size: var(--text-sm);
 }
 
-.view-head > div:first-child {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-5);
+/* 详情头里的副标题是可执行文件路径：占满剩余宽度，长了就截，不换行撑高。 */
+.detail-sub {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .view-actions {
   display: flex;
   gap: var(--space-4);
+  margin-left: auto;
 }
 
 .detail-title {
@@ -277,6 +328,14 @@ body {
 
 .button.icon {
   padding: var(--space-3) var(--space-5);
+}
+
+/* 列表行里的动作：矮一档，别把行的节奏撑开。 */
+.button.compact {
+  height: 30px;
+  padding: 0 var(--space-6);
+  font-size: var(--text-md);
+  border-radius: var(--radius-sm);
 }
 
 /* 落樱：只在按下「启动」的瞬间给一层掠光，不做常驻动效。 */
@@ -396,100 +455,162 @@ body {
   border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
 }
 
-/* ------------------------------- 卡片 ------------------------------- */
+/* ------------------------------- 实例列表 ------------------------------- */
+/* 一行一个实例：色标 + 名称/元信息 + 右侧动作。
+   启动器一天要开十几次，等距密集列表比大留白卡片更好扫——一屏能看完全部实例。 */
 
-.cards {
-  display: grid;
-  gap: var(--space-6);
-}
-
-/* 超过 60 张才把离屏卡片的布局/绘制关掉；短列表保持原生滚动高度。 */
-.cards.long > .card {
-  contain-intrinsic-size: auto 132px;
-}
-
-.card {
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
-  padding: var(--space-8) var(--space-9);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-card);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--color-text-primary) 2%, transparent), transparent 60%), var(--color-surface);
-  transition: border-color var(--dur-2) var(--ease-ui);
+  gap: var(--space-1);
+}
+
+/* 超过一屏半才关掉离屏行的布局与绘制；几十行 DOM 本身不贵。 */
+.list.long > .inst {
   content-visibility: auto;
-  contain-intrinsic-size: 132px;
-  position: relative;
-  overflow: hidden;
+  contain-intrinsic-size: auto 64px;
 }
 
-/* 每张卡左侧一根 2px 色带：实例多了也能一眼认出「刚才那颗」。 */
-.card::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 2px;
-  background: var(--tone, var(--color-accent));
-  opacity: 0.75;
-}
-
-.card:hover {
-  border-color: var(--color-border-strong);
-}
-
-.card-head {
+.inst {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-7);
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  transition:
+    background var(--dur-1) var(--ease-ui),
+    border-color var(--dur-1) var(--ease-ui);
 }
 
-.card-title {
+.inst:hover {
+  border-color: var(--color-border);
+  background: var(--color-surface-raised);
+}
+
+/* 色标：同一台游戏永远是同一个色（库页算，样式只吃 --tone）。 */
+.inst-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--tone, var(--color-accent)) 14%, transparent);
+  color: var(--tone, var(--color-accent));
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  user-select: none;
+}
+
+.inst-main {
   display: flex;
-  align-items: baseline;
-  gap: var(--space-5);
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
+  flex-direction: column;
+  gap: var(--space-1);
+  flex: 1;
   min-width: 0;
 }
 
-.card-title h2 {
-  margin: 0;
-  font-size: var(--text-xl);
-  font-weight: var(--weight-semibold);
+.inst-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  min-width: 0;
 }
 
-.card-title:hover h2 {
+.inst-name {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.inst-name:hover {
   color: var(--color-accent);
 }
 
-.card-path {
+.inst-meta {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   white-space: nowrap;
+}
+
+.inst-meta > * {
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.card-meta {
+/* 元信息之间用中点分隔，别让组件里拼标点。 */
+.inst-meta > * + *::before {
+  content: '·';
+  margin: 0 var(--space-4);
+  color: var(--color-border-strong);
+}
+
+.inst-task {
   display: flex;
-  gap: var(--space-8);
-  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
   color: var(--color-text-secondary);
   font-size: var(--text-sm);
 }
 
-.card-actions {
+.inst-actions {
   display: flex;
-  gap: var(--space-4);
+  align-items: center;
+  gap: var(--space-3);
+  flex: none;
 }
 
-.card-actions .button:first-child {
-  min-width: 84px;
+/* 状态：一个点 + 两个字。不上边框药丸——每行都挂一块色会盖掉名字。 */
+.inst-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.inst-state::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+  opacity: 0.85;
+}
+
+.inst-state.is-live {
+  color: var(--color-accent);
+}
+
+.inst-state.is-ok {
+  color: var(--color-success);
+}
+
+.inst-state.is-bad {
+  color: var(--color-danger);
+}
+
+.inst-state.is-warn {
+  color: var(--color-warning);
 }
 
 /* ------------------------------- 进度 ------------------------------- */
@@ -633,24 +754,40 @@ body {
   height: 12px;
 }
 
-.skeleton-cards {
-  display: grid;
-  gap: var(--space-6);
-}
-
-.skeleton-card {
+.skeleton-rows {
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
-  padding: var(--space-8) var(--space-9);
-  border: 1px solid var(--color-border);
+  gap: var(--space-1);
+}
+
+.skeleton-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-5);
   border-radius: var(--radius-card);
   background: var(--color-surface);
 }
 
+.skeleton-mark {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.skeleton-lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  flex: 1;
+  min-width: 0;
+}
+
 .skeleton-card-title {
   width: 42%;
-  height: 20px;
+  height: 14px;
 }
 
 .skeleton-line {
@@ -903,14 +1040,24 @@ body {
   contain-intrinsic-size: auto 64px;
 }
 
+/* 任务/工坊/存档的行：与实例列表同一套语言——无边框的浅面板，hover 才提亮。
+   行内信息比实例行多，所以给到 8px 竖向留白，别挤成一坨。 */
 .row-item {
   display: flex;
   align-items: center;
   gap: var(--space-6);
-  padding: var(--space-5) var(--space-7);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-button);
+  padding: var(--space-4) var(--space-4) var(--space-4) var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-card);
   background: var(--color-surface);
+  transition:
+    background var(--dur-1) var(--ease-ui),
+    border-color var(--dur-1) var(--ease-ui);
+}
+
+.row-item:hover {
+  border-color: var(--color-border);
+  background: var(--color-surface-raised);
 }
 
 .row-item.is-off {
@@ -937,7 +1084,14 @@ body {
   display: flex;
   gap: var(--space-7);
   flex-wrap: wrap;
-  color: var(--color-text-secondary);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* 失败原因：一句话就够，红色的次级文字，不另起红框。 */
+.row-error {
+  margin: var(--space-1) 0 0;
+  color: var(--color-danger);
   font-size: var(--text-sm);
 }
 
@@ -1242,21 +1396,12 @@ body {
 }
 
 @media (max-width: 900px) {
-  .shell {
-    grid-template-columns: 64px minmax(0, 1fr);
-  }
-
-  .brand-name,
-  .rail-item {
-    font-size: 0;
-  }
-
-  .rail-item .rail-glyph {
-    font-size: var(--text-sm);
-  }
-
   .stage {
-    padding: var(--space-9);
+    padding: var(--space-6) var(--space-8) var(--space-16);
+  }
+
+  .topbar {
+    padding: 0 var(--space-8);
   }
 
   .log-layout {

@@ -20,16 +20,15 @@ export default function Loading({ variant = 'plain' }: { variant?: Variant }) {
           <Block className="skeleton-title" />
           <Block className="skeleton-sub" />
         </div>
-        <div className="skeleton-cards">
-          {[0, 1, 2].map((key) => (
-            <div className="skeleton-card" key={key}>
-              <Block className="skeleton-card-title" />
-              <Block className="skeleton-line" />
-              <Block className="skeleton-line short" />
-              <div className="skeleton-actions">
-                <Block className="skeleton-button" />
-                <Block className="skeleton-button ghost" />
+        <div className="skeleton-rows">
+          {[0, 1, 2, 3].map((key) => (
+            <div className="skeleton-row" key={key}>
+              <span className="skeleton-mark" aria-hidden="true" />
+              <div className="skeleton-lines">
+                <Block className="skeleton-card-title" />
+                <Block className="skeleton-line short" />
               </div>
+              <Block className="skeleton-button" />
             </div>
           ))}
         </div>

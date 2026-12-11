@@ -426,12 +426,9 @@ export default function WorkshopView() {
   return (
     <div className="view">
       <header className="view-head">
-        <div>
-          <h1>{copy.workshop.title}</h1>
-          <span className="view-sub">
-            {f(copy.workshop.sourceCount, { count: sources.length })}
-          </span>
-        </div>
+        <span className="view-sub">
+          {f(copy.workshop.sourceCount, { count: sources.length })}
+        </span>
         <div className="view-actions">
           {instances.length > 0 && (
             <select
@@ -466,9 +463,12 @@ export default function WorkshopView() {
               {f(copy.workshop.updateAll, { count: updatableIds.length })}
             </button>
           )}
-          <button className="button" onClick={() => setAdding((open) => !open)}>
-            {copy.workshop.addSource}
-          </button>
+          {/* 一个屏幕只有一个主操作：没有源时主操作在空态里，头栏不再重复一遍。 */}
+          {sources.length > 0 && (
+            <button className="button ghost" onClick={() => setAdding((open) => !open)}>
+              {copy.workshop.addSource}
+            </button>
+          )}
         </div>
       </header>
 

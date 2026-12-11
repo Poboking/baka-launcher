@@ -246,11 +246,6 @@ export default function InstanceView({
   if (!item) {
     return (
       <div className="view">
-        <header className="view-head">
-          <button className="button ghost" onClick={onBack}>
-            {copy.actions.back}
-          </button>
-        </header>
         {loaded ? (
           <div className="empty-inline">{copy.errors.LAUNCHER_INSTANCE_NOT_FOUND}</div>
         ) : (
@@ -263,24 +258,16 @@ export default function InstanceView({
   return (
     <div className="view">
       <header className="detail-head">
-        <button className="button ghost icon" onClick={onBack} aria-label={copy.actions.back}>
-          ←
+        <span className="detail-sub">{item.executable.relativePath}</span>
+        <button
+          className="button ghost tiny name-edit"
+          onClick={() => void rename()}
+          disabled={busy}
+          aria-label={detailCopy.rename}
+          title={detailCopy.rename}
+        >
+          ✎
         </button>
-        <div className="detail-title">
-          <h1>
-            {item.name}
-            <button
-              className="button ghost tiny name-edit"
-              onClick={() => void rename()}
-              disabled={busy}
-              aria-label={detailCopy.rename}
-              title={detailCopy.rename}
-            >
-              ✎
-            </button>
-          </h1>
-          <span className="detail-sub">{item.executable.relativePath}</span>
-        </div>
         <span className={`pill state-${state}`}>{stateText(state)}</span>
         {item.state === 'incomplete' && !running ? (
           <button className="button primary launch" onClick={() => void repair()} disabled={busy}>

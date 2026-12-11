@@ -101,30 +101,41 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
   return (
     <>
       <div className={variant === 'header' ? 'view-actions' : 'empty-actions'}>
-        {variant === 'empty' && (
-          <button
-            className="button primary"
-            onClick={() => void installOnline()}
-            disabled={busy !== null || migrating}
-          >
-            {copy.actions.installOnline}
-          </button>
-        )}
-        <button
-          className="button"
-          onClick={() => void addGame()}
-          disabled={busy !== null || migrating}
-        >
-          {variant === 'header' ? copy.actions.addGame : copy.actions.chooseFolder}
-        </button>
-        {variant === 'header' && (
-          <button
-            className="button ghost"
-            onClick={() => void installOnline()}
-            disabled={busy !== null || migrating}
-          >
-            {copy.actions.installOnline}
-          </button>
+        {variant === 'header' ? (
+          <>
+            {/* 主操作只有一个：在线安装。选目录是给老玩家的旁路，压成 ghost。 */}
+            <button
+              className="button ghost"
+              onClick={() => void addGame()}
+              disabled={busy !== null || migrating}
+            >
+              {copy.actions.addGame}
+            </button>
+            <button
+              className="button primary"
+              onClick={() => void installOnline()}
+              disabled={busy !== null || migrating}
+            >
+              {copy.actions.installOnline}
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              className="button primary"
+              onClick={() => void installOnline()}
+              disabled={busy !== null || migrating}
+            >
+              {copy.actions.installOnline}
+            </button>
+            <button
+              className="button ghost"
+              onClick={() => void addGame()}
+              disabled={busy !== null || migrating}
+            >
+              {copy.actions.chooseFolder}
+            </button>
+          </>
         )}
       </div>
 

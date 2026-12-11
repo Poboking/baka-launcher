@@ -51,13 +51,10 @@ export default function TasksView() {
   return (
     <div className="view">
       <header className="view-head">
-        <div>
-          <h1>{copy.tasks.title}</h1>
-          <span className="view-sub">{f(copy.tasks.count, { count: all.length })}</span>
-        </div>
+        <span className="view-sub">{f(copy.tasks.count, { count: all.length })}</span>
         {finished.length > 0 && (
           <button
-            className="button ghost"
+            className="button ghost tiny"
             onClick={() => void clearFinished()}
             disabled={busy === 'clear'}
           >

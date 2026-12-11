@@ -30,6 +30,11 @@ type ThemeContextValue = {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 function readPref(): ThemePref {
+  // 开发期用 ?theme= 强制一个外观：三套配色都要亲眼过一遍，别只信变量名。
+  if (import.meta.env.DEV) {
+    const forced = new URLSearchParams(location.search).get('theme');
+    if (isThemePref(forced)) return forced;
+  }
   try {
     const stored = localStorage.getItem(THEME_STORAGE_KEY);
     return isThemePref(stored) ? stored : 'dark';

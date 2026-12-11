@@ -1,16 +1,28 @@
 /**
- * 壳：左侧导航 + 一个舞台 + 一条错误面。
+ * 壳：图标栏 + 顶栏 + 一个舞台 + 一条错误面。
  *
- * 路由不引库：三个视图靠一个联合类型切换；实例详情与任务中心代码分割，
+ * 布局照搬成熟启动器的骨架：左边只放图标（导航是肌肉记忆，不是阅读材料），
+ * 页面标题提到顶栏——那是眼睛最先落到的地方，也让内容区不再被标题吃掉一行。
+ * 路由不引库：四个视图靠一个联合类型切换；实例详情与任务中心代码分割，
  * 首屏只加载库（主包预算 ≤250 KB raw）。
  */
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { copy, errorHeadline, f } from './copy';
 import { process as processApi } from './api/client';
-import { bootstrap, reportError, useLibrary } from './store/launcher';
+import { bootstrap, reportError, useLibrary, useTasks } from './store/launcher';
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
 import { useTheme } from './theme/ThemeProvider';
+import {
+  IconBack,
+  IconLibrary,
+  IconMonitor,
+  IconMoon,
+  IconMoonNight,
+  IconSun,
+  IconTasks,
+  IconWorkshop,
+} from './components/icons';
 
 const LibraryView = lazy(() => import('./views/LibraryView'));
 const InstanceView = lazy(() => import('./views/InstanceView'));
@@ -45,13 +57,30 @@ export function ErrorNotice() {
   );
 }
 
+/** 外观按钮的图形跟着当前值走：按钮上只留图形，名字进 title/aria-label。 */
+function ThemeGlyph({ pref }: { pref: 'system' | 'light' | 'dark' | 'midnight' }) {
+  if (pref === 'system') return <IconMonitor />;
+  if (pref === 'light') return <IconSun />;
+  if (pref === 'midnight') return <IconMoonNight />;
+  return <IconMoon />;
+}
+
 export default function App() {
-  const [route, setRoute] = useState<Route>({ kind: 'library' });
+  const [route, setRoute] = useState<Route>(() => {
+    // 开发期直开某个视图：改版时每一屏都要亲眼看一遍，别靠手点。
+    if (!import.meta.env.DEV) return { kind: 'library' };
+    const target = new URLSearchParams(location.search).get('route');
+    if (target === 'tasks' || target === 'workshop') return { kind: target };
+    if (target) return { kind: 'instance', id: target };
+    return { kind: 'library' };
+  });
   const { confirm: askConfirm, node: askNode } = useAsk();
   const { pref, cycle: cycleTheme } = useTheme();
+  const { items } = useLibrary();
+  const { all: tasks } = useTasks();
+
   const prefName = copy.theme[pref];
-  const themeGlyph =
-    pref === 'system' ? '◔' : pref === 'light' ? '○' : pref === 'midnight' ? '◑' : '◐';
+  const themeLabel = f(copy.theme.switch, { name: prefName });
 
   useEffect(() => {
     // 窗口以 visible:false 起步：等到 React 首帧真的画到屏上才亮窗，而不是干等任务栏。
@@ -93,87 +122,125 @@ export default function App() {
   }, [askConfirm]);
 
   const onLibrary = route.kind === 'library' || route.kind === 'instance';
+  const title =
+    route.kind === 'instance'
+      ? (items.find((item) => item.id === route.id)?.name ?? copy.nav.library)
+      : route.kind === 'workshop'
+        ? copy.nav.workshop
+        : route.kind === 'tasks'
+          ? copy.nav.tasks
+          : copy.nav.library;
+
+  // 顶栏只报"正在干活"的任务数：结束了的不值得占一行全局位置。
+  const working = tasks.filter((task) => task.state === 'running' || task.state === 'queued').length;
 
   return (
     <div className="shell">
       <nav className="rail" aria-label={copy.app.title}>
-        <div className="brand" title={copy.app.tagline}>
-          <span className="brand-glyph">ば</span>
-          <span className="brand-name">{copy.app.title}</span>
+        <div className="brand" title={copy.app.tagline} aria-hidden="true">
+          ば
         </div>
 
         <button
           className={onLibrary ? 'rail-item is-active' : 'rail-item'}
           aria-current={onLibrary}
+          aria-label={copy.nav.library}
+          title={copy.nav.library}
           onClick={() => setRoute({ kind: 'library' })}
         >
-          <span className="rail-glyph">◆</span>
-          {copy.nav.library}
+          <IconLibrary />
         </button>
         <button
           className={route.kind === 'workshop' ? 'rail-item is-active' : 'rail-item'}
           aria-current={route.kind === 'workshop'}
+          aria-label={copy.nav.workshop}
+          title={copy.nav.workshop}
           onClick={() => setRoute({ kind: 'workshop' })}
         >
-          <span className="rail-glyph">✦</span>
-          {copy.nav.workshop}
+          <IconWorkshop />
         </button>
         <button
           className={route.kind === 'tasks' ? 'rail-item is-active' : 'rail-item'}
           aria-current={route.kind === 'tasks'}
+          aria-label={copy.nav.tasks}
+          title={copy.nav.tasks}
           onClick={() => setRoute({ kind: 'tasks' })}
         >
-          <span className="rail-glyph">◇</span>
-          {copy.nav.tasks}
+          <IconTasks />
         </button>
 
         <div className="rail-tail">
           <button
             type="button"
-            className="rail-theme"
-            title={f(copy.theme.switch, { name: prefName })}
-            aria-label={f(copy.theme.switch, { name: prefName })}
+            className="rail-item"
+            title={themeLabel}
+            aria-label={themeLabel}
             onClick={cycleTheme}
           >
-            <span className="rail-glyph" aria-hidden="true">
-              {themeGlyph}
-            </span>
-            {prefName}
+            <ThemeGlyph pref={pref} />
           </button>
-          <div className="rail-foot">{copy.app.tagline}</div>
         </div>
       </nav>
 
-      <main className="stage">
-        <Suspense
-          fallback={
-            route.kind === 'library' ? (
-              <Loading variant="library" />
-            ) : route.kind === 'instance' ? (
-              <Loading variant="detail" />
-            ) : (
-              <Loading />
-            )
-          }
-        >
-          {route.kind === 'library' && (
-            <LibraryView onOpen={(id) => setRoute({ kind: 'instance', id })} />
-          )}
+      <div className="body">
+        <header className="topbar">
           {route.kind === 'instance' && (
-            <InstanceView
-              key={route.id}
-              instanceId={route.id}
-              onBack={() => setRoute({ kind: 'library' })}
-            />
+            <button
+              className="topbar-back"
+              onClick={() => setRoute({ kind: 'library' })}
+              aria-label={copy.actions.back}
+              title={copy.actions.back}
+            >
+              <IconBack />
+            </button>
           )}
-          {route.kind === 'tasks' && <TasksView />}
-          {route.kind === 'workshop' && <WorkshopView />}
-        </Suspense>
-      </main>
+          <h1 className="topbar-title" title={title}>
+            {title}
+          </h1>
+          <div className="topbar-tail">
+            {working > 0 && (
+              <button
+                className="topbar-chip"
+                onClick={() => setRoute({ kind: 'tasks' })}
+                title={copy.nav.tasks}
+              >
+                <span className="topbar-dot" aria-hidden="true" />
+                {f(copy.tasks.count, { count: working })}
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="stage">
+          <Suspense
+            fallback={
+              route.kind === 'library' ? (
+                <Loading variant="library" />
+              ) : route.kind === 'instance' ? (
+                <Loading variant="detail" />
+              ) : (
+                <Loading />
+              )
+            }
+          >
+            {route.kind === 'library' && (
+              <LibraryView onOpen={(id) => setRoute({ kind: 'instance', id })} />
+            )}
+            {route.kind === 'instance' && (
+              <InstanceView
+                key={route.id}
+                instanceId={route.id}
+                onBack={() => setRoute({ kind: 'library' })}
+              />
+            )}
+            {route.kind === 'tasks' && <TasksView />}
+            {route.kind === 'workshop' && <WorkshopView />}
+          </Suspense>
+        </main>
+      </div>
 
       <ErrorNotice />
       {askNode}
     </div>
   );
 }
-

@@ -60,6 +60,7 @@
     "count": "{count} 个实例",
     "launchCount": "启动 {count} 次",
     "never": "从未启动",
+    "lastLaunched": "上次 {time}",
     "pid": "PID {pid}",
     "search": "搜索实例",
     "sortRecent": "最近启动",
@@ -84,6 +85,7 @@
     "breakdown": "实例 {instances} · 基座 {games} · 其他 {other}"
   },
   "state": {
+    "ready": "就绪",
     "idle": "未启动",
     "preparing": "准备中",
     "incomplete": "准备未完成",

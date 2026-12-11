@@ -1,15 +1,15 @@
 /**
- * 库：实例卡片 + 新建入口。
+ * 库：实例列表 + 新建入口。
  *
- * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每张卡片的「启动」是主操作。
- * 卡片自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
+ * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每行的「启动」是主操作。
+ * 每行自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
 import { lazy, Suspense, useMemo, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { process as processApi } from '../api/client';
 import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
-import { lastSegment } from '../lib/format';
+import { formatDate, lastSegment } from '../lib/format';
 import {
   refreshLibrary,
   refreshTasks,
@@ -25,7 +25,7 @@ import Loading from '../components/Loading';
 const StorageBar = lazy(() => import('../components/StorageBar'));
 const LibraryActions = lazy(() => import('./library/LibraryActions'));
 
-// 卡片左侧色带：同一台游戏永远是同一个色，换实例一眼能分。色值只从 token 取。
+// 行首色标：同一台游戏永远是同一个色，换实例一眼能分。色值只从 token 取。
 const TONES = [
   'var(--color-accent)',
   'var(--color-success)',
@@ -42,11 +42,15 @@ function toneOf(item: InstanceDto): string {
   return TONES[hash % TONES.length];
 }
 
-function StatePill({ state }: { state: string }) {
-  return <span className={`pill state-${state}`}>{stateText(state)}</span>;
+/** 状态点的语义色：在跑给强调色，失败给危险色，准备中给警告色，其余留灰。 */
+function stateTone(state: string): string {
+  if (state === 'running' || state === 'starting' || state === 'stopping') return 'is-live';
+  if (state === 'failed' || state === 'incomplete') return 'is-bad';
+  if (state === 'preparing') return 'is-warn';
+  return '';
 }
 
-function InstanceCard({
+function InstanceRow({
   item,
   onOpen,
   locked,
@@ -66,6 +70,7 @@ function InstanceCard({
     progress && progress.total > 0
       ? Math.min(99, Math.floor((progress.done / progress.total) * 100))
       : null;
+  const initial = Array.from(item.name)[0] ?? 'ば';
 
   const toggle = async () => {
     setBusy(true);
@@ -81,52 +86,65 @@ function InstanceCard({
   };
 
   return (
-    <article className="card" style={{ '--tone': toneOf(item) } as CSSProperties}>
-      <div className="card-head">
-        <button className="card-title" onClick={onOpen}>
-          <h2>{item.name}</h2>
-          {/* gameRoot 的最后一段就是内部的 overlay 目录名，不该上界面：显示来源目录。 */}
-          {item.sourceRoot && <span className="card-path">{lastSegment(item.sourceRoot)}</span>}
-        </button>
-        <StatePill state={state} />
-      </div>
+    <li className="inst" style={{ '--tone': toneOf(item) } as CSSProperties}>
+      <span className="inst-mark" aria-hidden="true">
+        {initial}
+      </span>
 
-      <div className="card-meta">
-        <span>{item.executable.relativePath}</span>
-        {/* 「启动 0 次」和「从未启动」说的是同一件事，只留一句。 */}
-        {item.launchCount > 0 ? (
-          <span>{f(copy.library.launchCount, { count: item.launchCount })}</span>
-        ) : (
-          <span>{copy.library.never}</span>
-        )}
-        {running && status?.pid && <span>{f(copy.library.pid, { pid: status.pid })}</span>}
-      </div>
-
-      {task && (
-        <div className="task-line">
-          <span>{taskLine(task)}</span>
-          {percent !== null && <span className="task-percent">{percent}%</span>}
-          {percent !== null && (
-            <span className="task-track" aria-hidden="true">
-              <span className="task-bar" style={{ width: `${percent}%` }} />
-            </span>
+      <div className="inst-main">
+        <div className="inst-line">
+          <button className="inst-name" onClick={onOpen} title={item.name}>
+            {item.name}
+          </button>
+          {/* 就绪是常态，不值得一行字；只有偏离常态（在跑/失败/准备中）才报。 */}
+          {state !== 'ready' && (
+            <span className={`inst-state ${stateTone(state)}`}>{stateText(state)}</span>
           )}
         </div>
-      )}
 
-      <div className="card-actions">
+        <div className="inst-meta">
+          {/* gameRoot 的最后一段就是内部的 overlay 目录名，不该上界面：显示来源目录。 */}
+          {item.sourceRoot && <span>{lastSegment(item.sourceRoot)}</span>}
+          {/* 「启动 0 次」和「从未启动」说的是同一件事，只留一句。 */}
+          {item.launchCount > 0 ? (
+            <span>{f(copy.library.launchCount, { count: item.launchCount })}</span>
+          ) : (
+            <span>{copy.library.never}</span>
+          )}
+          {item.lastLaunchedAt && (
+            <span>
+              {f(copy.library.lastLaunched, { time: formatDate(item.lastLaunchedAt) })}
+            </span>
+          )}
+          {running && status?.pid && <span>{f(copy.library.pid, { pid: status.pid })}</span>}
+        </div>
+
+        {task && (
+          <div className="inst-task">
+            <span>{taskLine(task)}</span>
+            {percent !== null && <span className="task-percent">{percent}%</span>}
+            {percent !== null && (
+              <span className="task-track" aria-hidden="true">
+                <span className="task-bar" style={{ width: `${percent}%` }} />
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="inst-actions">
         <button
-          className={running ? 'button' : 'button primary launch'}
+          className={running ? 'button compact' : 'button compact primary launch'}
           onClick={() => void toggle()}
           disabled={busy || locked || item.state !== 'ready'}
         >
           {running ? copy.actions.stop : copy.actions.start}
         </button>
-        <button className="button ghost" onClick={onOpen}>
+        <button className="button compact ghost" onClick={onOpen}>
           {copy.actions.details}
         </button>
       </div>
-    </article>
+    </li>
   );
 }
 
@@ -158,16 +176,13 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     }
     return list;
   }, [items, query, sort]);
-  // 超过一屏半才值得关掉离屏卡片的布局与绘制；几十张卡片的 DOM 本身不贵。
+  // 超过一屏半才值得关掉离屏行的布局与绘制；几十行的 DOM 本身不贵。
   const long = shown.length > 60;
 
   return (
     <div className="view">
       <header className="view-head">
-        <div>
-          <h1>{copy.nav.library}</h1>
-          <span className="view-sub">{f(copy.library.count, { count: items.length })}</span>
-        </div>
+        <span className="view-sub">{f(copy.library.count, { count: items.length })}</span>
         <Suspense fallback={<div className="view-actions" />}>
           <LibraryActions variant="header" />
         </Suspense>
@@ -229,11 +244,16 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
       )}
 
       {shown.length > 0 && (
-        <div className={long ? 'cards long' : 'cards'}>
+        <ul className={long ? 'list long' : 'list'}>
           {shown.map((item) => (
-            <InstanceCard key={item.id} item={item} onOpen={() => onOpen(item.id)} locked={migrating} />
+            <InstanceRow
+              key={item.id}
+              item={item}
+              onOpen={() => onOpen(item.id)}
+              locked={migrating}
+            />
           ))}
-        </div>
+        </ul>
       )}
 
       <Suspense fallback={null}>
@@ -242,6 +262,3 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     </div>
   );
 }
-
-
-
