@@ -4,6 +4,23 @@ import react from '@vitejs/plugin-react';
 export default defineConfig({
   plugins: [react()],
   clearScreen: false,
+  build: {
+    /**
+     * 分包只按「变更频率」切，不按目录切。
+     * React/Tauri API 一版不换就不该被改一行业务代码顶掉缓存；
+     * 视图本来就 lazy，各自成 chunk。这样主包只剩壳与文案，涨不动。
+     */
+    rollupOptions: {
+      output: {
+        manualChunks(id: string) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('@tauri-apps')) return 'vendor-tauri';
+          if (id.includes('react')) return 'vendor-react';
+          return 'vendor';
+        },
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,
