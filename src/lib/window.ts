@@ -17,9 +17,23 @@ import type { WindowAction, WindowState } from '../api/types';
 
 const NEUTRAL: WindowState = { maximized: false, fullscreen: false };
 
-/** 浏览器预览（`?mock=1`）里没有 IPC：按钮整组不画，也不去猜形态。 */
+/**
+ * 浏览器预览（`?mock=1`）里没有真窗口：按钮整组不画，也不去猜形态。
+ * 假宿主也挂了 `__TAURI_INTERNALS__`（它顶替的是 invoke），所以要看
+ * `__bakaMockCalls` 这个只有 mock 才有的标记——否则预览里会拿到 null 状态。
+ */
 export function frameSupported(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+  if (typeof window === 'undefined') return false;
+  const host = window as unknown as Record<string, unknown>;
+  return '__TAURI_INTERNALS__' in host && !('__bakaMockCalls' in host);
+}
+
+/** 只接受带两个布尔的对象：宿主没实现这条命令时回 null，别让 null 进 state。 */
+function asState(value: unknown): WindowState | null {
+  if (!value || typeof value !== 'object') return null;
+  const next = value as Partial<WindowState>;
+  if (typeof next.maximized !== 'boolean' || typeof next.fullscreen !== 'boolean') return null;
+  return { maximized: next.maximized, fullscreen: next.fullscreen };
 }
 
 export function useWindowState(): {
@@ -32,7 +46,10 @@ export function useWindowState(): {
     if (!frameSupported()) return;
     void frame
       .state()
-      .then(setState)
+      .then((next) => {
+        const safe = asState(next);
+        if (safe) setState(safe);
+      })
       .catch(() => undefined);
   }, []);
 
@@ -57,7 +74,10 @@ export function useWindowState(): {
     // resize 会把事实再校正一次（Win32 的切换是异步的，回读会拿到旧值）。
     void frame
       .act(action)
-      .then(setState)
+      .then((next) => {
+        const safe = asState(next);
+        if (safe) setState(safe);
+      })
       .catch(() => undefined);
   }, []);
 
