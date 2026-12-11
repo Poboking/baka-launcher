@@ -29,8 +29,15 @@ export function resolveTheme(pref: ThemePref): ThemeId {
   return pref === 'system' ? systemTheme() : pref;
 }
 
-/** 轮换顺序：冰蓝 → 深墨 → 午夜 → 跟随系统。 */
-export function nextPref(pref: ThemePref): ThemePref {
+/**
+ * 轮换顺序：冰蓝 → 深墨 → 午夜 → 跟随系统。
+ *
+ * `resolved` 是当前**看得见**的主题。从"跟随系统"出发时必须按它来算下一步：
+ * 系统是亮色时 `system` 解析成 ice，按表 +1 只会换成同色的 ice——看起来像没反应，
+ * 玩家就会再点一次。所以 system 的下一格永远是"当前所见主题的下一格"。
+ */
+export function nextPref(pref: ThemePref, resolved: ThemeId): ThemePref {
   const order: ThemePref[] = [...THEMES, 'system'];
-  return order[(order.indexOf(pref) + 1) % order.length];
+  const from: ThemePref = pref === 'system' ? resolved : pref;
+  return order[(order.indexOf(from) + 1) % order.length];
 }

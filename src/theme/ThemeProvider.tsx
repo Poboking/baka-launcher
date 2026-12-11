@@ -4,19 +4,23 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
+import { flushSync } from 'react-dom';
 import {
   DEFAULT_THEME,
   isThemePref,
   nextPref,
+  resolveTheme,
   systemTheme,
   THEME_ATTR,
   THEME_STORAGE_KEY,
   type ThemeId,
   type ThemePref,
 } from './themes';
+import { centerOf, runWithReveal } from './reveal';
 import { syncWindowBackground } from '../desktop/window-appearance';
 
 type ThemeContextValue = {
@@ -25,7 +29,8 @@ type ThemeContextValue = {
   /** 实际生效的主题，永远是一个具体主题 */
   theme: ThemeId;
   setPref: (pref: ThemePref) => void;
-  cycle: () => void;
+  /** 轮换到下一档；传被点的元素，新主题就从那里铺开 */
+  cycle: (origin?: Element | null) => void;
 };
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
@@ -51,6 +56,12 @@ function readPref(): ThemePref {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [pref, setPref] = useState<ThemePref>(readPref);
   const [system, setSystem] = useState<ThemeId>(systemTheme);
+  /**
+   * 下一格从**这一枚**算，不从 state 算：揭示的 update 回调要等下一帧才跑，
+   * 同一 tick 里点两下时 state 还没提交，两次都会算出同一个 next——连点只前进一格。
+   */
+  const prefRef = useRef<ThemePref>(pref);
+  prefRef.current = pref;
 
   // 跟随系统时，系统外观变化要立刻反映，不必重启。
   useEffect(() => {
@@ -78,7 +89,26 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     }
   }, [pref]);
 
-  const cycle = useCallback(() => setPref((current) => nextPref(current)), []);
+  /**
+   * 换主题：按"看得见的主题"算下一步（系统亮色下 system 解析成冰蓝，若按表 +1 只会
+   * 换成同色的冰蓝，看起来像没反应，玩家就会再点第二次）。
+   *
+   * 写 data-theme 这一步包进一次圆形揭示：新主题从点击处铺开。揭示期间 React 的提交
+   * 必须是同步的（`flushSync`），否则新快照拍到的还是旧主题——先写属性再提交，双保险。
+   */
+  const cycle = useCallback(
+    (origin?: Element | null) => {
+      const current = prefRef.current;
+      const next = nextPref(current, current === 'system' ? system : current);
+      // 先占位再提交：两次点击之间 state 可能还没落地，ref 保证第二下接着第一下算。
+      prefRef.current = next;
+      runWithReveal(() => {
+        document.documentElement.setAttribute(THEME_ATTR, resolveTheme(next));
+        flushSync(() => setPref(next));
+      }, centerOf(origin));
+    },
+    [system],
+  );
 
   const value = useMemo(
     () => ({ pref, theme, setPref, cycle }),

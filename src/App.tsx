@@ -264,7 +264,7 @@ export default function App() {
             className="rail-item"
             title={themeLabel}
             aria-label={themeLabel}
-            onClick={cycleTheme}
+            onClick={(event) => cycleTheme(event.currentTarget)}
           >
             <ThemeGlyph pref={pref} />
           </button>
