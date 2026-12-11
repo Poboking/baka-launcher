@@ -84,7 +84,7 @@ html {
 @keyframes baka-row-in {
   from {
     opacity: 0;
-    transform: translateY(-1px);
+    transform: translateY(6px);
   }
   to {
     opacity: 1;
@@ -147,6 +147,85 @@ html {
   animation: baka-view-in var(--dur-1) var(--ease-out);
 }
 
+/* ---------------------------- ④b 标题随页面换 ----------------------------
+   顶栏标题是"你现在在哪"的唯一常驻标识，切页时它换字比整屏换场更早被眼睛抓住。
+   元素按 `key={title}` 重挂载，动画自然重播；同一个标题内的重渲染不动 key，不抖。
+   只从左边补 4px：这是"换了一行字"，不是标题在飞。 */
+@keyframes baka-title-in {
+  from {
+    opacity: 0;
+    transform: translateX(-4px);
+  }
+}
+
+.topbar-title {
+  animation: baka-title-in var(--dur-1) var(--ease-out);
+}
+
+/* ---------------------------- ④c 页签内容切场 ----------------------------
+   详情页四个页签各有各的排版（概览/内容包/存档/日志），换页等于换一整块内容。
+   只给最外层一个 4px 的升起：120ms 内读完"这里是新的一页"，不等它慢慢展开。
+   页签节点本身由条件渲染换掉，动画随挂载重播；页签内数据刷新不换节点，不会跟着抖。 */
+.tab-body > * {
+  animation: baka-view-in var(--dur-1) var(--ease-out);
+}
+
+/* ---------------------------- ④d 空态分层到场 ----------------------------
+   空态是"这里什么都没有"的一句话，一次性砸出四个元素会像报错。标题、说明、按钮按
+   一个节拍（`--stagger` 45ms）依次落位，读起来是一句被说完的话。只有 4 层，
+   总时长 180ms 封顶。 */
+@keyframes baka-empty-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+.empty > * {
+  animation: baka-empty-in var(--dur-3) var(--ease-out) backwards;
+}
+
+.empty > :nth-child(2) {
+  animation-delay: calc(var(--stagger) * 1);
+}
+
+.empty > :nth-child(3) {
+  animation-delay: calc(var(--stagger) * 2);
+}
+
+.empty > :nth-child(4) {
+  animation-delay: calc(var(--stagger) * 3);
+}
+
+/* 空态图标是这张脸唯一一次"出场"：从 0.9 回到 1，带一点过冲，像贴纸被按上去。
+   它自己那一条压过上面 `.empty > *`（同特异性、后到），所以图标不再走"落位"，
+   而是被按下去——同一块界面上两种入场叠在一起会读成抖动。 */
+@keyframes baka-mark-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9) rotate(-2deg);
+  }
+}
+
+.empty-mark {
+  animation: baka-mark-in var(--dur-4) var(--ease-spring) backwards;
+}
+
+/* ---------------------------- ④e 详情页头像卡入场 ----------------------------
+   从库页某一行点进来时，详情页左上角那块"镜像的纸片"是视线落点。给它一记短促的
+   弹入（0.96 → 1），比整页淡入更能说明"你点的是这一个"。
+   只动 transform/opacity：hero 是 flex 容器，缩放不影响布局。 */
+@keyframes baka-hero-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+.hero-mark {
+  animation: baka-hero-in var(--dur-3) var(--ease-spring) backwards;
+}
+
 /* ------------------------------ ⑤ 浮层入场 ------------------------------
    遮罩只淡，卡片带一丝回弹：`--ease-spring` 的过冲在 8px/0.985 这个量级上读作
    "浮起来的纸有自己的重量"，再大就成了弹窗在跳。 */
@@ -171,6 +250,20 @@ html {
 .dialog,
 .ask {
   animation: baka-rise var(--dur-4) var(--ease-spring) both;
+}
+
+/* 提示面（错误/宿主拒绝）：右下角起来的那张纸。只从下方 8px 落位——它出现时人正在
+   干别的事，动作太大等于抢注意力；有错这件事本身已经足够显眼。
+   没有退场动画：关闭是玩家按的，按下即消失比"收回去"更快，也不给误触留窗口。 */
+@keyframes baka-notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.notice {
+  animation: baka-notice-in var(--dur-3) var(--ease-spring);
 }
 
 /* ------------------------------ ⑥ 红点弹出 ------------------------------
@@ -220,13 +313,29 @@ html {
 }
 
 /* ------------------------------ ⑨ 进度条斜纹 ------------------------------
-   漫画里"正在动"的东西画成斜纹带。条纹沿进度方向走一个整周期就无缝接回开头，
-   周期长度 = 条纹宽 × √2（45° 斜纹的水平周期）。条只在任务活着时存在，
-   任务结束条消失，屏幕回到静息态。 */
-@keyframes baka-stripe {
+   漫画里"正在动"的东西画成斜纹带。条纹铺在 `.task-bar::after` 上，走 transform 平移
+   一个整周期（周期 = 条纹宽 × √2，45° 斜纹的水平周期）——合成器负责，主线程零重绘。
+
+   为什么不用 `background-position`：那条每帧都要重绘整条像素。10px 高的条只有 132px 宽，
+   重绘不算贵，但任务密集时三条同时跑，而这条路径本来就不该花主线程一微秒。 */
+@keyframes baka-stripe-x {
   to {
-    background-position: calc(var(--stripe) * 1.4142) 0;
+    transform: translateX(calc(var(--stripe) * 1.4142));
   }
+}
+
+/* ------------------------------ ⑩ 运行中的状态弹 ------------------------------
+   "有游戏在跑"不是静息态：那一行的心跳点该让人在眼角就看出它活着。
+   只在小圆上呼吸透明度（7px 的元素，重绘面积可以忽略），周期吃 `--anim-breathe`。
+   停止运行后类名一摘，动画立即消失，页面回到全静。 */
+@keyframes baka-live-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.inst-state.is-live::before {
+  animation: baka-live-breathe var(--anim-breathe) var(--ease-in-out) infinite;
 }
 
 /* ------------------------------ ⑦ 压平（减动效） ------------------------------
@@ -245,14 +354,21 @@ html {
   .rows > .row-item,
   .log-sessions > .log-session,
   .stage > .view,
+  .topbar-title,
+  .tab-body > *,
+  .empty > *,
+  .empty-mark,
+  .hero-mark,
+  .notice,
   .overlay,
   .ask-backdrop,
   .dialog,
   .ask,
   .rail-item.has-dot::after,
   .task-percent,
-  .task-bar,
-  .update-bar {
+  .task-bar::after,
+  .update-bar::after,
+  .inst-state.is-live::before {
     animation: none;
     animation-delay: 0s;
   }

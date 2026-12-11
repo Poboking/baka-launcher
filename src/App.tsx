@@ -10,7 +10,8 @@
  * 路由不引库：四个视图靠一个联合类型切换；实例详情与任务中心代码分割，
  * 首屏只加载库（主包预算 ≤250 KB raw）。
  */
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { UIEvent as ReactUIEvent } from 'react';
 import { copy, errorHeadline, f } from './copy';
 import { process as processApi } from './api/client';
 import { bootstrap, reportError, useLibrary, useTasks } from './store/launcher';
@@ -101,6 +102,57 @@ export default function App() {
   const [updateDot, setUpdateDot] = useState(false);
   const { state: frameState, act: frameAct } = useWindowState();
 
+  /**
+   * 舞台的滚动位置按"路由"各记一份：从滚到一半的库页点进详情，返回时该回到原处；
+   * 新开的详情页必须从顶部开始。舞台是同一个元素、切换只换里面的视图，浏览器不会
+   * 替我们做这件事——不记就是"滚到底点详情，详情页从中间打开"。
+   *
+   * 记忆点在**切换那一刻**读：等 React 提交后再读，scrollTop 早被新内容的高度夹小了。
+   * 恢复用 `useLayoutEffect`（首帧就位，不闪一帧顶部再跳）；懒载 chunk 首次到达时
+   * 该路由还没有记忆值，落回 0 正好是"从顶部开始"。
+   */
+  const stageRef = useRef<HTMLElement | null>(null);
+  const scrollMemory = useRef(new Map<string, number>());
+  const routeKey = route.kind === 'instance' ? `instance:${route.id}` : route.kind;
+
+  const navigate = useCallback(
+    (next: Route) => {
+      const stage = stageRef.current;
+      if (stage) scrollMemory.current.set(routeKey, stage.scrollTop);
+      setRoute(next);
+    },
+    [routeKey],
+  );
+
+  useLayoutEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const target = scrollMemory.current.get(routeKey) ?? 0;
+    stage.scrollTop = target;
+    if (target === 0) return;
+    // 懒载视图的首帧只有 fallback：内容高度还没长出来时，浏览器会把 scrollTop 夹回 0。
+    // 下一帧再补一次，且只在"确实被夹住了"时补——已经站住的位置不重设，免得打断惯性滚动。
+    const frame = requestAnimationFrame(() => {
+      if (stageRef.current === stage && stage.scrollTop === 0) stage.scrollTop = target;
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [routeKey]);
+
+  /**
+   * 舞台一滚，顶栏就压出一条硬投影：内容从标题栏底下穿过时，"这是两块纸"这件事
+   * 必须看得见，否则滚动起来像文字从标题上碾过去。
+   * 先用 ref 短路，只在**跨越阈值**那一次进 React——滚动事件每秒六十次，
+   * 每次 setState 都是一次调度，哪怕值相同会被 bail out，也白花。
+   */
+  const [scrolled, setScrolled] = useState(false);
+  const scrolledRef = useRef(false);
+  const onStageScroll = useCallback((event: ReactUIEvent<HTMLElement>) => {
+    const next = event.currentTarget.scrollTop > 4;
+    if (scrolledRef.current === next) return;
+    scrolledRef.current = next;
+    setScrolled(next);
+  }, []);
+
   const prefName = copy.theme[pref];
   const themeLabel = f(copy.theme.switch, { name: prefName });
 
@@ -175,11 +227,11 @@ export default function App() {
         frameAct('toggle_fullscreen');
         return;
       }
-      setRoute((current) => (current.kind === 'instance' ? { kind: 'library' } : current));
+      if (route.kind === 'instance') navigate({ kind: 'library' });
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [frameAct, frameState.fullscreen]);
+  }, [frameAct, frameState.fullscreen, navigate, route.kind]);
 
   const onLibrary = route.kind === 'library' || route.kind === 'instance';
   const title =
@@ -200,6 +252,7 @@ export default function App() {
         'shell',
         frameState.maximized ? 'is-maximized' : '',
         frameState.fullscreen ? 'is-fullscreen' : '',
+        scrolled ? 'is-scrolled' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -216,7 +269,7 @@ export default function App() {
           aria-current={onLibrary}
           aria-label={copy.nav.library}
           title={copy.nav.library}
-          onClick={() => setRoute({ kind: 'library' })}
+          onClick={() => navigate({ kind: 'library' })}
         >
           <IconLibrary />
         </button>
@@ -225,7 +278,7 @@ export default function App() {
           aria-current={route.kind === 'workshop'}
           aria-label={copy.nav.workshop}
           title={copy.nav.workshop}
-          onClick={() => setRoute({ kind: 'workshop' })}
+          onClick={() => navigate({ kind: 'workshop' })}
         >
           <IconWorkshop />
         </button>
@@ -234,7 +287,7 @@ export default function App() {
           aria-current={route.kind === 'tasks'}
           aria-label={copy.nav.tasks}
           title={copy.nav.tasks}
-          onClick={() => setRoute({ kind: 'tasks' })}
+          onClick={() => navigate({ kind: 'tasks' })}
         >
           <IconTasks />
         </button>
@@ -278,21 +331,21 @@ export default function App() {
           {route.kind === 'instance' && (
             <button
               className="topbar-back"
-              onClick={() => setRoute({ kind: 'library' })}
+              onClick={() => navigate({ kind: 'library' })}
               aria-label={copy.actions.back}
               title={copy.actions.back}
             >
               <IconBack />
             </button>
           )}
-          <h1 className="topbar-title" title={title} data-tauri-drag-region>
+          <h1 className="topbar-title" key={title} title={title} data-tauri-drag-region>
             {title}
           </h1>
           <div className="topbar-tail">
             {working > 0 && (
               <button
                 className="topbar-chip"
-                onClick={() => setRoute({ kind: 'tasks' })}
+                onClick={() => navigate({ kind: 'tasks' })}
                 title={copy.nav.tasks}
               >
                 <span className="topbar-dot" aria-hidden="true" />
@@ -344,7 +397,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="stage">
+        <main className="stage" ref={stageRef} onScroll={onStageScroll}>
           <Suspense
             fallback={
               route.kind === 'library' ? (
@@ -357,13 +410,13 @@ export default function App() {
             }
           >
             {route.kind === 'library' && (
-              <LibraryView onOpen={(id) => setRoute({ kind: 'instance', id })} />
+              <LibraryView onOpen={(id) => navigate({ kind: 'instance', id })} />
             )}
             {route.kind === 'instance' && (
               <InstanceView
                 key={route.id}
                 instanceId={route.id}
-                onBack={() => setRoute({ kind: 'library' })}
+                onBack={() => navigate({ kind: 'library' })}
               />
             )}
             {route.kind === 'tasks' && <TasksView />}

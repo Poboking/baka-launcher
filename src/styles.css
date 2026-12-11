@@ -31,6 +31,32 @@ body {
   background: var(--color-accent-soft);
 }
 
+/* 滚动条也是界面的一部分。WebView2 默认那条亮灰条在三套主题里都对不上色（深色主题上
+   尤其像一块贴错地方的金属），所以自己画：10px 宽、拇指是一枚圆头短纸片、轨道透明。
+   不用 `scrollbar-width`/`scrollbar-color`：新内核一旦认了标准属性就会忽略下面这组
+   伪元素，颜色跟着系统走，等于白画。 */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  /* 透明边框 + content-box 裁切：拇指实际只有 4px 粗，四周留出轨道呼吸位。 */
+  border: 3px solid transparent;
+  border-radius: var(--radius-full);
+  background-color: var(--color-border-strong);
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--color-text-tertiary);
+}
+
 /* ------------------------------- 骨架 ------------------------------- */
 
 /* 图标栏 + 顶栏 + 舞台。栏是"框"，舞台是"纸"，两者靠底色差分层，不靠阴影。 */
@@ -95,6 +121,8 @@ body {
   transition:
     color var(--dur-1) var(--ease-ui),
     background var(--dur-1) var(--ease-ui),
+    border-color var(--dur-1) var(--ease-ui),
+    box-shadow var(--dur-1) var(--ease-out),
     transform var(--dur-0) var(--ease-ui);
 }
 
@@ -136,19 +164,41 @@ body {
   display: grid;
   grid-template-rows: var(--topbar-height) minmax(0, 1fr);
   min-width: 0;
+  /* grid 子项的 `min-height` 默认是 auto：不给 0，内容一超一屏，这一格就会按内容长高，
+     把整个窗口顶出一根页面滚动条——顶栏和图标栏跟着滚走，标题栏（也就是拖动柄）
+     看不见了。窄屏/大量实例时才会撞上，所以用 `min-height: 0` 把两行钉死在窗口高度内，
+     让滚动只发生在舞台里。 */
+  min-height: 0;
   background: var(--color-background);
 }
 
 /* 顶栏：同时是窗口标题栏（`decorations:false`）。
    整条是拖动柄，双击由宿主最大化；右侧窗口按钮贴着右边缘，各 32 见方。 */
 .topbar {
+  position: relative;
+  /* 滚动时那条硬投影要压在内容之上，不能钻到卡片底下。 */
+  z-index: 2;
   display: flex;
   align-items: center;
   gap: var(--space-4);
   padding: 0 0 0 var(--space-14);
   border-bottom: 1px solid var(--color-border);
+  /* 静息态透明：窗口那圈 1px 内描边（.shell 的 inset shadow）要能透到顶栏这一行。
+     滚动时才给底色——内容正从底下穿过，透出去就花了。 */
+  background: transparent;
   cursor: default;
   user-select: none;
+  transition:
+    border-color var(--dur-1) var(--ease-ui),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+/* 舞台滚起来之后，顶栏压出一条硬投影：内容从标题栏底下穿过时，"这是两块纸"必须
+   看得见。滚回顶部即收起——静息态不留任何多余的线。 */
+.shell.is-scrolled .topbar {
+  border-bottom-color: var(--color-ink);
+  background: var(--color-background);
+  box-shadow: 0 var(--lift) 0 var(--color-ink);
 }
 
 .topbar-back {
@@ -285,6 +335,8 @@ body {
 
 .stage {
   min-width: 0;
+  /* 同上：不钉住的话舞台会跟着内容长高，滚动条跑到整个窗口上。 */
+  min-height: 0;
   overflow: auto;
   /* 纵向交给 stage 滚；横向一律不滚（宽内容自己缩，别让整页左右晃）。 */
   overflow-x: hidden;
@@ -605,6 +657,12 @@ body {
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
   white-space: nowrap;
+  /* 状态是同一个药丸换颜色（idle → starting → running），不是换一个元素。
+     有过渡才读得出"它变成那样了"，否则每次启停都像弹了张新标签。 */
+  transition:
+    color var(--dur-1) var(--ease-ui),
+    border-color var(--dur-1) var(--ease-ui),
+    background var(--dur-1) var(--ease-ui);
 }
 
 .pill.state-running,
@@ -962,6 +1020,7 @@ body {
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   white-space: nowrap;
+  transition: color var(--dur-2) var(--ease-ui);
 }
 
 .inst-state::before {
@@ -1022,10 +1081,27 @@ body {
 }
 
 /* 进度条 = 墨框里一条斜纹带。斜纹是漫画里"正在动"的画法；条纹只在条活着时流动，
-   任务一结束条就消失，屏幕上不留常驻动画。 */
+   任务一结束条就消失，屏幕上不留常驻动画。
+
+   条身是纯色，斜纹铺在 `::after` 上走 transform（见 motion.css ⑨）。`::after` 左右各扩
+   一个条纹周期、位移也只走一个周期，所以整条被 `overflow:hidden` 裁回进度范围内之后，
+   任何一帧都铺满、也没有一条卡在右边缘不动的浅色带。 */
 .task-bar {
+  position: relative;
   display: block;
   height: 100%;
+  overflow: hidden;
+  background: var(--color-accent);
+  /* 宽度由 effects/chase.ts 逐帧写：再叠一条 CSS 过渡就是两重缓动，条会比数字慢半拍。 */
+}
+
+.task-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--stripe) * -1.4142);
+  width: calc(100% + var(--stripe) * 2.8284);
   background: repeating-linear-gradient(
     -45deg,
     var(--color-accent) 0,
@@ -1034,8 +1110,7 @@ body {
     color-mix(in srgb, var(--color-accent) 68%, var(--color-on-accent)) var(--stripe)
   );
   background-size: calc(var(--stripe) * 1.4142) 100%;
-  animation: baka-stripe var(--anim-sweep) linear infinite;
-  /* 宽度由 effects/chase.ts 逐帧写：再叠一条 CSS 过渡就是两重缓动，条会比数字慢半拍。 */
+  animation: baka-stripe-x var(--anim-sweep) linear infinite;
 }
 
 /* ------------------------------- 空态 ------------------------------- */
@@ -1353,6 +1428,10 @@ body {
   color: var(--color-text-secondary);
   font: inherit;
   cursor: pointer;
+  /* 下划线在三像素上换色，不换宽度——宽度一变，四个页签会跟着横移。 */
+  transition:
+    color var(--dur-1) var(--ease-ui),
+    border-color var(--dur-1) var(--ease-ui);
 }
 
 .tab:hover {
@@ -1905,8 +1984,21 @@ body {
 }
 
 .update-bar {
+  position: relative;
   display: block;
   height: 100%;
+  overflow: hidden;
+  background: var(--color-accent);
+  /* 同 .task-bar：宽度归逐帧追数，斜纹在 ::after 上走合成层。 */
+}
+
+.update-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--stripe) * -1.4142);
+  width: calc(100% + var(--stripe) * 2.8284);
   background: repeating-linear-gradient(
     -45deg,
     var(--color-accent) 0,
@@ -1915,8 +2007,7 @@ body {
     color-mix(in srgb, var(--color-accent) 68%, var(--color-on-accent)) var(--stripe)
   );
   background-size: calc(var(--stripe) * 1.4142) 100%;
-  animation: baka-stripe var(--anim-sweep) linear infinite;
-  /* 同 .task-bar：宽度归逐帧追数。 */
+  animation: baka-stripe-x var(--anim-sweep) linear infinite;
 }
 
 /* 浮层入场（遮罩淡入 / 卡片带一丝回弹）在 motion.css 的 ⑤ 段；这里只留结构。 */
