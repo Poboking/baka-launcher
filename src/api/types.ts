@@ -493,3 +493,16 @@ export interface PlatformCaps {
   windowGeometry: boolean;
   driveSelection: boolean;
 }
+
+/* ------------------------------ 窗口外框 ------------------------------ */
+
+/**
+ * 无边框窗口的形态。前端只拿它决定画"最大化"还是"还原"、要不要收起标题栏，
+ * 不拿它推断任何业务状态。
+ */
+export interface WindowState {
+  maximized: boolean;
+  fullscreen: boolean;
+}
+
+export type WindowAction = 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen';

@@ -1,5 +1,9 @@
 /**
- * 壳：图标栏 + 顶栏 + 一个舞台 + 一条错误面。
+ * 壳：图标栏 + 标题栏 + 一个舞台 + 一条错误面。
+ *
+ * 窗口没有系统边框（`decorations:false`）：标题栏是我们画的，所以拖动、
+ * 双击最大化、三个按钮、F11 全屏都得自己接。窗口形态只信宿主回的
+ * `{maximized, fullscreen}`，CSS 按这两个布尔值收边——样式仍然只有一份。
  *
  * 布局照搬成熟启动器的骨架：左边只放图标（导航是肌肉记忆，不是阅读材料），
  * 页面标题提到顶栏——那是眼睛最先落到的地方，也让内容区不再被标题吃掉一行。
@@ -15,6 +19,8 @@ import Loading from './components/Loading';
 import { useTheme } from './theme/ThemeProvider';
 import {
   IconBack,
+  IconFullscreen,
+  IconFullscreenExit,
   IconLibrary,
   IconMonitor,
   IconMoon,
@@ -22,10 +28,16 @@ import {
   IconSun,
   IconTasks,
   IconUpdate,
+  IconWinClose,
+  IconWinMaximize,
+  IconWinMinimize,
+  IconWinRestore,
   IconWorkshop,
 } from './components/icons';
 import { checkInBackground, SILENT_CHECK_DELAY_MS, updateSupported } from './lib/updater';
 import type { UpdateInfo } from './lib/updater';
+import { frameSupported, useWindowState } from './lib/window';
+import brand from './assets/brand.png';
 
 const LibraryView = lazy(() => import('./views/LibraryView'));
 const InstanceView = lazy(() => import('./views/InstanceView'));
@@ -87,6 +99,7 @@ export default function App() {
   // 静默查到的版本：只用来点一颗红点，不预下载、不打断玩家。
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateDot, setUpdateDot] = useState(false);
+  const { state: frameState, act: frameAct } = useWindowState();
 
   const prefName = copy.theme[pref];
   const themeLabel = f(copy.theme.switch, { name: prefName });
@@ -147,15 +160,26 @@ export default function App() {
 
   // Esc 返回：详情页是二级页，退回上一级是唯一"安全"的退路。
   // 有确认框/对话框开着时不抢 Esc——那是它们的取消键。
+  // 无边框窗口之后多一层：全屏时 Esc 先退出全屏，别一按就把玩家从详情页弹回库。
+  // F11 跟系统一致：进/出全屏。
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'F11') {
+        event.preventDefault();
+        frameAct('toggle_fullscreen');
+        return;
+      }
       if (event.key !== 'Escape') return;
       if (document.querySelector('.ask-backdrop, .overlay')) return;
+      if (frameState.fullscreen) {
+        frameAct('toggle_fullscreen');
+        return;
+      }
       setRoute((current) => (current.kind === 'instance' ? { kind: 'library' } : current));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [frameAct, frameState.fullscreen]);
 
   const onLibrary = route.kind === 'library' || route.kind === 'instance';
   const title =
@@ -171,10 +195,20 @@ export default function App() {
   const working = tasks.filter((task) => task.state === 'running' || task.state === 'queued').length;
 
   return (
-    <div className="shell">
+    <div
+      className={[
+        'shell',
+        frameState.maximized ? 'is-maximized' : '',
+        frameState.fullscreen ? 'is-fullscreen' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
+    >
       <nav className="rail" aria-label={copy.app.title}>
-        <div className="brand" title={copy.app.tagline} aria-hidden="true">
-          ば
+        {/* 图标就是品牌：原先那个 `ば` 只是占位。整块当拖动柄，
+            图片本身不吃鼠标事件，否则按在图上拖不动窗口。 */}
+        <div className="brand" data-tauri-drag-region title={copy.app.tagline}>
+          <img src={brand} alt="" width={32} height={32} draggable={false} />
         </div>
 
         <button
@@ -238,7 +272,9 @@ export default function App() {
       </nav>
 
       <div className="body">
-        <header className="topbar">
+        {/* 无边框窗口的标题栏：整条可拖，双击最大化由宿主处理。
+            里面每个可交互元素都不是拖动区（宿主只认事件目标自己带不带这个属性）。 */}
+        <header className="topbar" data-tauri-drag-region>
           {route.kind === 'instance' && (
             <button
               className="topbar-back"
@@ -249,7 +285,7 @@ export default function App() {
               <IconBack />
             </button>
           )}
-          <h1 className="topbar-title" title={title}>
+          <h1 className="topbar-title" title={title} data-tauri-drag-region>
             {title}
           </h1>
           <div className="topbar-tail">
@@ -262,6 +298,48 @@ export default function App() {
                 <span className="topbar-dot" aria-hidden="true" />
                 {f(copy.tasks.count, { count: working })}
               </button>
+            )}
+            {frameSupported() && (
+              <div className="win-controls">
+                <button
+                  type="button"
+                  className="win-btn"
+                  title={frameState.fullscreen ? copy.window.exitFullscreen : copy.window.fullscreen}
+                  aria-label={
+                    frameState.fullscreen ? copy.window.exitFullscreen : copy.window.fullscreen
+                  }
+                  onClick={() => frameAct('toggle_fullscreen')}
+                >
+                  {frameState.fullscreen ? <IconFullscreenExit /> : <IconFullscreen />}
+                </button>
+                <button
+                  type="button"
+                  className="win-btn"
+                  title={copy.window.minimize}
+                  aria-label={copy.window.minimize}
+                  onClick={() => frameAct('minimize')}
+                >
+                  <IconWinMinimize />
+                </button>
+                <button
+                  type="button"
+                  className="win-btn"
+                  title={frameState.maximized ? copy.window.restore : copy.window.maximize}
+                  aria-label={frameState.maximized ? copy.window.restore : copy.window.maximize}
+                  onClick={() => frameAct('toggle_maximize')}
+                >
+                  {frameState.maximized ? <IconWinRestore /> : <IconWinMaximize />}
+                </button>
+                <button
+                  type="button"
+                  className="win-btn is-close"
+                  title={copy.window.close}
+                  aria-label={copy.window.close}
+                  onClick={() => frameAct('close')}
+                >
+                  <IconWinClose />
+                </button>
+              </div>
             )}
           </div>
         </header>

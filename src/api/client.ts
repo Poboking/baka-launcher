@@ -34,6 +34,8 @@ import type {
   WorkshopPackage,
   WorkshopSource,
   WorkshopUpdate,
+  WindowAction,
+  WindowState,
 } from './types';
 
 const call = invoke;
@@ -240,6 +242,14 @@ export const workshop = {
     call<WorkshopUpdate[]>('launcher_workshop_updates', { instanceId, sourceId }),
   lock: (instanceId: string) =>
     call<WorkshopLock | null>('launcher_workshop_lock', { instanceId }),
+};
+
+/* ------------------------------ 窗口外框 ------------------------------ */
+
+export const frame = {
+  state: () => call<WindowState>('launcher_window_state'),
+  /** 动作本身回目标形态（Win32 异步生效，回读会拿到旧值）。 */
+  act: (action: WindowAction) => call<WindowState>('launcher_window_action', { action }),
 };
 
 /* ------------------------------ 宿主能力 ------------------------------ */

@@ -96,6 +96,8 @@
 - 工坊只收游戏内容：PE 家族、脚本宿主、快捷方式、JAR 一律在包闸拒；运行时包只走 `launcher/runtime/*` 的签名链路。
 - 日志解码只在 Rust 做一套（`decode_text`），TS 侧不再保留 base64 + TextDecoder 的第二实现；会话文件仍写原始字节，导出诊断包不丢信息。
 - 本地目录导入默认带源 `sav/`，但只复制不硬链接；工坊安装不采纳包内存档。
+- 无边框窗口 + 自绘标题栏（2026-12-11 裁定）：`decorations:false`，标题栏/窗口按钮由 UI 画，动作与状态各一条命令；代价是没有 Win11 悬停"贴靠布局"浮层，保留不可见 resize 边框与 DWM 圆角/投影。
+- 品牌图标取代 Kojo 字标：rail 顶部、空态占位、README 头部、托盘共用一套 `source.png` 派生的图标，不再用"ば"字当品牌记号。
 - 调试分两条回路：`web`（vite + 无头 Edge + 假宿主，不编译 Rust）是前端验收的默认入口；只有真 IPC、窗口行为、打包产物才回 `serve`（真壳 + CDP）。
 - vite 不监视 `src-tauri/`、`dist/`、`copy/`、`.baka-debug/`：`target/` 的几十万个产物会让 chokidar 建索引十几秒，期间 dev server 已 listen 但请求全部不回包（曾长期被误判成 WebView2 渲染器卡死）。
 

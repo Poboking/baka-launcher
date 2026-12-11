@@ -16,6 +16,7 @@ import type {
 } from '../api/types';
 import { useAsk } from '../components/Ask';
 import { copy, f } from '../copy';
+import brand from '../assets/brand.png';
 import { formatBytes } from '../lib/format';
 import { refreshTasks, reportFrom, reportError, useLibrary } from '../store/launcher';
 
@@ -517,7 +518,7 @@ export default function WorkshopView() {
 
       {!active && !adding && (
         <div className="empty">
-          <div className="empty-mark">ば</div>
+          <div className="empty-mark"><img src={brand} alt="" width={40} height={40} /></div>
           <div className="empty-title">{copy.workshop.empty}</div>
           <div className="empty-hint">{copy.workshop.emptyHint}</div>
           <div className="empty-actions">

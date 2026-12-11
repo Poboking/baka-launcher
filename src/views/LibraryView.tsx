@@ -9,6 +9,7 @@ import type { CSSProperties } from 'react';
 import { process as processApi } from '../api/client';
 import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
+import brand from '../assets/brand.png';
 import { formatDate, lastSegment } from '../lib/format';
 import { toneOf } from '../lib/tone';
 import {
@@ -208,7 +209,7 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
       {/* 读失败不是「没有实例」：空态会让人以为库被清空了，得说清并给重试。 */}
       {loaded && error && items.length === 0 && (
         <div className="empty">
-          <div className="empty-mark">ば</div>
+          <div className="empty-mark"><img src={brand} alt="" width={40} height={40} /></div>
           <div className="empty-title">{copy.library.loadFailed}</div>
           <div className="empty-hint">{errorHeadline(error)}</div>
           <div className="empty-actions">
@@ -221,7 +222,7 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
 
       {loaded && !error && items.length === 0 && (
         <div className="empty">
-          <div className="empty-mark">ば</div>
+          <div className="empty-mark"><img src={brand} alt="" width={40} height={40} /></div>
           <div className="empty-title">{copy.library.empty}</div>
           <div className="empty-hint">{copy.library.emptyHint}</div>
           <Suspense fallback={<div className="empty-actions" />}>

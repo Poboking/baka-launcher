@@ -35,6 +35,15 @@ body {
   display: grid;
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
   height: 100%;
+  /* 去掉系统边框之后，窗口边界只剩 DWM 的投影；补一条 1px 内描边，
+     深色壁纸上才看得出窗口到哪儿结束。最大化/全屏时没有边界，也就不需要。 */
+  background: var(--color-background);
+  box-shadow: inset 0 0 0 1px var(--color-border-subtle);
+}
+
+.shell.is-maximized,
+.shell.is-fullscreen {
+  box-shadow: none;
 }
 
 .rail {
@@ -50,15 +59,21 @@ body {
 .brand {
   display: grid;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   margin-bottom: var(--space-6);
   border-radius: var(--radius-md);
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
+  overflow: hidden;
   user-select: none;
+}
+
+/* 图片不吃鼠标事件：否则按在图标上拖不动窗口（拖动柄是外面那圈 div）。 */
+.brand img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  -webkit-user-drag: none;
 }
 
 /* 图标按钮：36 见方，命中区够大，但不给边框——栏本身已经是边界。 */
@@ -115,13 +130,16 @@ body {
   min-width: 0;
 }
 
-/* 顶栏：标题在左，全局状态在右。它不滚动，滚动的是它下面的舞台。 */
+/* 顶栏：同时是窗口标题栏（`decorations:false`）。
+   整条是拖动柄，双击由宿主最大化；右侧窗口按钮贴着右边缘，各 32 见方。 */
 .topbar {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  padding: 0 var(--space-14);
+  padding: 0 0 0 var(--space-14);
   border-bottom: 1px solid var(--color-border-subtle);
+  cursor: default;
+  user-select: none;
 }
 
 .topbar-back {
@@ -159,7 +177,60 @@ body {
   display: flex;
   align-items: center;
   gap: var(--space-4);
+  min-width: 0;
   margin-left: auto;
+  padding-right: var(--space-4);
+}
+
+/* 窗口按钮：不贴边、不描边，只在悬停时给一块底——与图标栏同一套语言。
+   分隔线把它们和"应用内的东西"（任务胶囊）分开。 */
+.win-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: var(--space-6);
+  margin-left: var(--space-2);
+  border-left: 1px solid var(--color-border-subtle);
+}
+
+.win-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+  transition:
+    color var(--dur-1) var(--ease-ui),
+    background var(--dur-1) var(--ease-ui);
+}
+
+.win-btn:hover {
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+
+.win-btn:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+.win-btn.is-close:hover {
+  background: var(--color-danger);
+  color: #fff;
+}
+
+/* 全屏里"退出全屏"是唯一退出口：给它本色，别让它混在其他按钮里。 */
+.shell.is-fullscreen .win-btn:first-child {
+  color: var(--color-accent);
+}
+
+.shell.is-fullscreen .win-btn:first-child:hover {
+  background: var(--color-accent-soft);
 }
 
 .topbar-chip {
@@ -212,6 +283,10 @@ body {
   flex-direction: column;
   gap: var(--space-8);
   max-width: 960px;
+  /* 宽屏（尤其全屏 2560 宽）时内容居中，而不是贴左边留一大片空。
+     默认 1080 窗口的可用宽正好 960，这条在那里等于不生效。 */
+  margin-inline: auto;
+  min-height: 100%;
 }
 
 /* 视图头现在是工具条，不是标题：标题在顶栏，这里只放计数与操作。 */
@@ -870,21 +945,27 @@ body {
   flex-direction: column;
   align-items: center;
   gap: var(--space-4);
-  margin: 14vh auto 0;
+  /* 空态在剩余空间里居中，而不是从顶部数 14vh：全屏 1440 高时那一条会掉到半空，
+     720 高时又贴着工具栏。auto 边距两头都对。 */
+  margin: auto;
+  padding-block: var(--space-8);
   text-align: center;
 }
 
+/* 空态标记就是应用图标本身：栏里的品牌、托盘里的图标、这里的占位是同一张脸。 */
 .empty-mark {
   display: grid;
   place-items: center;
-  width: 48px;
-  height: 48px;
+  width: 52px;
+  height: 52px;
   margin-bottom: var(--space-3);
-  border: 1px solid var(--color-border);
+}
+
+.empty-mark img {
+  display: block;
+  width: 52px;
+  height: 52px;
   border-radius: var(--radius-card);
-  color: var(--color-accent);
-  font-size: var(--text-2xl);
-  background: var(--color-accent-soft);
 }
 
 .empty-title {

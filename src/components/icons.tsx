@@ -114,3 +114,86 @@ export function IconMonitor(props: Props) {
     </Svg>
   );
 }
+
+/* ------------------------------ 窗口按钮 ------------------------------ */
+
+/**
+ * 标题栏按钮的图形按 Windows 的几何画：10 格、方形端帽、1.15 描边。
+ *
+ * 不跟正文图标共用 24 格 + 1.6：那套在 10 px 上会糊成一团，而窗口按钮是
+ * 玩家每天按十几次的东西，形状必须一眼分得清。
+ */
+function Glyph({ children }: { children: React.ReactNode }) {
+  return (
+    <svg
+      width="10"
+      height="10"
+      viewBox="0 0 10 10"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.15}
+      strokeLinecap="square"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {children}
+    </svg>
+  );
+}
+
+export function IconWinMinimize() {
+  return (
+    <Glyph>
+      <path d="M1.5 5h7" />
+    </Glyph>
+  );
+}
+
+export function IconWinMaximize() {
+  return (
+    <Glyph>
+      <rect x="1.7" y="1.7" width="6.6" height="6.6" />
+    </Glyph>
+  );
+}
+
+export function IconWinRestore() {
+  return (
+    <Glyph>
+      <path d="M3.4 3.4V1.7h4.9v4.9H6.6" />
+      <rect x="1.7" y="3.4" width="4.9" height="4.9" />
+    </Glyph>
+  );
+}
+
+export function IconWinClose() {
+  return (
+    <Glyph>
+      <path d="M1.9 1.9 8.1 8.1M8.1 1.9 1.9 8.1" />
+    </Glyph>
+  );
+}
+
+/** 进全屏：四角往外张。 */
+export function IconFullscreen(props: Props) {
+  return (
+    <Svg size={14} {...props}>
+      <path d="M9 4.5H4.5V9" />
+      <path d="M15 4.5h4.5V9" />
+      <path d="M15 19.5h4.5V15" />
+      <path d="M9 19.5H4.5V15" />
+    </Svg>
+  );
+}
+
+/** 退全屏：四角往回收。 */
+export function IconFullscreenExit(props: Props) {
+  return (
+    <Svg size={14} {...props}>
+      <path d="M4.5 9h4.5V4.5" />
+      <path d="M19.5 9H15V4.5" />
+      <path d="M19.5 15H15v4.5" />
+      <path d="M4.5 15H9v4.5" />
+    </Svg>
+  );
+}

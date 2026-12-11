@@ -63,6 +63,85 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 4]> {
     Some(rgba)
 }
 
+/* --------------------------- 无边框窗口的动作面 --------------------------- */
+
+/// 窗口动作。前端自绘的标题栏按钮与 F11/Esc 快捷键都只发这一条。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowAction {
+    Minimize,
+    ToggleMaximize,
+    /// 和点系统叉完全同一条路：`close()` 会触发 `CloseRequested`，
+    /// 有游戏在跑时照样走"先问一句"，不会因为换了按钮就绕过拦截。
+    Close,
+    ToggleFullscreen,
+}
+
+/// 窗口当前形态。前端只拿它决定画"最大化"还是"还原"、要不要收起标题栏。
+#[derive(Debug, Clone, Copy, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowStateDto {
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+fn main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    use tauri::Manager;
+    app.get_webview_window("main")
+}
+
+fn state_of(window: &tauri::WebviewWindow) -> WindowStateDto {
+    WindowStateDto {
+        maximized: window.is_maximized().unwrap_or(false),
+        fullscreen: window.is_fullscreen().unwrap_or(false),
+    }
+}
+
+/// `launcher_window_state`：按一次当前形态。
+///
+/// 前端在首帧、窗口尺寸变化（去抖后）、以及每次动作之后各按一次；不做事件推送——
+/// 拖动边角会连发几十条 `Resized`，为几个布尔值铺一条事件通道不值得。
+#[tauri::command]
+pub async fn launcher_window_state(app: tauri::AppHandle) -> LauncherResult<WindowStateDto> {
+    Ok(main_window(&app)
+        .map(|window| state_of(&window))
+        .unwrap_or_default())
+}
+
+/// `launcher_window_action`：最小化 / 最大化-还原 / 关窗 / 全屏-退出全屏。
+///
+/// 返回值是**目标形态**而不是回读：Win32 的 `ShowWindow`/`set_fullscreen` 生效是异步的，
+/// 立刻回读常常拿到旧值，按钮图标就会闪一下再翻回来。真正的事实仍由随后的
+/// 尺寸变化事件校正。
+#[tauri::command]
+pub async fn launcher_window_action(
+    app: tauri::AppHandle,
+    action: WindowAction,
+) -> LauncherResult<WindowStateDto> {
+    let Some(window) = main_window(&app) else {
+        return Ok(WindowStateDto::default());
+    };
+    let mut state = state_of(&window);
+    let result = match action {
+        WindowAction::Minimize => window.minimize(),
+        WindowAction::ToggleMaximize => {
+            state.maximized = !state.maximized;
+            if state.maximized {
+                window.maximize()
+            } else {
+                window.unmaximize()
+            }
+        }
+        WindowAction::Close => window.close(),
+        WindowAction::ToggleFullscreen => {
+            state.fullscreen = !state.fullscreen;
+            window.set_fullscreen(state.fullscreen)
+        }
+    };
+    result.map_err(|err| internal("窗口操作失败").detail(format!("{action:?}：{err}")))?;
+    Ok(state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_hex_rgb;

@@ -464,6 +464,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 - 实例 >60 才虚拟列表；卡片固定尺寸 + `content-visibility: auto`；封面懒加载。
 - 路由级 `React.lazy`；主包 ≤250 KB raw / ≤90 KB gzip。
 - 启动窗口 `visible:false`，双 rAF 后调宿主命令 `launcher_window_ready` show，Rust 1 s 兜底；show 不走 `@tauri-apps/api/window`（那 16 KB 不值得进主包）；先读磁盘缓存，不等网络。
+- **无边框窗口 + 自绘标题栏**（2026-12-11 裁定）：`decorations:false`，标题栏与窗口按钮全部由 UI 画。动作只有 `launcher_window_action`（`minimize|toggle_maximize|close|toggle_fullscreen`），状态只有 `launcher_window_state`，前端仍不引 `@tauri-apps/api/window`；命令返回**目标形态**而非回读（Win32 异步生效），UI 靠 `resize` 去抖 120 ms 校正。`close` 走 `window.close()`，复用"有游戏在跑先问"的 `CloseRequested` 拦截。拖动/双击最大化靠 `data-tauri-drag-region`（HTCAPTION）。已知代价：没有 Win11 悬停"贴靠布局"浮层（Aero Snap 拖边、Win+方向仍在）；不可见 resize 边框保留（`GetWindowRect` 比 client 大 16×9），DWM 圆角与投影保留。
 
 ---
 
