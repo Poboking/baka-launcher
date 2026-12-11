@@ -60,6 +60,9 @@ if (!installers.includes(installerName)) {
 }
 
 const signature = readFileSync(join(bundleDir, sigFiles[0]), 'utf8').trim();
+// GitHub 上传资产时把空格换成点：`Baka Launcher_x.exe` 落地叫 `Baka.Launcher_x.exe`。
+// 不按这个规则拼 URL，latest.json 能读到、下载却 404 —— 实测踩过一次。
+const assetName = installerName.replace(/ /g, '.');
 const payload = {
   version,
   notes: notes ? readFileSync(resolve(root, notes), 'utf8').trim() : `Baka Launcher ${tag}`,
@@ -67,7 +70,7 @@ const payload = {
   platforms: {
     'windows-x86_64': {
       signature,
-      url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(installerName)}`,
+      url: `https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(assetName)}`,
     },
   },
 };
