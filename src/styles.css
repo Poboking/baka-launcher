@@ -1,4 +1,8 @@
-/* Baka Launcher —— 极简 + 二次元：深墨底、落樱点缀，只在「启动」瞬间给一次动画。 */
+/* Baka Launcher —— 墨线 + 硬投影的纸片语言。
+ *
+ * 光影只有一种语法：实体有墨线（--color-ink），纸片有硬投影（--shadow-hard）。
+ * 没有模糊阴影、没有毛玻璃、没有渐变——层级靠"纸叠在纸上"，不靠光。
+ * 趣味（樱瓣、拟声字）只在玩家动作那一拍出现，静息态屏幕必须是静的。 */
 
 * {
   box-sizing: border-box;
@@ -12,10 +16,9 @@ body,
 }
 
 body {
-  background:
-    radial-gradient(1200px 600px at 100% -10%, var(--color-glow-1), transparent 60%),
-    radial-gradient(900px 500px at -10% 110%, var(--color-glow-2), transparent 60%),
-    var(--color-background);
+  /* 纸就是纸：整张底是一个平色，不铺光晕。原来的两团径向辉光属于"色差分层"那套
+     SaaS 语言，跟墨线纸片放在一起会互相拆台，所以整层删掉。 */
+  background: var(--color-background);
   color: var(--color-text-primary);
   font-family: var(--font-sans);
   font-size: var(--text-base);
@@ -84,7 +87,7 @@ body {
   width: 36px;
   height: 36px;
   padding: 0;
-  border: 0;
+  border: var(--stroke-strong) solid transparent;
   border-radius: var(--radius-button);
   background: transparent;
   color: var(--color-text-tertiary);
@@ -92,7 +95,7 @@ body {
   transition:
     color var(--dur-1) var(--ease-ui),
     background var(--dur-1) var(--ease-ui),
-    transform var(--dur-1) var(--ease-out);
+    transform var(--dur-0) var(--ease-ui);
 }
 
 .rail-item:hover {
@@ -100,22 +103,26 @@ body {
   background: var(--color-surface-raised);
 }
 
-/* 选中态只靠底色 + 图标变色：栏已经很窄，再加指示条会像渲染毛刺。 */
+/* 选中 = 涂黑：漫画里"当前这格"就是被墨填满的那格。accent 底 + 墨线 + 一条硬投影，
+   比原来的软底色明确一个量级——扫一眼就知道在哪一页。 */
 .rail-item.is-active {
-  color: var(--color-accent);
-  background: var(--color-accent-soft);
+  color: var(--color-on-accent);
+  background: var(--color-accent);
+  border-color: var(--color-ink);
+  box-shadow: 0 2px 0 var(--color-ink);
 }
 
 /* 静默查到新版本：只在图标角上点一颗红点，不弹窗、不抢焦点。 */
 .rail-item.has-dot::after {
   content: '';
   position: absolute;
-  top: 7px;
-  right: 7px;
-  width: 6px;
-  height: 6px;
+  top: 5px;
+  right: 5px;
+  width: 8px;
+  height: 8px;
   border-radius: var(--radius-full);
   background: var(--color-danger);
+  border: 1.5px solid var(--color-ink);
 }
 
 .rail-tail {
@@ -129,13 +136,7 @@ body {
   display: grid;
   grid-template-rows: var(--topbar-height) minmax(0, 1fr);
   min-width: 0;
-  /* 舞台不是一块死板的色块：一层自上而下的冷光，跟图标瓦片的光向一致。
-     只铺在内容区（不含左侧图标栏），栏才能保持一块干净的凹陷面。
-     暗色主题下这层光弱到几乎看不见，不影响原来的深色观感。 */
-  background:
-    radial-gradient(130% 88% at 50% -26%, var(--color-glow-1), transparent 62%),
-    radial-gradient(80% 70% at 6% 116%, var(--color-glow-2), transparent 70%),
-    var(--color-background);
+  background: var(--color-background);
 }
 
 /* 顶栏：同时是窗口标题栏（`decorations:false`）。
@@ -374,49 +375,85 @@ body {
 
 /* ------------------------------- 控件 ------------------------------- */
 
+/* 按钮 = 一张带墨线的小纸片：悬停时抬起一像素（投影变长），按下时落平（投影归零）。
+   这是整套界面里唯一的按压语言，所有键一致——只有启动键会"挤压"的话，界面就有两套手感。 */
 .button {
   padding: var(--space-4) var(--space-7);
-  border: 1px solid var(--color-border);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-button);
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
   color: var(--color-text-primary);
   font: inherit;
   cursor: pointer;
-  transition: border-color var(--dur-1) var(--ease-ui), background var(--dur-1) var(--ease-ui), transform var(--dur-0) var(--ease-ui);
+  transition:
+    transform var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out),
+    background var(--dur-1) var(--ease-ui);
 }
 
 .button:hover:not(:disabled) {
-  border-color: var(--color-border-strong);
-  background: var(--color-surface-hover);
+  background: var(--color-surface-raised);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hard-hover);
 }
 
-/* 按下位移统一在 motion.css（--press-dy + 70ms 跟手），这里不再各写一份。 */
+/* 按下：纸片落平。位移与投影一起变，70ms 跟手；松开慢一点更自然（回到 hover 那档）。 */
+.button:active:not(:disabled):not([aria-disabled='true']) {
+  transform: translateY(var(--lift));
+  box-shadow: var(--shadow-hard-pressed);
+  transition-duration: var(--dur-press);
+}
 
 .button:disabled {
   opacity: 0.4;
   cursor: default;
+  box-shadow: none;
 }
 
 .button.primary {
   background: var(--color-accent);
-  border-color: var(--color-accent);
+  border-width: var(--stroke-strong);
   color: var(--color-on-accent);
   font-weight: var(--weight-semibold);
 }
 
 .button.primary:hover:not(:disabled) {
   background: var(--color-accent-hover);
-  border-color: var(--color-accent-hover);
 }
 
+/* 次要动作：留墨线但不占投影。一屏里"能按的"和"主操作"要一眼分开。 */
 .button.ghost {
   background: transparent;
+  box-shadow: none;
+}
+
+.button.ghost:hover:not(:disabled) {
+  background: var(--color-surface-raised);
+  box-shadow: none;
+  transform: none;
+}
+
+.button.ghost:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: none;
 }
 
 .button.danger {
   color: var(--color-danger);
-  border-color: color-mix(in srgb, var(--color-danger) 35%, transparent);
   background: transparent;
+  box-shadow: none;
+}
+
+.button.danger:hover:not(:disabled) {
+  background: var(--color-danger-soft);
+  box-shadow: none;
+  transform: none;
+}
+
+.button.danger:active:not(:disabled) {
+  transform: translateY(1px);
+  box-shadow: none;
 }
 
 .button.tiny {
@@ -435,9 +472,28 @@ body {
   padding: 0 var(--space-6);
   font-size: var(--text-md);
   border-radius: var(--radius-sm);
+  box-shadow: 0 2px 0 var(--color-ink);
 }
 
-/* 落樱：只在按下「启动」的瞬间给一层掠光，不做常驻动效。 */
+.button.compact:hover:not(:disabled) {
+  box-shadow: 0 3px 0 var(--color-ink);
+}
+
+.button.compact:active:not(:disabled) {
+  transform: translateY(2px);
+}
+
+.button.compact.ghost,
+.button.compact.danger {
+  box-shadow: none;
+}
+
+.button.compact.ghost:hover:not(:disabled),
+.button.compact.danger:hover:not(:disabled) {
+  box-shadow: none;
+}
+
+/* 启动键：按下那一拍扫一道硬边白条（漫画的"唰"），不做渐变掠光——渐变不属于这套语言。 */
 .launch {
   position: relative;
   overflow: hidden;
@@ -446,9 +502,14 @@ body {
 .launch::after {
   content: '';
   position: absolute;
-  inset: 0;
-  background: linear-gradient(110deg, transparent 20%, color-mix(in srgb, var(--color-text-primary) 55%, transparent) 45%, transparent 70%);
-  transform: translateX(-120%);
+  inset: -20% 0;
+  background: linear-gradient(
+    110deg,
+    transparent 42%,
+    color-mix(in srgb, var(--color-on-accent) 38%, transparent) 42% 58%,
+    transparent 58%
+  );
+  transform: translateX(-140%);
   opacity: 0;
 }
 
@@ -459,10 +520,10 @@ body {
 
 @keyframes sakuga {
   from {
-    transform: translateX(-120%);
+    transform: translateX(-140%);
   }
   to {
-    transform: translateX(120%);
+    transform: translateX(140%);
   }
 }
 
@@ -539,7 +600,7 @@ body {
 
 .pill {
   padding: var(--space-1) var(--space-5);
-  border: 1px solid var(--color-border);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-full);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
@@ -551,26 +612,26 @@ body {
 .pill.state-stopping {
   /* 文字比纯 accent 再压一档：软底上 11px 的强调色过不了 4.5，混一点正文色才稳。 */
   color: color-mix(in srgb, var(--color-accent) 72%, var(--color-text-primary));
-  border-color: color-mix(in srgb, var(--color-accent) 32%, transparent);
+  border-color: var(--color-ink);
   background: var(--color-accent-soft);
 }
 
 .pill.state-failed,
 .pill.state-incomplete {
   color: color-mix(in srgb, var(--color-danger) 72%, var(--color-text-primary));
-  border-color: color-mix(in srgb, var(--color-danger) 32%, transparent);
+  border-color: var(--color-ink);
   background: var(--color-danger-soft);
 }
 
 .pill.state-succeeded {
   color: color-mix(in srgb, var(--color-success) 72%, var(--color-text-primary));
-  border-color: color-mix(in srgb, var(--color-success) 30%, transparent);
+  border-color: var(--color-ink);
   background: var(--color-success-soft);
 }
 
 .pill.state-preparing {
   color: color-mix(in srgb, var(--color-accent) 72%, var(--color-text-primary));
-  border-color: color-mix(in srgb, var(--color-accent) 32%, transparent);
+  border-color: var(--color-ink);
   background: var(--color-accent-soft);
 }
 
@@ -590,8 +651,10 @@ body {
   flex: none;
   width: 46px;
   height: 46px;
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--tone, var(--color-accent)) 14%, transparent);
+  background: color-mix(in srgb, var(--tone, var(--color-accent)) 18%, var(--color-surface));
+  box-shadow: var(--shadow-hard);
   color: var(--tone, var(--color-accent));
   font-size: var(--text-2xl);
   font-weight: var(--weight-semibold);
@@ -647,7 +710,7 @@ body {
 .stats {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--space-2);
+  gap: var(--space-4);
 }
 
 .tile {
@@ -655,8 +718,10 @@ body {
   flex-direction: column;
   gap: var(--space-1);
   padding: var(--space-5) var(--space-6);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
 }
 
 .tile-label {
@@ -681,8 +746,10 @@ body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
 }
 
 .panel-head {
@@ -769,7 +836,8 @@ body {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  /* 纸片之间要留出投影的位置：贴太近，下一张卡的墨线会吃掉上一张的投影。 */
+  gap: var(--space-4);
 }
 
 /* 超过一屏半才关掉离屏行的布局与绘制；几十行 DOM 本身不贵。 */
@@ -783,28 +851,31 @@ body {
   align-items: center;
   gap: var(--space-6);
   padding: var(--space-4) var(--space-4) var(--space-4) var(--space-5);
-  border: 1px solid transparent;
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
   transition:
-    background var(--dur-1) var(--ease-ui),
-    border-color var(--dur-1) var(--ease-ui);
+    transform var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
 }
 
+/* 悬停 = 纸片抬起来一像素（投影变长），底色不动。变底色是"光"的做法，抬起才是"纸"。 */
 .inst:hover {
-  border-color: var(--color-border);
-  background: var(--color-surface-raised);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hard-hover);
 }
 
-/* 色标：同一台游戏永远是同一个色（库页算，样式只吃 --tone）。 */
+/* 色标：同一台游戏永远是同一个色（库页算，样式只吃 --tone）。带墨线，像一枚贴纸。 */
 .inst-mark {
   display: grid;
   place-items: center;
   flex: none;
   width: 36px;
   height: 36px;
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-md);
-  background: color-mix(in srgb, var(--tone, var(--color-accent)) 14%, transparent);
+  background: color-mix(in srgb, var(--tone, var(--color-accent)) 18%, var(--color-surface));
   color: var(--tone, var(--color-accent));
   font-size: var(--text-lg);
   font-weight: var(--weight-semibold);
@@ -882,11 +953,12 @@ body {
   flex: none;
 }
 
-/* 状态：一个点 + 两个字。不上边框药丸——每行都挂一块色会盖掉名字。 */
+/* 状态：一颗带墨圈的弹 + 两个字。不上边框药丸——每行都挂一块色会盖掉名字。
+   那颗点读作"弹幕的弹"：实心芯 + 一圈墨线，远看是点，近看有形。 */
 .inst-state {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-4);
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
   white-space: nowrap;
@@ -894,11 +966,11 @@ body {
 
 .inst-state::before {
   content: '';
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
   border-radius: var(--radius-full);
   background: currentColor;
-  opacity: 0.85;
+  box-shadow: 0 0 0 1.5px var(--color-ink);
 }
 
 .inst-state.is-live {
@@ -934,24 +1006,35 @@ body {
 
 .task-track {
   position: relative;
-  flex: 0 0 120px;
-  height: 3px;
-  border-radius: var(--radius-2xs);
-  background: var(--color-surface-hover);
+  flex: 0 0 132px;
+  height: 10px;
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface-sunken);
   overflow: hidden;
 }
 
 .task-track.wide {
   flex: 1 1 auto;
   width: 100%;
-  height: 3px;
+  height: 10px;
   margin-top: var(--space-3);
 }
 
+/* 进度条 = 墨框里一条斜纹带。斜纹是漫画里"正在动"的画法；条纹只在条活着时流动，
+   任务一结束条就消失，屏幕上不留常驻动画。 */
 .task-bar {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, var(--color-accent), var(--color-accent));
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--color-accent) 0,
+    var(--color-accent) calc(var(--stripe) / 2),
+    color-mix(in srgb, var(--color-accent) 68%, var(--color-on-accent)) calc(var(--stripe) / 2),
+    color-mix(in srgb, var(--color-accent) 68%, var(--color-on-accent)) var(--stripe)
+  );
+  background-size: calc(var(--stripe) * 1.4142) 100%;
+  animation: baka-stripe var(--anim-sweep) linear infinite;
   /* 宽度由 effects/chase.ts 逐帧写：再叠一条 CSS 过渡就是两重缓动，条会比数字慢半拍。 */
 }
 
@@ -1002,8 +1085,8 @@ body {
 
 .empty-inline {
   padding: var(--space-11);
-  border: 1px dashed var(--color-border);
-  border-radius: var(--radius-lg);
+  border: var(--stroke) dashed var(--color-ink);
+  border-radius: var(--radius-card);
   color: var(--color-text-secondary);
   text-align: center;
 }
@@ -1075,8 +1158,10 @@ body {
   align-items: center;
   gap: var(--space-6);
   padding: var(--space-4) var(--space-4) var(--space-4) var(--space-5);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
 }
 
 .skeleton-mark {
@@ -1143,9 +1228,10 @@ body {
   flex-direction: column;
   gap: var(--space-6);
   padding: var(--space-9);
-  border: 1px solid var(--color-border);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
 }
 
 .skeleton-block.tall {
@@ -1167,9 +1253,10 @@ body {
   max-width: 720px;
   margin: 12vh auto 0;
   padding: var(--space-10);
-  border: 1px solid color-mix(in srgb, var(--color-danger) 40%, transparent);
+  border: var(--stroke-strong) solid var(--color-danger);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
+  box-shadow: 0 6px 0 var(--color-ink);
 }
 
 .fatal-title {
@@ -1189,10 +1276,10 @@ body {
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-6) var(--space-7);
-  border: 1px solid color-mix(in srgb, var(--color-danger) 40%, transparent);
+  border: var(--stroke-strong) solid var(--color-ink);
   border-radius: var(--radius-lg);
-  background: var(--color-surface-raised);
-  box-shadow: var(--shadow-1);
+  background: var(--color-surface);
+  box-shadow: 0 6px 0 var(--color-ink);
 }
 
 .notice-line {
@@ -1261,7 +1348,7 @@ body {
 .tab {
   padding: var(--space-4) var(--space-7);
   border: 0;
-  border-bottom: 2px solid transparent;
+  border-bottom: 3px solid transparent;
   background: none;
   color: var(--color-text-secondary);
   font: inherit;
@@ -1274,7 +1361,7 @@ body {
 
 .tab.is-active {
   color: var(--color-text-primary);
-  border-bottom-color: var(--color-accent);
+  border-bottom-color: var(--color-ink);
 }
 
 .tab-body {
@@ -1287,9 +1374,10 @@ body {
   gap: var(--space-4) var(--space-9);
   margin: 0;
   padding: var(--space-8) var(--space-9);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
 }
 
 .kv dt {
@@ -1307,18 +1395,18 @@ body {
 .warns {
   margin: 0;
   padding: var(--space-5) var(--space-7) var(--space-5) var(--space-14);
-  border: 1px solid color-mix(in srgb, var(--color-accent) 30%, transparent);
-  border-radius: var(--radius-lg);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
   background: var(--color-accent-soft);
-  color: var(--color-accent);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-text-primary));
   font-size: var(--text-sm);
 }
 
 .findings {
   margin: 0;
   padding: var(--space-4) var(--space-7) var(--space-4) var(--space-13);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
   background: var(--color-surface);
   color: var(--color-text-primary);
   font-size: var(--text-sm);
@@ -1350,24 +1438,25 @@ body {
   contain-intrinsic-size: auto 64px;
 }
 
-/* 任务/工坊/存档的行：与实例列表同一套语言——无边框的浅面板，hover 才提亮。
+/* 任务/工坊/存档的行：与实例列表同一套语言——带墨线的小纸片，悬停时抬起一像素。
    行内信息比实例行多，所以给到 8px 竖向留白，别挤成一坨。 */
 .row-item {
   display: flex;
   align-items: center;
   gap: var(--space-6);
   padding: var(--space-4) var(--space-4) var(--space-4) var(--space-5);
-  border: 1px solid transparent;
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
   transition:
-    background var(--dur-1) var(--ease-ui),
-    border-color var(--dur-1) var(--ease-ui);
+    transform var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
 }
 
 .row-item:hover {
-  border-color: var(--color-border);
-  background: var(--color-surface-raised);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hard-hover);
 }
 
 .row-item.is-off {
@@ -1424,7 +1513,7 @@ body {
   flex: 1;
   min-width: 0;
   padding: var(--space-3) var(--space-6);
-  border: 1px solid var(--color-border);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-full);
   background: var(--color-surface);
   color: var(--color-text-primary);
@@ -1434,12 +1523,12 @@ body {
 
 .list-tools .search:focus {
   outline: none;
-  border-color: var(--color-border-strong);
+  background: var(--color-accent-soft);
 }
 
 .segmented {
   display: inline-flex;
-  border: 1px solid var(--color-border);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-full);
   overflow: hidden;
 }
@@ -1458,9 +1547,10 @@ body {
     transform var(--dur-1) var(--ease-out);
 }
 
+/* 分段开关的选中格也是"涂黑"：与侧栏选中同一句语法。 */
 .seg.is-active {
-  background: var(--color-surface-hover);
-  color: var(--color-text-primary);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
 }
 
 .seg:disabled {
@@ -1492,7 +1582,7 @@ body {
   gap: var(--space-1);
   width: 100%;
   padding: var(--space-4) var(--space-5);
-  border: 1px solid transparent;
+  border: var(--stroke) solid transparent;
   border-radius: var(--radius-button);
   background: transparent;
   color: var(--color-text-secondary);
@@ -1513,8 +1603,8 @@ body {
 }
 
 .log-session.is-active {
-  border-color: var(--color-border);
-  background: var(--color-surface-raised);
+  border-color: var(--color-ink);
+  background: var(--color-accent-soft);
   color: var(--color-text-primary);
 }
 
@@ -1523,9 +1613,10 @@ body {
   flex-direction: column;
   gap: var(--space-3);
   min-width: 0;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
   padding: var(--space-5) var(--space-6);
 }
 
@@ -1569,10 +1660,11 @@ body {
   flex-direction: column;
   gap: var(--space-7);
   padding: var(--space-10);
-  border: 1px solid var(--color-border);
+  border: var(--stroke-strong) solid var(--color-ink);
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-  box-shadow: var(--shadow-2);
+  /* 浮层是"压在一切之上的那张纸"：投影给到 6px，比页内卡片的 3px 高一档。 */
+  box-shadow: 0 6px 0 var(--color-ink);
 }
 
 .dialog.wide {
@@ -1596,20 +1688,23 @@ body {
   flex-direction: column;
   gap: var(--space-2);
   padding: var(--space-5) var(--space-6);
-  border: 1px solid var(--color-border);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-button);
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
   color: var(--color-text-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
   transition:
-    border-color var(--dur-1) var(--ease-ui),
-    transform var(--dur-1) var(--ease-out);
+    transform var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out),
+    background var(--dur-1) var(--ease-ui);
 }
 
 .option:hover:not(:disabled) {
-  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hard);
 }
 
 .option:disabled {
@@ -1639,9 +1734,10 @@ body {
   gap: var(--space-5);
   max-width: 720px;
   padding: var(--space-8) var(--space-9);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
   background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
 }
 
 .field {
@@ -1656,9 +1752,9 @@ body {
 .field input {
   width: 100%;
   padding: var(--space-4) var(--space-5);
-  border: 1px solid var(--color-border);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-button);
-  background: var(--color-surface-raised);
+  background: var(--color-surface);
   color: var(--color-text-primary);
   font: inherit;
   font-size: var(--text-md);
@@ -1669,7 +1765,7 @@ body {
 }
 
 .field input:focus {
-  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
   outline: none;
 }
 
@@ -1688,7 +1784,7 @@ body {
 .workshop-search input {
   flex: 1;
   padding: var(--space-4) var(--space-6);
-  border: 1px solid var(--color-border);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-full);
   background: var(--color-surface);
   color: var(--color-text-primary);
@@ -1697,7 +1793,7 @@ body {
 }
 
 .workshop-search input:focus {
-  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
   outline: none;
 }
 
@@ -1731,7 +1827,8 @@ body {
   }
 }
 
-/* 应用内确认框：原生 window.confirm 是另一张皮，这里自己画一张。 */
+/* 应用内确认框：原生 window.confirm 是另一张皮，这里自己画一张。
+   遮罩不模糊：毛玻璃不属于这套语言，纸片世界的底下就是纸。 */
 .ask-backdrop {
   position: fixed;
   inset: 0;
@@ -1739,18 +1836,15 @@ body {
   display: grid;
   place-items: center;
   background: var(--color-scrim);
-  backdrop-filter: blur(2px);
 }
 
 .ask {
   width: min(380px, calc(100vw - 48px));
   padding: var(--space-10) var(--space-11) var(--space-8);
-  background: var(--color-surface-raised);
-  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  border: var(--stroke-strong) solid var(--color-ink);
   border-radius: var(--radius-lg);
-  box-shadow:
-    var(--shadow-2),
-    0 0 0 1px var(--color-glow-1);
+  box-shadow: 0 6px 0 var(--color-ink);
 }
 
 .ask-text {
@@ -1802,18 +1896,26 @@ body {
 
 .update-track {
   display: block;
-  height: 4px;
+  height: 10px;
   margin: 0 0 var(--space-6);
   overflow: hidden;
   background: var(--color-surface-sunken);
-  border-radius: 999px;
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-xs);
 }
 
 .update-bar {
   display: block;
   height: 100%;
-  background: var(--color-accent);
-  border-radius: inherit;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--color-accent) 0,
+    var(--color-accent) calc(var(--stripe) / 2),
+    color-mix(in srgb, var(--color-accent) 68%, var(--color-on-accent)) calc(var(--stripe) / 2),
+    color-mix(in srgb, var(--color-accent) 68%, var(--color-on-accent)) var(--stripe)
+  );
+  background-size: calc(var(--stripe) * 1.4142) 100%;
+  animation: baka-stripe var(--anim-sweep) linear infinite;
   /* 同 .task-bar：宽度归逐帧追数。 */
 }
 
@@ -1824,7 +1926,7 @@ body {
   margin-bottom: var(--space-8);
   padding: var(--space-4) var(--space-5);
   background: var(--color-surface);
-  border: 1px solid var(--color-border);
+  border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-button);
   color: var(--color-text-primary);
   font: inherit;
@@ -1833,8 +1935,7 @@ body {
 
 .ask-input:focus {
   outline: none;
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px var(--color-accent-soft);
+  background: var(--color-accent-soft);
 }
 
 /* ---------------------------- 数据目录条 ---------------------------- */
@@ -1881,8 +1982,8 @@ body {
 
 .storage-tag {
   padding: 0 var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-full);
   font-size: var(--text-xs);
 }
 

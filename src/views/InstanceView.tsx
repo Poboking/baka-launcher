@@ -3,7 +3,7 @@
  *
  * 只认 `instanceId`；所有动作回宿主命令，前端不拼路径。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
 import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
@@ -11,7 +11,7 @@ import { useAsk } from '../components/Ask';
 import Loading from '../components/Loading';
 import { copy, exitReasonText, f, stateText } from '../copy';
 import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
-import { launch, squashPress } from '../effects/sakuga';
+import { launch } from '../effects/sakuga';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
 import { toneOf } from '../lib/tone';
 import { usePlatformCaps } from '../lib/caps';
@@ -104,21 +104,14 @@ export default function InstanceView({
     setVerifyMs(null);
   }, [instanceId]);
 
-  // 启动键的弹簧按压 + 冲击帧。效果只装饰，`toggle` 不依赖它。
-  // 用 ref 回调（React 19 支持返回清理函数）：详情页的这颗键会在"修复/启动"之间换节点，
-  // effect 只在挂载跑一次的话，换完新键就再没人给它挂弹簧。
-  const launchRef = useRef<HTMLButtonElement>(null);
-  const attachLaunch = useCallback((el: HTMLButtonElement | null) => {
-    launchRef.current = el;
-    return squashPress(el);
-  }, []);
-
-  const toggle = async () => {
+  // 按下「启动」那一拍散几片樱瓣、落一声拟声字。效果只装饰，`toggle` 不依赖它。
+  // 按压手感由样式负责（纸片落平），这里不挂弹簧。
+  const toggle = async (button: HTMLButtonElement) => {
     setBusy(true);
     try {
       if (running) await processApi.stop(instanceId);
       else {
-        launch(launchRef.current, copy.fx.start);
+        launch(button, copy.fx.start);
         await processApi.start(instanceId);
       }
       await Promise.all([refreshProcesses(), refreshLibrary(), refreshTasks()]);
@@ -310,9 +303,8 @@ export default function InstanceView({
             </button>
           ) : (
             <button
-              ref={attachLaunch}
               className={running ? 'button' : 'button primary launch'}
-              onClick={() => void toggle()}
+              onClick={(event) => void toggle(event.currentTarget)}
               disabled={busy || (item.state !== 'ready' && !running)}
             >
               {running ? copy.actions.stop : copy.actions.start}

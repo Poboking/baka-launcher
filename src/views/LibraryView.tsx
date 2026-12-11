@@ -4,10 +4,10 @@
  * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每行的「启动」是主操作。
  * 每行自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { process as processApi } from '../api/client';
-import { complete, launch, squashPress } from '../effects/sakuga';
+import { complete, launch } from '../effects/sakuga';
 import { useProgressChase } from '../effects/chase';
 import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
@@ -81,20 +81,14 @@ function InstanceRow({
     }
   }, [task, percent]);
 
-  // 启动键是弹簧按压（按住压扁、松开过冲），按下那一拍散一撮樱瓣。
-  // 效果只装饰，`toggle` 该怎么走还怎么走——删掉这两行，行为一字不变。
-  const launchRef = useRef<HTMLButtonElement>(null);
-  const attachLaunch = useCallback((el: HTMLButtonElement | null) => {
-    launchRef.current = el;
-    return squashPress(el);
-  }, []);
-
-  const toggle = async () => {
+  // 按下「启动」那一拍散几片樱瓣、落一声拟声字。效果只装饰，`toggle` 该怎么走还怎么走
+  // ——删掉这一行，行为一字不变。按压手感由样式负责（纸片落平），这里不挂弹簧。
+  const toggle = async (button: HTMLButtonElement) => {
     setBusy(true);
     try {
       if (running) await processApi.stop(item.id);
       else {
-        launch(launchRef.current, copy.fx.start);
+        launch(button, copy.fx.start);
         await processApi.start(item.id);
       }
       await Promise.all([refreshLibrary(), refreshTasks()]);
@@ -159,9 +153,8 @@ function InstanceRow({
 
       <div className="inst-actions">
         <button
-          ref={attachLaunch}
           className={running ? 'button compact' : 'button compact primary launch'}
-          onClick={() => void toggle()}
+          onClick={(event) => void toggle(event.currentTarget)}
           disabled={busy || locked || item.state !== 'ready'}
         >
           {running ? copy.actions.stop : copy.actions.start}

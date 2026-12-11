@@ -8,16 +8,20 @@
  *                  新增主题只补 L3，L4 一行不动。
  *   L4 Component   组件：styles.css 里只有 var(--color-*) / var(--space-*)。
  *
- * 契约（每个主题必须补齐，共 27 个键）：
+ * 契约（每个主题必须补齐，共 24 个键）：
  *   --color-background        --color-surface           --color-surface-raised
  *   --color-surface-hover     --color-surface-sunken    --color-text-primary
  *   --color-text-secondary    --color-text-tertiary     --color-border
- *   --color-border-subtle     --color-border-strong     --color-accent
- *   --color-accent-hover      --color-accent-soft       --color-on-accent
- *   --color-success           --color-success-soft      --color-warning
- *   --color-warning-soft      --color-danger            --color-danger-soft
- *   --color-focus-ring        --color-scrim             --color-glow-1
- *   --color-glow-2            --shadow-1                --shadow-2
+ *   --color-border-subtle     --color-border-strong     --color-ink
+ *   --color-accent            --color-accent-hover      --color-accent-soft
+ *   --color-on-accent         --color-success           --color-success-soft
+ *   --color-warning           --color-warning-soft      --color-danger
+ *   --color-danger-soft       --color-focus-ring        --color-scrim
+ *
+ * 光影只有一种语法：实体描墨线（--color-ink），纸片压硬投影（--shadow-hard，零模糊）。
+ * 模糊阴影、径向辉光、毛玻璃三样已从全站删除——它们属于"色差分层"的通用后台语言，
+ * 与墨线纸片放在一起会互相拆台（实测：卡片像贴纸，装饰像别的游戏）。
+ * --color-ink 在亮底是正文用的那种墨，在暗底翻成半透明粉笔线（近黑线在深底上会消失）。
  *
  * 默认主题 ice 的色值不是随手挑的：`src-tauri/icons/source.png` 按 3px 网格统计，
  * 前四名是 #68a8f8（瓦片蓝，24%）/ #b8d8f8（发色，15%）/ #f8f8f8（雪片）/ #2858b8
@@ -134,6 +138,18 @@
   --radius-lg: 12px;
   --radius-full: 999px;
 
+  /* ---------- L1 墨线与硬投影 ----------
+     界面的光影语法只有一种：实体有墨线、纸片有硬投影。没有模糊，没有渐变阴影。
+     模糊阴影是"光打在物体上"，硬投影是"一张纸叠在另一张纸上"——漫画与同人 UI
+     讲的是后者。线宽只两档：1.5px 给卡片/次按钮，2px 给主按钮与选中项；
+     再粗就压过 13px 的正文。 */
+  --stroke: 1.5px;
+  --stroke-strong: 2px;
+  --lift: 3px;
+  --lift-hover: 4px;
+  --lift-pressed: 0px;
+  --stripe: 6px;
+
   /* ---------- L1 动效 ----------
      缓动与按压族逐值抄自 kojo-editor 的 `packages/app/src/tokens.css`：那套曲线在真壳上
      磨了半年，同一台机器、同一套 WebView2，手感能直接平移过来，没有理由另调一版。
@@ -166,8 +182,13 @@
   --anim-breathe: 2.8s;
 
   /* ---------- L3 组件别名：与主题无关 ---------- */
-  --radius-card: 12px;
+  --radius-card: 10px;
   --radius-button: 8px;
+
+  /* 硬投影：墨线色往下错开、零模糊。三条高度对应静止 / 悬停抬起 / 按下落平。 */
+  --shadow-hard: 0 var(--lift) 0 var(--color-ink);
+  --shadow-hard-hover: 0 var(--lift-hover) 0 var(--color-ink);
+  --shadow-hard-pressed: 0 var(--lift-pressed) 0 var(--color-ink);
 
   /* 布局骨架：图标栏与顶栏的固定尺寸，只在 styles.css 里被引用一次。 */
   --rail-width: 64px;
@@ -194,6 +215,8 @@
   --color-border: color-mix(in srgb, var(--color-text-primary) 12%, transparent);
   --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
   --color-border-strong: color-mix(in srgb, var(--color-text-primary) 20%, transparent);
+  /* 墨线：亮底上是实打实的深蓝墨。跟正文同色——描边不是"更淡的边"，它就是字用的那种墨。 */
+  --color-ink: var(--palette-navy-900);
 
   --color-accent: var(--palette-azure-600);
   --color-accent-hover: var(--palette-azure-700);
@@ -210,10 +233,6 @@
   --color-focus-ring: color-mix(in srgb, var(--color-accent) 45%, transparent);
   /* 亮底上的遮罩要比暗底更重：底色本来就浅，40% 只会糊出一层灰雾。 */
   --color-scrim: color-mix(in srgb, var(--palette-navy-900) 46%, transparent);
-  /* 图标瓦片自带一道自上而下的冷光；舞台也留一层同方向的，别让亮底变成一张白纸。
-     别调太亮：卡片是纯白，光晕只负责让空场有纵深。 */
-  --color-glow-1: color-mix(in srgb, var(--palette-azure-400) 22%, transparent);
-  --color-glow-2: color-mix(in srgb, var(--palette-azure-600) 6%, transparent);
 
   /* 特效层调色（canvas 专用，不进 27 键组件契约）。
      必须是**能直接喂 canvas 的纯色**：`--fx-*` 全部指向调色板里的 hex，
@@ -226,14 +245,6 @@
   /* 樱瓣的两色不跟主题走：它就是这个社区的颜色，换主题也不该变成蓝的。 */
   --fx-petal: var(--palette-sakura-300);
   --fx-petal-deep: var(--palette-sakura-400);
-
-  /* 阴影分三层：贴边 1px 定形、中段 8px 定高、外圈 24px 定距。单层大模糊只会糊成一团。 */
-  --shadow-1:
-    0 1px 2px rgb(15 34 68 / 0.06),
-    0 8px 24px -12px rgb(15 34 68 / 0.16);
-  --shadow-2:
-    0 1px 2px rgb(15 34 68 / 0.08),
-    0 24px 64px -20px rgb(15 34 68 / 0.22);
 
   color-scheme: light;
 }
@@ -252,6 +263,10 @@
   --color-border: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
   --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
   --color-border-strong: color-mix(in srgb, var(--color-text-primary) 18%, transparent);
+  /* 暗底上的墨线翻成粉笔：近黑的线在深底上直接消失，卡片会塌回一张平涂。
+     半透明而非纯白——纯白线在暗底上比文字还亮，喧宾夺主。44% 是实测值：
+     58% 时每张卡片底下那条硬投影会亮成一排白杠，抢走正文的注意力。 */
+  --color-ink: color-mix(in srgb, var(--palette-snow-50) 44%, transparent);
 
   --color-accent: var(--palette-sakura-400);
   --color-accent-hover: var(--palette-sakura-300);
@@ -267,8 +282,6 @@
 
   --color-focus-ring: color-mix(in srgb, var(--color-accent) 55%, transparent);
   --color-scrim: color-mix(in srgb, var(--color-background) 78%, transparent);
-  --color-glow-1: color-mix(in srgb, var(--color-accent) 5%, transparent);
-  --color-glow-2: color-mix(in srgb, var(--color-accent) 3%, transparent);
 
   /* 暗底上不玩"反相"：把星填成底色的话，它和卡片同色，只剩一圈描边在飘（实测像涂鸦）。
      这里让星继续亮、把描边翻成近黑——纸还是纸，只是压在墨上。 */
@@ -278,14 +291,6 @@
   --fx-accent: var(--palette-sakura-400);
   --fx-petal: var(--palette-sakura-300);
   --fx-petal-deep: var(--palette-sakura-400);
-
-  /* 阴影分三层：贴边 1px 定形、中段 8px 定高、外圈 24px 定距。单层大模糊只会糊成一团。 */
-  --shadow-1:
-    0 1px 2px rgb(0 0 0 / 0.3),
-    0 8px 24px -12px rgb(0 0 0 / 0.55);
-  --shadow-2:
-    0 1px 2px rgb(0 0 0 / 0.34),
-    0 24px 64px -20px rgb(0 0 0 / 0.62);
 
   color-scheme: dark;
 }
@@ -304,6 +309,7 @@
   --color-border: color-mix(in srgb, var(--color-text-primary) 11%, transparent);
   --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
   --color-border-strong: color-mix(in srgb, var(--color-text-primary) 20%, transparent);
+  --color-ink: color-mix(in srgb, var(--palette-snow-100) 44%, transparent);
 
   --color-accent: var(--palette-lunar-400);
   --color-accent-hover: var(--palette-lunar-300);
@@ -319,8 +325,6 @@
 
   --color-focus-ring: color-mix(in srgb, var(--color-accent) 55%, transparent);
   --color-scrim: color-mix(in srgb, var(--color-background) 78%, transparent);
-  --color-glow-1: color-mix(in srgb, var(--color-accent) 6%, transparent);
-  --color-glow-2: color-mix(in srgb, var(--color-accent) 3%, transparent);
 
   --fx-paper: var(--palette-snow-100);
   --fx-shade: var(--palette-lunar-300);
@@ -328,13 +332,6 @@
   --fx-accent: var(--palette-sakura-400);
   --fx-petal: var(--palette-sakura-300);
   --fx-petal-deep: var(--palette-sakura-400);
-
-  --shadow-1:
-    0 1px 2px rgb(0 0 0 / 0.34),
-    0 8px 24px -12px rgb(0 0 0 / 0.6);
-  --shadow-2:
-    0 1px 2px rgb(0 0 0 / 0.38),
-    0 24px 64px -20px rgb(0 0 0 / 0.68);
 
   color-scheme: dark;
 }

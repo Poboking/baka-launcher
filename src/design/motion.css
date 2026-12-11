@@ -64,8 +64,12 @@ html {
    按下必须比松开快：70ms 才跟手，120ms 会读成"界面在犹豫"。
    `transition-duration` 只在 :active 这一帧生效——松手回到基态的时长仍由各控件
    自己那条 transition 决定（那是松开，慢一点更自然）。
-   排除掉禁用态与用 `aria-disabled` 标灰的按钮：按不动的按钮不该动。 */
-:is(.button, .rail-item, .win-btn, .topbar-chip, .option, .seg, .log-session):active:not(:disabled):not([aria-disabled='true']) {
+   排除掉禁用态与用 `aria-disabled` 标灰的按钮：按不动的按钮不该动。
+
+   按钮不在这一组里：按钮是"带墨线的纸片"，按下时落平 + 投影归零，由 styles.css
+   自己那一条负责（要同时动 transform 与 box-shadow 两样）。这里只管没有纸片的
+   控件——图标键、窗口键、分段开关——它们按下只是沉一像素。 */
+:is(.rail-item, .win-btn, .topbar-chip, .option, .seg, .log-session):active:not(:disabled):not([aria-disabled='true']) {
   transform: translateY(var(--press-dy));
   transition-duration: var(--dur-press);
 }
@@ -197,15 +201,6 @@ html {
   pointer-events: none;
 }
 
-/* 弹簧按压的按钮：transform 每帧由 JS 写，再让 CSS 去过一遍等于给弹簧加阻尼，
-   手感变成橡皮筋。这里只把 transform 从过渡清单里摘掉，颜色那几条照旧。 */
-.launch[data-spring] {
-  transition:
-    border-color var(--dur-1) var(--ease-ui),
-    background var(--dur-1) var(--ease-ui),
-    color var(--dur-1) var(--ease-ui);
-}
-
 /* ------------------------------ ⑨ 进度数字的弹跳 ------------------------------
    上游的进度条每次跨过 5% 就把数字弹一下（`tag.x = 1.1` 的弹簧），让"数字在走"这件事
    在眼角也能察觉。这里用重挂载 + 一段 keyframes 换同一件事：45ms 的 spring 过冲，
@@ -224,11 +219,22 @@ html {
   animation: baka-tick var(--dur-1) var(--ease-spring);
 }
 
+/* ------------------------------ ⑨ 进度条斜纹 ------------------------------
+   漫画里"正在动"的东西画成斜纹带。条纹沿进度方向走一个整周期就无缝接回开头，
+   周期长度 = 条纹宽 × √2（45° 斜纹的水平周期）。条只在任务活着时存在，
+   任务结束条消失，屏幕回到静息态。 */
+@keyframes baka-stripe {
+  to {
+    background-position: calc(var(--stripe) * 1.4142) 0;
+  }
+}
+
 /* ------------------------------ ⑦ 压平（减动效） ------------------------------
    全局那条（styles.css）按 duration 压平一切，但管不到两类：
    ① `::view-transition-*` 伪元素——它们不在 `*` 的选择器族里；
    ② 带 delay 的逐行入场——duration 归零后 `backwards` 仍会在 delay 期间保持透明，
-      240ms 的空窗比不做动画更糟，必须把 animation-name 一起关掉。 */
+      240ms 的空窗比不做动画更糟，必须把 animation-name 一起关掉。
+   斜纹同第二类：压成 0.001ms 的 infinite 等于每帧重画一次，不如直接停。 */
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-old(root),
   ::view-transition-new(root) {
@@ -244,12 +250,14 @@ html {
   .dialog,
   .ask,
   .rail-item.has-dot::after,
-  .task-percent {
+  .task-percent,
+  .task-bar,
+  .update-bar {
     animation: none;
     animation-delay: 0s;
   }
 
-  :is(.button, .rail-item, .win-btn, .topbar-chip, .option, .seg, .log-session):active {
+  :is(.rail-item, .win-btn, .topbar-chip, .option, .seg, .log-session):active {
     transform: none;
   }
 }
