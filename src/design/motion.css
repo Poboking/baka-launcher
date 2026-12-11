@@ -183,6 +183,29 @@ html {
   animation: baka-dot-pop var(--dur-3) var(--ease-spring) both;
 }
 
+/* ------------------------------ ⑧ Sakuga 特效层 ------------------------------
+   一记整屏 canvas，只在"按下启动"那一拍存在：`effects/sakuga.ts` 在第一个特效入队时
+   挂上它，最后一个特效播完把画布摘掉——静息态零像素、零合成层、零 rAF。
+
+   层要压在一切之上（它是"画在纸外面"的特效，不该被卡片裁掉），但绝不接指针。 */
+.sakuga-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+}
+
+/* 弹簧按压的按钮：transform 每帧由 JS 写，再让 CSS 去过一遍等于给弹簧加阻尼，
+   手感变成橡皮筋。这里只把 transform 从过渡清单里摘掉，颜色那几条照旧。 */
+.launch[data-spring] {
+  transition:
+    border-color var(--dur-1) var(--ease-ui),
+    background var(--dur-1) var(--ease-ui),
+    color var(--dur-1) var(--ease-ui);
+}
+
 /* ------------------------------ ⑦ 压平（减动效） ------------------------------
    全局那条（styles.css）按 duration 压平一切，但管不到两类：
    ① `::view-transition-*` 伪元素——它们不在 `*` 的选择器族里；

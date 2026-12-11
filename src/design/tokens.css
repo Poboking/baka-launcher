@@ -127,8 +127,7 @@
   --font-sans: 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', 'Consolas', monospace;
 
-  /* ---------- L1 圆角：12 给块，8 给控件，999 给药丸 ---------- */
-  --radius-2xs: 2px;
+  /* ---------- L1 圆角：12 给块，8 给控件，999 给药丸 ---------- */  --radius-2xs: 2px;
   --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -216,6 +215,15 @@
   --color-glow-1: color-mix(in srgb, var(--palette-azure-400) 22%, transparent);
   --color-glow-2: color-mix(in srgb, var(--palette-azure-600) 6%, transparent);
 
+  /* 特效层调色（canvas 专用，不进 27 键组件契约）。
+     必须是**能直接喂 canvas 的纯色**：`--fx-*` 全部指向调色板里的 hex，
+     写成 color-mix() 的话 canvas 读到的是没算成颜色的表达式，当场静默失效。
+     口径照 sakuga-vfx：亮面 / 暗面 / 描边各一层，外加一记落樱做冲击针。 */
+  --fx-paper: var(--palette-azure-050);
+  --fx-shade: var(--palette-azure-300);
+  --fx-ink: var(--palette-navy-900);
+  --fx-accent: var(--palette-sakura-400);
+
   /* 阴影分三层：贴边 1px 定形、中段 8px 定高、外圈 24px 定距。单层大模糊只会糊成一团。 */
   --shadow-1:
     0 1px 2px rgb(15 34 68 / 0.06),
@@ -259,6 +267,13 @@
   --color-glow-1: color-mix(in srgb, var(--color-accent) 5%, transparent);
   --color-glow-2: color-mix(in srgb, var(--color-accent) 3%, transparent);
 
+  /* 暗底上不玩"反相"：把星填成底色的话，它和卡片同色，只剩一圈描边在飘（实测像涂鸦）。
+     这里让星继续亮、把描边翻成近黑——纸还是纸，只是压在墨上。 */
+  --fx-paper: var(--palette-snow-50);
+  --fx-shade: var(--palette-lunar-300);
+  --fx-ink: var(--palette-ink-980);
+  --fx-accent: var(--palette-sakura-400);
+
   /* 阴影分三层：贴边 1px 定形、中段 8px 定高、外圈 24px 定距。单层大模糊只会糊成一团。 */
   --shadow-1:
     0 1px 2px rgb(0 0 0 / 0.3),
@@ -301,6 +316,11 @@
   --color-scrim: color-mix(in srgb, var(--color-background) 78%, transparent);
   --color-glow-1: color-mix(in srgb, var(--color-accent) 6%, transparent);
   --color-glow-2: color-mix(in srgb, var(--color-accent) 3%, transparent);
+
+  --fx-paper: var(--palette-snow-100);
+  --fx-shade: var(--palette-lunar-300);
+  --fx-ink: var(--palette-night-990);
+  --fx-accent: var(--palette-sakura-400);
 
   --shadow-1:
     0 1px 2px rgb(0 0 0 / 0.34),

@@ -3,7 +3,7 @@
  *
  * 只认 `instanceId`；所有动作回宿主命令，前端不拼路径。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
 import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
@@ -11,6 +11,7 @@ import { useAsk } from '../components/Ask';
 import Loading from '../components/Loading';
 import { copy, exitReasonText, f, stateText } from '../copy';
 import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
+import { impact, squashPress } from '../effects/sakuga';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
 import { toneOf } from '../lib/tone';
 import { usePlatformCaps } from '../lib/caps';
@@ -103,11 +104,18 @@ export default function InstanceView({
     setVerifyMs(null);
   }, [instanceId]);
 
+  // 启动键的弹簧按压 + 冲击帧。效果只装饰，`toggle` 不依赖它。
+  const launchRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => squashPress(launchRef.current), []);
+
   const toggle = async () => {
     setBusy(true);
     try {
       if (running) await processApi.stop(instanceId);
-      else await processApi.start(instanceId);
+      else {
+        impact(launchRef.current);
+        await processApi.start(instanceId);
+      }
       await Promise.all([refreshProcesses(), refreshLibrary(), refreshTasks()]);
       await load();
     } catch (raw) {
@@ -297,6 +305,7 @@ export default function InstanceView({
             </button>
           ) : (
             <button
+              ref={launchRef}
               className={running ? 'button' : 'button primary launch'}
               onClick={() => void toggle()}
               disabled={busy || (item.state !== 'ready' && !running)}

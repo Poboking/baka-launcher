@@ -4,9 +4,10 @@
  * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每行的「启动」是主操作。
  * 每行自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { process as processApi } from '../api/client';
+import { impact, squashPress } from '../effects/sakuga';
 import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
 import brand from '../assets/brand.png';
@@ -60,11 +61,19 @@ function InstanceRow({
       : null;
   const initial = Array.from(item.name)[0] ?? 'ば';
 
+  // 启动键是弹簧按压（按住压扁、松开过冲），点击那一拍在按钮上炸一记冲击帧。
+  // 效果只装饰，`toggle` 该怎么走还怎么走——删掉这两行，行为一字不变。
+  const launchRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => squashPress(launchRef.current), []);
+
   const toggle = async () => {
     setBusy(true);
     try {
       if (running) await processApi.stop(item.id);
-      else await processApi.start(item.id);
+      else {
+        impact(launchRef.current);
+        await processApi.start(item.id);
+      }
       await Promise.all([refreshLibrary(), refreshTasks()]);
     } catch (raw) {
       reportFrom(raw);
@@ -122,6 +131,7 @@ function InstanceRow({
 
       <div className="inst-actions">
         <button
+          ref={launchRef}
           className={running ? 'button compact' : 'button compact primary launch'}
           onClick={() => void toggle()}
           disabled={busy || locked || item.state !== 'ready'}
