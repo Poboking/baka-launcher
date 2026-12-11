@@ -4,7 +4,7 @@
  * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每行的「启动」是主操作。
  * 每行自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { process as processApi } from '../api/client';
 import { impact, squashPress } from '../effects/sakuga';
@@ -64,7 +64,10 @@ function InstanceRow({
   // 启动键是弹簧按压（按住压扁、松开过冲），点击那一拍在按钮上炸一记冲击帧。
   // 效果只装饰，`toggle` 该怎么走还怎么走——删掉这两行，行为一字不变。
   const launchRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => squashPress(launchRef.current), []);
+  const attachLaunch = useCallback((el: HTMLButtonElement | null) => {
+    launchRef.current = el;
+    return squashPress(el);
+  }, []);
 
   const toggle = async () => {
     setBusy(true);
@@ -131,7 +134,7 @@ function InstanceRow({
 
       <div className="inst-actions">
         <button
-          ref={launchRef}
+          ref={attachLaunch}
           className={running ? 'button compact' : 'button compact primary launch'}
           onClick={() => void toggle()}
           disabled={busy || locked || item.state !== 'ready'}

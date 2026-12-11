@@ -105,8 +105,13 @@ export default function InstanceView({
   }, [instanceId]);
 
   // 启动键的弹簧按压 + 冲击帧。效果只装饰，`toggle` 不依赖它。
+  // 用 ref 回调（React 19 支持返回清理函数）：详情页的这颗键会在"修复/启动"之间换节点，
+  // effect 只在挂载跑一次的话，换完新键就再没人给它挂弹簧。
   const launchRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => squashPress(launchRef.current), []);
+  const attachLaunch = useCallback((el: HTMLButtonElement | null) => {
+    launchRef.current = el;
+    return squashPress(el);
+  }, []);
 
   const toggle = async () => {
     setBusy(true);
@@ -305,7 +310,7 @@ export default function InstanceView({
             </button>
           ) : (
             <button
-              ref={launchRef}
+              ref={attachLaunch}
               className={running ? 'button' : 'button primary launch'}
               onClick={() => void toggle()}
               disabled={busy || (item.state !== 'ready' && !running)}

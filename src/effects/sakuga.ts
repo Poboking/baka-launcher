@@ -192,10 +192,15 @@ function shape(path: Path2D, lw: number, off: number, fill: string): void {
   ctx.restore();
 }
 
-/** 冲击星：粉针先开，暗色大星跟上，白色小星压在上面；离场靠尖角变细、中间掏空。 */
-function burst(x: number, y: number, { r = 44, spikes = 13, life = 0.34 } = {}): void {
+/** 冲击星：粉针先开，暗色大星跟上，亮色星压在描边上；中间**一开始就掏空**。
+ *
+ * 上游的星是实心的、靠"空洞慢慢长大"离场，那是给几十像素见方的按钮准备的。启动器的
+ * 启动键只有 30–40 像素高，实心星会把标签整个盖住，看起来像界面崩了一帧；这里改成
+ * 从头就带一个圆孔（evenodd 挖洞），星是绕过按钮炸开的环，标签始终透出来。
+ * 离场仍照上游的规矩——整颗星缩到零，不靠淡出。 */
+function burst(x: number, y: number, { r = 44, spikes = 11, life = 0.36 } = {}): void {
   const jags = Array.from({ length: spikes * 2 }, (_, i) =>
-    i % 2 ? rnd(0.34, 0.5) : rnd(0.75, 1.15),
+    i % 2 ? rnd(0.46, 0.6) : rnd(0.78, 1.12),
   );
   const rot = rnd(TAU);
   const pins = Array.from({ length: 8 }, (_, i) => ({
@@ -203,46 +208,54 @@ function burst(x: number, y: number, { r = 44, spikes = 13, life = 0.34 } = {}):
     l: rnd(1.25, 1.75),
     w: rnd(0.03, 0.055),
   }));
-  const star = (R: number, turn: number, inner = 1) => {
+
+  const star = (R: number, turn: number) => {
     const p = new Path2D();
     jags.forEach((m, i) => {
       const a = rot + turn + (i / jags.length) * TAU;
-      const rr = R * (i % 2 ? m * inner : m);
+      const rr = R * m;
       p[i ? 'lineTo' : 'moveTo'](x + Math.cos(a) * rr, y + Math.sin(a) * rr);
     });
     p.closePath();
+    // 挖孔：单独一条子路径，evenodd 下与星重叠的部分即空。不能直接 arc 接上去，
+    // 那样会从闭合点拉一条半径线出来，描边时看得见。
+    const hole = new Path2D();
+    hole.arc(x, y, R * 0.48, 0, TAU);
+    p.addPath(hole);
     return p;
   };
 
   add(life, (k) => {
     if (!ctx) return;
-    const R = r * outCubic(clamp(k / 0.3));
-    const hollow = 1 + inCubic(clamp((k - 0.35) / 0.65)) * 1.3;
-    const r0 = R * 0.6 * Math.min(1.9, hollow);
+    // 先长满（前 25%），再缩到零（后 45%）。
+    const grow = outCubic(clamp(k / 0.25));
+    const fade = 1 - inCubic(clamp((k - 0.55) / 0.45));
+    const R = r * grow * fade;
+    const ring = R * 0.48;
 
     ctx.save();
     ctx.fillStyle = pal.accent;
     ctx.beginPath();
     for (const n of pins) {
       const l = R * n.l;
-      if (l <= r0) continue;
-      ctx.moveTo(x + Math.cos(n.a - n.w) * r0, y + Math.sin(n.a - n.w) * r0);
+      if (l <= ring) continue;
+      ctx.moveTo(x + Math.cos(n.a - n.w) * ring, y + Math.sin(n.a - n.w) * ring);
       ctx.lineTo(x + Math.cos(n.a) * l, y + Math.sin(n.a) * l);
-      ctx.lineTo(x + Math.cos(n.a + n.w) * r0, y + Math.sin(n.a + n.w) * r0);
+      ctx.lineTo(x + Math.cos(n.a + n.w) * ring, y + Math.sin(n.a + n.w) * ring);
     }
     ctx.fill();
     ctx.restore();
 
-    const big = star(R * 1.16, 0.19, hollow);
+    if (R < 1) return;
     ctx.save();
     ctx.fillStyle = pal.shade;
-    ctx.fill(big);
+    ctx.fill(star(R * 1.12, 0.19), 'evenodd');
+    ctx.fillStyle = pal.paper;
+    ctx.fill(star(R * 0.86, 0), 'evenodd');
     ctx.strokeStyle = pal.ink;
-    ctx.lineWidth = 1.2;
-    ctx.stroke(big);
+    ctx.lineWidth = Math.max(0.6, 1.3 * fade);
+    ctx.stroke(star(R * 0.86, 0));
     ctx.restore();
-
-    shape(star(R * 0.84, 0, hollow), 1.4, 3, pal.paper);
   });
 }
 
@@ -416,10 +429,10 @@ function play(rect: DOMRect): void {
   const cy = rect.top + rect.height / 2;
   // 尺寸跟着按钮走，且刻意压在"刚好盖住按钮"这一档：库页一行只有 30 来像素高，
   // 星再大就会同时压住上下两行，读起来是"这整页炸了"，不是"这个键按了"。
-  const r = clamp(rect.height * 1.0, 30, 52);
+  const r = clamp(rect.height * 0.82, 26, 44);
 
   ticks(cx, rect.top - 4, { dir: -Math.PI / 2, n: 3, r: 4, len: 11, fan: 0.5, life: 0.34 });
-  burst(cx, cy, { r, spikes: 13, life: 0.4 });
+  burst(cx, cy, { r, spikes: 11, life: 0.4 });
   lines(cx - rect.width * 0.44, cy, { n: 3, dir: Math.PI, len: 22, spread: 7, life: 0.24 });
   lines(cx + rect.width * 0.44, cy, { n: 3, dir: 0, len: 22, spread: 7, life: 0.24 });
   // 晶屑只在该行旁边落：飞得远、活得久就不是"跟着落下去"，是屏幕上多了几片不会走的杂点。
