@@ -135,15 +135,36 @@
   --radius-lg: 12px;
   --radius-full: 999px;
 
-  /* ---------- L1 动效 ---------- */
+  /* ---------- L1 动效 ----------
+     缓动与按压族逐值抄自 kojo-editor 的 `packages/app/src/tokens.css`：那套曲线在真壳上
+     磨了半年，同一台机器、同一套 WebView2，手感能直接平移过来，没有理由另调一版。
+     分工（照原注释）：`--ease-out` 减速——悬停、位移收尾；`--ease-spring` 带一丝回弹——
+     浮层入场、红点弹出，"活"但不夸张；`--ease-in-out` 对称——滑块、进度；`--ease-standard`
+     即 Baka 原有的 `--ease-ui`（同为 cubic-bezier(0.2,0,0,1)），两者并存只为不改既有调用点。
+
+     时长这边的档位是 Baka 自己的（启动器比编辑器动作少，多一档 60/150 有用）；
+     唯一新增的是 `--dur-press`：按下必须比松开快，70ms 才跟手——这是 kojo 的实测口径。 */
   --dur-0: 60ms;
   --dur-1: 120ms;
   --dur-2: 150ms;
   --dur-3: 200ms;
   --dur-4: 300ms;
   --dur-5: 450ms;
+  --dur-press: 70ms;
   --ease-ui: cubic-bezier(0.2, 0, 0, 1);
-  --ease-out: cubic-bezier(0.2, 0.8, 0.3, 1);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  /* 按下位移取 1px，不照抄 kojo 的 0.5px：96 DPI 下半个像素会被舍成 0，
+     按住与没按住一模一样，反馈直接消失。 */
+  --press-dy: 1px;
+  /* 逐行入场的节拍（列表首屏逐行"到齐"，不排队）。 */
+  --stagger: 45ms;
+  /* 自走动画的循环周期，与交互节奏分家：交互档管手指，这一族管"一直在转的东西"。 */
+  --anim-spin: 700ms;
+  --anim-sweep: 1.25s;
+  --anim-breathe: 2.8s;
 
   /* ---------- L3 组件别名：与主题无关 ---------- */
   --radius-card: 12px;

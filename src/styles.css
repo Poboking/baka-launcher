@@ -91,7 +91,8 @@ body {
   cursor: pointer;
   transition:
     color var(--dur-1) var(--ease-ui),
-    background var(--dur-1) var(--ease-ui);
+    background var(--dur-1) var(--ease-ui),
+    transform var(--dur-1) var(--ease-out);
 }
 
 .rail-item:hover {
@@ -213,7 +214,8 @@ body {
   cursor: pointer;
   transition:
     color var(--dur-1) var(--ease-ui),
-    background var(--dur-1) var(--ease-ui);
+    background var(--dur-1) var(--ease-ui),
+    transform var(--dur-1) var(--ease-out);
 }
 
 .win-btn:hover {
@@ -254,6 +256,10 @@ body {
   font-size: var(--text-sm);
   white-space: nowrap;
   cursor: pointer;
+  transition:
+    border-color var(--dur-1) var(--ease-ui),
+    color var(--dur-1) var(--ease-ui),
+    transform var(--dur-1) var(--ease-out);
 }
 
 .topbar-chip:hover {
@@ -266,9 +272,10 @@ body {
   height: 6px;
   border-radius: var(--radius-full);
   background: var(--color-accent);
-  animation: pulse 2s var(--ease-ui) infinite;
+  animation: pulse var(--anim-breathe) var(--ease-in-out) infinite;
 }
 
+/* 呼吸周期吃 --anim-breathe（2.8s）：慢了才像"在等"，快了像在闪警灯。 */
 @keyframes pulse {
   50% {
     opacity: 0.4;
@@ -383,9 +390,7 @@ body {
   background: var(--color-surface-hover);
 }
 
-.button:active:not(:disabled) {
-  transform: translateY(1px);
-}
+/* 按下位移统一在 motion.css（--press-dy + 70ms 跟手），这里不再各写一份。 */
 
 .button:disabled {
   opacity: 0.4;
@@ -1042,7 +1047,7 @@ body {
     color-mix(in srgb, var(--color-text-primary) 6%, transparent) 50%,
     transparent 80%
   );
-  animation: skeleton-sweep 1.6s var(--ease-ui) infinite;
+  animation: skeleton-sweep calc(var(--anim-spin) * 2) var(--ease-in-out) infinite;
 }
 
 .skeleton-title {
@@ -1447,6 +1452,10 @@ body {
   font: inherit;
   font-size: var(--text-sm);
   cursor: pointer;
+  transition:
+    background var(--dur-1) var(--ease-ui),
+    color var(--dur-1) var(--ease-ui),
+    transform var(--dur-1) var(--ease-out);
 }
 
 .seg.is-active {
@@ -1491,6 +1500,11 @@ body {
   font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
+  transition:
+    background var(--dur-1) var(--ease-ui),
+    border-color var(--dur-1) var(--ease-ui),
+    color var(--dur-1) var(--ease-ui),
+    transform var(--dur-1) var(--ease-out);
 }
 
 .log-session:hover {
@@ -1589,6 +1603,9 @@ body {
   font: inherit;
   text-align: left;
   cursor: pointer;
+  transition:
+    border-color var(--dur-1) var(--ease-ui),
+    transform var(--dur-1) var(--ease-out);
 }
 
 .option:hover:not(:disabled) {
@@ -1723,7 +1740,6 @@ body {
   place-items: center;
   background: var(--color-scrim);
   backdrop-filter: blur(2px);
-  animation: ask-fade var(--dur-1) var(--ease-out);
 }
 
 .ask {
@@ -1735,7 +1751,6 @@ body {
   box-shadow:
     var(--shadow-2),
     0 0 0 1px var(--color-glow-1);
-  animation: ask-rise var(--dur-2) var(--var(--ease-out));
 }
 
 .ask-text {
@@ -1802,18 +1817,7 @@ body {
   transition: width var(--dur-2) linear;
 }
 
-@keyframes ask-fade {
-  from {
-    opacity: 0;
-  }
-}
-
-@keyframes ask-rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-}
+/* 浮层入场（遮罩淡入 / 卡片带一丝回弹）在 motion.css 的 ⑤ 段；这里只留结构。 */
 
 .ask-input {
   width: 100%;

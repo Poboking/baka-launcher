@@ -1,0 +1,213 @@
+/* ============================================================================
+ * 动效切片 —— 语汇复用自 kojo-editor
+ *
+ * 来源：`Poboking/kojo-editor` 的 `packages/app/src/motion-visual.css`（主题揭示）、
+ * `motion-layout.css`（换场淡入）、`motion-surface.css`（逐行入场 + 节拍）、
+ * `motion-exit.css`（按压跟手、脏点弹出）。那套动效在真壳上磨了半年，同一台机器、
+ * 同一套 WebView2，手感可以直接平移，没有理由重写一版"差不多"的。
+ *
+ * 三条纪律（照搬原注释里立得住的那三条）：
+ *   ① **只吃 token**：时长写 `var(--dur-*)`、缓动写 `var(--ease-*)`，本文件零毫秒字面量、
+ *      零颜色字面量。改节奏只改 tokens.css 一处。
+ *   ② **只动 opacity / transform**：绝不碰 width / left / margin——那些会让每一帧都重排。
+ *   ③ **可关**：styles.css 已有 `prefers-reduced-motion` 的全局 duration 覆盖；本文件只补
+ *      它管不到的两类——`::view-transition-*` 伪元素（不在 `*` 的选择器族里）与带 delay 的
+ *      逐行入场（duration 被压到 0 后，`backwards` 填充会让行在 delay 期间一直是空的，
+ *      比不动更糟，必须把 animation-name 关掉）。
+ *
+ * 不做的事：不做整站皮肤、不做常驻动效、不做毛玻璃。启动器一天被打开十几次，
+ * 动效只在"新内容到"与"手指按下"这两个瞬间出现，其余时间屏幕必须是静的。
+ * ========================================================================== */
+
+/* ------------------------------ ① 主题切换的圆形揭示 ------------------------------
+   换主题是"整块换装"：交叉淡入会让两套色同时存在半帧（浅色压在深色上读成灰泥）。
+   圆形揭示只让一张画面在屏上，半径从点击处推到最远角——观感是"新的那层从指尖铺开"。
+
+   几何量 `--theme-reveal-*` 不是设计 token：它没有设计语义，只有一枚现算的坐标，
+   由 `theme/reveal.ts` 在每次切换前写进 `<html>` 行内、动画结束即撤。下面这行只是
+   "JS 没介入时"的兜底（视口中心 + 盖满一屏）。 */
+html {
+  --theme-reveal-x: 50%;
+  --theme-reveal-y: 50%;
+  --theme-reveal-r: 150vmax;
+}
+
+/* 揭示期间不接指针：过渡层是整屏快照，若它吃掉命中测试，这 300ms 里点什么都点不动
+   ——连点第二下会"没反应"，正是这次要治的那个毛病换了张皮。 */
+::view-transition {
+  pointer-events: none;
+}
+
+/* 旧画面原地不动：不淡出（淡出会露出底下的空档），也不缩放（读成整页在动）。 */
+::view-transition-old(root) {
+  animation: none;
+  z-index: 1;
+}
+
+/* 新画面盖在旧画面之上，只露出一枚不断变大的圆。`both` 让首帧就落在 circle(0)，
+   否则起始帧之前会有一拍"整页已换、还没开始剪"的闪。 */
+::view-transition-new(root) {
+  z-index: 2;
+  animation: baka-reveal var(--dur-4) var(--ease-out) both;
+}
+
+@keyframes baka-reveal {
+  from {
+    clip-path: circle(0px at var(--theme-reveal-x) var(--theme-reveal-y));
+  }
+  to {
+    clip-path: circle(var(--theme-reveal-r) at var(--theme-reveal-x) var(--theme-reveal-y));
+  }
+}
+
+/* ------------------------------ ② 按压反馈 ------------------------------
+   按下必须比松开快：70ms 才跟手，120ms 会读成"界面在犹豫"。
+   `transition-duration` 只在 :active 这一帧生效——松手回到基态的时长仍由各控件
+   自己那条 transition 决定（那是松开，慢一点更自然）。
+   排除掉禁用态与用 `aria-disabled` 标灰的按钮：按不动的按钮不该动。 */
+:is(.button, .rail-item, .win-btn, .topbar-chip, .option, .seg, .log-session):active:not(:disabled):not([aria-disabled='true']) {
+  transform: translateY(var(--press-dy));
+  transition-duration: var(--dur-press);
+}
+
+/* ------------------------------ ③ 逐行入场 ------------------------------
+   新内容到齐时逐行亮起来，而不是"啪"地整块出现。只铺前 12 行：入场是"新内容来了"
+   的提示，用户看得见的就是首屏这十几行；再往下的行在屏外，给它们挂动画等于给一次
+   「展开长列表」凭空造出几百个并发动画。
+
+   `backwards` 是这套的命门：没有它，带 delay 的行会在等待期先以终态露一帧，然后
+   才开始淡入——读起来像闪一下。 */
+@keyframes baka-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(-1px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.list > .inst:nth-child(-n + 12),
+.rows > .row-item:nth-child(-n + 12),
+.log-sessions > .log-session:nth-child(-n + 12) {
+  animation: baka-row-in var(--dur-3) var(--ease-standard) backwards;
+}
+
+/* 节拍阶梯只排前六行（5 × 45ms = 225ms 封顶），第六行之后同值：
+   再往深排就不是"逐行入场"，而是"看着屏幕排队"。 */
+.list > .inst:nth-child(2),
+.rows > .row-item:nth-child(2),
+.log-sessions > .log-session:nth-child(2) {
+  animation-delay: calc(var(--stagger) * 1);
+}
+
+.list > .inst:nth-child(3),
+.rows > .row-item:nth-child(3),
+.log-sessions > .log-session:nth-child(3) {
+  animation-delay: calc(var(--stagger) * 2);
+}
+
+.list > .inst:nth-child(4),
+.rows > .row-item:nth-child(4),
+.log-sessions > .log-session:nth-child(4) {
+  animation-delay: calc(var(--stagger) * 3);
+}
+
+.list > .inst:nth-child(5),
+.rows > .row-item:nth-child(5),
+.log-sessions > .log-session:nth-child(5) {
+  animation-delay: calc(var(--stagger) * 4);
+}
+
+.list > .inst:nth-child(n + 6),
+.rows > .row-item:nth-child(n + 6),
+.log-sessions > .log-session:nth-child(n + 6) {
+  animation-delay: calc(var(--stagger) * 5);
+}
+
+/* ------------------------------ ④ 换场：视图淡入 ------------------------------
+   切库 / 工坊 / 任务 / 实例是"视线换了一屏"，不是幻灯片：120ms + 4px 上移足够让人
+   知道自己到了新地方。位移只走 transform，不吃布局。
+
+   触发方式是视图组件按 route 条件渲染（切换 = 换节点 = 入场动画自然重播）；
+   同一视图内的数据刷新不动节点，所以不会跟着抖。 */
+@keyframes baka-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+.stage > .view {
+  animation: baka-view-in var(--dur-1) var(--ease-out);
+}
+
+/* ------------------------------ ⑤ 浮层入场 ------------------------------
+   遮罩只淡，卡片带一丝回弹：`--ease-spring` 的过冲在 8px/0.985 这个量级上读作
+   "浮起来的纸有自己的重量"，再大就成了弹窗在跳。 */
+@keyframes baka-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes baka-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+
+.overlay,
+.ask-backdrop {
+  animation: baka-fade var(--dur-3) var(--ease-out) both;
+}
+
+.dialog,
+.ask {
+  animation: baka-rise var(--dur-4) var(--ease-spring) both;
+}
+
+/* ------------------------------ ⑥ 红点弹出 ------------------------------
+   静默查到新版本时角上那颗点：从零长出来（此前是瞬现）。scale 而不是宽高——
+   圆点的盒模型一旦变，绝对定位的偏移就要跟着改。 */
+@keyframes baka-dot-pop {
+  from {
+    opacity: 0;
+    transform: scale(0);
+  }
+}
+
+.rail-item.has-dot::after {
+  animation: baka-dot-pop var(--dur-3) var(--ease-spring) both;
+}
+
+/* ------------------------------ ⑦ 压平（减动效） ------------------------------
+   全局那条（styles.css）按 duration 压平一切，但管不到两类：
+   ① `::view-transition-*` 伪元素——它们不在 `*` 的选择器族里；
+   ② 带 delay 的逐行入场——duration 归零后 `backwards` 仍会在 delay 期间保持透明，
+      240ms 的空窗比不做动画更糟，必须把 animation-name 一起关掉。 */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation: none;
+  }
+
+  .list > .inst,
+  .rows > .row-item,
+  .log-sessions > .log-session,
+  .stage > .view,
+  .overlay,
+  .ask-backdrop,
+  .dialog,
+  .ask,
+  .rail-item.has-dot::after {
+    animation: none;
+    animation-delay: 0s;
+  }
+
+  :is(.button, .rail-item, .win-btn, .topbar-chip, .option, .seg, .log-session):active {
+    transform: none;
+  }
+}

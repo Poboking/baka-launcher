@@ -7,6 +7,7 @@ import { ThemeProvider } from './theme/ThemeProvider';
 import { currentBackground } from './desktop/window-appearance';
 import './design/tokens.css';
 import './styles.css';
+import './design/motion.css';
 
 /**
  * 浏览器调试（`?mock=1`）要在 React 挂载**之前**把假宿主装好，否则第一次 invoke 已经出去了。
