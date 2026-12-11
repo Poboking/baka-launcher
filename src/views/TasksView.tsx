@@ -9,6 +9,22 @@ import { useAsk } from '../components/Ask';
 import { copy, errorDetail, errorHeadline, f, kindText, taskLine, taskStateText } from '../copy';
 import { formatDate } from '../lib/format';
 import { refreshTasks, reportFrom, useLibrary, useTasks } from '../store/launcher';
+import type { TaskDto } from '../api/types';
+
+/**
+ * 工坊多包安装的半途失败回执：`result.installed` 是装好的那几包，
+ * `result.failed.id` 是卡住的那个。只认这两样都在的那一形，其余返回 null。
+ */
+function partialInstall(task: TaskDto): { installed: number; failed: string } | null {
+  const result = task.result as
+    | { installed?: unknown; failed?: { id?: unknown } }
+    | null
+    | undefined;
+  if (!result || !Array.isArray(result.installed)) return null;
+  const failed = typeof result.failed?.id === 'string' ? result.failed.id : null;
+  if (!failed) return null;
+  return { installed: result.installed.length, failed };
+}
 
 export default function TasksView() {
   const { all } = useTasks();
@@ -94,6 +110,19 @@ export default function TasksView() {
                   {task.state === 'failed' && task.error && (
                     <p className="row-error">{errorHeadline(task.error)}</p>
                   )}
+                  {task.state === 'failed' &&
+                    (() => {
+                      const partial = partialInstall(task);
+                      if (!partial || partial.installed === 0) return null;
+                      return (
+                        <p className="row-sub">
+                          {f(copy.tasks.partial, {
+                            done: partial.installed,
+                            id: partial.failed,
+                          })}
+                        </p>
+                      );
+                    })()}
                   {task.error && (
                     // 错误码可能来自比文案表更新的一版宿主：折叠层里必须留下码、
                     // 原始 message 和 detail，否则「操作失败。」之外什么都查不到。

@@ -131,6 +131,7 @@
     "cancel": "取消任务",
     "clear": "清空已结束",
     "clearConfirm": "清空已结束的任务记录？",
+    "partial": "已装好 {done} 个，未装完的是 {id}",
     "goneInstance": "已移除的实例"
   },
   "workshop": {

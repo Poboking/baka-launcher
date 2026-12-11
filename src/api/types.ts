@@ -102,6 +102,11 @@ export interface TaskDto {
   endedAt: string | null;
   error: LauncherError | null;
   cancellable: boolean;
+  /**
+   * 终态回执。成功时是任务自己的报告；工坊多包安装半途失败时带
+   * `installed`（装好的）与 `failed`（卡住的），见 `partialInstall`。
+   */
+  result?: unknown;
 }
 
 /** `launcher_snapshot`：一次拿全库/进程/任务；`seq` 是之后事件的水位。 */

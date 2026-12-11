@@ -49,19 +49,23 @@ fn write_signature(dir: &Path, name: &str, bytes: &[u8]) {
 }
 
 fn build_pack(path: &Path) {
+    build_pack_as(path, PACK_ID, "1.2.0", 20, "EXTRA/KOUJOU.ERB", PAYLOAD);
+}
+
+fn build_pack_as(path: &Path, id: &str, version: &str, load_order: i64, rel: &str, payload: &str) {
     let manifest = json!({
         "schemaVersion": 1,
-        "id": PACK_ID,
+        "id": id,
         "name": "追加口上",
-        "version": "1.2.0",
+        "version": version,
         "kind": "script",
         "gameId": "test-game",
-        "loadOrder": 20,
+        "loadOrder": load_order,
         "files": [{
             "rootId": "erb",
-            "path": "EXTRA/KOUJOU.ERB",
-            "sha256": crate::engine::trust::sha256_bytes(PAYLOAD.as_bytes()),
-            "size": PAYLOAD.len(),
+            "path": rel,
+            "sha256": crate::engine::trust::sha256_bytes(payload.as_bytes()),
+            "size": payload.len(),
         }],
     });
     let bytes = serde_json::to_vec_pretty(&manifest).expect("清单 JSON");
@@ -77,8 +81,8 @@ fn build_pack(path: &Path) {
     let signature = signing_key().sign(&bytes);
     zip.write_all(hex::encode(signature.to_bytes()).as_bytes())
         .expect("写签名");
-    zip.start_file("erb/EXTRA/KOUJOU.ERB", options).expect("载荷条目");
-    zip.write_all(PAYLOAD.as_bytes()).expect("写载荷");
+    zip.start_file(format!("erb/{rel}"), options).expect("载荷条目");
+    zip.write_all(payload.as_bytes()).expect("写载荷");
     zip.finish().expect("封包");
 }
 
@@ -116,6 +120,56 @@ fn setup() -> Fixture {
             "size": archive_bytes.len(),
             "loadOrder": 20,
         }],
+    }))
+    .expect("索引 JSON");
+    std::fs::write(source_dir.join("index.json"), &index_bytes).expect("写索引");
+    write_signature(&source_dir, "index.sig", &index_bytes);
+
+    Fixture {
+        dir,
+        host,
+        source_dir,
+    }
+}
+
+const PACK_B: &str = "second-pack";
+const PAYLOAD_B: &str = "@SYSTEM_TITLE\nPRINTL 二\n";
+
+/// 两个包的源：A 正常，B 的索引 sha 故意写错（模拟"下完一半发现第二个坏了"）。
+fn setup_partial() -> Fixture {
+    let dir = std::env::temp_dir().join(format!(
+        "baka-workshop-partial-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("临时目录");
+    let host = crate::engine::content_tests::test_host(&dir.join("app"));
+
+    let source_dir = dir.join("source");
+    std::fs::create_dir_all(&source_dir).expect("源目录");
+    let pack_a = source_dir.join(format!("packages/{PACK_ID}-1.2.0.zip"));
+    let pack_b = source_dir.join(format!("packages/{PACK_B}-1.0.0.zip"));
+    build_pack_as(&pack_a, PACK_ID, "1.2.0", 20, "EXTRA/KOUJOU.ERB", PAYLOAD);
+    build_pack_as(&pack_b, PACK_B, "1.0.0", 30, "EXTRA/SECOND.ERB", PAYLOAD_B);
+    let sha_a = crate::engine::trust::sha256_bytes(&std::fs::read(&pack_a).expect("读 A"));
+    let size_a = std::fs::metadata(&pack_a).expect("A 元数据").len();
+
+    let index_bytes = serde_json::to_vec_pretty(&json!({
+        "schemaVersion": 1,
+        "source": SOURCE_ID,
+        "generatedAt": "2026-12-09T02:00:00Z",
+        "packages": [
+            {
+                "id": PACK_ID, "name": "追加口上", "version": "1.2.0", "kind": "script",
+                "gameId": "test-game", "downloadUrl": format!("packages/{PACK_ID}-1.2.0.zip"),
+                "sha256": sha_a, "size": size_a, "loadOrder": 20,
+            },
+            {
+                "id": PACK_B, "name": "第二个包", "version": "1.0.0", "kind": "script",
+                "gameId": "test-game", "downloadUrl": format!("packages/{PACK_B}-1.0.0.zip"),
+                "sha256": "0".repeat(64), "size": 1, "loadOrder": 30,
+            }
+        ],
     }))
     .expect("索引 JSON");
     std::fs::write(source_dir.join("index.json"), &index_bytes).expect("写索引");
@@ -219,6 +273,69 @@ fn signed_package_installs_into_overlay_and_writes_lock() {
     // 5. 更新检查：同版本不算更新
     let updates = install::updates(&layout, "inst-shop", &parsed.packages).expect("查更新");
     assert!(updates.is_empty());
+}
+
+/// 风险：多包安装中途失败时把已经装好的包一起丢掉——锁不写、任务不交代，
+/// 玩家点了重试就得把装好的再装一遍，而且看不出装到了第几个。
+#[test]
+fn partial_failure_keeps_finished_packages_and_reports_them() {
+    let fixture = setup_partial();
+    let layout = fixture.host.layout.clone();
+    source::add(
+        &layout,
+        SOURCE_ID,
+        "ERB 工坊",
+        "dir",
+        &fixture.source_dir.to_string_lossy(),
+        &hex::encode(signing_key().verifying_key().to_bytes()),
+        "2026-12-09T02:00:00Z",
+    )
+    .expect("加源");
+    let (bytes, signature) =
+        index::read_dir_source(&fixture.source_dir.to_string_lossy()).expect("读索引");
+    let dto = source::get(&layout, SOURCE_ID).expect("取源");
+    index::accept(&layout, &dto, &bytes, &signature).expect("索引");
+
+    let game = fixture.dir.join("base");
+    std::fs::create_dir_all(game.join("ERB")).expect("基座目录");
+    content::install_test_instance(
+        &layout,
+        "inst-part",
+        &game,
+        "overlay",
+        vec![content_root_json("erb", "ERB")],
+    )
+    .expect("实例");
+    let overlay = layout.overlay_dir("inst-part").expect("overlay");
+    std::fs::create_dir_all(overlay.join("ERB")).expect("overlay ERB");
+
+    let task = install::enqueue_install(
+        &fixture.host,
+        "inst-part",
+        SOURCE_ID,
+        vec![PACK_ID.to_string(), PACK_B.to_string()],
+    )
+    .expect("装");
+    let done = wait_task(&fixture.host, &task.id);
+    assert_eq!(done.state, "failed", "{:?}", done.result);
+
+    // 第一个包真的落盘了。
+    assert!(
+        overlay.join("ERB").join("EXTRA").join("KOUJOU.ERB").exists(),
+        "先装好的包不该被半途失败抹掉"
+    );
+    // 锁只记装完的那个，第二个不许多出来。
+    let lock = super::resolve::read_lock(&layout, "inst-part")
+        .expect("读锁")
+        .expect("半途失败也要落锁");
+    assert_eq!(lock.packages.len(), 1);
+    assert_eq!(lock.packages[0].id, PACK_ID);
+
+    // 任务要交代进度：装了几个、卡在哪个。
+    let result = done.result.expect("半途失败必须带部分进度");
+    assert_eq!(result["installed"][0]["id"], PACK_ID);
+    assert_eq!(result["failed"]["id"], PACK_B);
+    assert_eq!(result["failed"]["code"], "LAUNCHER_ARCHIVE_INVALID");
 }
 
 /// 风险：索引里没有的包被"顺手"装上，锁文件与包来源脱钩。

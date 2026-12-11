@@ -163,6 +163,21 @@ pub(crate) fn enqueue_install(
     }
 }
 
+/// 把「已经装好的包」写进内容锁，返回锁路径。
+///
+/// 只接受**真的装完了的**前缀：传进来的每一条都会被当成"磁盘上已有"，
+/// 所以调用方只能传 `locked[..index_at]`，不能传整份 `resolved`。
+fn commit_lock(
+    host: &LauncherHost,
+    instance_id: &str,
+    resolved: &[LockPackageDto],
+) -> LauncherResult<PathBuf> {
+    let existing = resolve::read_lock(&host.layout, instance_id).ok().flatten();
+    let lock = merge_lock(instance_id, existing, resolved, &crate::engine::iso_now());
+    resolve::write_lock(&host.layout, instance_id, &lock)?;
+    resolve::lock_path(&host.layout, instance_id)
+}
+
 fn run_install(
     host: Arc<LauncherHost>,
     task_id: String,
@@ -250,34 +265,31 @@ fn run_install(
                 reports.push(report);
             }
             Err(err) => {
+                // 已装好的包先落锁，再报失败。锁是"这件事已经做过"的唯一记录：
+                // 不写它，玩家点重试就要把装好的包再装一遍，而界面上只会看到
+                // 一句"安装失败"，不知道装到第几个。
+                let _ = commit_lock(&host, &instance_id, &locked[..index_at]);
                 if err.code == ErrorCode::TaskCancelled.as_str() {
                     tasks::cancel_task(&host, dto, &err.message);
                 } else {
-                    tasks::fail(&host, dto, err);
+                    let partial = json!({
+                        "installed": reports,
+                        "failed": { "id": entry.id, "code": err.code, "message": err.message },
+                    });
+                    tasks::fail_partial(&host, dto, err, partial);
                 }
                 return;
             }
         }
     }
 
-    let existing = super::resolve::read_lock(&host.layout, &instance_id).ok().flatten();
-    let lock = merge_lock(
-        &instance_id,
-        existing,
-        &locked,
-        &crate::engine::iso_now(),
-    );
-    let lock_file = match super::resolve::lock_path(&host.layout, &instance_id) {
+    let lock_file = match commit_lock(&host, &instance_id, &locked) {
         Ok(path) => path,
         Err(err) => {
             tasks::fail(&host, dto, err);
             return;
         }
     };
-    if let Err(err) = super::resolve::write_lock(&host.layout, &instance_id, &lock) {
-        tasks::fail(&host, dto, err);
-        return;
-    }
 
     let report = WorkshopInstallReportDto {
         instance_id: instance_id.clone(),
@@ -343,7 +355,8 @@ fn obtain_with_url(
         }
     }
     if cancel.load(Ordering::SeqCst) {
-        let _ = std::fs::remove_file(&dest);
+        // 不删已下完的包：它已经过哈希校验，下次进这里会先验 sha 再复用。
+        // 删掉只保证"干净"，代价是让玩家重下几十 MB。
         return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消"));
     }
     let digest = trust::sha256_file_labeled(&dest, "工坊包")?;

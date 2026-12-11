@@ -325,6 +325,24 @@ pub fn fail(host: &LauncherHost, mut dto: TaskDto, error: LauncherErrorDto) -> T
     dto
 }
 
+/// 终态：失败，但带着**已经完成的部分**（工坊多包安装：装好的那几个不能丢）。
+///
+/// 与 `fail` 的区别只在 `result`：`fail` 清空它，因为多数任务失败时确实没有
+/// 可交代的结果；批量任务相反，删除这份记录等于让玩家重来一遍。
+pub fn fail_partial(
+    host: &LauncherHost,
+    mut dto: TaskDto,
+    error: LauncherErrorDto,
+    result: Value,
+) -> TaskDto {
+    dto.state = "failed".to_string();
+    dto.ended_at = Some(iso_now());
+    dto.error = Some(error);
+    dto.result = Some(result);
+    store_task(host, dto.clone());
+    dto
+}
+
 /// 终态：取消（回滚由执行体自己完成，见 `content::rollback`）。
 pub fn cancel_task(host: &LauncherHost, mut dto: TaskDto, message: &str) -> TaskDto {
     dto.state = "cancelled".to_string();

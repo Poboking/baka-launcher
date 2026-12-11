@@ -172,6 +172,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
         message: '包签名校验失败',
         detail: 'sig mismatch at files[12]',
       },
+      // 半途失败的回执：界面据此说"已装好几个"，不然只有一句"操作失败"。
+      result: {
+        installed: [{ id: 'extra-voices', version: '1.2.0', files: 2, bytes: 14131 }],
+        failed: { id: 'koujou-pack', code: 'LAUNCHER_CONTENT_BROKEN', message: '包签名校验失败' },
+      },
       cancellable: false,
     },
   ],
