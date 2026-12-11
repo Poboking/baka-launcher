@@ -8,10 +8,39 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use super::paths::{self, LauncherLayout};
+use super::storage::scan_bytes;
 use super::store;
 use crate::core::error::{io_failure, LauncherResult};
 
 const STALE_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// 一次清理里被删掉的一个目录。
+///
+/// 名字是相对数据根的展示名（`install/<task>`、`instances/<id>/.overlay.staging`），
+/// 因为它同时进日志和界面回执——回执只报"删了 3 MB"玩家核对不了任何东西，
+/// 而"删了 instances/orphan-1"能让他立刻看出是不是删错了。
+#[derive(Debug, Clone)]
+pub struct GcEntry {
+    pub name: String,
+    pub bytes: u64,
+    pub files: u64,
+}
+
+#[derive(Debug, Default)]
+pub struct GcReport {
+    pub entries: Vec<GcEntry>,
+}
+
+impl GcReport {
+    /// 先量后删：删完了就再也量不出来，回执会变成一堆 0 字节。
+    fn remove(&mut self, path: &Path, name: String) {
+        let (bytes, files) = scan_bytes(path);
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => self.entries.push(GcEntry { name, bytes, files }),
+            Err(err) => eprintln!("[launcher] 暂存清理失败：{}：{err}", path.display()),
+        }
+    }
+}
 
 fn stale(path: &Path, max_age: Duration) -> bool {
     let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else {
@@ -23,32 +52,27 @@ fn stale(path: &Path, max_age: Duration) -> bool {
         .unwrap_or(false)
 }
 
-fn remove_stale_children(dir: &Path, max_age: Duration) -> usize {
+fn remove_stale_children(dir: &Path, max_age: Duration, label: &str, report: &mut GcReport) {
     let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
+        return;
     };
-    let mut removed = 0;
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() || !stale(&path, max_age) {
             continue;
         }
-        if std::fs::remove_dir_all(&path).is_ok() {
-            removed += 1;
-        } else {
-            eprintln!("[launcher] 暂存清理失败：{}", path.display());
-        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        report.remove(&path, format!("{label}/{name}"));
     }
-    removed
 }
 
-fn remove_stale_overlay_staging(layout: &LauncherLayout, max_age: Duration) -> usize {
+fn remove_stale_overlay_staging(layout: &LauncherLayout, max_age: Duration, report: &mut GcReport) {
     let Ok(entries) = std::fs::read_dir(layout.instances_dir()) else {
-        return 0;
+        return;
     };
-    let mut removed = 0;
     for entry in entries.flatten() {
         let root = entry.path();
+        let id = entry.file_name().to_string_lossy().to_string();
         let Ok(children) = std::fs::read_dir(&root) else {
             continue;
         };
@@ -58,24 +82,20 @@ fn remove_stale_overlay_staging(layout: &LauncherLayout, max_age: Duration) -> u
             if !(name == ".overlay.staging" || name.starts_with(".overlay.old-")) {
                 continue;
             }
-            if child.path().is_dir()
-                && stale(&child.path(), max_age)
-                && std::fs::remove_dir_all(child.path()).is_ok()
-            {
-                removed += 1;
+            if child.path().is_dir() && stale(&child.path(), max_age) {
+                report.remove(&child.path(), format!("instances/{id}/{name}"));
             }
         }
     }
-    removed
 }
 
 /// 无主实例目录：既不在注册表里，也没有 `instance.json`，且已经放够阈值。
 ///
 /// 这是“删实例删到一半 / 安装失败后没人收尾”留下的纯垃圾：清单都没有，
 /// 任何界面都进不去，留着只会让 C 盘和目录扫描一起变慢。
-fn remove_orphan_instances(layout: &LauncherLayout, max_age: Duration) -> usize {
+fn remove_orphan_instances(layout: &LauncherLayout, max_age: Duration, report: &mut GcReport) {
     let Ok(registry) = store::load_registry(layout) else {
-        return 0;
+        return;
     };
     let known: HashSet<String> = registry
         .instances
@@ -83,9 +103,8 @@ fn remove_orphan_instances(layout: &LauncherLayout, max_age: Duration) -> usize 
         .map(|entry| entry.id.clone())
         .collect();
     let Ok(entries) = std::fs::read_dir(layout.instances_dir()) else {
-        return 0;
+        return;
     };
-    let mut removed = 0;
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -105,20 +124,19 @@ fn remove_orphan_instances(layout: &LauncherLayout, max_age: Duration) -> usize 
         if !stale(&path, max_age) {
             continue;
         }
-        if std::fs::remove_dir_all(&path).is_ok() {
-            removed += 1;
+        let before = report.entries.len();
+        report.remove(&path, format!("instances/{id}"));
+        if report.entries.len() > before {
             eprintln!("[launcher] 已清理无主实例目录：{id}");
         }
     }
-    removed
 }
 
 /// 没有 `journal.json` 的事务目录：写台账之前就被打断，恢复逻辑永远不会碰它。
-fn remove_junk_transactions(layout: &LauncherLayout, max_age: Duration) -> usize {
+fn remove_junk_transactions(layout: &LauncherLayout, max_age: Duration, report: &mut GcReport) {
     let Ok(entries) = std::fs::read_dir(layout.instances_dir()) else {
-        return 0;
+        return;
     };
-    let mut removed = 0;
     for instance in entries.flatten() {
         let id = instance.file_name().to_string_lossy().to_string();
         let Ok(txns) = layout.transactions_dir(&id) else {
@@ -132,31 +150,36 @@ fn remove_junk_transactions(layout: &LauncherLayout, max_age: Duration) -> usize
             if !path.is_dir() || path.join(paths::TRANSACTION_JOURNAL_FILE).exists() {
                 continue;
             }
-            if stale(&path, max_age) && std::fs::remove_dir_all(&path).is_ok() {
-                removed += 1;
+            if !stale(&path, max_age) {
+                continue;
             }
+            let name = txn.file_name().to_string_lossy().to_string();
+            report.remove(&path, format!("instances/{id}/transactions/{name}"));
         }
     }
-    removed
 }
 
 /// 清理 `install/{id}/`、基座 `files.staging/`、实例 `.overlay.staging/` 中超过阈值的目录。
-/// 返回清掉的目录数。单个目录删不掉只记日志，不阻断启动。
-pub fn gc_stale(layout: &LauncherLayout, max_age: Duration) -> LauncherResult<usize> {
-    let mut removed = remove_stale_children(&layout.install_root(), max_age);
+///
+/// 返回**清掉了什么**（名字 + 字节 + 文件数）；单个目录删不掉只记日志，不阻断启动。
+pub fn gc_stale_report(layout: &LauncherLayout, max_age: Duration) -> LauncherResult<GcReport> {
+    let mut report = GcReport::default();
+    remove_stale_children(&layout.install_root(), max_age, "install", &mut report);
     if let Ok(games) = std::fs::read_dir(layout.games_dir()) {
         for game in games.flatten() {
             if !game.path().is_dir() {
                 continue;
             }
+            let game_id = game.file_name().to_string_lossy().to_string();
             if let Ok(bases) = std::fs::read_dir(game.path()) {
                 for base in bases.flatten() {
                     let staging = base.path().join("files.staging");
-                    if staging.is_dir()
-                        && stale(&staging, max_age)
-                        && std::fs::remove_dir_all(&staging).is_ok()
-                    {
-                        removed += 1;
+                    if staging.is_dir() && stale(&staging, max_age) {
+                        let base_id = base.file_name().to_string_lossy().to_string();
+                        report.remove(
+                            &staging,
+                            format!("games/{game_id}/{base_id}/files.staging"),
+                        );
                     }
                 }
             }
@@ -168,12 +191,17 @@ pub fn gc_stale(layout: &LauncherLayout, max_age: Duration) -> LauncherResult<us
             &std::io::Error::other("read_dir failed"),
         ));
     }
-    removed += remove_stale_overlay_staging(layout, max_age);
+    remove_stale_overlay_staging(layout, max_age, &mut report);
     // 无主实例目录的门槛单独抬到 24h：调用方传 0（测试或激进清理）也不能
     // 把刚建了一半的目录当垃圾删掉。
-    removed += remove_orphan_instances(layout, max_age.max(Duration::from_secs(24 * 60 * 60)));
-    removed += remove_junk_transactions(layout, max_age);
-    Ok(removed)
+    remove_orphan_instances(layout, max_age.max(Duration::from_secs(24 * 60 * 60)), &mut report);
+    remove_junk_transactions(layout, max_age, &mut report);
+    Ok(report)
+}
+
+/// 只要个数（启动 GC 与老调用方用的口径）。
+pub fn gc_stale(layout: &LauncherLayout, max_age: Duration) -> LauncherResult<usize> {
+    Ok(gc_stale_report(layout, max_age)?.entries.len())
 }
 
 /// 启动时调用：24h 阈值，失败只记日志。
@@ -239,9 +267,50 @@ mod tests {
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
+    /// 风险：回执里的名字和真删掉的东西对不上——玩家点完清理，看到的是一串
+    /// 无从核对的字节数，真删错了也发现不了。
     #[test]
-    fn keeps_fresh_staging() {
-        let layout = temp_layout("fresh");
+    fn report_names_match_the_removed_dirs() {
+        let layout = temp_layout("report");
+        let install = layout.install_root().join("task-1");
+        std::fs::create_dir_all(&install).unwrap();
+        std::fs::write(install.join("a.bin"), b"1234").unwrap();
+
+        let instance = layout.instances_dir().join("live-1");
+        std::fs::create_dir_all(instance.join(".overlay.staging")).unwrap();
+        std::fs::write(instance.join(paths::INSTANCE_MANIFEST), b"{}").unwrap();
+
+        let staging = layout
+            .games_dir()
+            .join("eratw")
+            .join("b1")
+            .join("files.staging");
+        std::fs::create_dir_all(&staging).unwrap();
+
+        let report = gc_stale_report(&layout, Duration::ZERO).unwrap();
+        let mut names: Vec<&str> = report.entries.iter().map(|e| e.name.as_str()).collect();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "games/eratw/b1/files.staging",
+                "install/task-1",
+                "instances/live-1/.overlay.staging",
+            ]
+        );
+        let task = report
+            .entries
+            .iter()
+            .find(|entry| entry.name == "install/task-1")
+            .expect("install 暂存要进回执");
+        assert_eq!(task.bytes, 4, "回执要带被删内容的真实大小");
+        assert_eq!(task.files, 1);
+        assert!(instance.exists(), "实例根不能被动");
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    #[test]
+    fn keeps_fresh_staging() {        let layout = temp_layout("fresh");
         let fresh = layout.install_root().join("eratw");
         std::fs::create_dir_all(&fresh).unwrap();
         let removed = gc_stale(&layout, Duration::from_secs(3600)).unwrap();
@@ -276,8 +345,9 @@ mod tests {
         });
         store::save_registry(&layout, &mut registry).unwrap();
 
-        let removed = remove_orphan_instances(&layout, Duration::ZERO);
-        assert_eq!(removed, 1, "只该清掉那个无主目录");
+        let mut report = GcReport::default();
+        remove_orphan_instances(&layout, Duration::ZERO, &mut report);
+        assert_eq!(report.entries.len(), 1, "只该清掉那个无主目录");
         assert!(!orphan.exists());
         assert!(live.exists(), "有清单的实例不能动");
         assert!(indexed.exists(), "注册表里的实例不能动");

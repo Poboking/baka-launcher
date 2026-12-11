@@ -7,16 +7,21 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { storage as storageApi } from '../api/client';
-import type { StorageState } from '../api/types';
+import type { StorageClean, StorageState } from '../api/types';
 import { copy, f } from '../copy';
 import { formatBytes } from '../lib/format';
 import { refreshTasks, reportFrom, useStorageMigrating } from '../store/launcher';
 import { useAsk } from './Ask';
 
+/** 明细先摊这么多条：清理一次通常只有几项，摊满一屏反而看不清总数。 */
+const CLEAN_LIST_MAX = 12;
+
 export default function StorageBar() {
   const [data, setData] = useState<StorageState | null>(null);
   const [busy, setBusy] = useState<'clean' | 'migrate' | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  /** 上一次清理的逐条回执：玩家要能核对"到底删了哪个目录"，而不是只有一个总字节数。 */
+  const [cleaned, setCleaned] = useState<StorageClean | null>(null);
   const ask = useAsk();
   const migrating = useStorageMigrating();
 
@@ -42,9 +47,15 @@ export default function StorageBar() {
     if (!(await ask.confirm(copy.storage.cleanConfirm))) return;
     setBusy('clean');
     setNote(null);
+    setCleaned(null);
     try {
       const result = await storageApi.clean();
-      setNote(f(copy.storage.cleanDone, { size: formatBytes(result.bytes) }));
+      setCleaned(result.entries.length > 0 ? result : null);
+      setNote(
+        result.entries.length > 0
+          ? f(copy.storage.cleanDone, { size: formatBytes(result.bytes) })
+          : copy.storage.cleanNone,
+      );
       setData(await storageApi.state());
     } catch (raw) {
       reportFrom(raw);
@@ -113,6 +124,23 @@ export default function StorageBar() {
         })}
         {note && <span className="storage-note">{note}</span>}
       </div>
+      {cleaned && (
+        <details className="detail">
+          <summary>{f(copy.storage.cleanEntries, { count: cleaned.entries.length })}</summary>
+          <ul className="kv tight mono">
+            {cleaned.entries.slice(0, CLEAN_LIST_MAX).map((entry) => (
+              <li key={`${entry.kind}:${entry.name}`}>
+                {entry.name} · {formatBytes(entry.bytes)}
+              </li>
+            ))}
+            {cleaned.entries.length > CLEAN_LIST_MAX && (
+              <li className="muted">
+                {f(copy.storage.cleanMore, { count: cleaned.entries.length - CLEAN_LIST_MAX })}
+              </li>
+            )}
+          </ul>
+        </details>
+      )}
       {!data.chosenByUser && !risky && (
         <div className="storage-hint">{copy.storage.autoHint}</div>
       )}

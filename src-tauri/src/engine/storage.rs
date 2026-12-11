@@ -120,6 +120,19 @@ pub struct StorageStateDto {
     pub areas: Vec<StorageAreaDto>,
 }
 
+/// 清理回执里的一条：删掉了什么、多大。
+///
+/// `kind` 只用来分组（`orphan` / `transaction` / `staging`），`name` 是相对数据根的
+/// 展示名——回执的用处就是让玩家能对着目录核对，所以名字必须是真名字，不是序号。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanEntryDto {
+    pub kind: String,
+    pub name: String,
+    pub bytes: u64,
+    pub files: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CleanReportDto {
@@ -128,6 +141,8 @@ pub struct CleanReportDto {
     pub orphans: u32,
     pub snapshots: u32,
     pub staging: u32,
+    /// 逐条明细，按删的顺序；界面拿它给玩家核对。
+    pub entries: Vec<CleanEntryDto>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -338,7 +353,7 @@ fn compute_state(layout: &LauncherLayout, chosen_by_user: bool) -> StorageStateD
     }
 }
 
-fn scan_bytes(root: &Path) -> (u64, u64) {
+pub(crate) fn scan_bytes(root: &Path) -> (u64, u64) {
     let mut bytes = 0u64;
     let mut files = 0u64;
     for entry in WalkDir::new(root).follow_links(false).into_iter().flatten() {
@@ -655,6 +670,7 @@ pub fn clean(host: &LauncherHost) -> LauncherResult<CleanReportDto> {
         orphans: 0,
         snapshots: 0,
         staging: 0,
+        entries: Vec::new(),
     };
     let registry = store::load_registry(&layout)?;
     let known: HashSet<String> = registry
@@ -693,6 +709,12 @@ pub fn clean(host: &LauncherHost) -> LauncherResult<CleanReportDto> {
             report.bytes = report.bytes.saturating_add(bytes);
             report.files = report.files.saturating_add(files);
             report.orphans += 1;
+            report.entries.push(CleanEntryDto {
+                kind: "orphan".to_string(),
+                name: format!("instances/{id}"),
+                bytes,
+                files,
+            });
             instance_ids.retain(|item| item != &id);
         }
     }
@@ -716,16 +738,33 @@ pub fn clean(host: &LauncherHost) -> LauncherResult<CleanReportDto> {
                 continue;
             }
             let (bytes, files) = scan_bytes(&path);
+            let name = entry.file_name().to_string_lossy().to_string();
             let _ = remove_path(&path);
             report.bytes = report.bytes.saturating_add(bytes);
             report.files = report.files.saturating_add(files);
             report.snapshots += 1;
+            report.entries.push(CleanEntryDto {
+                kind: "transaction".to_string(),
+                name: format!("instances/{id}/transactions/{name}"),
+                bytes,
+                files,
+            });
         }
         let _ = super::transaction::prune_instance(&layout, id);
     }
 
-    if let Ok(removed) = super::gc::gc_stale(&layout, Duration::from_secs(24 * 60 * 60)) {
-        report.staging = removed as u32;
+    if let Ok(gc) = super::gc::gc_stale_report(&layout, Duration::from_secs(24 * 60 * 60)) {
+        report.staging = gc.entries.len() as u32;
+        for entry in gc.entries {
+            report.bytes = report.bytes.saturating_add(entry.bytes);
+            report.files = report.files.saturating_add(entry.files);
+            report.entries.push(CleanEntryDto {
+                kind: "staging".to_string(),
+                name: entry.name,
+                bytes: entry.bytes,
+                files: entry.files,
+            });
+        }
     }
     super::instance::prune_trash(&layout);
     invalidate_state();
