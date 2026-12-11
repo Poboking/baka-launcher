@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="104" height="104" alt="Baka Launcher 图标">
+</p>
+
 # Baka Launcher
 
 era 系游戏启动器：把公开的发布链接变成可启动、可校验、可回滚的本地实例。
