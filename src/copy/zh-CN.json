@@ -184,6 +184,7 @@
     "sessionEmpty": "这次运行没有输出",
     "gameLog": "游戏日志",
     "pages": "{count} 页",
+    "exitCode": "退出码 {code}",
     "export": "导出日志"
   },
   "dialog": {

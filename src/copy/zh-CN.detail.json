@@ -14,7 +14,11 @@
       "disk": "占用",
       "diskHint": "不含与基座共享的游戏文件",
       "lastExit": "上次退出",
-      "verify": "校验"
+      "lastLaunch": "上次启动",
+      "launches": "启动次数",
+      "verify": "校验",
+      "maintenance": "维护",
+      "openFolder": "打开目录"
     },
     "rename": "改名",
     "isolation": {
@@ -43,6 +47,7 @@
     "runtimeDirect": "直接运行",
     "runtimeEmuera": "Emuera",
     "runtimeBundled": "随游戏自带",
+    "unverified": "尚未校验",
     "disk": "占用 {size}",
     "lastExit": "上次退出：{reason}",
     "verifyOk": "文件与清单一致",

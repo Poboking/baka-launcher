@@ -48,13 +48,15 @@ const instance = (
 
 const instances = [
   instance('265d8a23', 'eraTW', 'Emuera_LazyLoadingV3.0_x64.exe', 9, {
-    reason: 'crash',
+    // 与宿主 ExitReason 的序列化值一致（user / killed / crashed / exited）：
+    // mock 写短名会让「前端文案映射」这一层在开发时永远看起来是坏的。
+    reason: 'crashed',
     endedAt: ISO,
     exitCode: -1,
   }),
   instance('49dada27', 'eraThe World', 'Emuera1824+v15+EMv8c+EEv17.exe', 0, null),
   instance('7c31b0e4', 'eraTW 副本', 'Emuera_LazyLoadingV3.0_x64.exe', 1, {
-    reason: 'exit',
+    reason: 'exited',
     endedAt: ISO,
     exitCode: 0,
   }),

@@ -406,6 +406,21 @@ body {
   flex-wrap: wrap;
 }
 
+/* 行为左、读数为右：读数跟着按钮走会被误读成按钮。 */
+.toolbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.toolbar > .muted,
+.toolbar > .row-meta {
+  margin-left: auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
 .stack {
   display: flex;
   flex-direction: column;
@@ -453,6 +468,191 @@ body {
 .pill.state-preparing {
   color: var(--color-accent);
   border-color: color-mix(in srgb, var(--color-accent) 40%, transparent);
+}
+
+/* ------------------------------- 实例详情 ------------------------------- */
+
+/* 英雄区：谁、在不在跑、能不能开。不做卡片背景——它下面是卡片，再套一层就糊了。 */
+.hero {
+  display: flex;
+  align-items: center;
+  gap: var(--space-7);
+  padding-bottom: var(--space-2);
+}
+
+.hero-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--tone, var(--color-accent)) 14%, transparent);
+  color: var(--tone, var(--color-accent));
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-semibold);
+  user-select: none;
+}
+
+.hero-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  flex: 1;
+  min-width: 0;
+}
+
+.hero-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.hero-name {
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-2xl);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hero-meta {
+  display: flex;
+  align-items: center;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.hero-meta > * + *::before {
+  content: '·';
+  margin: 0 var(--space-4);
+  color: var(--color-border-strong);
+}
+
+.hero-actions {
+  display: flex;
+  gap: var(--space-4);
+  flex: none;
+}
+
+/* 数字块：一格一个读数，标签小、数字大。窄屏自动折行，不写死四列。 */
+.stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-2);
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-5) var(--space-6);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.tile-label {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.tile-value {
+  color: var(--color-text-primary);
+  font-size: var(--text-xl);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.tile-hint {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* 分区面板：标题一行 + 动作靠右 + 内容。比表格好读，也比表格好加东西。 */
+.panel {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-height: 40px;
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-6);
+}
+
+.panel-title {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-wide);
+}
+
+.panel-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: 0 var(--space-6) var(--space-5);
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
+}
+
+.panel-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding-top: var(--space-1);
+}
+
+.path-line {
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+
+.fact-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.fact-line .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 同一行里第二个等宽串（哈希）降一级：它只在排障时有用。 */
+.fact-line .mono + .mono {
+  color: var(--color-text-tertiary);
+}
+
+/* 面板里的清单不再自带宽边框：不然就是卡片套卡片。 */
+.panel .findings {
+  margin: 0 var(--space-6) var(--space-5);
+  padding: var(--space-2) 0 0;
+  border: 0;
+  border-top: 1px solid var(--color-border-subtle);
+  border-radius: 0;
+  background: none;
 }
 
 /* ------------------------------- 实例列表 ------------------------------- */

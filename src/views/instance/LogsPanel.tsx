@@ -176,7 +176,9 @@ export default function LogsPanel({
                     {formatBytes(session.stdoutBytes + session.stderrBytes)}
                   </span>
                   {session.exitCode !== null && (
-                    <span className="muted mono">exit {session.exitCode}</span>
+                    <span className="muted">
+                      {f(copy.logs.exitCode, { code: session.exitCode })}
+                    </span>
                   )}
                 </button>
               </li>

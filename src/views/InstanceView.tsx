@@ -4,6 +4,7 @@
  * 只认 `instanceId`；所有动作回宿主命令，前端不拼路径。
  */
 import { useCallback, useEffect, useState } from 'react';
+import type { CSSProperties } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
 import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
 import { useAsk } from '../components/Ask';
@@ -11,6 +12,7 @@ import Loading from '../components/Loading';
 import { copy, exitReasonText, f, stateText } from '../copy';
 import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
+import { toneOf } from '../lib/tone';
 import { usePlatformCaps } from '../lib/caps';
 import {
   refreshLibrary,
@@ -43,7 +45,12 @@ export default function InstanceView({
   const status = useProcess(instanceId);
   const { all } = useTasks();
 
-  const [tab, setTab] = useState<Tab>('overview');
+  const [tab, setTab] = useState<Tab>(() => {
+    // 开发期直开某一页签：四个面板各有各的排版，改版时要一屏一屏看。
+    if (!import.meta.env.DEV) return 'overview';
+    const target = new URLSearchParams(location.search).get('tab');
+    return target && (TABS as string[]).includes(target) ? (target as Tab) : 'overview';
+  });
   const [inspection, setInspection] = useState<Inspection | null>(null);
   const [verify, setVerify] = useState<VerifyResult | null>(null);
   const [verifyBusy, setVerifyBusy] = useState<'quick' | 'deep' | null>(null);
@@ -257,31 +264,47 @@ export default function InstanceView({
 
   return (
     <div className="view">
-      <header className="detail-head">
-        <span className="detail-sub">{item.executable.relativePath}</span>
-        <button
-          className="button ghost tiny name-edit"
-          onClick={() => void rename()}
-          disabled={busy}
-          aria-label={detailCopy.rename}
-          title={detailCopy.rename}
-        >
-          ✎
-        </button>
-        <span className={`pill state-${state}`}>{stateText(state)}</span>
-        {item.state === 'incomplete' && !running ? (
-          <button className="button primary launch" onClick={() => void repair()} disabled={busy}>
-            {busy ? detailCopy.repairing : detailCopy.repair}
-          </button>
-        ) : (
-          <button
-            className={running ? 'button' : 'button primary launch'}
-            onClick={() => void toggle()}
-            disabled={busy || (item.state !== 'ready' && !running)}
-          >
-            {running ? copy.actions.stop : copy.actions.start}
-          </button>
-        )}
+      {/* 头像卡：实例自己是谁、跑没跑、能不能开——三件事一屏给全，下面是分区的细节。 */}
+      <header className="hero" style={{ '--tone': toneOf(item) } as CSSProperties}>
+        <span className="hero-mark" aria-hidden="true">
+          {Array.from(item.name)[0] ?? 'ば'}
+        </span>
+        <div className="hero-main">
+          <div className="hero-line">
+            <h1 className="hero-name">{item.name}</h1>
+            <button
+              className="button ghost tiny name-edit"
+              onClick={() => void rename()}
+              disabled={busy}
+              aria-label={detailCopy.rename}
+              title={detailCopy.rename}
+            >
+              ✎
+            </button>
+            {state !== 'ready' && (
+              <span className={`pill state-${state}`}>{stateText(state)}</span>
+            )}
+          </div>
+          <div className="hero-meta">
+            <span>{isolationText(item.isolation)}</span>
+            <span>{overlayModeText(item.overlayMode)}</span>
+          </div>
+        </div>
+        <div className="hero-actions">
+          {item.state === 'incomplete' && !running ? (
+            <button className="button primary launch" onClick={() => void repair()} disabled={busy}>
+              {busy ? detailCopy.repairing : detailCopy.repair}
+            </button>
+          ) : (
+            <button
+              className={running ? 'button' : 'button primary launch'}
+              onClick={() => void toggle()}
+              disabled={busy || (item.state !== 'ready' && !running)}
+            >
+              {running ? copy.actions.stop : copy.actions.start}
+            </button>
+          )}
+        </div>
       </header>
 
       <nav className="tabs" role="tablist">
@@ -315,56 +338,56 @@ export default function InstanceView({
               </ul>
             )}
 
-            <dl className="kv">
-              <dt>{detailCopy.section.state}</dt>
-              <dd>
-                {isolationText(item.isolation)} · {overlayModeText(item.overlayMode)}
-                {item.baseId ? ` · ${shortHash(item.baseId, 8)}` : ''}
-              </dd>
-
-              <dt>{detailCopy.section.paths}</dt>
-              <dd>
-                {caps.revealInFolder ? (
-                  <button className="link" onClick={() => void openFolder('game')}>
-                    {inspection?.paths.gameRoot ?? item.gameRoot}
-                  </button>
-                ) : (
-                  <span className="mono">{inspection?.paths.gameRoot ?? item.gameRoot}</span>
+            {/* 数字先于文字：占用、启动次数、上次启动/退出，一眼看完，不用读句子。 */}
+            <div className="stats">
+              <div className="tile">
+                <span className="tile-label">{detailCopy.section.disk}</span>
+                <span className="tile-value">{usage ? formatBytes(usage.bytes) : '—'}</span>
+                <span className="tile-hint">{detailCopy.section.diskHint}</span>
+              </div>
+              <div className="tile">
+                <span className="tile-label">{detailCopy.section.launches}</span>
+                <span className="tile-value">{item.launchCount}</span>
+              </div>
+              <div className="tile">
+                <span className="tile-label">{detailCopy.section.lastLaunch}</span>
+                <span className="tile-value">
+                  {item.lastLaunchedAt ? formatDate(item.lastLaunchedAt) : '—'}
+                </span>
+              </div>
+              <div className="tile">
+                <span className="tile-label">{detailCopy.section.lastExit}</span>
+                <span className="tile-value">
+                  {item.lastExit ? exitReasonText(item.lastExit.reason) : '—'}
+                </span>
+                {item.lastExit && (
+                  <span className="tile-hint">{formatDate(item.lastExit.endedAt)}</span>
                 )}
-              </dd>
+              </div>
+            </div>
 
-              <dt>{detailCopy.section.executable}</dt>
-              <dd>
-                {item.executable.relativePath}
-                {inspection?.executable.sha256 ? (
-                  <span className="mono"> · {shortHash(inspection.executable.sha256, 12)}</span>
-                ) : null}
-              </dd>
-
-              <dt>{detailCopy.section.runtime}</dt>
-              <dd>
-                {item.runtime
-                  ? inspection?.runtime.capabilities
-                    ? `${detailCopy.runtimeEmuera} · ${item.runtime.id}`
-                    : detailCopy.runtimeBundled
-                  : detailCopy.runtimeDirect}
-              </dd>
-
-              <dt>{detailCopy.section.disk}</dt>
-              <dd title={detailCopy.section.diskHint}>
-                {usage ? formatBytes(usage.bytes) : '—'}
-                <span className="mono"> · {f(copy.library.launchCount, { count: item.launchCount })}</span>
-              </dd>
-
-              <dt>{detailCopy.section.lastExit}</dt>
-              <dd>
-                {item.lastExit
-                  ? `${exitReasonText(item.lastExit.reason)} · ${formatDate(item.lastExit.endedAt)}`
-                  : '—'}
-              </dd>
-
-              <dt>{copy.actions.verify}</dt>
-              <dd>
+            {/* 校验：结论、问题清单、两个入口放同一块，别让结论和按钮隔半屏。 */}
+            <section className="panel">
+              <div className="panel-head">
+                <h2 className="panel-title">{detailCopy.section.verify}</h2>
+                <div className="panel-actions">
+                  <button
+                    className="button compact"
+                    onClick={() => void runVerify(false)}
+                    disabled={busy}
+                  >
+                    {verifyBusy === 'quick' ? detailCopy.verifying : copy.actions.verify}
+                  </button>
+                  <button
+                    className="button compact ghost"
+                    onClick={() => void runVerify(true)}
+                    disabled={busy}
+                  >
+                    {verifyBusy === 'deep' ? detailCopy.verifying : copy.actions.verifyDeep}
+                  </button>
+                </div>
+              </div>
+              <div className="panel-body">
                 {verify ? (
                   verify.ok ? (
                     <>
@@ -379,59 +402,99 @@ export default function InstanceView({
                     </span>
                   )
                 ) : (
-                  '—'
+                  <span className="muted">{detailCopy.unverified}</span>
                 )}
-              </dd>
-            </dl>
+              </div>
 
-            {verify && verify.findings.length > 0 && (
-              <ul className="findings">
-                {verify.findings.slice(0, 20).map((finding) => (
-                  <li key={`${finding.kind}:${finding.path}`}>
-                    <span className="mono">{finding.path}</span>
-                    <span className="muted">
-                      {' · '}
-                      {detailCopy.finding[finding.kind as keyof typeof detailCopy.finding] ??
-                        finding.kind}
-                    </span>
-                  </li>
-                ))}
-                {verify.findings.length > 20 && (
-                  <li className="muted">
-                    {f(detailCopy.findingsMore, {
-                      shown: 20,
-                      total: verify.findings.length,
-                    })}
-                  </li>
-                )}
-              </ul>
-            )}
+              {verify && verify.findings.length > 0 && (
+                <ul className="findings">
+                  {verify.findings.slice(0, 20).map((finding) => (
+                    <li key={`${finding.kind}:${finding.path}`}>
+                      <span className="mono">{finding.path}</span>
+                      <span className="muted">
+                        {' · '}
+                        {detailCopy.finding[finding.kind as keyof typeof detailCopy.finding] ??
+                          finding.kind}
+                      </span>
+                    </li>
+                  ))}
+                  {verify.findings.length > 20 && (
+                    <li className="muted">
+                      {f(detailCopy.findingsMore, {
+                        shown: 20,
+                        total: verify.findings.length,
+                      })}
+                    </li>
+                  )}
+                </ul>
+              )}
+            </section>
 
-            <div className="row">
-              <button className="button" onClick={() => void runVerify(false)} disabled={busy}>
-                {verifyBusy === 'quick' ? detailCopy.verifying : copy.actions.verify}
-              </button>
-              <button className="button" onClick={() => void runVerify(true)} disabled={busy}>
-                {verifyBusy === 'deep' ? detailCopy.verifying : copy.actions.verifyDeep}
-              </button>
-              <button className="button" onClick={() => void openBases()} disabled={busy || running}>
-                {copy.actions.versions}
-              </button>
-              <button className="button" onClick={() => void restore()} disabled={busy || running}>
-                {pending === 'restore' ? copy.actions.restoring : copy.actions.restore}
-              </button>
-              <button className="button ghost" onClick={() => void duplicate()} disabled={busy}>
-                {pending === 'duplicate' ? copy.actions.duplicating : copy.actions.duplicate}
-              </button>
-              {caps.revealInFolder ? (
-                <button className="button ghost" onClick={() => void openFolder('logs')}>
-                  {copy.actions.openLogs}
+            {/* 位置：路径与程序哈希是排障用的，堆在这里比塞进四行表格好读。 */}
+            <section className="panel">
+              <div className="panel-head">
+                <h2 className="panel-title">{detailCopy.section.paths}</h2>
+                <div className="panel-actions">
+                  {caps.revealInFolder && (
+                    <button
+                      className="button compact ghost"
+                      onClick={() => void openFolder('game')}
+                    >
+                      {detailCopy.section.openFolder}
+                    </button>
+                  )}
+                  {caps.revealInFolder && (
+                    <button className="button compact ghost" onClick={() => void openFolder('logs')}>
+                      {copy.actions.openLogs}
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="panel-body">
+                <div className="path-line">{inspection?.paths.gameRoot ?? item.gameRoot}</div>
+                <div className="fact-line">
+                  <span className="mono">{item.executable.relativePath}</span>
+                  {inspection?.executable.sha256 && (
+                    <span className="mono muted">{shortHash(inspection.executable.sha256, 12)}</span>
+                  )}
+                </div>
+                <div className="fact-line">
+                  <span className="muted">{detailCopy.section.runtime}</span>
+                  <span>
+                    {item.runtime
+                      ? inspection?.runtime.capabilities
+                        ? `${detailCopy.runtimeEmuera} · ${item.runtime.id}`
+                        : detailCopy.runtimeBundled
+                      : detailCopy.runtimeDirect}
+                  </span>
+                </div>
+              </div>
+            </section>
+
+            {/* 维护：会动实例内容或版本的动作挪到一起，删除留在最后一位。 */}
+            <section className="panel">
+              <div className="panel-head">
+                <h2 className="panel-title">{detailCopy.section.maintenance}</h2>
+              </div>
+              <div className="panel-body panel-row">
+                <button className="button compact" onClick={() => void openBases()} disabled={busy || running}>
+                  {copy.actions.versions}
                 </button>
-              ) : null}
-              <button className="button danger" onClick={() => void remove()} disabled={busy}>
-                {copy.actions.remove}
-              </button>
-            </div>
+                <button className="button compact" onClick={() => void restore()} disabled={busy || running}>
+                  {pending === 'restore' ? copy.actions.restoring : copy.actions.restore}
+                </button>
+                <button
+                  className="button compact ghost"
+                  onClick={() => void duplicate()}
+                  disabled={busy}
+                >
+                  {pending === 'duplicate' ? copy.actions.duplicating : copy.actions.duplicate}
+                </button>
+                <button className="button compact danger" onClick={() => void remove()} disabled={busy}>
+                  {copy.actions.remove}
+                </button>
+              </div>
+            </section>
           </div>
         )}
 

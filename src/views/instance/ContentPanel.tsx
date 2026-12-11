@@ -170,7 +170,7 @@ export default function ContentPanel({
 
   return (
     <div className="stack">
-      <div className="row">
+      <div className="toolbar">
         <button className="button primary" onClick={() => void install()} disabled={busy || running}>
           {copy.actions.installPack}
         </button>

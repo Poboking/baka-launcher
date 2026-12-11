@@ -121,6 +121,18 @@ export default function App() {
     };
   }, [askConfirm]);
 
+  // Esc 返回：详情页是二级页，退回上一级是唯一"安全"的退路。
+  // 有确认框/对话框开着时不抢 Esc——那是它们的取消键。
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      if (document.querySelector('.ask-backdrop, .overlay')) return;
+      setRoute((current) => (current.kind === 'instance' ? { kind: 'library' } : current));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const onLibrary = route.kind === 'library' || route.kind === 'instance';
   const title =
     route.kind === 'instance'

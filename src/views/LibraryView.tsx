@@ -10,6 +10,7 @@ import { process as processApi } from '../api/client';
 import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
 import { formatDate, lastSegment } from '../lib/format';
+import { toneOf } from '../lib/tone';
 import {
   refreshLibrary,
   refreshTasks,
@@ -26,21 +27,7 @@ const StorageBar = lazy(() => import('../components/StorageBar'));
 const LibraryActions = lazy(() => import('./library/LibraryActions'));
 
 // 行首色标：同一台游戏永远是同一个色，换实例一眼能分。色值只从 token 取。
-const TONES = [
-  'var(--color-accent)',
-  'var(--color-success)',
-  'var(--color-warning)',
-  'var(--color-danger)',
-  'color-mix(in srgb, var(--color-accent) 55%, var(--color-warning))',
-];
-
-function toneOf(item: InstanceDto): string {
-  let hash = 0;
-  for (const char of `${item.name}${item.gameId}`) {
-    hash = (hash * 31 + (char.codePointAt(0) ?? 0)) % 9973;
-  }
-  return TONES[hash % TONES.length];
-}
+// 详情页用同一个函数取同一个色，两屏之间不用重新找对应关系。
 
 /** 状态点的语义色：在跑给强调色，失败给危险色，准备中给警告色，其余留灰。 */
 function stateTone(state: string): string {

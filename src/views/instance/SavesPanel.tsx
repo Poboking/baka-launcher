@@ -144,7 +144,7 @@ export default function SavesPanel({
 
   return (
     <div className="stack">
-      <div className="row">
+      <div className="toolbar">
         <button className="button primary" onClick={() => void backup()} disabled={busy || running}>
           {savesCopy.backupAll}
         </button>
