@@ -50,6 +50,8 @@ fn run_install(
     mut profile: crate::engine::request::LaunchProfileDto,
     cancel: Arc<AtomicBool>,
 ) {
+    // 装包全程持共享租约：清理/迁移此时拿不到独占，不会把这里正在写的暂存删掉。
+    let _lease = crate::engine::lease::shared(&host.layout);
     let mut dto = {
         let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
         match tasks.get(&task_id) {

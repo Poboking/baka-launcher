@@ -18,6 +18,7 @@ pub mod download;
 pub mod gc;
 pub mod install;
 pub mod instance;
+pub mod lease;
 pub mod logs;
 pub mod overlay;
 pub mod paths;

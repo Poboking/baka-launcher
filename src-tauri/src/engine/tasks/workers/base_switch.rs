@@ -34,6 +34,8 @@ pub fn enqueue_base_switch(host: &Arc<LauncherHost>, instance_id: &str, base_id:
 }
 
 fn run_base_switch(host: Arc<LauncherHost>, task_id: String, instance_id: String, base_id: String) {
+    // 重建 overlay 全程持共享租约：清理不会在中途删掉正在物化的目录。
+    let _lease = crate::engine::lease::shared(&host.layout);
     let mut dto = {
         let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
         match tasks.get(&task_id) {

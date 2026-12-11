@@ -72,6 +72,7 @@ fn run_overlay(
     cancel: Arc<AtomicBool>,
     cleanup_staging: Option<PathBuf>,
 ) {
+    let _lease = crate::engine::lease::shared(&host.layout);
     let mut dto = {
         let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
         match tasks.get(&task_id) {

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
+use super::lease;
 use super::paths::{self, LauncherLayout};
 use super::store;
 use super::LauncherHost;
@@ -400,6 +401,8 @@ where
     let from = host.layout.root().to_path_buf();
     let target = normalize_root(target);
     validate_target(&from, host.layout.config_root(), &target)?;
+    // 迁移要搬走整棵数据根，任何持共享租约的任务都必须先结束。
+    let _exclusive = lease::exclusive(&host.layout)?.ok_or_else(lease::busy)?;
     std::fs::create_dir_all(&target).map_err(|err| io_failure("创建数据目录", &target, &err))?;
     // 上次跨卷复制留下的半成品可以安全丢弃：源目录在提交前一直没动。
     if let Ok(entries) = std::fs::read_dir(&target) {
@@ -644,6 +647,8 @@ fn copy_tree(from: &Path, to: &Path, on_bytes: &mut dyn FnMut(u64)) -> LauncherR
 pub fn clean(host: &LauncherHost) -> LauncherResult<CleanReportDto> {
     invalidate_state();
     let layout = host.layout.clone();
+    // 一次装完的前置：有任务在写数据目录时，这里删的任何东西都可能是它的暂存。
+    let _exclusive = lease::exclusive(&layout)?.ok_or_else(lease::busy)?;
     let mut report = CleanReportDto {
         bytes: 0,
         files: 0,

@@ -33,6 +33,7 @@ pub fn enqueue_repair(host: &Arc<LauncherHost>, instance_id: &str) -> TaskDto {
 }
 
 fn run_repair(host: Arc<LauncherHost>, task_id: String, instance_id: String) {
+    let _lease = crate::engine::lease::shared(&host.layout);
     let mut dto = {
         let tasks = host
             .tasks

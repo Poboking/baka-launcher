@@ -61,6 +61,7 @@ fn run_copy(
     skip_roots: Vec<PathBuf>,
     cancel: Arc<AtomicBool>,
 ) {
+    let _lease = crate::engine::lease::shared(&host.layout);
     let mut dto = {
         let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
         match tasks.get(&task_id) {
