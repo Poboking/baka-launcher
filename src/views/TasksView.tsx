@@ -7,9 +7,23 @@ import { useState } from 'react';
 import { tasks as taskApi } from '../api/client';
 import { useAsk } from '../components/Ask';
 import { copy, errorDetail, errorHeadline, f, kindText, taskLine, taskStateText } from '../copy';
+import { useProgressChase } from '../effects/chase';
 import { formatDate } from '../lib/format';
 import { refreshTasks, reportFrom, useLibrary, useTasks } from '../store/launcher';
 import type { TaskDto } from '../api/types';
+
+/**
+ * 一条任务的进度条。单独成组件只为一件事：钩子不能写在 `map` 里。
+ * 追数的口径见 `effects/chase.ts`（10 Hz 的事件不许直接把宽度拍上去）。
+ */
+function TaskBar({ percent }: { percent: number }) {
+  const barRef = useProgressChase(percent);
+  return (
+    <span className="task-track wide" aria-hidden="true">
+      <span className="task-bar" ref={barRef} />
+    </span>
+  );
+}
 
 /**
  * 工坊多包安装的半途失败回执：`result.installed` 是装好的那几包，
@@ -102,11 +116,7 @@ export default function TasksView() {
                     {percent !== null && <span className="mono">{percent}%</span>}
                     <span>{formatDate(task.createdAt)}</span>
                   </div>
-                  {percent !== null && active && (
-                    <span className="task-track wide" aria-hidden="true">
-                      <span className="task-bar" style={{ width: `${percent}%` }} />
-                    </span>
-                  )}
+                  {percent !== null && active && <TaskBar percent={percent} />}
                   {task.state === 'failed' && task.error && (
                     <p className="row-error">{errorHeadline(task.error)}</p>
                   )}

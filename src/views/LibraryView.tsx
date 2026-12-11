@@ -4,10 +4,11 @@
  * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每行的「启动」是主操作。
  * 每行自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
-import { lazy, Suspense, useCallback, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { process as processApi } from '../api/client';
-import { impact, squashPress } from '../effects/sakuga';
+import { flourish, impact, squashPress } from '../effects/sakuga';
+import { useProgressChase } from '../effects/chase';
 import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
 import brand from '../assets/brand.png';
@@ -61,6 +62,25 @@ function InstanceRow({
       : null;
   const initial = Array.from(item.name)[0] ?? 'ば';
 
+  // 进度条：宿主按 10 Hz 抛数字，条按"每秒最多 90%、最少 12%"去追——跳变也是骑着走的，
+  // 不会"啪"地闪过去。宽度逐帧写进 DOM，不进 state（否则整行每帧重渲染）。
+  const barRef = useProgressChase(percent);
+
+  // 装完那一拍：任务从有到无、且最后停在 ≥95%，就算收工——在行右端炸一枚小星。
+  // 停在半路的（失败/取消）不放，那会让"没装成"看起来像成功。
+  const rowRef = useRef<HTMLLIElement>(null);
+  const lastPercent = useRef(0);
+  const hadTask = useRef(false);
+  useEffect(() => {
+    if (percent !== null) lastPercent.current = percent;
+    const was = hadTask.current;
+    hadTask.current = task !== undefined;
+    if (was && !task && lastPercent.current >= 95) {
+      lastPercent.current = 0;
+      flourish(rowRef.current);
+    }
+  }, [task, percent]);
+
   // 启动键是弹簧按压（按住压扁、松开过冲），点击那一拍在按钮上炸一记冲击帧。
   // 效果只装饰，`toggle` 该怎么走还怎么走——删掉这两行，行为一字不变。
   const launchRef = useRef<HTMLButtonElement>(null);
@@ -86,7 +106,7 @@ function InstanceRow({
   };
 
   return (
-    <li className="inst" style={{ '--tone': toneOf(item) } as CSSProperties}>
+    <li className="inst" ref={rowRef} style={{ '--tone': toneOf(item) } as CSSProperties}>
       <span className="inst-mark" aria-hidden="true">
         {initial}
       </span>
@@ -122,10 +142,15 @@ function InstanceRow({
         {task && (
           <div className="inst-task">
             <span>{taskLine(task)}</span>
-            {percent !== null && <span className="task-percent">{percent}%</span>}
+            {percent !== null && (
+              // key 每 5% 换一次：数字"跳一下"就靠重挂载重放那一段 spring（上游的 tag 弹簧）。
+              <span className="task-percent" key={Math.floor(percent / 5)}>
+                {percent}%
+              </span>
+            )}
             {percent !== null && (
               <span className="task-track" aria-hidden="true">
-                <span className="task-bar" style={{ width: `${percent}%` }} />
+                <span className="task-bar" ref={barRef} />
               </span>
             )}
           </div>

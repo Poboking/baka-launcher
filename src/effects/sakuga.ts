@@ -357,6 +357,20 @@ function shards(
   }
 }
 
+/**
+ * 挂一帧回调到共享时钟上，返回解绑函数。
+ *
+ * 给"需要逐帧推进、但自己不画 canvas"的东西用（进度条追数）。共用一个时钟的好处是：
+ * 这些回调与特效同生共死——屏幕上既没有特效也没有在追的条时，rAF 整个停下。
+ */
+export function onFrame(fn: (dt: number) => void): () => void {
+  frames.add(fn);
+  start();
+  return () => {
+    frames.delete(fn);
+  };
+}
+
 /* ------------------------------ 对外 ------------------------------ */
 
 /**
@@ -441,4 +455,22 @@ function play(rect: DOMRect): void {
     ticks(rect.right + 6, rect.top + 2, { dir: -0.6, n: 2, r: 4, len: 16, life: 0.4 });
     ticks(rect.left - 6, rect.bottom - 2, { dir: 2.5, n: 2, r: 4, len: 16, life: 0.4 });
   });
+}
+
+/**
+ * 收尾的小爆点：进度条走完、安装结束时在行的右端炸一枚硬币大小的星。
+ *
+ * 比按钮那一记小一个数量级，而且只在元素**真的在屏幕上**时才画：安装动辄几分钟，
+ * 玩家很可能已经翻到别的页了，那时候炸给谁看——更别提画布会被重新挂起来又摘掉。
+ */
+export function flourish(el: HTMLElement | null): void {
+  if (!el || calm()) return;
+  const rect = el.getBoundingClientRect();
+  if (rect.width === 0 || rect.bottom < 0 || rect.top > innerHeight) return;
+  pal = palette();
+  const x = Math.min(rect.right - 4, innerWidth - 6);
+  const y = rect.top + rect.height / 2;
+  burst(x, y, { r: 17, spikes: 9, life: 0.3 });
+  shards(x, y, { n: 4, speed: 90, size: 4, life: 0.38, arc: Math.PI, dir: -Math.PI / 2, grav: 520 });
+  lines(x - 12, y, { n: 2, dir: Math.PI, len: 16, spread: 3, life: 0.2 });
 }

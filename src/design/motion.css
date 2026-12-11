@@ -206,6 +206,24 @@ html {
     color var(--dur-1) var(--ease-ui);
 }
 
+/* ------------------------------ ⑨ 进度数字的弹跳 ------------------------------
+   上游的进度条每次跨过 5% 就把数字弹一下（`tag.x = 1.1` 的弹簧），让"数字在走"这件事
+   在眼角也能察觉。这里用重挂载 + 一段 keyframes 换同一件事：45ms 的 spring 过冲，
+   幅度只有 6%，读作"跳了一下"而不是"数字在抖"。 */
+@keyframes baka-tick {
+  from {
+    transform: scale(1.06);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
+.task-percent {
+  display: inline-block;
+  animation: baka-tick var(--dur-1) var(--ease-spring);
+}
+
 /* ------------------------------ ⑦ 压平（减动效） ------------------------------
    全局那条（styles.css）按 duration 压平一切，但管不到两类：
    ① `::view-transition-*` 伪元素——它们不在 `*` 的选择器族里；
@@ -225,7 +243,8 @@ html {
   .ask-backdrop,
   .dialog,
   .ask,
-  .rail-item.has-dot::after {
+  .rail-item.has-dot::after,
+  .task-percent {
     animation: none;
     animation-delay: 0s;
   }

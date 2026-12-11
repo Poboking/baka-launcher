@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 
 import { copy, f } from '../copy';
+import { useProgressChase } from '../effects/chase';
 import { checkForUpdate, downloadUpdate, restartForUpdate } from '../lib/updater';
 import type { UpdateInfo, UpdateOutcome } from '../lib/updater';
 
@@ -19,6 +20,8 @@ export default function UpdateDialog({ onClose, initial }: Props) {
     initial ? { phase: 'available', info: initial } : { phase: 'checking' },
   );
   const [busy, setBusy] = useState(false);
+  // 下载进度：宿主只给整百分比，条还要自己追过去（口径同任务中心）。
+  const barRef = useProgressChase(state.percent ?? null);
 
   useEffect(() => {
     if (initial) return;
@@ -93,10 +96,7 @@ export default function UpdateDialog({ onClose, initial }: Props) {
                 : f(copy.update.downloading, { percent: state.percent })}
             </p>
             <span className="update-track" aria-hidden="true">
-              <span
-                className="update-bar"
-                style={{ width: `${state.percent ?? 0}%` }}
-              />
+              <span className="update-bar" ref={barRef} />
             </span>
           </>
         );

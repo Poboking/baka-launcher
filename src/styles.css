@@ -952,7 +952,7 @@ body {
   display: block;
   height: 100%;
   background: linear-gradient(90deg, var(--color-accent), var(--color-accent));
-  transition: width var(--dur-1) linear;
+  /* 宽度由 effects/chase.ts 逐帧写：再叠一条 CSS 过渡就是两重缓动，条会比数字慢半拍。 */
 }
 
 /* ------------------------------- 空态 ------------------------------- */
@@ -1814,7 +1814,7 @@ body {
   height: 100%;
   background: var(--color-accent);
   border-radius: inherit;
-  transition: width var(--dur-2) linear;
+  /* 同 .task-bar：宽度归逐帧追数。 */
 }
 
 /* 浮层入场（遮罩淡入 / 卡片带一丝回弹）在 motion.css 的 ⑤ 段；这里只留结构。 */
