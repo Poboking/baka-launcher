@@ -167,7 +167,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       createdAt: ISO,
       startedAt: ISO,
       endedAt: ISO,
-      error: { code: 'WORKSHOP_SIGNATURE', message: '包签名校验失败', detail: 'sig mismatch at files[12]' },
+      error: {
+        code: 'LAUNCHER_CONTENT_BROKEN',
+        message: '包签名校验失败',
+        detail: 'sig mismatch at files[12]',
+      },
       cancellable: false,
     },
   ],

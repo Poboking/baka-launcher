@@ -24,6 +24,17 @@ export function errorHeadline(error: { code?: string; message?: string }): strin
   return error.code ? errorText(error.code) : error.message || copy.errors.generic;
 }
 
+/** 折叠层正文：码、原始 message、detail 全部保留。
+ *  未知码时主行只剩通用句，这一层是唯一的可查线索，不能只放 detail。 */
+export function errorDetail(error: {
+  code?: string;
+  message?: string;
+  detail?: string | null;
+}): string {
+  const head = [error.code, error.message].filter(Boolean).join(" · ");
+  return error.detail ? `${head}\n${error.detail}` : head;
+}
+
 export function stateText(state: string): string {
   return state in copy.state ? copy.state[state as keyof typeof copy.state] : state;
 }

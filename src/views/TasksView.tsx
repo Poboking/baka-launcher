@@ -6,7 +6,7 @@
 import { useState } from 'react';
 import { tasks as taskApi } from '../api/client';
 import { useAsk } from '../components/Ask';
-import { copy, errorHeadline, f, kindText, taskLine, taskStateText } from '../copy';
+import { copy, errorDetail, errorHeadline, f, kindText, taskLine, taskStateText } from '../copy';
 import { formatDate } from '../lib/format';
 import { refreshTasks, reportFrom, useLibrary, useTasks } from '../store/launcher';
 
@@ -94,10 +94,12 @@ export default function TasksView() {
                   {task.state === 'failed' && task.error && (
                     <p className="row-error">{errorHeadline(task.error)}</p>
                   )}
-                  {task.error && task.error.detail && (
+                  {task.error && (
+                    // 错误码可能来自比文案表更新的一版宿主：折叠层里必须留下码、
+                    // 原始 message 和 detail，否则「操作失败。」之外什么都查不到。
                     <details className="detail">
                       <summary>{copy.misc.details}</summary>
-                      <pre>{task.error.detail}</pre>
+                      <pre>{errorDetail(task.error)}</pre>
                     </details>
                   )}
                 </div>
