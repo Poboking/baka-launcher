@@ -6,9 +6,11 @@
 //!
 //! - `verify`：包闸（签名 + 载荷类型 + 条目逃逸）。
 //! - `source` / `index`：源与签名索引快照。
+//! - `git`：git 源的运输层（浅克隆 → 读 index.json/index.sig），信任判定仍归 `index`。
 //! - `resolve`：依赖 / 冲突 / 加载顺序 → `content.lock.json`。
 //! - `search`：本地索引（懒加载，启动零成本）。
 
+pub(crate) mod git;
 pub(crate) mod index;
 pub(crate) mod install;
 pub(crate) mod resolve;

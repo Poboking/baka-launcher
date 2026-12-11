@@ -10,11 +10,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::json;
 
-use super::index::IndexPackageDto;
+use super::index::{IndexPackageDto, WorkshopIndexDto};
 use super::resolve::{self, ContentLockDto, LockPackageDto};
 use super::source::WorkshopSourceDto;
 use super::verify::{self, PackageGate};
@@ -24,6 +25,16 @@ use crate::engine::tasks::{self, TaskDto, TaskProgressDto};
 use crate::engine::{content, download, install, sched, store, trust, LauncherHost};
 
 const DOWNLOADS_DIR: &str = "downloads";
+
+/// 远端索引的保鲜期。过了就不许再拿它当安装依据。
+///
+/// 为什么是 7 天：工坊索引是玩家点「同步」才更新的，正常用一个星期怎么也会同步一次；
+/// 连着七天没同步成功，说明这个源已经不对劲（域名过期、签名轮换、作者跑路），
+/// 此时索引里"还挂着"的包很可能早已下架——按旧的装下去，要么 404，要么下到
+/// 一个哈希对不上的包，玩家在一整轮下载之后才看见失败。
+///
+/// 只对远端源（`https` / `git`）生效：本地目录源就是作者自己的盘，没有"同步"这回事。
+pub(crate) const STALE_INDEX_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,12 +80,41 @@ fn entry_with_url(index: &[IndexPackageDto], entry: &LockPackageDto) -> Launcher
         })
 }
 
+/// 索引还配不配当安装依据。
+///
+/// 纯函数（源类型 + 索引年龄），所以它能被单测直接钉住，不需要起宿主、也不用造任务。
+/// `age == None` 表示盘上没有缓存索引——那是"还没同步过"，由调用方在前面就拒了。
+pub(crate) fn index_freshness(
+    kind: &str,
+    age: Option<Duration>,
+) -> Option<LauncherErrorDto> {
+    if kind == "dir" {
+        return None;
+    }
+    let age = age?;
+    if age <= STALE_INDEX_AFTER {
+        return None;
+    }
+    let days = age.as_secs() / (24 * 60 * 60);
+    Some(
+        LauncherErrorDto::new(
+            ErrorCode::WorkshopIndexStale,
+            "工坊索引已过期，先同步这个源",
+        )
+        .detail(format!(
+            "上次成功同步在 {days} 天前（上限 {} 天）",
+            STALE_INDEX_AFTER.as_secs() / (24 * 60 * 60)
+        )),
+    )
+}
+
 /// 与已装锁合并：这次装的覆盖同 id，其余原样保留（不替玩家卸载别的东西）。
 fn merge_lock(
     instance_id: &str,
     existing: Option<ContentLockDto>,
     resolved: &[LockPackageDto],
     now: &str,
+    index_generated_at: Option<&str>,
 ) -> ContentLockDto {
     let mut packages: Vec<LockPackageDto> = existing
         .map(|lock| {
@@ -94,6 +134,9 @@ fn merge_lock(
         schema_version: super::resolve::LOCK_SCHEMA,
         instance_id: instance_id.to_string(),
         resolved_at: now.to_string(),
+        // 这里记的是**本次解析**用的索引版本；只装了一半也照记，因为已装的那部分
+        // 确实是从这份清单里挑出来的。
+        index_generated_at: index_generated_at.map(str::to_string),
         packages,
     }
 }
@@ -107,17 +150,18 @@ pub(crate) fn enqueue_install(
 ) -> LauncherResult<TaskDto> {
     let layout = &host.layout;
     let source = super::source::get(layout, source_id)?;
-    if source.kind == "git" {
-        return Err(
-            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "git 源暂不支持安装")
-                .detail(source.location.clone()),
-        );
-    }
     let instance = store::load_instance(layout, instance_id)?;
     let index = super::index::read_cached_arc(layout, &source)?.ok_or_else(|| {
         LauncherErrorDto::new(ErrorCode::SourceNotApproved, "这个源还没有同步过索引")
             .detail(format!("sourceId={source_id}"))
     })?;
+    // 索引过期就前置拒：拿着几天前的清单去装"已经下架"的包，玩家要等一整轮下载
+    // 才看见失败，中间还白占一个安装位。这条必须在建任务之前。
+    if let Some(problem) =
+        index_freshness(&source.kind, super::index::cache_age(layout, &source.id)?)
+    {
+        return Err(problem);
+    }
     let game_id = instance.game_id.clone();
     let mismatched: Vec<&IndexPackageDto> = index
         .packages
@@ -171,9 +215,16 @@ fn commit_lock(
     host: &LauncherHost,
     instance_id: &str,
     resolved: &[LockPackageDto],
+    index_generated_at: Option<&str>,
 ) -> LauncherResult<PathBuf> {
     let existing = resolve::read_lock(&host.layout, instance_id).ok().flatten();
-    let lock = merge_lock(instance_id, existing, resolved, &crate::engine::iso_now());
+    let lock = merge_lock(
+        instance_id,
+        existing,
+        resolved,
+        &crate::engine::iso_now(),
+        index_generated_at,
+    );
     resolve::write_lock(&host.layout, instance_id, &lock)?;
     resolve::lock_path(&host.layout, instance_id)
 }
@@ -182,7 +233,7 @@ fn run_install(
     host: Arc<LauncherHost>,
     task_id: String,
     source: WorkshopSourceDto,
-    index: Arc<super::index::WorkshopIndexDto>,
+    index: Arc<WorkshopIndexDto>,
     instance_id: String,
     resolved: Vec<LockPackageDto>,
     cancel: Arc<AtomicBool>,
@@ -268,7 +319,12 @@ fn run_install(
                 // 已装好的包先落锁，再报失败。锁是"这件事已经做过"的唯一记录：
                 // 不写它，玩家点重试就要把装好的包再装一遍，而界面上只会看到
                 // 一句"安装失败"，不知道装到第几个。
-                let _ = commit_lock(&host, &instance_id, &locked[..index_at]);
+                let _ = commit_lock(
+                    &host,
+                    &instance_id,
+                    &locked[..index_at],
+                    index.generated_at.as_deref(),
+                );
                 if err.code == ErrorCode::TaskCancelled.as_str() {
                     tasks::cancel_task(&host, dto, &err.message);
                 } else {
@@ -283,7 +339,12 @@ fn run_install(
         }
     }
 
-    let lock_file = match commit_lock(&host, &instance_id, &locked) {
+    let lock_file = match commit_lock(
+        &host,
+        &instance_id,
+        &locked,
+        index.generated_at.as_deref(),
+    ) {
         Ok(path) => path,
         Err(err) => {
             tasks::fail(&host, dto, err);
@@ -324,20 +385,16 @@ fn obtain_with_url(
         }
         std::fs::remove_file(&dest).map_err(|err| io_failure("清理旧缓存包", &dest, &err))?;
     }
-    match source.kind.as_str() {
-        "dir" => {
+    // 取包的口径按「源类型 + 地址形状」一次说清：远端源只认 https 下载，
+    // git 源的相对路径落在同步出来的 worktree 里（同一份签名索引指向同一批文件）。
+    match (source.kind.as_str(), url.starts_with("https://")) {
+        ("dir", _) => {
             let relative = paths::normalize_relative(url)?;
             let from = paths::resolve_relative(Path::new(&source.location), &relative)?;
             std::fs::copy(&from, &dest).map_err(|err| io_failure("复制本地工坊包", &from, &err))?;
         }
-        "https" => {
+        ("https", true) | ("git", true) => {
             let client = install::client()?;
-            if !url.starts_with("https://") {
-                return Err(
-                    LauncherErrorDto::new(ErrorCode::SourceNotApproved, "远端源只接受 https 下载")
-                        .detail(url.to_string()),
-                );
-            }
             tauri::async_runtime::block_on(download::download(
                 &client,
                 url,
@@ -347,7 +404,19 @@ fn obtain_with_url(
                 &|_, _| {},
             ))?;
         }
-        other => {
+        ("git", false) => {
+            let workdir = super::git::workdir(layout, &source.id)?;
+            let relative = paths::normalize_relative(url)?;
+            let from = paths::resolve_relative(&workdir, &relative)?;
+            std::fs::copy(&from, &dest).map_err(|err| io_failure("复制 git 源工坊包", &from, &err))?;
+        }
+        ("https", false) => {
+            return Err(
+                LauncherErrorDto::new(ErrorCode::SourceNotApproved, "远端源只接受 https 下载")
+                    .detail(url.to_string()),
+            )
+        }
+        (other, _) => {
             return Err(
                 LauncherErrorDto::new(ErrorCode::SourceNotApproved, "这个源类型不支持安装")
                     .detail(other.to_string()),
@@ -436,6 +505,7 @@ mod tests {
             schema_version: resolve::LOCK_SCHEMA,
             instance_id: "inst".to_string(),
             resolved_at: "t0".to_string(),
+            index_generated_at: None,
             packages: vec![entry("old", "1.0.0", 5), entry("voices", "1.0.0", 30)],
         };
         let merged = merge_lock(
@@ -443,6 +513,7 @@ mod tests {
             Some(existing),
             &[entry("voices", "1.1.0", 20), entry("extra", "2.0.0", 1)],
             "t1",
+            Some("2026-12-11T00:00:00Z"),
         );
         let ids: Vec<&str> = merged.packages.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["extra", "old", "voices"], "按 loadOrder 排，old 保留");
@@ -452,5 +523,28 @@ mod tests {
             .find(|p| p.id == "voices")
             .expect("更新覆盖同 id");
         assert_eq!(voices.version, "1.1.0");
+        assert_eq!(
+            merged.index_generated_at.as_deref(),
+            Some("2026-12-11T00:00:00Z"),
+            "锁必须记下这次用的是哪版索引"
+        );
+    }
+
+    /// 风险：源连着几周同步失败，界面还拿旧缓存装包——玩家下载到一个已下架的包，
+    /// 白等一整轮才看见 404 或哈希不符。
+    #[test]
+    fn stale_remote_index_is_refused_before_install() {
+        let fresh = index_freshness("https", Some(Duration::from_secs(3600)));
+        assert!(fresh.is_none(), "刚同步过的远端源不该被拦");
+
+        let stale = index_freshness("https", Some(STALE_INDEX_AFTER + Duration::from_secs(1)))
+            .expect("过期索引必须前置拒");
+        assert_eq!(stale.code, ErrorCode::WorkshopIndexStale.as_str());
+        assert!(stale.retryable, "重新同步一次就能继续装");
+        assert!(stale.message.contains("过期"), "{}", stale.message);
+
+        // 本地目录源没有"同步"这回事：作者的盘就是真相，年龄不设上限。
+        let dir = index_freshness("dir", Some(Duration::from_secs(365 * 24 * 60 * 60)));
+        assert!(dir.is_none(), "本地源不该按年龄拦");
     }
 }

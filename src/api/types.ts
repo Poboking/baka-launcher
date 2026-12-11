@@ -221,12 +221,21 @@ export interface StorageState {
   areas: StorageArea[];
 }
 
+/** 清理回执的一条：删掉了什么（相对数据根的名字）、多大。 */
+export interface StorageCleanEntry {
+  kind: 'orphan' | 'transaction' | 'staging' | string;
+  name: string;
+  bytes: number;
+  files: number;
+}
+
 export interface StorageClean {
   bytes: number;
   files: number;
   orphans: number;
   snapshots: number;
   staging: number;
+  entries: StorageCleanEntry[];
 }
 
 export interface PackManifest {
@@ -463,6 +472,8 @@ export interface WorkshopLock {
   schemaVersion: number;
   instanceId: string;
   resolvedAt: string;
+  /** 这次装包用的是哪一版索引（索引的 `generatedAt`）；旧锁没有这一项。 */
+  indexGeneratedAt?: string | null;
   packages: WorkshopLockPackage[];
 }
 

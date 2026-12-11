@@ -82,6 +82,9 @@
     "cleanConfirm": "清理无主实例与过期快照？此操作不可撤销。",
     "migrateStarted": "迁移已开始，可在任务中查看进度。",
     "cleanDone": "已释放 {size}",
+    "cleanEntries": "已清理 {count} 项",
+    "cleanMore": "另有 {count} 项",
+    "cleanNone": "没有可清理的内容。",
     "breakdown": "实例 {instances} · 基座 {games} · 其他 {other}"
   },
   "state": {
@@ -127,6 +130,7 @@
   "update": {
     "title": "更新",
     "check": "检查更新",
+    "checkNew": "发现新版本 {version}，点此查看",
     "checking": "正在检查更新…",
     "current": "已是最新版本。",
     "available": "发现新版本 {version}。",
@@ -161,6 +165,7 @@
     "syncing": "同步中",
     "search": "搜索内容包",
     "noIndex": "这个源还没有索引，先同步一次。",
+    "staleIndex": "这个源已 {days} 天没有同步成功，装包前请先同步。",
     "noResults": "没有匹配的包",
     "installed": "已安装 {version}",
     "update": "更新至 {version}",
@@ -181,6 +186,7 @@
     },
     "kindDir": "本地目录",
     "kindHttps": "HTTPS",
+    "kindGit": "Git",
     "pickIndexDir": "选择索引目录",
     "more": "还有 {total} 个，继续显示",
     "fieldOrder": "加载顺序",
@@ -257,7 +263,7 @@
     "LAUNCHER_INSTANCE_BUSY": "实例正在忙。",
     "LAUNCHER_INSTANCE_NOT_FOUND": "实例不存在。",
     "LAUNCHER_INSTANCE_NOT_READY": "实例尚未就绪。",
-    "LAUNCHER_SOURCE_NOT_APPROVED": "目录不可用。",
+    "LAUNCHER_SOURCE_NOT_APPROVED": "来源不可用。",
     "LAUNCHER_EXECUTABLE_INVALID": "游戏程序无效。",
     "LAUNCHER_TRUST_REQUIRED": "游戏程序校验未通过。",
     "LAUNCHER_TRUST_CHANGED": "游戏程序已变更。",
@@ -271,6 +277,7 @@
     "LAUNCHER_TASK_CANCELLED": "任务已取消。",
     "LAUNCHER_SCHEMA_UNSUPPORTED": "数据版本不受支持。",
     "LAUNCHER_PLATFORM_UNSUPPORTED": "当前系统不受支持。",
+    "LAUNCHER_WORKSHOP_INDEX_STALE": "工坊索引已过期。",
     "LAUNCHER_INTERNAL": "内部错误。"
   }
 }

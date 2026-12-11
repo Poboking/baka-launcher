@@ -85,6 +85,25 @@ fn cache_pair(layout: &LauncherLayout, source_id: &str) -> LauncherResult<(PathB
     Ok((dir.join(INDEX_FILE), dir.join(INDEX_SIGNATURE_FILE)))
 }
 
+/// 缓存索引的最后落盘时刻 = 这个源最近一次**成功**同步的时间。
+///
+/// 用文件 mtime 而不是 `sources.json` 里的 `lastSyncAt`：缓存和索引是同一件事的两面，
+/// 同步失败时两者一起停在原地；元数据表和真实缓存分开记，迟早会出现"表说刚同步过、
+/// 盘上还是上个月的索引"。没有缓存返回 `None`（另一个错误负责"还没同步过"）。
+pub(crate) fn cache_age(
+    layout: &LauncherLayout,
+    source_id: &str,
+) -> LauncherResult<Option<std::time::Duration>> {
+    let (index_path, _) = cache_pair(layout, source_id)?;
+    let Ok(meta) = std::fs::metadata(&index_path) else {
+        return Ok(None);
+    };
+    Ok(meta
+        .modified()
+        .ok()
+        .and_then(|modified| std::time::SystemTime::now().duration_since(modified).ok()))
+}
+
 /// 验签 + 解析 + 缓存。**先验签再解析**：一份没签过的索引没有资格参与决策。
 pub(crate) fn accept(
     layout: &LauncherLayout,

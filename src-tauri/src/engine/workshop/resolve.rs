@@ -17,8 +17,8 @@ use super::index::IndexPackageDto;
 use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::LauncherLayout;
 
-/// 2 = 锁条目带 `sourceId` / `signer`（v1 锁照读不误，缺的字段是空串）。
-pub(crate) const LOCK_SCHEMA: u32 = 2;
+/// 3 = 锁记下装包时那份索引的 `generatedAt`（v2 照读，缺的字段是 `None`）。
+pub(crate) const LOCK_SCHEMA: u32 = 3;
 const LOCK_FILE: &str = "content.lock.json";
 /// 回溯节点上限：正常包图远小于这个数；超了说明图病态，直接拒而不是挂住 UI。
 const MAX_NODES: usize = 4096;
@@ -200,6 +200,12 @@ pub struct ContentLockDto {
     pub schema_version: u32,
     pub instance_id: String,
     pub resolved_at: String,
+    /// 这一次解析用的索引是哪一版（`index.json` 的 `generatedAt`）。
+    ///
+    /// 只做记录，不参与判定：事后要能回答"这个包是从哪一天的清单里挑出来的"，
+    /// 否则索引一换，谁都不知道装进去的版本当时算不算新。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_generated_at: Option<String>,
     #[serde(default)]
     pub packages: Vec<LockPackageDto>,
 }

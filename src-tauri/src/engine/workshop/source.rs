@@ -6,7 +6,8 @@
 //! - `kind = dir`：`location` 是本机目录，读 `<dir>/index.json` + `<dir>/index.sig`。
 //!   离线、可测试，也是自建源的推荐形态。
 //! - `kind = https`：`location` 是索引 URL，`<url>` 与 `<url>.sig` 各取一份。
-//! - `kind = git`：**未实现**。直接说不可用，不猜、不 clone、不伪造成功。
+//! - `kind = git`：`location` 是 `https://…git` 仓库地址，浅克隆到缓存目录再读同一对
+//!   文件（`git.rs`）。三种源的索引都走同一套验签，换传输层不放宽信任。
 //!
 //! 索引与包共用同一批公钥：源既是索引的签名者，也是它分发包的背书者。
 
@@ -116,7 +117,10 @@ fn location_problem(kind: &str, location: &str) -> Option<String> {
             }
             None
         }
-        "git" => Some("git 源暂未支持，请改用 https 或本地目录".to_string()),
+        "git" => match super::git::checkout_url(location) {
+            Ok(_) => None,
+            Err(err) => Some(err.message),
+        },
         other => Some(format!("未知的源类型：{other}")),
     }
 }

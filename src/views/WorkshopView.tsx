@@ -21,11 +21,15 @@ import { refreshTasks, reportFrom, reportError, useLibrary } from '../store/laun
 
 type Busy = 'add' | 'sync' | 'search' | 'install' | null;
 
-const SOURCE_KINDS: WorkshopSource['kind'][] = ['dir', 'https'];
+const SOURCE_KINDS: WorkshopSource['kind'][] = ['dir', 'https', 'git'];
+
+/** 与 `engine/workshop/install.rs::STALE_INDEX_AFTER` 同一条口径。 */
+const STALE_INDEX_DAYS = 7;
 
 function kindLabel(kind: string): string {
   if (kind === 'dir') return copy.workshop.kindDir;
   if (kind === 'https') return copy.workshop.kindHttps;
+  if (kind === 'git') return copy.workshop.kindGit;
   return kind;
 }
 
@@ -91,7 +95,13 @@ function SourceForm({ onDone }: { onDone: () => void }) {
           className="mono"
           value={location}
           onChange={(event) => setLocation(event.target.value)}
-          placeholder={kind === 'dir' ? 'D:\\era-workshop' : 'https://…/index.json'}
+          placeholder={
+            kind === 'dir'
+              ? 'D:\\era-workshop'
+              : kind === 'git'
+                ? 'https://…/repo.git'
+                : 'https://…/index.json'
+          }
           autoComplete="off"
         />
       </label>
@@ -239,6 +249,18 @@ export default function WorkshopView() {
   // 任务终态只刷库，不刷这里的药丸，切页才会变——那正是这条要治的病。
   const revision = instances.find((item) => item.id === instanceId)?.updatedAt ?? '';
 
+  /**
+   * 远端源多久没同步成功了。宿主在装包前会按同一条 7 天口径拒绝，
+   * 界面先说一句，玩家就不会走到"点安装 → 报错"这条路。
+   */
+  const staleDays = useMemo(() => {
+    if (!active || active.kind === 'dir' || !active.lastSyncAt) return 0;
+    const syncedAt = Date.parse(active.lastSyncAt);
+    if (Number.isNaN(syncedAt)) return 0;
+    const days = Math.floor((Date.now() - syncedAt) / 86_400_000);
+    return days >= STALE_INDEX_DAYS ? days : 0;
+  }, [active]);
+
   const loadSources = useCallback(async () => {
     const list = await shopApi.sources();
     setSources(list);
@@ -334,7 +356,12 @@ export default function WorkshopView() {
       setSources((list) =>
         list.map((source) =>
           source.id === active.id
-            ? { ...source, packageCount: index.packages.length }
+            ? {
+                ...source,
+                packageCount: index.packages.length,
+                // 同步成功就地消掉"索引已过期"那句：否则要重开页面才更新。
+                lastSyncAt: new Date().toISOString(),
+              }
             : source,
         ),
       );
@@ -519,6 +546,12 @@ export default function WorkshopView() {
             {copy.workshop.search}
           </button>
         </form>
+      )}
+
+      {active && staleDays > 0 && (
+        <div className="empty-inline">
+          {f(copy.workshop.staleIndex, { days: staleDays })}
+        </div>
       )}
 
       {active && packages !== null && packages.length === 0 && (

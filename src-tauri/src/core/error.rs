@@ -36,6 +36,12 @@ pub enum ErrorCode {
     TaskCancelled,
     SchemaUnsupported,
     PlatformUnsupported,
+    /// 工坊索引超过保鲜期：远端源连着没同步成功，缓存里的清单已经不配当安装依据。
+    ///
+    /// 2026-12-11 新增：契约里原先没有"索引过期"这一档，但它和 `SOURCE_NOT_APPROVED`
+    /// （地址/公钥不成立）不是一回事，混用会让玩家看到"目录不可用"这种答非所问的话。
+    /// 码必须与 `src/copy/zh-CN.json` 的 `errors` 同步出现。
+    WorkshopIndexStale,
     Internal,
 }
 
@@ -62,6 +68,7 @@ impl ErrorCode {
             Self::TaskCancelled => "LAUNCHER_TASK_CANCELLED",
             Self::SchemaUnsupported => "LAUNCHER_SCHEMA_UNSUPPORTED",
             Self::PlatformUnsupported => "LAUNCHER_PLATFORM_UNSUPPORTED",
+            Self::WorkshopIndexStale => "LAUNCHER_WORKSHOP_INDEX_STALE",
             Self::Internal => "LAUNCHER_INTERNAL",
         }
     }
@@ -85,6 +92,7 @@ impl ErrorCode {
                 | Self::ArchiveLimit
                 | Self::PluginDependency
                 | Self::SaveRestoreFailed
+                | Self::WorkshopIndexStale
         )
     }
 }

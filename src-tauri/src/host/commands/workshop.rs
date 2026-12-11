@@ -67,9 +67,11 @@ pub async fn launcher_workshop_source_remove(
     .await
 }
 
-/// 同步一个源：`dir` 直接读盘；`https` 取索引 + 签名。两者都**先验签再解析**。
+/// 同步一个源：`dir` 直接读盘；`https` 取索引 + 签名；`git` 浅克隆后读同一对文件。
+/// 三者都**先验签再解析**，缓存落点与签名要求完全一致。
 ///
-/// 网络那一跳在 async 里做，验签与落缓存回到 `block`（CPU/磁盘不进 tokio 工作线程）。
+/// 网络跳与 git 子进程都在 `block` 里（git 会阻塞几十秒，不能占 tokio 工作线程）；
+/// 只有 https 的下载本身留在 async 段。
 #[tauri::command]
 pub async fn launcher_workshop_sync(
     state: HostState<'_>,
@@ -82,6 +84,14 @@ pub async fn launcher_workshop_sync(
         "https" => {
             let client = net::client()?;
             index::fetch_https(&client, &source.location).await?
+        }
+        "git" => {
+            let layout = host.layout.clone();
+            let source_clone = source.clone();
+            block("launcher_workshop_sync", move || {
+                crate::engine::workshop::git::sync(&layout, &source_clone)
+            })
+            .await?
         }
         other => {
             return Err(crate::core::error::LauncherErrorDto::new(
