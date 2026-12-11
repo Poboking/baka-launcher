@@ -466,6 +466,9 @@ export function launch(el: HTMLElement | null, text?: string): void {
   const at = visibleCenter(el);
   if (!at) return;
   pal = palette();
+  // 一拍三响，不是三样东西同时糊上去：樱瓣先起，气场 60ms 后托一圈，字最后落。
+  // 上游 `impact()` 就是这么排的——同一帧全画反而没有"打出去"的顿挫。
+  //
   // 樱瓣从按钮**上沿**冒，不从按钮中心冒：中心起就是一团粉色糊在「启动」二字上，
   // 那一瞬正好是最该看清按下去了没有的瞬间。
   petals(at.x, at.y - at.h * 0.5, {
@@ -477,16 +480,15 @@ export function launch(el: HTMLElement | null, text?: string): void {
     stagger: 16,
     spread: 12,
   });
-  ring(at.x, at.y, { r: Math.max(16, at.h * 0.62), life: 0.36 });
+  later(60, () => ring(at.x, at.y, { r: Math.max(16, at.h * 0.62), life: 0.36 }));
   if (text) {
-    // 字号跟按钮高走、而且可以比按钮更大：拟声字本来就该压过被它修饰的东西。
     const size = clamp(at.h * 1.15, 34, 48);
     const wide = size * [...text].length * 1.02;
     const beside = at.x - at.w / 2 - 14 - wide / 2;
     const fits = beside - wide / 2 > 8;
     const x = fits ? beside : clamp(at.x, wide / 2 + 8, innerWidth - wide / 2 - 8);
     const y = fits ? at.y - 2 : Math.max(size * 0.62 + 6, at.y - at.h / 2 - size * 0.68);
-    later(40, () => {
+    later(120, () => {
       word(text, x, y, { size, life: 0.66 });
     });
   }
