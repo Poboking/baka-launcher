@@ -124,6 +124,20 @@
     "instance-repair": "重新准备",
     "storage-migrate": "迁移数据目录"
   },
+  "update": {
+    "title": "更新",
+    "check": "检查更新",
+    "checking": "正在检查更新…",
+    "current": "已是最新版本。",
+    "available": "发现新版本 {version}。",
+    "install": "下载并安装",
+    "downloading": "正在下载 {percent}%",
+    "downloadingUnknown": "正在下载",
+    "ready": "安装完成，重启后生效。",
+    "restart": "立即重启",
+    "later": "以后再说",
+    "failed": "更新失败。"
+  },
   "tasks": {
     "title": "任务",
     "empty": "没有任务",

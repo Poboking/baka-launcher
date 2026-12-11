@@ -32,6 +32,18 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["icons/icon.ico"]
+    "icon": ["icons/icon.ico"],
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/Poboking/baka-launcher/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc3MTZFQjRBOTAyN0ExMTMKUldRVG9TZVFTdXNXZDdDRFBkQUZISXErbVp5S0pXUXpDOTZ0aDM5dW5nbDllNm4yTXNlT1NldmMK",
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

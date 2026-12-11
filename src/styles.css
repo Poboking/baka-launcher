@@ -1646,6 +1646,57 @@ body {
   gap: var(--space-4);
 }
 
+/* 更新面板：与确认框同一张皮，只多三段（版本行 / 说明 / 进度）。 */
+.update {
+  width: min(440px, calc(100vw - 48px));
+}
+
+.update-title {
+  margin: 0 0 var(--space-5);
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.update-line {
+  margin: 0 0 var(--space-6);
+  font-size: var(--text-base);
+  line-height: var(--leading-relaxed);
+  color: var(--color-text-primary);
+}
+
+.update-notes {
+  max-height: 200px;
+  margin: 0 0 var(--space-6);
+  padding: var(--space-5) var(--space-6);
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+  color: var(--color-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--color-surface-sunken);
+  border-radius: var(--radius-sm);
+}
+
+.update-track {
+  display: block;
+  height: 4px;
+  margin: 0 0 var(--space-6);
+  overflow: hidden;
+  background: var(--color-surface-sunken);
+  border-radius: 999px;
+}
+
+.update-bar {
+  display: block;
+  height: 100%;
+  background: var(--color-accent);
+  border-radius: inherit;
+  transition: width var(--dur-2) linear;
+}
+
 @keyframes ask-fade {
   from {
     opacity: 0;

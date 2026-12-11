@@ -21,13 +21,17 @@ import {
   IconMoonNight,
   IconSun,
   IconTasks,
+  IconUpdate,
   IconWorkshop,
 } from './components/icons';
+import { updateSupported } from './lib/updater';
 
 const LibraryView = lazy(() => import('./views/LibraryView'));
 const InstanceView = lazy(() => import('./views/InstanceView'));
 const TasksView = lazy(() => import('./views/TasksView'));
 const WorkshopView = lazy(() => import('./views/WorkshopView'));
+// 更新面板只在玩家点开时才加载：不点的人一个字节都不付。
+const UpdateDialog = lazy(() => import('./components/UpdateDialog'));
 
 export type Route =
   | { kind: 'library' }
@@ -75,6 +79,7 @@ export default function App() {
     return { kind: 'library' };
   });
   const { confirm: askConfirm, node: askNode } = useAsk();
+  const [updateOpen, setUpdateOpen] = useState(false);
   const { pref, cycle: cycleTheme } = useTheme();
   const { items } = useLibrary();
   const { all: tasks } = useTasks();
@@ -182,6 +187,17 @@ export default function App() {
         </button>
 
         <div className="rail-tail">
+          {updateSupported() && (
+            <button
+              type="button"
+              className="rail-item"
+              title={copy.update.check}
+              aria-label={copy.update.check}
+              onClick={() => setUpdateOpen(true)}
+            >
+              <IconUpdate />
+            </button>
+          )}
           <button
             type="button"
             className="rail-item"
@@ -253,6 +269,11 @@ export default function App() {
 
       <ErrorNotice />
       {askNode}
+      {updateOpen && (
+        <Suspense fallback={null}>
+          <UpdateDialog onClose={() => setUpdateOpen(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

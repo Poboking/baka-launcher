@@ -11,7 +11,7 @@ era 系游戏启动器：把公开的发布链接变成可启动、可校验、�
 - P0（schema v2、`core` 边界、迁移）、P1（Base/Instance、overlay 硬链接、原目录零写入）、P2（manifest v2、BLAKE3 树身份、只读校验）、P3（在线安装、SHA-1 核对、Range 续传、失败无半实例）、P4（基座版本切换、overlay 事务快照、启动前存档快照）、P5（工坊包格式与签名、`dir`/`https` 源、DFS 依赖解析）、P6-1/2/3/5（运行时契约、Emuera / 直启 / 外部运行时包驱动、CSV 追加包合并）、P7（四视图与视觉系统）已完成。
 - 运行时不内建：`RuntimeDriver` 只描述宿主形态（进程 / 进程内），桌面自带进程托管，其它平台等外部运行时交付（见 `DESIGN.md` §19）。
 - 前端：库 / 实例详情（概览·内容包·存档·日志）/ 创意工坊 / 任务中心四视图；事件驱动，无全局轮询。
-- 未完成：P6-4 Kotera 桌面宿主（等 `kotera-host`）、发布链（干净机安装、updater 接入、离线密钥备份）。
+- 未完成：P6-4 Kotera 桌面宿主（等 `kotera-host`）、离线密钥备份。发布链已通：NSIS 打包、安装包签名、Tauri updater（GitHub Releases + `latest.json`）。
 
 ## 环境
 
@@ -38,6 +38,28 @@ pnpm tauri build      # NSIS 安装包
 $env:BAKA_SMOKE_GAME='D:\Game\eratw\<你的 eraTW 目录>'
 cargo test --manifest-path src-tauri\Cargo.toml --lib smoke_real_eratw_launch -- --ignored --nocapture
 ```
+
+## 发布与更新
+
+自更新走 GitHub Releases 的公仓资产：`tauri.conf.json` 里 endpoints 指向
+`https://github.com/Poboking/baka-launcher/releases/latest/download/latest.json`，
+客户端用内置公钥验签，签名不匹配不会安装。
+
+推一个 `v*` 标签即由 `.github/workflows/release.yml` 出包（草稿 Release，先验再发）。仓库需要两个 secret：
+
+- `TAURI_SIGNING_PRIVATE_KEY`：更新私钥全文（仓库外 `updater/baka-launcher.key`）
+- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：对应密码（仓库外 `updater/password.txt`）
+
+没有 CI 时在本机发：
+
+```powershell
+& 'D:\DSH\BaKa启动器-keys\load-release-env.ps1'   # 载入更新私钥
+pnpm tauri build                                   # 产出 exe + exe.sig
+node tools/latest-json.mjs --version 0.1.1 --tag v0.1.1
+gh release create v0.1.1 --draft "<nsis 目录>\*.exe" "<nsis 目录>\*.sig" "<nsis 目录>\latest.json"
+```
+
+`latest.json` 必须在**正式**（非草稿、非预发布）Release 里，`releases/latest` 才会解析到它。
 
 ## 文档
 

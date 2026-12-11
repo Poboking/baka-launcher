@@ -26,6 +26,17 @@ function Svg({ size = 18, className, children }: Props & { children: React.React
   );
 }
 
+/** 更新：向下箭头落进托盘（"取回一个新版本"）。 */
+export function IconUpdate(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 3v10" />
+      <path d="M8 9.5 12 13.5 16 9.5" />
+      <path d="M4 16v2.5A1.5 1.5 0 0 0 5.5 20h13A1.5 1.5 0 0 0 20 18.5V16" />
+    </Svg>
+  );
+}
+
 /** 库：三层叠片，重心在下。 */
 export function IconLibrary(props: Props) {
   return (

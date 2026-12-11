@@ -23,6 +23,10 @@ pub(crate) fn allow_close() {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        // 自更新：检查/下载/校验在本进程内完成，重启交给 process 插件。
+        // 端点与公钥在 `tauri.conf.json` 的 `plugins.updater`，私钥只在发布机上。
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .setup(|app| bootstrap::setup(app))
         .invoke_handler(tauri::generate_handler![
             host::commands::launcher_platform_caps,

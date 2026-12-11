@@ -1,0 +1,57 @@
+# 发布：打标签即出包（GitHub Releases + Tauri updater 清单）
+#
+# 触发：推一个 `v*` 标签。产物是 NSIS 安装包、它的 `.sig`，以及 updater 的
+# `latest.json` —— 后者是 `tauri.conf.json` 里 endpoints 指向的那个文件。
+#
+# 需要两个仓库 secret（值在仓库外的密钥目录里，不进 Git）：
+#   TAURI_SIGNING_PRIVATE_KEY          = updater/baka-launcher.key 的全文
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD = updater/password.txt 的内容
+# 缺任一 secret 时 tauri-action 会产出无签名更新包，客户端会拒绝安装。
+
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend deps
+        run: pnpm install --frozen-lockfile
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: Baka Launcher ${{ github.ref_name }}
+          releaseBody: |
+            下载 `Baka Launcher_*_x64-setup.exe` 安装或就地升级。
+          # 草稿先行：安装包先跑一遍再点发布，别让坏包直接落到 latest。
+          releaseDraft: true
+          prerelease: false
+          args: --target x86_64-pc-windows-msvc
