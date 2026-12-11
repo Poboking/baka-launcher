@@ -382,21 +382,23 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 ### 10.2 索引与来源
 
 - **一个源 = 一个信任锚**：`{ id, name, kind, location, publicKey }` 存在 `launcher/workshop/sources.json`（原子写）。公钥添加一次，之后这个源的索引与包都自动校验，不逐包弹信任框。
-- 源类型：`dir`（`<dir>/index.json` + `<dir>/index.sig`，离线自建源的标准形态）、`https`（`<url>` 与 `<url>.sig`）。`git` 识别但明确回"暂未支持"，不 clone、不伪造成功。
+- 源类型：`dir`（`<dir>/index.json` + `<dir>/index.sig`，离线自建源的标准形态）、`https`（`<url>` 与 `<url>.sig`）、`git`（`https://…git`，浅克隆到 `cache/<source>/git/` 再读同一对文件）。三种源之后共用同一条验签链路，换传输层不放宽任何一条：索引字节原样验签、签名者必须等于源 id。
+- git 源**不引 libgit2**：为一个隔几天同步一次的功能在安装包里背 libgit2 + TLS 栈不划算。要求本机有 `git`，缺了就 `LAUNCHER_SOURCE_NOT_APPROVED`（"本机没有可用的 Git"）——不代装、不伪造成功。地址只认 `https://`（`ssh://`/`git@` 会在后台卡在密钥提示上）；命令带 `GIT_TERMINAL_PROMPT=0`、180 s 超时、stderr 边读边收（管道写满会死锁）。
 - 索引 `index.json`：`{ schemaVersion, source, generatedAt, packages[] }`；每条包只带装它需要的东西（id/version/kind/gameId/downloadUrl/sha256/size/loadOrder/requires/conflicts）。签名覆盖索引字节原样；验签通过后必须 `index.source == 源 id`（跨源替换直接拒）。
 - 缓存：`launcher/workshop/cache/<source>/{index.json,index.sig}`，先写签名再写索引（避免"新索引 + 旧签名"错配）。启动不读，进工坊视图才懒加载；源删掉缓存一起清。
+- **陈旧索引守卫**：远端源（`https` / `git`）的缓存索引文件 mtime 就是"上一次成功同步"，超过 7 天即视为过期——工坊在装包前置直接拒（`LAUNCHER_WORKSHOP_INDEX_STALE`，可重试），界面在列表上方先说一句"已 N 天没有同步成功"。本地 `dir` 源没有"同步"这回事，不设上限。判据用缓存 mtime 而不是 `sources.json` 的 `lastSyncAt`：同步失败时两者都停在原地，但只有盘上那份是安装真正读的东西。
 - **不引 SQLite**：索引最多万级条目，载进内存做子串匹配；单测在 1 万条上全扫 <50 ms（实测亚毫秒）。bundled SQLite 会给安装包多背几 MB，还多一条打开/迁移/损坏恢复的生命周期，而缓存本来就可以删了重建。搜索排序：名字前缀 > 名字包含 > 标签 > 描述，同分按 id，保证同一 query 两次结果一致。
 
 ### 10.3 安装到实例
 
-判定顺序（`engine/workshop/install.rs`）：源已登记 → 索引已同步 → 包的游戏 id 与实例一致 → 解析（`^ ~ 比较链`、缺依赖/环/冲突/版本不满足）→ **全部在返回 `TaskDto` 之前**。任务一建出来就只剩搬字节：
+判定顺序（`engine/workshop/install.rs`）：源已登记 → 索引已同步 → **索引未过期** → 包的游戏 id 与实例一致 → 解析（`^ ~ 比较链`、缺依赖/环/冲突/版本不满足）→ **全部在返回 `TaskDto` 之前**。任务一建出来就只剩搬字节：
 
 1. 取包：`launcher/workshop/cache/downloads/<source>/<id>-<version>.zip`；已缓存且哈希对得上即复用。
 2. 文件哈希对索引（`sha256`）→ 包闸验签 → 清单 id@version 与锁条目一致。
 3. 交给 `engine::content::{plan, apply}`（解包 / 冲突 / ownership / 回滚一条都不复制）。
 4. 合并 `instances/{id}/content.lock.json`：同 id 覆盖，其余原样保留，按 `loadOrder` 排序。
 
-锁文件是"装了什么"的唯一真相（`schemaVersion: 2`）：每条带 `sourceId` 与 `signer`，所以事后能回答"这个包从哪来、谁签的"。v1 锁照读不误（缺的字段是空串），只有"比我新"的锁会被 `LAUNCHER_SCHEMA_UNSUPPORTED` 拒。实例详情里从工坊装的包因此能标出来源，手装的包不编来源。
+锁文件是"装了什么"的唯一真相（`schemaVersion: 3`）：每条带 `sourceId` 与 `signer`，所以事后能回答"这个包从哪来、谁签的"；`indexGeneratedAt` 记下这一次解析用的是哪版索引，事后能回答"它当时算不算新"（不参与判定，只做记录）。v1/v2 锁照读不误（缺的字段是空串 / `None`），只有"比我新"的锁会被 `LAUNCHER_SCHEMA_UNSUPPORTED` 拒。实例详情里从工坊装的包因此能标出来源，手装的包不编来源。
 
 不做的：不替玩家"顺手升级"别的包（更新只动玩家点的那一个）；`saves/` 永不触碰；Kotera 原生 Mod 不物化，补丁容器交给运行时（P6-4 `BLOCKED(外部)`）。
 
@@ -453,6 +455,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 - 任务调度器（`engine/sched.rs`）：优先级只有 UserVisible / Background 两档——启动、停止是同步命令，压根不排队，进闸只会更慢。
 - 闸门按**资源**开：磁盘写 2（复制实例 / 物化 overlay / 切基座）、安装 1（下载 + 解压 + 物化一条龙）。网络、哈希、快照暂不单开闸：网络只有单次目录抓取，哈希与目录遍历共用 `core::parallel` 的池（宽度按核数封顶），快照在启动路径上同步完成——加空闸只是占位。
 - 闸外排队上限 32；超限直接拒绝并落 `failed`（`TASK_BUSY`），不悄悄排到几百条。
+- **不做同键下载合并（single_flight）**：进程内两个下载点（目录安装、工坊安装）都在安装闸里，上限 1，结构上不可能并发；再加一层"按 url 合并"只会在唯一一条路径上多一个共享状态。真正残余的并发是"同一台机开了两个启动器"，那是单实例守卫的活，不是下载层的活。
 - 高优先级先过闸：低优先级只在没有更急的人排队时才进。
 - 进度 10 Hz 合并（`update_progress` 里做，检查点再密也只发 100 ms 一次）；取消在块边界生效。
 - IPC 单次 ≤256 KB；实例列表只回摘要；日志页默认 64 KB/流、硬上限 88 KB/流（两流 base64 合计仍在 256 KB 内，`log_page_stays_within_ipc_budget` 守住）。Rust 侧解码（UTF-8 优先，GBK 回退）仍是目标口径，现状是原字节 + TS 解码（**待裁定，见 X-7**）。
@@ -481,9 +484,11 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 | Kotera 冷启动 | ≤1.5 s；热 ≤1 s |
 | 常驻内存 | ≤200 MB；空闲 CPU <0.5% |
 
+- **自更新只查不装**（2026-12-11 裁定）：首帧之后 90 s 静默查一次、24 小时最多一次、失败静默；查到新版本只点一颗红点，下载与安装仍要玩家点。冷启动路径本身依旧零网络——"不联网"约束的是到窗口可交互的那 400 ms，不是启动之后永远不碰网。
+
 测量：`tracing` span + `BAKA_PERF=1` JSON；criterion 基准；`tools/perf.ps1` 冷启动 20 次取 P50/P95。预算不设 CI 门禁，按发布前读数验收。
 
-包体口径（`pnpm build` 2026-12-11，单主包曾压到 249.79 / 250 KB 贴顶）：按校验和可分性拆，不按目录拆。`vendor-react` 217.89 KB（gzip 67.61）、主包 27.80 KB（gzip 10.49）、`vendor-tauri` 1.60、`vendor` 3.61，首屏合计 **284 KB / gzip 86.1 KB**，剩余量给业务代码而不是给 React。判据是"改一行业务代码不能让 React 那份缓存失效"，不是"总数越小越好"——总量受框架本身支配，压总量只能靠少写功能。
+包体口径（`pnpm build` 2026-12-11 晚，单主包曾压到 249.79 / 250 KB 贴顶）：按校验和可分性拆，不按目录拆。`vendor-react` 217.89 KB（gzip 67.61）、主包 30.65 KB（gzip 11.54）、`vendor-tauri` 4.61、`vendor` 3.61、`tone`/`format` 合计 0.92，首屏 JS 合计 **257.7 KB / gzip 83.2 KB**，剩余量给业务代码而不是给 React。判据是"改一行业务代码不能让 React 那份缓存失效"，不是"总数越小越好"——总量受框架本身支配，压总量只能靠少写功能。
 
 本机实测（2026-12-08，Windows/Defender 开启，D: NVMe 603 MB / 16120 文件；哈希池 8 线程、批量池 24 线程）：
 
