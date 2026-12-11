@@ -87,7 +87,78 @@ fn status_error(url: &str, status: reqwest::StatusCode) -> LauncherErrorDto {
     internal("下载失败").detail(format!("{url} 返回 HTTP {status}"))
 }
 
+/// 单次尝试的失败：**能不能重试由这里决定**，不靠错误码反推。
+///
+/// 分界线只划在"换一次请求可能就过了"的错误上：连接/超时/读流中断、429、5xx、
+/// 断点横幅对不上（清掉重来）。4xx（除 408/429）、哈希不符、写盘失败一律不重试——
+/// 重试只会把同一个失败放大四遍，还可能掩盖真实损坏。
+struct AttemptFailure {
+    error: LauncherErrorDto,
+    retry: bool,
+}
+
+impl AttemptFailure {
+    fn fatal(error: LauncherErrorDto) -> Self {
+        Self {
+            error,
+            retry: false,
+        }
+    }
+
+    fn transient(error: LauncherErrorDto) -> Self {
+        Self {
+            error,
+            retry: true,
+        }
+    }
+}
+
+/// 弱网重试上限（含首次）：4 次足够跨过一次镜像抖动，又不让玩家干等。
+const MAX_ATTEMPTS: u32 = 4;
+const BACKOFF_BASE_MS: u64 = 250;
+const BACKOFF_CAP_MS: u64 = 4_000;
+
+fn cancelled() -> LauncherErrorDto {
+    LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消")
+}
+
+/// 指数退避 + 抖动。抖动是必要的：多实例同时失败时，不该踩同一个节拍再撞同一台源。
+fn backoff_delay(attempt: u32) -> std::time::Duration {
+    let shift = attempt.saturating_sub(1).min(4);
+    let exp = BACKOFF_BASE_MS
+        .saturating_mul(1u64 << shift)
+        .min(BACKOFF_CAP_MS);
+    let span = (exp / 4).max(1);
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::from(elapsed.subsec_nanos()))
+        .unwrap_or(0);
+    std::time::Duration::from_millis(exp + seed % span)
+}
+
+/// 退避期间也要能取消：按 50 ms 切片轮询，最长一次也就 4 s。
+async fn sleep_unless_cancelled(
+    mut delay: std::time::Duration,
+    cancel: &AtomicBool,
+) -> Result<(), LauncherErrorDto> {
+    const SLICE: std::time::Duration = std::time::Duration::from_millis(50);
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        if delay.is_zero() {
+            return Ok(());
+        }
+        let step = delay.min(SLICE);
+        tokio::time::sleep(step).await;
+        delay -= step;
+    }
+}
+
 /// 下载 `url` 到 `dest`；`dest` 的父目录必须已存在。
+///
+/// 对外只有这一层：**自动重试是行为的一部分**，调用方不需要再包一层。每次重试都
+/// 从 `.part` 续传，所以"重试"与"断点续传"是同一条路径，不存在两套代码。
 pub async fn download(
     client: &reqwest::Client,
     url: &str,
@@ -99,6 +170,38 @@ pub async fn download(
     if dest.exists() {
         return Err(internal("目标文件已存在").detail(dest.display().to_string()));
     }
+    let mut attempt = 1;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        match attempt_download(client, url, dest, expected_sha1, cancel, progress).await {
+            Ok(report) => return Ok(report),
+            Err(failure) => {
+                if !failure.retry || attempt >= MAX_ATTEMPTS {
+                    return Err(failure.error);
+                }
+                eprintln!(
+                    "[launcher] 下载第 {attempt} 次失败，退避后重试（{}/{}）：{}",
+                    attempt + 1,
+                    MAX_ATTEMPTS,
+                    failure.error.message
+                );
+                sleep_unless_cancelled(backoff_delay(attempt), cancel).await?;
+                attempt += 1;
+            }
+        }
+    }
+}
+
+async fn attempt_download(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> Result<DownloadReport, AttemptFailure> {
     let part = dest.with_extension("part");
     let meta_file = meta_path(&part);
     let mut resumed_from = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
@@ -111,10 +214,9 @@ pub async fn download(
             request = request.header(reqwest::header::IF_RANGE, etag);
         }
     }
-    let response = request
-        .send()
-        .await
-        .map_err(|err| internal("下载失败").detail(err.to_string()))?;
+    let response = request.send().await.map_err(|err| {
+        AttemptFailure::transient(internal("下载失败").detail(err.to_string()))
+    })?;
     let status = response.status();
 
     let mut file = if status == reqwest::StatusCode::PARTIAL_CONTENT {
@@ -123,11 +225,17 @@ pub async fn download(
             .get(reqwest::header::CONTENT_RANGE)
             .and_then(|value| value.to_str().ok())
             .and_then(parse_content_range)
-            .ok_or_else(|| internal("断点响应缺少 Content-Range").detail(url.to_string()))?;
+            .ok_or_else(|| {
+                AttemptFailure::fatal(
+                    internal("断点响应缺少 Content-Range").detail(url.to_string()),
+                )
+            })?;
         if start != resumed_from {
             let _ = std::fs::remove_file(&part);
             let _ = std::fs::remove_file(&meta_file);
-            return Err(internal("断点位置与源不一致，已重新开始").with_retryable(true));
+            return Err(AttemptFailure::transient(
+                internal("断点位置与源不一致，已重新开始").with_retryable(true),
+            ));
         }
         meta.total = total.or(meta.total);
         meta.etag = response
@@ -142,11 +250,13 @@ pub async fn download(
             .and_then(|value| value.to_str().ok())
             .map(str::to_string)
             .or(meta.last_modified);
-        write_meta(&meta_file, &meta)?;
+        write_meta(&meta_file, &meta).map_err(AttemptFailure::fatal)?;
         std::fs::OpenOptions::new()
             .append(true)
             .open(&part)
-            .map_err(|err| crate::core::error::io_failure("打开断点文件", &part, &err))?
+            .map_err(|err| {
+                AttemptFailure::fatal(crate::core::error::io_failure("打开断点文件", &part, &err))
+            })?
     } else if status == reqwest::StatusCode::OK {
         resumed_from = 0;
         meta = ResumeMeta {
@@ -162,15 +272,24 @@ pub async fn download(
                 .map(str::to_string),
             total: response.content_length(),
         };
-        write_meta(&meta_file, &meta)?;
-        std::fs::File::create(&part)
-            .map_err(|err| crate::core::error::io_failure("创建下载文件", &part, &err))?
+        write_meta(&meta_file, &meta).map_err(AttemptFailure::fatal)?;
+        std::fs::File::create(&part).map_err(|err| {
+            AttemptFailure::fatal(crate::core::error::io_failure("创建下载文件", &part, &err))
+        })?
     } else if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resumed_from > 0 {
         let _ = std::fs::remove_file(&part);
         let _ = std::fs::remove_file(&meta_file);
-        return Err(internal("断点已失效，已重新开始").with_retryable(true));
+        return Err(AttemptFailure::transient(
+            internal("断点已失效，已重新开始").with_retryable(true),
+        ));
+    } else if status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+    {
+        // 源在抖动（限流 / 过载 / 网关抽风）：退避后重试，不把"再来一次"甩给玩家。
+        return Err(AttemptFailure::transient(status_error(url, status)));
     } else {
-        return Err(status_error(url, status));
+        return Err(AttemptFailure::fatal(status_error(url, status)));
     };
 
     let total = meta.total.unwrap_or(0);
@@ -179,33 +298,38 @@ pub async fn download(
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         if cancel.load(Ordering::SeqCst) {
-            return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消"));
+            return Err(AttemptFailure::fatal(cancelled()));
         }
-        let chunk = chunk.map_err(|err| internal("下载中断").detail(err.to_string()))?;
-        std::io::Write::write_all(&mut file, &chunk)
-            .map_err(|err| crate::core::error::io_failure("写入下载文件", &part, &err))?;
+        let chunk = chunk.map_err(|err| {
+            AttemptFailure::transient(internal("下载中断").detail(err.to_string()))
+        })?;
+        std::io::Write::write_all(&mut file, &chunk).map_err(|err| {
+            AttemptFailure::fatal(crate::core::error::io_failure("写入下载文件", &part, &err))
+        })?;
         done += chunk.len() as u64;
         progress(done, total);
     }
-    std::io::Write::flush(&mut file)
-        .map_err(|err| crate::core::error::io_failure("刷新下载文件", &part, &err))?;
+    std::io::Write::flush(&mut file).map_err(|err| {
+        AttemptFailure::fatal(crate::core::error::io_failure("刷新下载文件", &part, &err))
+    })?;
     drop(file);
 
     if let Some(expected) = expected_sha1 {
-        let actual = sha1_file(&part)?;
+        let actual = sha1_file(&part).map_err(AttemptFailure::fatal)?;
         if !actual.eq_ignore_ascii_case(expected) {
             let bad = quarantine(&part);
-            return Err(
+            return Err(AttemptFailure::fatal(
                 LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包校验失败").detail(format!(
                     "SHA-1 不符，已隔离到 {}（期望 {expected}，实际 {actual}）",
                     bad.display()
                 )),
-            );
+            ));
         }
     }
 
-    std::fs::rename(&part, dest)
-        .map_err(|err| crate::core::error::io_failure("提交下载文件", dest, &err))?;
+    std::fs::rename(&part, dest).map_err(|err| {
+        AttemptFailure::fatal(crate::core::error::io_failure("提交下载文件", dest, &err))
+    })?;
     let _ = std::fs::remove_file(&meta_file);
     Ok(DownloadReport {
         bytes: done,
@@ -243,8 +367,7 @@ mod tests {
         format!("{:x}", hasher.finalize())
     }
 
-    fn serve(listener: TcpListener, body: Vec<u8>, seen: mpsc::Sender<String>) {
-        let (mut socket, _) = listener.accept().unwrap();
+    fn read_request(socket: &mut std::net::TcpStream) -> String {
         let mut raw = Vec::new();
         let mut buffer = [0u8; 4096];
         loop {
@@ -257,7 +380,12 @@ mod tests {
                 break;
             }
         }
-        let request = String::from_utf8_lossy(&raw).to_string();
+        String::from_utf8_lossy(&raw).to_string()
+    }
+
+    fn serve(listener: TcpListener, body: Vec<u8>, seen: mpsc::Sender<String>) {
+        let (mut socket, _) = listener.accept().unwrap();
+        let request = read_request(&mut socket);
         seen.send(request.clone()).unwrap();
         let range = request.lines().find_map(|line| {
             line.to_ascii_lowercase()
@@ -404,5 +532,171 @@ mod tests {
         assert_eq!(parse_content_range("bytes 10-19/20"), Some((10, Some(20))));
         assert_eq!(parse_content_range("bytes 10-19/*"), Some((10, None)));
         assert_eq!(parse_content_range("items 10-19/20"), None);
+    }
+
+    /// 脚本化源：按顺序为每次连接给出预设响应，用来观察客户端到底重试了几次、带没带 Range。
+    enum Reply {
+        Status(u16),
+        Full,
+        /// 声明完整长度却只发一半就关连接——真实的"传到一半断了"。
+        Truncated,
+    }
+
+    fn serve_script(
+        listener: TcpListener,
+        body: Vec<u8>,
+        replies: Vec<Reply>,
+        seen: mpsc::Sender<String>,
+    ) {
+        for reply in replies {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            seen.send(request.clone()).unwrap();
+            let range = request.lines().find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("range: bytes=")
+                    .and_then(|value| value.trim().split('-').next()?.parse::<usize>().ok())
+            });
+            match reply {
+                Reply::Status(code) => {
+                    let _ = socket.write_all(
+                        format!(
+                            "HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    );
+                }
+                Reply::Full => {
+                    let total = body.len();
+                    let (status, start) = match range {
+                        Some(start) if start < total => ("206 Partial Content", start),
+                        _ => ("200 OK", 0),
+                    };
+                    let payload = &body[start..];
+                    let mut header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: \"v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n",
+                        payload.len()
+                    );
+                    if start > 0 {
+                        header.push_str(&format!(
+                            "Content-Range: bytes {start}-{}/{}\r\n",
+                            total - 1,
+                            total
+                        ));
+                    }
+                    header.push_str("\r\n");
+                    let _ = socket.write_all(header.as_bytes());
+                    let _ = socket.write_all(payload);
+                }
+                Reply::Truncated => {
+                    let total = body.len();
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nETag: \"v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = socket.write_all(header.as_bytes());
+                    let _ = socket.write_all(&body[..total / 2]);
+                    let _ = socket.flush();
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    }
+
+    fn scripted(listener: TcpListener, body: Vec<u8>, replies: Vec<Reply>) -> mpsc::Receiver<String> {
+        let (seen_tx, seen_rx) = mpsc::channel();
+        std::thread::spawn(move || serve_script(listener, body, replies, seen_tx));
+        seen_rx
+    }
+
+    /// 风险：源回 503 就整单失败——玩家看到"下载失败"却不知道再点一次就好。
+    #[tokio::test]
+    async fn retries_transient_status_then_succeeds() {
+        let dir = temp_dir("retry-503");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let digest = sha1(&body);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_rx = scripted(
+            listener,
+            body.clone(),
+            vec![Reply::Status(503), Reply::Full],
+        );
+
+        let report = download(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(report.resumed_from, 0);
+        assert_eq!(seen_rx.try_iter().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：把"包不存在"当成抖动重试四次——既拖时间又掩盖真实的源配置错误。
+    #[tokio::test]
+    async fn does_not_retry_client_error() {
+        let dir = temp_dir("retry-404");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_rx = scripted(listener, body, vec![Reply::Status(404)]);
+
+        let err = download(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.code, "LAUNCHER_INTERNAL");
+        assert!(err.detail.unwrap_or_default().contains("404"));
+        assert_eq!(seen_rx.try_iter().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：传输中途断流后从零重下——大包在弱网下永远下不完，且第二段起点不对就会拼出坏包。
+    #[tokio::test]
+    async fn retry_after_truncated_body_resumes_from_part() {
+        let dir = temp_dir("retry-truncated");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let digest = sha1(&body);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_rx = scripted(listener, body.clone(), vec![Reply::Truncated, Reply::Full]);
+
+        let report = download(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        let requests: Vec<String> = seen_rx.try_iter().collect();
+        assert_eq!(requests.len(), 2);
+        // 断在半路的字节数取决于内核何时把数据交给客户端，不锁具体值；只锁"从 .part 接着下"。
+        assert!(report.resumed_from > 0);
+        assert!(requests[1]
+            .to_ascii_lowercase()
+            .contains(&format!("range: bytes={}-", report.resumed_from)));
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
