@@ -1,17 +1,21 @@
 /**
- * Sakuga 特效层 —— 移植自 `Poboking/sakuga-vfx`（上游 `finktheartist/sakuga-vfx`，MIT）。
+ * Sakuga 特效层 —— 移植自 `Poboking/sakuga-vfx`（上游 `finktheartist/sakuga-vfx`，MIT），
+ * 形与词换成 Baka 自己的那一套：樱花、法阵、中文拟声字。
  *
- * 搬过来的只有内核，不是那套控件：
- *   · `Spring`——子步积分的弹簧（过冲后自己收住），控件的手感靠它，不靠缓动曲线；
+ * 搬过来的是内核，不是那套控件：
+ *   · `Spring`——子步积分的弹簧（过冲后自己收住），手感靠它，不靠缓动曲线；
  *   · 一张整屏 canvas + 一条共享时钟，**没东西在动就停 rAF、把画布摘掉**；
- *   · 四个特效：`burst`（冲击星）、`lines`（速度线）、`ticks`（楔形尖刺）、`shards`（晶屑）。
+ *   · "两色 + 一根线"的画法，以及"靠缩小离场、不靠淡出"这条。
  *
- * 没搬：漫画拟声字（`sfx`/`WORDS` 那一坨描出来的假名路径）。启动器的口吻是官方的，
- * 屏幕上突然蹦一个「ドン!」比不加更糟；同一条规矩也不允许效果承担任何玩家要读的信息。
+ * 形换成东方的语汇（原来的冲击星已经去掉——它在启动器上太吵，一按就整块白闪）：
+ *   `petal`  散开的樱瓣，替代爆炸
+ *   `ring`   一圈很有礼貌的气场
+ *   `word`   拟声字（**Baka 自己的词**，不是ドン那种假名）
+ *   `spell`  魔法阵：换主题时从指的地方铺开
  *
  * 三条纪律照抄上游（这是他们踩出来的，不是审美偏好）：
  *   ① **两个色 + 一根线**：每块形都是亮面、暗面、描边各一层，没有渐变、没有模糊；
- *   ② **靠缩/thin 离场，不靠淡出**：效果的 opacity 从头到尾是 1；
+ *   ② **靠缩/变细离场，不靠淡出**：效果的 opacity 从头到尾是 1；
  *   ③ **静息态什么都不画**：没有常驻动画，不按下去就没有像素。
  *
  * 调色只读 `--fx-*`（tokens.css 每个主题各给一份，且必须是能直接喂 canvas 的纯色值：
@@ -45,7 +49,14 @@ export class Spring {
   }
 }
 
-type Palette = { ink: string; paper: string; shade: string; accent: string };
+type Palette = {
+  ink: string;
+  paper: string;
+  shade: string;
+  accent: string;
+  petal: string;
+  petalDeep: string;
+};
 type Draw = (k: number, t: number) => void;
 type Effect = { life: number; t: number; draw: Draw };
 
@@ -72,6 +83,8 @@ function palette(): Palette {
     paper: read('--fx-paper', '#ffffff'),
     shade: read('--fx-shade', '#c3d8f7'),
     accent: read('--fx-accent', '#f0a0ba'),
+    petal: read('--fx-petal', '#f7c0d2'),
+    petalDeep: read('--fx-petal-deep', '#f0a0ba'),
   };
 }
 
@@ -170,193 +183,6 @@ function later(ms: number, fn: () => void): void {
   start();
 }
 
-/* ------------------------------ 形 ------------------------------ */
-
-let pal: Palette = palette();
-
-/** 线 + 暗面 + 侧面亮面：所有实心形都走这一条，形状本身只提供路径。 */
-function shape(path: Path2D, lw: number, off: number, fill: string): void {
-  if (!ctx) return;
-  ctx.save();
-  ctx.lineWidth = lw * 2;
-  ctx.strokeStyle = pal.ink;
-  ctx.stroke(path);
-  ctx.restore();
-  ctx.save();
-  ctx.clip(path);
-  ctx.fillStyle = pal.shade;
-  ctx.fillRect(-1e4, -1e4, 2e4, 2e4);
-  ctx.translate(-off * 0.7, -off);
-  ctx.fillStyle = fill;
-  ctx.fill(path);
-  ctx.restore();
-}
-
-/** 冲击星：粉针先开，暗色大星跟上，亮色星压在描边上；中间**一开始就掏空**。
- *
- * 上游的星是实心的、靠"空洞慢慢长大"离场，那是给几十像素见方的按钮准备的。启动器的
- * 启动键只有 30–40 像素高，实心星会把标签整个盖住，看起来像界面崩了一帧；这里改成
- * 从头就带一个圆孔（evenodd 挖洞），星是绕过按钮炸开的环，标签始终透出来。
- * 离场仍照上游的规矩——整颗星缩到零，不靠淡出。 */
-function burst(x: number, y: number, { r = 44, spikes = 11, life = 0.36 } = {}): void {
-  const jags = Array.from({ length: spikes * 2 }, (_, i) =>
-    i % 2 ? rnd(0.46, 0.6) : rnd(0.78, 1.12),
-  );
-  const rot = rnd(TAU);
-  const pins = Array.from({ length: 8 }, (_, i) => ({
-    a: (i / 8) * TAU + rnd(0.5),
-    l: rnd(1.25, 1.75),
-    w: rnd(0.03, 0.055),
-  }));
-
-  const star = (R: number, turn: number) => {
-    const p = new Path2D();
-    jags.forEach((m, i) => {
-      const a = rot + turn + (i / jags.length) * TAU;
-      const rr = R * m;
-      p[i ? 'lineTo' : 'moveTo'](x + Math.cos(a) * rr, y + Math.sin(a) * rr);
-    });
-    p.closePath();
-    // 挖孔：单独一条子路径，evenodd 下与星重叠的部分即空。不能直接 arc 接上去，
-    // 那样会从闭合点拉一条半径线出来，描边时看得见。
-    const hole = new Path2D();
-    hole.arc(x, y, R * 0.48, 0, TAU);
-    p.addPath(hole);
-    return p;
-  };
-
-  add(life, (k) => {
-    if (!ctx) return;
-    // 先长满（前 25%），再缩到零（后 45%）。
-    const grow = outCubic(clamp(k / 0.25));
-    const fade = 1 - inCubic(clamp((k - 0.55) / 0.45));
-    const R = r * grow * fade;
-    const ring = R * 0.48;
-
-    ctx.save();
-    ctx.fillStyle = pal.accent;
-    ctx.beginPath();
-    for (const n of pins) {
-      const l = R * n.l;
-      if (l <= ring) continue;
-      ctx.moveTo(x + Math.cos(n.a - n.w) * ring, y + Math.sin(n.a - n.w) * ring);
-      ctx.lineTo(x + Math.cos(n.a) * l, y + Math.sin(n.a) * l);
-      ctx.lineTo(x + Math.cos(n.a + n.w) * ring, y + Math.sin(n.a + n.w) * ring);
-    }
-    ctx.fill();
-    ctx.restore();
-
-    if (R < 1) return;
-    ctx.save();
-    ctx.fillStyle = pal.shade;
-    ctx.fill(star(R * 1.12, 0.19), 'evenodd');
-    ctx.fillStyle = pal.paper;
-    ctx.fill(star(R * 0.86, 0), 'evenodd');
-    ctx.strokeStyle = pal.ink;
-    ctx.lineWidth = Math.max(0.6, 1.3 * fade);
-    ctx.stroke(star(R * 0.86, 0));
-    ctx.restore();
-  });
-}
-
-/** 速度线：一根根射出去、顺手变细。方向按弧度给，`spread` 是横向散开的像素。 */
-function lines(
-  x: number,
-  y: number,
-  { n = 7, dir = Math.PI, len = 46, spread = 26, life = 0.3 } = {},
-): void {
-  for (let i = 0; i < n; i++) {
-    const off = rnd(-spread, spread);
-    const l = len * rnd(0.5, 1.3);
-    const delay = rnd(0, 0.25);
-    const w = rnd(1, 2.6);
-    add(life, (k) => {
-      if (!ctx) return;
-      const kk = clamp((k - delay) / (1 - delay));
-      const a = outCubic(kk);
-      const b = inCubic(kk);
-      const px = x - Math.sin(dir) * off;
-      const py = y + Math.cos(dir) * off;
-      ctx.strokeStyle = pal.ink;
-      ctx.lineWidth = w * (1 - b);
-      ctx.beginPath();
-      ctx.moveTo(px + Math.cos(dir) * l * b * 1.4, py + Math.sin(dir) * l * b * 1.4);
-      ctx.lineTo(px + Math.cos(dir) * l * (0.2 + a * 1.2), py + Math.sin(dir) * l * (0.2 + a * 1.2));
-      if (kk > 0) ctx.stroke();
-    });
-  }
-}
-
-/** 楔形尖刺：几个小三角指向某处再飞出去。 */
-function ticks(
-  x: number,
-  y: number,
-  { n = 3, r = 16, len = 9, dir = -0.9, life = 0.4, fan = 0.42 } = {},
-): void {
-  add(life, (k) => {
-    if (!ctx) return;
-    const a = outCubic(clamp(k / 0.5));
-    const b = inCubic(clamp((k - 0.4) / 0.6));
-    ctx.save();
-    ctx.fillStyle = pal.accent;
-    ctx.beginPath();
-    for (let i = 0; i < n; i++) {
-      const an = dir + (i - (n - 1) / 2) * fan;
-      const r0 = r + len * b * 1.25;
-      const r1 = r + len * a * 1.25;
-      const hw = 0.07 + 2.2 / (r1 + 8);
-      if (r1 - r0 < 0.6) continue;
-      ctx.moveTo(x + Math.cos(an) * r0, y + Math.sin(an) * r0);
-      ctx.lineTo(x + Math.cos(an - hw) * r1, y + Math.sin(an - hw) * r1);
-      ctx.lineTo(x + Math.cos(an + hw) * r1, y + Math.sin(an + hw) * r1);
-      ctx.closePath();
-    }
-    ctx.fill();
-    ctx.restore();
-  });
-}
-
-/** 晶屑：带一条棱线的长碎片，翻滚着下坠。 */
-function shards(
-  x: number,
-  y: number,
-  { n = 7, speed = 190, size = 5, life = 0.75, dir = -Math.PI / 2, arc = Math.PI, grav = 420 } = {},
-): void {
-  for (let i = 0; i < n; i++) {
-    const a = dir + rnd(-arc, arc) / 2;
-    const v = speed * rnd(0.5, 1.15);
-    const s = size * rnd(0.6, 1.4);
-    const spin = rnd(-7, 7);
-    const pts = [
-      [-1.4, 0.1],
-      [-0.6, -0.7],
-      [1.2, -0.45],
-      [1.5, 0.15],
-      [0.4, 0.75],
-    ].map(([px, py]) => [px * rnd(0.8, 1.2), py * rnd(0.8, 1.2)]);
-    add(life * rnd(0.7, 1), (k, t) => {
-      if (!ctx) return;
-      const px = x + Math.cos(a) * v * t;
-      const py = y + Math.sin(a) * v * t + grav * t * t;
-      const sc = s * (1 - inCubic(clamp((k - 0.6) / 0.4)));
-      ctx.translate(px, py);
-      ctx.rotate(spin * t + a);
-      const p = new Path2D();
-      pts.forEach(([u, w], q) => p[q ? 'lineTo' : 'moveTo'](u * sc, w * sc));
-      p.closePath();
-      shape(p, 1.1, sc * 0.45, pal.paper);
-      if (sc > 2.5) {
-        ctx.strokeStyle = pal.ink;
-        ctx.lineWidth = 0.9;
-        ctx.beginPath();
-        ctx.moveTo(pts[1][0] * sc, pts[1][1] * sc);
-        ctx.lineTo(pts[4][0] * sc, pts[4][1] * sc);
-        ctx.stroke();
-      }
-    });
-  }
-}
-
 /**
  * 挂一帧回调到共享时钟上，返回解绑函数。
  *
@@ -369,6 +195,196 @@ export function onFrame(fn: (dt: number) => void): () => void {
   return () => {
     frames.delete(fn);
   };
+}
+
+/* ------------------------------ 形 ------------------------------ */
+
+let pal: Palette = palette();
+
+/**
+ * 一片花瓣：上沿带一个缺口、下沿收成圆肩——樱瓣和"粉色胶囊"的区别全在那个缺口上，
+ * 6 像素的尺寸也认得出。两色各一层（深的在外、浅的在内缩一点），不描边：
+ * 那么小的形描一圈线只会糊成一团。
+ */
+function petalShape(): Path2D {
+  const p = new Path2D();
+  p.moveTo(0, -0.86);
+  p.bezierCurveTo(0.36, -1.02, 0.94, -0.7, 0.86, -0.1);
+  p.bezierCurveTo(0.79, 0.46, 0.42, 0.9, 0, 1);
+  p.bezierCurveTo(-0.42, 0.9, -0.79, 0.46, -0.86, -0.1);
+  p.bezierCurveTo(-0.94, -0.7, -0.36, -1.02, 0, -0.86);
+  p.closePath();
+  return p;
+}
+
+const PETAL = petalShape();
+
+/**
+ * 散开的樱瓣：从一点飘出去，落得慢、摆得轻，最后缩没。
+ *
+ * `pad` 让它们**从一片区域里冒出来**而不是同一点：全堆在一个像素上就是一团粉色，
+ * 看不出是花瓣。`stagger` 一枚一枚放，像被风带着走，不是一口气喷出去。
+ */
+function petals(
+  x: number,
+  y: number,
+  { n = 7, speed = 130, size = 6, life = 1.2, lift = 1, pad = 0, stagger = 0, spread = 0 } = {},
+): void {
+  for (let i = 0; i < n; i++) {
+    const a = -Math.PI / 2 + rnd(-1.5, 1.5) * lift;
+    const v = speed * rnd(0.45, 1);
+    const s = size * rnd(0.65, 1.35);
+    const spin = rnd(-2.6, 2.6);
+    const sway = rnd(0.4, 1.1);
+    const ph = rnd(TAU);
+    const lf = life * rnd(0.75, 1.15);
+    // 起手就离原点 `spread` 那么远：花瓣从第一帧就各走各的方向，
+    // 否则前 100ms 全叠在同一个像素上，看着像一串葡萄。
+    const r0 = rnd(0, spread);
+    const x0 = x + rnd(-pad, pad) + Math.cos(a) * r0;
+    const y0 = y + rnd(-pad * 0.35, pad * 0.35) + Math.sin(a) * r0;
+    const emit = () =>
+      add(lf, (k, t) => {
+        if (!ctx) return;
+        const px = x0 + Math.cos(a) * v * t + Math.sin(t * 3.4 * sway + ph) * 7;
+        const py = y0 + Math.sin(a) * v * t + 46 * t * t;
+        const sc = s * (1 - inCubic(clamp((k - 0.62) / 0.38)));
+        if (sc < 0.4) return;
+        ctx.translate(px, py);
+        ctx.rotate(spin * t + ph);
+        ctx.scale(sc, sc);
+        ctx.fillStyle = pal.petalDeep;
+        ctx.fill(PETAL);
+        ctx.scale(0.62, 0.62);
+        ctx.fillStyle = pal.petal;
+        ctx.fill(PETAL);
+      });
+    if (stagger > 0 && i > 0) later(i * stagger, emit);
+    else emit();
+  }
+}
+
+/** 一圈很轻的气场：向外扩、同时变细。比爆炸安静一个数量级，正好垫在樱瓣底下。 */
+function ring(x: number, y: number, { r = 26, life = 0.42, width = 1.6 } = {}): void {
+  add(life, (k) => {
+    if (!ctx) return;
+    const a = outCubic(clamp(k / 0.5));
+    const b = inCubic(clamp((k - 0.35) / 0.65));
+    ctx.strokeStyle = pal.accent;
+    ctx.lineWidth = width * (1 - b);
+    if (ctx.lineWidth <= 0.25) return;
+    ctx.beginPath();
+    ctx.arc(x, y, r * (0.35 + a * 0.75), 0, TAU);
+    ctx.stroke();
+  });
+}
+
+/**
+ * 拟声字。词由调用方给（写在 `copy` 里，见 `fx.start`），这里只管画：
+ * 纸色字身 + 一圈墨线（**不填色块、不加投影**）。
+ *
+ * 两个尺寸纪律，都是试出来的：
+ *   ① 字号必须踏实（≥40px）：中文「唰」十来笔，30px 以下笔画互相咬住，只剩一团墨；
+ *   ② 不做斜切：`transform` 斜 0.12 在 40px 上还能看，在小键上会立刻糊成色块。
+ *
+ * 位置默认在元素**左边**：按钮上的字是给玩家读的，拟声字不许压住它。
+ */
+function word(
+  text: string,
+  x: number,
+  y: number,
+  { size = 44, rot = -0.05, life = 0.62 } = {},
+): void {
+  const s = new Spring(0.35, 380, 15);
+  s.to = 1;
+  add(life, (k) => {
+    if (!ctx) return;
+    s.step(1 / 60);
+    // 1 → 0：最后三成缩回去，和上游"离场靠缩"一致。
+    const leave = 1 - inCubic(clamp((k - 0.7) / 0.3));
+    const scale = s.x * leave;
+    if (scale <= 0.02) return;
+    ctx.translate(x, y - (1 - leave) * 10);
+    ctx.rotate(rot);
+    ctx.scale(scale, scale);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = `900 ${size}px "Noto Sans SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif`;
+
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = Math.max(2.5, size * 0.11);
+    ctx.strokeStyle = pal.ink;
+    ctx.strokeText(text, 0, 0);
+    // 字身必须是樱色：白字身落在白色卡片上只剩一圈墨线，读起来像空心的线框。
+    ctx.fillStyle = pal.accent;
+    ctx.fillText(text, 0, 0);
+  });
+}
+
+/**
+ * 魔法阵：换主题时从点击处铺开。三圈 + 外圈刻度 + 一枚五芒星 + 六颗弹幕。
+ *
+ * 只画线、不填色：它要铺满半个屏幕，填色就成了遮罩。转速压得很低（0.5 rad/s），
+ * 一秒里转不到 30 度——看得见在转，但不至于晃眼。
+ */
+function spell(x: number, y: number, { r = 180, life = 1.05 } = {}): void {
+  const ticks = 24;
+  add(life, (k, t) => {
+    if (!ctx) return;
+    const grow = outCubic(clamp(k / 0.4));
+    const fade = 1 - inCubic(clamp((k - 0.55) / 0.45));
+    const R = r * (0.5 + grow * 0.5) * (0.86 + fade * 0.14);
+    const lw = Math.max(0.4, 1.5 * fade);
+    const turn = t * 0.5;
+
+    ctx.strokeStyle = pal.accent;
+    ctx.lineWidth = lw;
+    for (const [i, scale] of [0.34, 0.62, 0.94].entries()) {
+      ctx.beginPath();
+      ctx.arc(x, y, R * scale, 0, TAU);
+      ctx.stroke();
+      // 内两圈各带一小段刻度，够让人读出"这是个阵"而不是"三个圆"。
+      if (i < 2) {
+        for (let q = 0; q < 6; q++) {
+          const a = turn * (i % 2 ? 1 : -1) + (q / 6) * TAU;
+          ctx.beginPath();
+          ctx.moveTo(x + Math.cos(a) * R * scale, y + Math.sin(a) * R * scale);
+          ctx.lineTo(x + Math.cos(a) * R * (scale + 0.09), y + Math.sin(a) * R * (scale + 0.09));
+          ctx.stroke();
+        }
+      }
+    }
+
+    // 外圈刻度
+    for (let i = 0; i < ticks; i++) {
+      const a = turn + (i / ticks) * TAU;
+      const len = i % 3 === 0 ? 0.12 : 0.06;
+      ctx.beginPath();
+      ctx.moveTo(x + Math.cos(a) * R, y + Math.sin(a) * R);
+      ctx.lineTo(x + Math.cos(a) * R * (1 - len), y + Math.sin(a) * R * (1 - len));
+      ctx.stroke();
+    }
+
+    // 五芒星：五个顶点隔一个连，就是一枚法阵的标准形。
+    ctx.beginPath();
+    for (let i = 0; i <= 5; i++) {
+      const a = turn + (-Math.PI / 2) + ((i * 2) % 5) * (TAU / 5);
+      const px = x + Math.cos(a) * R * 0.62;
+      const py = y + Math.sin(a) * R * 0.62;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // 六颗弹幕：点，不是圆环——远看是星星点点，近看才是弹。
+    ctx.fillStyle = pal.accent;
+    for (let i = 0; i < 6; i++) {
+      const a = -turn * 0.7 + (i / 6) * TAU;
+      ctx.beginPath();
+      ctx.arc(x + Math.cos(a) * R * 0.94, y + Math.sin(a) * R * 0.94, Math.max(1, 2.2 * fade), 0, TAU);
+      ctx.fill();
+    }
+  });
 }
 
 /* ------------------------------ 对外 ------------------------------ */
@@ -426,51 +442,98 @@ export function squashPress(el: HTMLElement | null, { low = 0.88, wide = 0.5 } =
   };
 }
 
-/**
- * 一记冲击帧：星在按钮上炸开，速度线从两侧扫出，晶屑翻着落下去。
- *
- * 节拍照上游的按钮：先「预兆」（尖端楔形在按钮上沿扎一下），再「命中」（星 + 速度线），
- * 最后「跟随」（晶屑与更小的星）。一次反应只讲一件事，所以这里不叠第二套特效。
- */
-export function impact(el: HTMLElement | null): void {
-  if (!el || calm()) return;
-  pal = palette();
-  play(el.getBoundingClientRect());
+/** 元素中心点，屏外返回 null。 */
+function visibleCenter(el: HTMLElement | null): { x: number; y: number; w: number; h: number } | null {
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  if (r.width === 0 || r.bottom < 0 || r.top > innerHeight) return null;
+  return { x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height };
 }
 
-function play(rect: DOMRect): void {
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  // 尺寸跟着按钮走，且刻意压在"刚好盖住按钮"这一档：库页一行只有 30 来像素高，
-  // 星再大就会同时压住上下两行，读起来是"这整页炸了"，不是"这个键按了"。
-  const r = clamp(rect.height * 0.82, 26, 44);
-
-  ticks(cx, rect.top - 4, { dir: -Math.PI / 2, n: 3, r: 4, len: 11, fan: 0.5, life: 0.34 });
-  burst(cx, cy, { r, spikes: 11, life: 0.4 });
-  lines(cx - rect.width * 0.44, cy, { n: 3, dir: Math.PI, len: 22, spread: 7, life: 0.24 });
-  lines(cx + rect.width * 0.44, cy, { n: 3, dir: 0, len: 22, spread: 7, life: 0.24 });
-  // 晶屑只在该行旁边落：飞得远、活得久就不是"跟着落下去"，是屏幕上多了几片不会走的杂点。
-  shards(cx, cy, { n: 6, speed: 110, size: 5, life: 0.45, arc: Math.PI, dir: Math.PI / 2, grav: 640 });
-  later(150, () => {
-    ticks(rect.right + 6, rect.top + 2, { dir: -0.6, n: 2, r: 4, len: 16, life: 0.4 });
-    ticks(rect.left - 6, rect.bottom - 2, { dir: 2.5, n: 2, r: 4, len: 16, life: 0.4 });
+/**
+ * 按下"启动"那一拍：樱瓣散开、一圈气场、一声拟声字。
+ *
+ * 这一版把原来的冲击星彻底去掉了。星是"爆炸"，启动器一天按十几次，每次都白屏一闪
+ * 太吵——樱瓣是"出发"，同样有存在感，但落得下去。三样东西按节拍错开 40ms 出现，
+ * 不是一起糊上去。
+ *
+ * 拟声字摆在按钮**左边那片空地上**，右端离按钮 12px、与按钮中线齐平：行里和详情页的
+ * 主按钮右边都是卡片边，左边才是留白；压在按钮上会盖住「启动」，画到卡片顶边之外又
+ * 像贴纸没贴住。左边塞不下（按钮已经贴左沿）才退回按钮上方。
+ */
+export function launch(el: HTMLElement | null, text?: string): void {
+  if (!el || calm()) return;
+  const at = visibleCenter(el);
+  if (!at) return;
+  pal = palette();
+  // 樱瓣从按钮**上沿**冒，不从按钮中心冒：中心起就是一团粉色糊在「启动」二字上，
+  // 那一瞬正好是最该看清按下去了没有的瞬间。
+  petals(at.x, at.y - at.h * 0.5, {
+    n: 7,
+    speed: 115,
+    size: 6.5,
+    life: 1.05,
+    pad: at.w * 0.3,
+    stagger: 16,
+    spread: 12,
   });
+  ring(at.x, at.y, { r: Math.max(16, at.h * 0.62), life: 0.36 });
+  if (text) {
+    // 字号跟按钮高走、而且可以比按钮更大：拟声字本来就该压过被它修饰的东西。
+    const size = clamp(at.h * 1.15, 34, 48);
+    const wide = size * [...text].length * 1.02;
+    const beside = at.x - at.w / 2 - 14 - wide / 2;
+    const fits = beside - wide / 2 > 8;
+    const x = fits ? beside : clamp(at.x, wide / 2 + 8, innerWidth - wide / 2 - 8);
+    const y = fits ? at.y - 2 : Math.max(size * 0.62 + 6, at.y - at.h / 2 - size * 0.68);
+    later(40, () => {
+      word(text, x, y, { size, life: 0.66 });
+    });
+  }
 }
 
 /**
- * 收尾的小爆点：进度条走完、安装结束时在行的右端炸一枚硬币大小的星。
+ * 收尾那一拍：安装装完时在行右端开一朵小的。
  *
- * 比按钮那一记小一个数量级，而且只在元素**真的在屏幕上**时才画：安装动辄几分钟，
- * 玩家很可能已经翻到别的页了，那时候炸给谁看——更别提画布会被重新挂起来又摘掉。
+ * 只开花、不放字：行里那一带正是进度与文件名，字压上去就是把玩家要读的东西糊了。
+ * 只在元素**真的在屏幕上**时才画：安装动辄几分钟，玩家很可能已经翻到别的页了，
+ * 那时候开给谁看——更别提画布会被重新挂起来又摘掉。
  */
-export function flourish(el: HTMLElement | null): void {
+export function complete(el: HTMLElement | null): void {
   if (!el || calm()) return;
-  const rect = el.getBoundingClientRect();
-  if (rect.width === 0 || rect.bottom < 0 || rect.top > innerHeight) return;
+  const at = visibleCenter(el);
+  if (!at) return;
   pal = palette();
-  const x = Math.min(rect.right - 4, innerWidth - 6);
-  const y = rect.top + rect.height / 2;
-  burst(x, y, { r: 17, spikes: 9, life: 0.3 });
-  shards(x, y, { n: 4, speed: 90, size: 4, life: 0.38, arc: Math.PI, dir: -Math.PI / 2, grav: 520 });
-  lines(x - 12, y, { n: 2, dir: Math.PI, len: 16, spread: 3, life: 0.2 });
+  const x = Math.min(at.x, innerWidth - 24);
+  petals(x, at.y, { n: 4, speed: 90, size: 5.5, life: 1, lift: 0.6 });
+  ring(x, at.y, { r: 14, life: 0.34, width: 1.2 });
+}
+
+/**
+ * 换主题时的魔法阵。减动效时不画，主题照样换。
+ *
+ * 圆心尽量贴着被点的按钮，但**整枚阵必须落在视口里**：换主题的键在左下角，
+ * 照原样画就是一角残缺的弧线，看着像渲染坏了。所以把圆心夹进 `[r, 视口-r]`——
+ * 圆还是从那个方向长出来的，但整枚阵看得见。
+ *
+ * 起画要等揭示推到大半：View Transition 的快照在**顶层**，此刻画在 canvas 上的东西
+ * 会被那张快照整个盖住，早画等于白画。等 240ms（揭示 300ms）刚好接上——圆铺开，
+ * 阵在里面转起来，读起来是"旧世界被卷走、新世界带着阵出现"，而不是两件事同时抢眼。
+ */
+export function spellFrom(el: Element | null): void {
+  if (calm()) return;
+  const r = el && 'getBoundingClientRect' in el ? el.getBoundingClientRect() : null;
+  const raw = {
+    x: r && r.width > 0 ? r.left + r.width / 2 : innerWidth / 2,
+    y: r && r.height > 0 ? r.top + r.height / 2 : innerHeight / 2,
+  };
+  later(240, () => {
+    pal = palette();
+    const radius = clamp(Math.min(innerWidth, innerHeight) * 0.24, 130, 230);
+    spell(
+      clamp(raw.x, radius, Math.max(radius, innerWidth - radius)),
+      clamp(raw.y, radius, Math.max(radius, innerHeight - radius)),
+      { r: radius },
+    );
+  });
 }

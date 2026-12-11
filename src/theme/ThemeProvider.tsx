@@ -21,6 +21,7 @@ import {
   type ThemePref,
 } from './themes';
 import { centerOf, runWithReveal } from './reveal';
+import { spellFrom } from '../effects/sakuga';
 import { syncWindowBackground } from '../desktop/window-appearance';
 
 type ThemeContextValue = {
@@ -106,6 +107,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         document.documentElement.setAttribute(THEME_ATTR, resolveTheme(next));
         flushSync(() => setPref(next));
       }, centerOf(origin));
+      // 法阵从同一个圆心铺开；揭示没走（旧内核/减动效）时它自己会等 240ms，无所谓。
+      spellFrom(origin ?? null);
     },
     [system],
   );

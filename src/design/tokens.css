@@ -223,6 +223,9 @@
   --fx-shade: var(--palette-azure-300);
   --fx-ink: var(--palette-navy-900);
   --fx-accent: var(--palette-sakura-400);
+  /* 樱瓣的两色不跟主题走：它就是这个社区的颜色，换主题也不该变成蓝的。 */
+  --fx-petal: var(--palette-sakura-300);
+  --fx-petal-deep: var(--palette-sakura-400);
 
   /* 阴影分三层：贴边 1px 定形、中段 8px 定高、外圈 24px 定距。单层大模糊只会糊成一团。 */
   --shadow-1:
@@ -273,6 +276,8 @@
   --fx-shade: var(--palette-lunar-300);
   --fx-ink: var(--palette-ink-980);
   --fx-accent: var(--palette-sakura-400);
+  --fx-petal: var(--palette-sakura-300);
+  --fx-petal-deep: var(--palette-sakura-400);
 
   /* 阴影分三层：贴边 1px 定形、中段 8px 定高、外圈 24px 定距。单层大模糊只会糊成一团。 */
   --shadow-1:
@@ -321,6 +326,8 @@
   --fx-shade: var(--palette-lunar-300);
   --fx-ink: var(--palette-night-990);
   --fx-accent: var(--palette-sakura-400);
+  --fx-petal: var(--palette-sakura-300);
+  --fx-petal-deep: var(--palette-sakura-400);
 
   --shadow-1:
     0 1px 2px rgb(0 0 0 / 0.34),

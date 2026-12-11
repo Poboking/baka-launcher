@@ -11,7 +11,7 @@ import { useAsk } from '../components/Ask';
 import Loading from '../components/Loading';
 import { copy, exitReasonText, f, stateText } from '../copy';
 import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
-import { impact, squashPress } from '../effects/sakuga';
+import { launch, squashPress } from '../effects/sakuga';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
 import { toneOf } from '../lib/tone';
 import { usePlatformCaps } from '../lib/caps';
@@ -118,7 +118,7 @@ export default function InstanceView({
     try {
       if (running) await processApi.stop(instanceId);
       else {
-        impact(launchRef.current);
+        launch(launchRef.current, copy.fx.start);
         await processApi.start(instanceId);
       }
       await Promise.all([refreshProcesses(), refreshLibrary(), refreshTasks()]);

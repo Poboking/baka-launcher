@@ -7,7 +7,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { process as processApi } from '../api/client';
-import { flourish, impact, squashPress } from '../effects/sakuga';
+import { complete, launch, squashPress } from '../effects/sakuga';
 import { useProgressChase } from '../effects/chase';
 import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
@@ -66,7 +66,7 @@ function InstanceRow({
   // 不会"啪"地闪过去。宽度逐帧写进 DOM，不进 state（否则整行每帧重渲染）。
   const barRef = useProgressChase(percent);
 
-  // 装完那一拍：任务从有到无、且最后停在 ≥95%，就算收工——在行右端炸一枚小星。
+  // 装完那一拍：任务从有到无、且最后停在 ≥95%，就算收工——在行左端开一朵小樱。
   // 停在半路的（失败/取消）不放，那会让"没装成"看起来像成功。
   const rowRef = useRef<HTMLLIElement>(null);
   const lastPercent = useRef(0);
@@ -77,11 +77,11 @@ function InstanceRow({
     hadTask.current = task !== undefined;
     if (was && !task && lastPercent.current >= 95) {
       lastPercent.current = 0;
-      flourish(rowRef.current);
+      complete(rowRef.current);
     }
   }, [task, percent]);
 
-  // 启动键是弹簧按压（按住压扁、松开过冲），点击那一拍在按钮上炸一记冲击帧。
+  // 启动键是弹簧按压（按住压扁、松开过冲），按下那一拍散一撮樱瓣。
   // 效果只装饰，`toggle` 该怎么走还怎么走——删掉这两行，行为一字不变。
   const launchRef = useRef<HTMLButtonElement>(null);
   const attachLaunch = useCallback((el: HTMLButtonElement | null) => {
@@ -94,7 +94,7 @@ function InstanceRow({
     try {
       if (running) await processApi.stop(item.id);
       else {
-        impact(launchRef.current);
+        launch(launchRef.current, copy.fx.start);
         await processApi.start(item.id);
       }
       await Promise.all([refreshLibrary(), refreshTasks()]);

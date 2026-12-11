@@ -1,11 +1,14 @@
 {
   "meta": {
     "locale": "zh-CN",
-    "tone": "官方、正式、简洁、易懂"
+    "tone": "简洁、清楚、不摆架子；东方社区的伙伴，不是厂商公告"
   },
   "app": {
     "title": "Baka Launcher",
-    "tagline": "eraTW"
+    "tagline": "东方 era 系启动器"
+  },
+  "fx": {
+    "start": "唰！"
   },
   "nav": {
     "library": "库",
