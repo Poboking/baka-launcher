@@ -6,17 +6,22 @@ import { useEffect, useState } from 'react';
 
 import { copy, f } from '../copy';
 import { checkForUpdate, downloadUpdate, restartForUpdate } from '../lib/updater';
-import type { UpdateOutcome } from '../lib/updater';
+import type { UpdateInfo, UpdateOutcome } from '../lib/updater';
 
 interface Props {
   onClose: () => void;
+  /** 静默检查已经找到的版本：直接用，不再多打一次网络请求。 */
+  initial?: UpdateInfo | null;
 }
 
-export default function UpdateDialog({ onClose }: Props) {
-  const [state, setState] = useState<UpdateOutcome>({ phase: 'checking' });
+export default function UpdateDialog({ onClose, initial }: Props) {
+  const [state, setState] = useState<UpdateOutcome>(() =>
+    initial ? { phase: 'available', info: initial } : { phase: 'checking' },
+  );
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    if (initial) return;
     let alive = true;
     void (async () => {
       try {
@@ -31,7 +36,7 @@ export default function UpdateDialog({ onClose }: Props) {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [initial]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {

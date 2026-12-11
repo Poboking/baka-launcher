@@ -24,7 +24,8 @@ import {
   IconUpdate,
   IconWorkshop,
 } from './components/icons';
-import { updateSupported } from './lib/updater';
+import { checkInBackground, SILENT_CHECK_DELAY_MS, updateSupported } from './lib/updater';
+import type { UpdateInfo } from './lib/updater';
 
 const LibraryView = lazy(() => import('./views/LibraryView'));
 const InstanceView = lazy(() => import('./views/InstanceView'));
@@ -83,6 +84,9 @@ export default function App() {
   const { pref, cycle: cycleTheme } = useTheme();
   const { items } = useLibrary();
   const { all: tasks } = useTasks();
+  // 静默查到的版本：只用来点一颗红点，不预下载、不打断玩家。
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateDot, setUpdateDot] = useState(false);
 
   const prefName = copy.theme[pref];
   const themeLabel = f(copy.theme.switch, { name: prefName });
@@ -104,6 +108,21 @@ export default function App() {
       cancelAnimationFrame(frame);
       window.clearTimeout(timer);
     };
+  }, []);
+
+  // 静默查一次更新：首帧 90 s 之后，24 小时最多一次，找到就点红点。
+  // 这条路径不 await、不弹窗、失败静默——冷启动仍然零网络。
+  useEffect(() => {
+    if (!updateSupported()) return;
+    const timer = window.setTimeout(() => {
+      void checkInBackground().then((outcome) => {
+        if (outcome?.phase === 'available' && outcome.info) {
+          setUpdateInfo(outcome.info);
+          setUpdateDot(true);
+        }
+      });
+    }, SILENT_CHECK_DELAY_MS);
+    return () => window.clearTimeout(timer);
   }, []);
 
   // 宿主拦下了关窗：有游戏在跑。问一句再关——关启动器会连带结束它们。
@@ -190,10 +209,18 @@ export default function App() {
           {updateSupported() && (
             <button
               type="button"
-              className="rail-item"
-              title={copy.update.check}
+              className={updateDot ? 'rail-item has-dot' : 'rail-item'}
+              title={
+                updateInfo
+                  ? f(copy.update.checkNew, { version: updateInfo.version })
+                  : copy.update.check
+              }
               aria-label={copy.update.check}
-              onClick={() => setUpdateOpen(true)}
+              onClick={() => {
+                setUpdateOpen(true);
+                // 红点只表示"你没看见过"；点开就算看见，不再重弹。
+                setUpdateDot(false);
+              }}
             >
               <IconUpdate />
             </button>
@@ -271,7 +298,7 @@ export default function App() {
       {askNode}
       {updateOpen && (
         <Suspense fallback={null}>
-          <UpdateDialog onClose={() => setUpdateOpen(false)} />
+          <UpdateDialog initial={updateInfo} onClose={() => setUpdateOpen(false)} />
         </Suspense>
       )}
     </div>

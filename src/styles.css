@@ -90,6 +90,18 @@ body {
   background: var(--color-accent-soft);
 }
 
+/* 静默查到新版本：只在图标角上点一颗红点，不弹窗、不抢焦点。 */
+.rail-item.has-dot::after {
+  content: '';
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--color-danger);
+}
+
 .rail-tail {
   margin-top: auto;
   display: flex;
