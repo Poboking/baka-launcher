@@ -283,7 +283,7 @@ export default function InstanceView({
               onClick={() => void rename()}
               disabled={busy}
               aria-label={detailCopy.rename}
-              title={detailCopy.rename}
+              data-tip={detailCopy.rename}
             >
               ✎
             </button>

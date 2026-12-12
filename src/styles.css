@@ -57,6 +57,132 @@ body {
   background-color: var(--color-text-tertiary);
 }
 
+/* --------------------------- 系统组件的替身 --------------------------- */
+
+/* 悬浮提示：替掉浏览器自带的 title 气泡。那一版是系统画的——系统字体、系统留白、
+   系统投影，深色主题里就是一块浅灰方块，和墨线纸片不是同一套东西。
+   只动 opacity 入场：定位靠 inline transform，动画若也动 transform 会把它冲掉。 */
+.tip {
+  position: fixed;
+  z-index: 80;
+  max-width: 320px;
+  padding: 5px 9px;
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-hard);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  animation: baka-pop-in var(--dur-1) var(--ease-out) both;
+}
+
+/* 右键菜单：替掉 Windows 的右键菜单。只在输入框里出现——那里是文本编辑语义，
+   不给等于把粘贴一起删了。菜单本体用 2px 墨线 + 6px 硬投影，和确认框同一个层级。 */
+.ctx {
+  position: fixed;
+  z-index: 90;
+  min-width: 116px;
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+  border: var(--stroke-strong) solid var(--color-ink);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: 0 6px 0 var(--color-ink);
+  animation: baka-pop-in var(--dur-0) var(--ease-out) both;
+}
+
+.ctx-item {
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.ctx-item:hover {
+  background: var(--color-surface-hover);
+}
+
+.ctx-item:active {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.ctx-rule {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--color-border);
+}
+
+/* 下拉：替掉原生 select 展开的系统列表。 */
+.pick {
+  position: relative;
+}
+
+.pick-trigger {
+  gap: var(--space-2);
+}
+
+.pick-caret {
+  flex: none;
+  width: 10px;
+  height: 6px;
+  transition: transform var(--dur-1) var(--ease-ui);
+}
+
+.pick-trigger[aria-expanded='true'] .pick-caret {
+  transform: rotate(180deg);
+}
+
+.pick-list {
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  right: 0;
+  z-index: 30;
+  min-width: 100%;
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border: var(--stroke-strong) solid var(--color-ink);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: 0 6px 0 var(--color-ink);
+  animation: baka-pop-in var(--dur-1) var(--ease-out) both;
+}
+
+.pick-item {
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pick-item:hover {
+  background: var(--color-surface-hover);
+}
+
+.pick-item.is-active {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
 /* ------------------------------- 骨架 ------------------------------- */
 
 /* 图标栏 + 顶栏 + 舞台。栏是"框"，舞台是"纸"，两者靠底色差分层，不靠阴影。 */

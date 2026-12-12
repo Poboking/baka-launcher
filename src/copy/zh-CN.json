@@ -15,6 +15,12 @@
     "workshop": "工坊",
     "tasks": "任务"
   },
+  "menu": {
+    "cut": "剪切",
+    "copy": "复制",
+    "paste": "粘贴",
+    "selectAll": "全选"
+  },
   "theme": {
     "label": "外观",
     "ice": "冰蓝",

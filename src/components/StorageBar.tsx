@@ -88,7 +88,7 @@ export default function StorageBar() {
     <footer className="storage-bar">
       <div className="storage-main">
         <span className="storage-label">{copy.storage.label}</span>
-        <span className="storage-path" title={data.dataRoot}>
+        <span className="storage-path" data-tip={data.dataRoot}>
           {data.dataRoot}
         </span>
         <span className="storage-size">{formatBytes(data.totalBytes)}</span>

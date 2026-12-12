@@ -15,6 +15,7 @@ import type {
   WorkshopUpdate,
 } from '../api/types';
 import { useAsk } from '../components/Ask';
+import Pick from '../components/Pick';
 import { copy, f } from '../copy';
 import brand from '../assets/brand.png';
 import { formatBytes } from '../lib/format';
@@ -459,18 +460,12 @@ export default function WorkshopView() {
         </span>
         <div className="view-actions">
           {instances.length > 0 && (
-            <select
-              className="button ghost"
+            <Pick
               value={instanceId}
-              onChange={(event) => setInstanceId(event.target.value)}
-              aria-label={copy.workshop.pickInstance}
-            >
-              {instances.map((item: InstanceDto) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
+              label={copy.workshop.pickInstance}
+              options={instances.map((item: InstanceDto) => ({ value: item.id, label: item.name }))}
+              onChange={setInstanceId}
+            />
           )}
           {active && (
             <button className="button ghost" onClick={() => void sync()} disabled={busy !== null}>

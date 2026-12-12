@@ -107,7 +107,7 @@ function InstanceRow({
 
       <div className="inst-main">
         <div className="inst-line">
-          <button className="inst-name" onClick={onOpen} title={item.name}>
+          <button className="inst-name" onClick={onOpen} data-tip={item.name}>
             {item.name}
           </button>
           {/* 就绪是常态，不值得一行字；只有偏离常态（在跑/失败/准备中）才报。 */}

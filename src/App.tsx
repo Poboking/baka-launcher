@@ -17,6 +17,8 @@ import { process as processApi } from './api/client';
 import { bootstrap, reportError, useLibrary, useTasks } from './store/launcher';
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
+import TooltipLayer from './components/Tooltip';
+import ContextMenuLayer from './components/ContextMenu';
 import { useTheme } from './theme/ThemeProvider';
 import {
   IconBack,
@@ -260,7 +262,7 @@ export default function App() {
       <nav className="rail" aria-label={copy.app.title}>
         {/* 图标就是品牌：原先那个 `ば` 只是占位。整块当拖动柄，
             图片本身不吃鼠标事件，否则按在图上拖不动窗口。 */}
-        <div className="brand" data-tauri-drag-region title={copy.app.tagline}>
+        <div className="brand" data-tauri-drag-region data-tip={copy.app.tagline} data-tip-pos="right">
           <img src={brand} alt="" width={32} height={32} draggable={false} />
         </div>
 
@@ -268,7 +270,8 @@ export default function App() {
           className={onLibrary ? 'rail-item is-active' : 'rail-item'}
           aria-current={onLibrary}
           aria-label={copy.nav.library}
-          title={copy.nav.library}
+          data-tip={copy.nav.library}
+          data-tip-pos="right"
           onClick={() => navigate({ kind: 'library' })}
         >
           <IconLibrary />
@@ -277,7 +280,8 @@ export default function App() {
           className={route.kind === 'workshop' ? 'rail-item is-active' : 'rail-item'}
           aria-current={route.kind === 'workshop'}
           aria-label={copy.nav.workshop}
-          title={copy.nav.workshop}
+          data-tip={copy.nav.workshop}
+          data-tip-pos="right"
           onClick={() => navigate({ kind: 'workshop' })}
         >
           <IconWorkshop />
@@ -286,7 +290,8 @@ export default function App() {
           className={route.kind === 'tasks' ? 'rail-item is-active' : 'rail-item'}
           aria-current={route.kind === 'tasks'}
           aria-label={copy.nav.tasks}
-          title={copy.nav.tasks}
+          data-tip={copy.nav.tasks}
+          data-tip-pos="right"
           onClick={() => navigate({ kind: 'tasks' })}
         >
           <IconTasks />
@@ -297,11 +302,12 @@ export default function App() {
             <button
               type="button"
               className={updateDot ? 'rail-item has-dot' : 'rail-item'}
-              title={
+              data-tip={
                 updateInfo
                   ? f(copy.update.checkNew, { version: updateInfo.version })
                   : copy.update.check
               }
+              data-tip-pos="right"
               aria-label={copy.update.check}
               onClick={() => {
                 setUpdateOpen(true);
@@ -315,7 +321,8 @@ export default function App() {
           <button
             type="button"
             className="rail-item"
-            title={themeLabel}
+            data-tip={themeLabel}
+            data-tip-pos="right"
             aria-label={themeLabel}
             onClick={(event) => cycleTheme(event.currentTarget)}
           >
@@ -333,12 +340,19 @@ export default function App() {
               className="topbar-back"
               onClick={() => navigate({ kind: 'library' })}
               aria-label={copy.actions.back}
-              title={copy.actions.back}
+              data-tip={copy.actions.back}
+              data-tip-pos="bottom"
             >
               <IconBack />
             </button>
           )}
-          <h1 className="topbar-title" key={title} title={title} data-tauri-drag-region>
+          <h1
+            className="topbar-title"
+            key={title}
+            data-tip={title}
+            data-tip-pos="bottom"
+            data-tauri-drag-region
+          >
             {title}
           </h1>
           <div className="topbar-tail">
@@ -346,7 +360,8 @@ export default function App() {
               <button
                 className="topbar-chip"
                 onClick={() => navigate({ kind: 'tasks' })}
-                title={copy.nav.tasks}
+                data-tip={copy.nav.tasks}
+                data-tip-pos="bottom"
               >
                 <span className="topbar-dot" aria-hidden="true" />
                 {f(copy.tasks.count, { count: working })}
@@ -357,7 +372,10 @@ export default function App() {
                 <button
                   type="button"
                   className="win-btn"
-                  title={frameState.fullscreen ? copy.window.exitFullscreen : copy.window.fullscreen}
+                  data-tip={
+                    frameState.fullscreen ? copy.window.exitFullscreen : copy.window.fullscreen
+                  }
+                  data-tip-pos="bottom"
                   aria-label={
                     frameState.fullscreen ? copy.window.exitFullscreen : copy.window.fullscreen
                   }
@@ -368,7 +386,8 @@ export default function App() {
                 <button
                   type="button"
                   className="win-btn"
-                  title={copy.window.minimize}
+                  data-tip={copy.window.minimize}
+                  data-tip-pos="bottom"
                   aria-label={copy.window.minimize}
                   onClick={() => frameAct('minimize')}
                 >
@@ -377,7 +396,8 @@ export default function App() {
                 <button
                   type="button"
                   className="win-btn"
-                  title={frameState.maximized ? copy.window.restore : copy.window.maximize}
+                  data-tip={frameState.maximized ? copy.window.restore : copy.window.maximize}
+                  data-tip-pos="bottom"
                   aria-label={frameState.maximized ? copy.window.restore : copy.window.maximize}
                   onClick={() => frameAct('toggle_maximize')}
                 >
@@ -386,7 +406,8 @@ export default function App() {
                 <button
                   type="button"
                   className="win-btn is-close"
-                  title={copy.window.close}
+                  data-tip={copy.window.close}
+                  data-tip-pos="bottom"
                   aria-label={copy.window.close}
                   onClick={() => frameAct('close')}
                 >
@@ -427,6 +448,10 @@ export default function App() {
 
       <ErrorNotice />
       {askNode}
+      {/* 两个系统组件的替身：浏览器自带的 title 气泡与 Windows 右键菜单。
+          都挂在根上、都只有一个节点，靠 fixed 定位，不属于任何视图。 */}
+      <TooltipLayer />
+      <ContextMenuLayer />
       {updateOpen && (
         <Suspense fallback={null}>
           <UpdateDialog initial={updateInfo} onClose={() => setUpdateOpen(false)} />

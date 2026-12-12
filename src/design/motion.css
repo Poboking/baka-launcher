@@ -235,6 +235,14 @@ html {
   }
 }
 
+/* 出现即到：提示气泡、右键菜单、下拉列表共用。只动 opacity——这三者的位置都由
+   inline transform / left-top 决定，动画再动 transform 会把它按住不放。 */
+@keyframes baka-pop-in {
+  from {
+    opacity: 0;
+  }
+}
+
 @keyframes baka-rise {
   from {
     opacity: 0;
@@ -368,6 +376,9 @@ html {
   .task-percent,
   .task-bar::after,
   .update-bar::after,
+  .tip,
+  .ctx,
+  .pick-list,
   .inst-state.is-live::before {
     animation: none;
     animation-delay: 0s;
