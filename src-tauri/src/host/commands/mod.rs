@@ -172,7 +172,7 @@ fn now() -> String {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 82] = [
+pub const COMMAND_NAMES: [&str; 80] = [
     "launcher_platform_caps",
     "launcher_game_probe",
     "launcher_game_define",
@@ -201,10 +201,8 @@ pub const COMMAND_NAMES: [&str; 82] = [
     "launcher_window_state",
     "launcher_window_action",
     "launcher_window_background",
+    "launcher_genie_arm",
     "launcher_genie_minimize",
-    "launcher_genie_meta",
-    "launcher_genie_frame",
-    "launcher_genie_end",
     "launcher_genie_abandon",
     "launcher_snapshot",
     "launcher_instance_list",

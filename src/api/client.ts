@@ -256,17 +256,15 @@ export const frame = {
    * 起一段最小化动画：宿主抓一张窗口位图、算好几何后返回 `null` 表示"没接管"
    * （抓图失败 / 上一段还没收尾），调用方补一次 `act('minimize')` 走系统最小化。
    */
-  genieMinimize: () => call<GenieMeta | null>('launcher_genie_minimize'),
-  /** 位图本体：二进制 IPC，回来是 `ArrayBuffer`，不是 `number[]`。
+  genieArm: () => call<GenieMeta | null>('launcher_genie_arm'),
+  /** 播动画：**整段在宿主里跑**，播到 94% 宿主自己把窗口最小化。
    *
-   * 试过换成自定义协议（`genie://frame`）：同样是 15 MB，协议 237 ms、IPC 224 ms，
-   * 一条线。瓶颈在 WebView2 把字节递进渲染器那一步（约 60 MB/s），换通道换不掉，
-   * 所以别在这上面再花时间 —— 要么少传字节，要么根本不传。
+   * `false` = 没接管（抓图失败 / 分层窗口建不出来），调用方补一次普通最小化。
+   * 位图从不离开进程：实测把它递给渲染器要 224 ms（15 MB / 60 MB·s⁻¹），
+   * 而绘制只要 0.2 ms/帧 —— 渲染器不参与，那 224 ms 就不存在。
    */
-  genieFrame: () => call<ArrayBuffer>('launcher_genie_frame'),
-  /** 收尾：藏窗口 + 最小化 + 释放位图。 */
-  genieEnd: () => call<void>('launcher_genie_end'),
-  /** 放弃本次动画但不动窗口（渲染器建不出来时用），之后补一次普通最小化。 */
+  genieMinimize: () => call<boolean>('launcher_genie_minimize'),
+  /** 放弃预抓与闸（按下之后又拖走时用），不动窗口。 */
   genieAbandon: () => call<void>('launcher_genie_abandon'),
 };
 

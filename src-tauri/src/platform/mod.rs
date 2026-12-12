@@ -9,6 +9,7 @@
 pub mod caps;
 pub mod fs;
 pub mod job;
+pub mod overlay;
 pub mod process;
 pub mod screen;
 pub mod shell;

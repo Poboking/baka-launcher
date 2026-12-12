@@ -1,42 +1,31 @@
-//! 最小化动画的命令面。
+//! 最小化动画的命令面：预抓、播放、放弃。
 //!
-//! 前端只发这四条；**没有任何一条接受路径或窗口句柄**，全部由宿主自己取
-//! （铁律：命令只认 ID / 不收任意目标）。
+//! 三条都**不接受任何参数**（路径、句柄、坐标一个都不收）：位图、覆盖层、
+//! 落点全由宿主自己算，前端只负责说"按下了"和"点了"。
 
 use super::*;
 use crate::host::genie::{self, GenieMeta};
 
-/// `launcher_genie_minimize`：请求用动画接管这次最小化。
+/// `launcher_genie_arm`：按下最小化按钮时先抓一张，藏在按下→松开之间。
 ///
-/// 返回 `null` = 宿主没能接管（抓图失败 / 上一段还没收尾 / 平台不支持），
-/// 前端据此改发一次普通最小化。动画失败绝不能变成"点了没反应"。
+/// 返回 `null` = 没接管（上一段还没收尾 / 抓图失败）。前端此时什么都不用做，
+/// 点下去之后那条命令会自己再抓一次。
 #[tauri::command]
-pub async fn launcher_genie_minimize(app: tauri::AppHandle) -> LauncherResult<Option<GenieMeta>> {
-    Ok(genie::begin(&app))
+pub async fn launcher_genie_arm(app: tauri::AppHandle) -> LauncherResult<Option<GenieMeta>> {
+    Ok(genie::arm(&app))
 }
 
-/// 本次动画的几何参数（方向 / 位图尺寸）。
+/// `launcher_genie_minimize`：播一段动画，播到 94% 由宿主自己把窗口最小化。
+///
+/// `false` = 没接管（抓图失败 / 分层窗口建不出来），前端要补一次普通最小化。
+/// 动画失败绝不能变成"点了没反应"。
 #[tauri::command]
-pub async fn launcher_genie_meta(app: tauri::AppHandle) -> LauncherResult<Option<GenieMeta>> {
-    Ok(genie::meta(&app))
+pub async fn launcher_genie_minimize(app: tauri::AppHandle) -> LauncherResult<bool> {
+    Ok(genie::play(&app))
 }
 
-/// 位图本体：走二进制 IPC，一次 `ArrayBuffer`，不做 base64。
-#[tauri::command]
-pub async fn launcher_genie_frame(app: tauri::AppHandle) -> LauncherResult<tauri::ipc::Response> {
-    match genie::frame(&app) {
-        Some(bytes) => Ok(tauri::ipc::Response::new(bytes)),
-        None => Err(internal("这一帧已经不在了").detail("genie frame 已被释放")),
-    }
-}
-
-/// 动画结束：真正最小化 + 释放位图。覆盖层由前端在收到本次调用的回执后自己撤。
-#[tauri::command]
-pub async fn launcher_genie_end(app: tauri::AppHandle) -> LauncherResult<()> {
-    genie::end(&app).map_err(|err| internal("收尾最小化动画失败").detail(err))
-}
-
-/// 放弃这次动画但不动窗口（前端渲染器建不出来时用）：由调用方补一次普通最小化。
+/// `launcher_genie_abandon`：放掉预抓的位图与闸（按下之后又把鼠标拖走时用）。
+/// 不动窗口 —— 窗口要不要最小化是调用方的事。
 #[tauri::command]
 pub async fn launcher_genie_abandon(app: tauri::AppHandle) -> LauncherResult<()> {
     genie::abandon(&app);

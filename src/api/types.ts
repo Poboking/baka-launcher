@@ -527,10 +527,8 @@ export type WindowAction =
 export type GenieEdge = 'top' | 'bottom' | 'left' | 'right';
 
 /**
- * 最小化动画的全部输入：一张窗口位图 + 一个方向。
- *
- * 几何不从这里来：客户区尺寸、落点、DPI 全由前端按自己的坐标系算。
- * 宿主从 Rust 侧取 `inner_size()` 会拿到窗口最小化之后的假尺寸。
+ * 一段最小化动画的几何。**只给调试回路看**：位图不出宿主进程，前端不参与绘制，
+ * 所以这里只有"多大、往哪条边吸"，没有任何像素数据。
  */
 export interface GenieMeta {
   /** 位图的物理像素尺寸。 */
