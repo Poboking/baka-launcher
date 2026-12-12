@@ -55,6 +55,8 @@ function InstanceRow({
 
   const state = status?.state ?? item.state;
   const running = state === 'running' || state === 'starting' || state === 'stopping';
+  /** 正在被移除：这一行的所有入口都收起来，别让玩家往一个马上要消失的目录里点。 */
+  const removing = task?.kind === 'instance-remove';
   const progress = task?.progress;
   const percent =
     progress && progress.total > 0
@@ -155,7 +157,7 @@ function InstanceRow({
         <button
           className={running ? 'button compact' : 'button compact primary launch'}
           onClick={(event) => void toggle(event.currentTarget)}
-          disabled={busy || locked || item.state !== 'ready'}
+          disabled={busy || locked || removing || item.state !== 'ready'}
         >
           {running
             ? busy
@@ -165,7 +167,7 @@ function InstanceRow({
               ? copy.state.starting
               : copy.actions.start}
         </button>
-        <button className="button compact ghost" onClick={onOpen}>
+        <button className="button compact ghost" onClick={onOpen} disabled={removing}>
           {copy.actions.details}
         </button>
       </div>

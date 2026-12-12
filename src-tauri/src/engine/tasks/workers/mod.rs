@@ -5,6 +5,7 @@ mod copy;
 mod duplicate;
 mod install;
 mod overlay;
+mod remove;
 mod repair;
 
 pub use base_switch::enqueue_base_switch;
@@ -12,4 +13,5 @@ pub use copy::enqueue_copy;
 pub use duplicate::enqueue_duplicate;
 pub use install::enqueue_install;
 pub use overlay::enqueue_overlay;
+pub use remove::enqueue_remove;
 pub use repair::enqueue_repair;

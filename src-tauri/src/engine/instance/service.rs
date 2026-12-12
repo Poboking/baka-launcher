@@ -278,11 +278,26 @@ pub fn update_instance(
 /* ------------------------------- 移除 ------------------------------- */
 
 /// 三条硬顺序：先停进程 → 再删文件 → 最后摘索引。
+#[cfg(test)]
 pub fn remove_instance(
     host: &Arc<LauncherHost>,
     instance_id: &str,
     delete_files: bool,
     keep_backups: bool,
+) -> LauncherResult<()> {
+    remove_instance_with_progress(host, instance_id, delete_files, keep_backups, None)
+}
+
+/// 带条目进度的移除。1.2 GB / 数千个文件在机械盘上能有十几秒，
+/// 这段时间不报进度，玩家只会以为界面卡死。
+///
+/// 实参 `progress(done, total)` 的 `total` 是全树条目数（文件 + 目录）。
+pub fn remove_instance_with_progress(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    delete_files: bool,
+    keep_backups: bool,
+    progress: Option<&dyn Fn(u64, u64)>,
 ) -> LauncherResult<()> {
     let layout = host.layout.clone();
     // 先停进程（"先停再删"是硬顺序）
@@ -327,8 +342,20 @@ pub fn remove_instance(
                 )
                 .detail(root.display().to_string()));
             }
-            std::fs::remove_dir_all(&root)
-                .map_err(|e| crate::core::error::io_failure("删除实例目录", &root, &e))?;
+            let blocked = remove_tree(&root, progress)?;
+            // 有删不掉的东西（通常是游戏还开着占住了 exe）就**不摘索引**：
+            // 摘了会留下一个目录还在、没人认领的幽灵，玩家只能手动去资源管理器刨。
+            // 保留索引，重试一次就能接着删干净。
+            if blocked > 0 {
+                return Err(LauncherErrorDto::new(
+                    ErrorCode::InstanceBusy,
+                    "有文件被占用，实例未删干净",
+                )
+                .detail(format!(
+                    "{blocked} 个条目删不掉（可能被其它程序打开）；关掉占用后重试，剩下的部分会继续删。目录：{}",
+                    root.display()
+                )));
+            }
         }
     }
     // 删文件成功之后才摘索引：反过来做失败时会把实例变成"没人认领的目录"
@@ -365,6 +392,59 @@ pub fn remove_instance(
     );
     Ok(())
 }
+
+/// 删除整棵树，边删边报条目进度。返回**删不掉的条目数**。
+///
+/// 先收集再倒序删：`read_dir` 的顺序是父先子，倒过来就是子先父，父目录空了才删得掉。
+/// 单项失败不中止——中止会留半截目录，比尽力删更难看；由调用方看残留决定摘不摘索引。
+fn remove_tree(root: &std::path::Path, progress: Option<&dyn Fn(u64, u64)>) -> LauncherResult<usize> {
+    let mut entries: Vec<PathBuf> = Vec::new();
+    collect_entries(root, &mut entries);
+    let total = entries.len() as u64;
+    if let Some(report) = progress {
+        report(0, total);
+    }
+    let mut blocked = 0usize;
+    for (index, path) in entries.iter().enumerate().rev() {
+        let is_dir = std::fs::symlink_metadata(path)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false);
+        let outcome = if is_dir {
+            std::fs::remove_dir(path)
+        } else {
+            std::fs::remove_file(path)
+        };
+        if let Err(err) = outcome {
+            blocked += 1;
+            eprintln!("[launcher] 删除失败：{}（{err}）", path.display());
+        }
+        if let Some(report) = progress {
+            report(total - index as u64, total);
+        }
+    }
+    Ok(blocked)
+}
+
+fn collect_entries(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        out.push(dir.to_path_buf());
+        return;
+    };
+    out.push(dir.to_path_buf());
+    for entry in entries.flatten() {
+        let path = entry.path();
+        // 符号链接按文件删，不跟进去（跟进去等于删到实例根外面）
+        let followed = std::fs::symlink_metadata(&path)
+            .map(|meta| meta.is_dir())
+            .unwrap_or(false);
+        if followed {
+            collect_entries(&path, out);
+        } else {
+            out.push(path);
+        }
+    }
+}
+
 
 /// 回收目录只留最近 20 份：玩家要翻旧存档还翻得到，磁盘不会无限长。
 ///

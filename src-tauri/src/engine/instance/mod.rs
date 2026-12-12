@@ -12,9 +12,11 @@ mod view;
 #[cfg(test)]
 pub use service::duplicate_instance;
 pub(crate) use service::prune_trash;
+#[cfg(test)]
+pub use service::remove_instance;
 pub use service::{
-    create_instance, duplicate_instance_task, remove_instance, update_instance, verify_instance,
-    verify_instance_deep,
+    create_instance, duplicate_instance_task, remove_instance_with_progress, update_instance,
+    verify_instance, verify_instance_deep,
 };
 pub use view::{instance_dto, CreationDto, InstanceDto, InstancePatch, VerifyDto};
 

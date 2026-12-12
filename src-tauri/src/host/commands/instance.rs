@@ -5,9 +5,10 @@
 
 use super::*;
 use crate::engine::instance::{
-    create_instance, duplicate_instance_task, instance_dto, remove_instance, update_instance,
-    verify_instance, verify_instance_deep, CreationDto, InstanceDto, InstancePatch, VerifyDto,
+    create_instance, duplicate_instance_task, instance_dto, update_instance, verify_instance,
+    verify_instance_deep, CreationDto, InstanceDto, InstancePatch, VerifyDto,
 };
+use crate::engine::tasks::{enqueue_remove, TaskDto};
 
 /* ------------------------------- 实例 ------------------------------- */
 
@@ -196,23 +197,25 @@ pub async fn launcher_instance_update(
     .await
 }
 
+/// 移除实例：交给任务队列，返回任务快照。
+///
+/// 删一棵 1.2 GB / 数千条目的树在机械盘上要十几秒，同步命令只会给玩家一颗
+/// 没有任何变化的灰按钮——他分不清是在删、还是已经卡死。返回任务之后，
+/// 界面就有 done/total 可以画进度条，结束时也有一条终态可以报。
 #[tauri::command]
 pub async fn launcher_instance_remove(
     state: HostState<'_>,
     instance_id: String,
     delete_files: bool,
     keep_backups: Option<bool>,
-) -> LauncherResult<()> {
+) -> LauncherResult<TaskDto> {
     let host = state.inner().clone();
-    block("launcher_instance_remove", move || {
-        remove_instance(
-            &host,
-            &instance_id,
-            delete_files,
-            keep_backups.unwrap_or(false),
-        )
-    })
-    .await
+    Ok(enqueue_remove(
+        &host,
+        &instance_id,
+        delete_files,
+        keep_backups.unwrap_or(false),
+    ))
 }
 
 #[tauri::command]

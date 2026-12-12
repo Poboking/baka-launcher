@@ -18,6 +18,8 @@ import type {
   ProcessStatus,
   TaskDto,
 } from '../api/types';
+import { copy, f, kindText } from '../copy';
+import { notify } from './notice';
 
 /* -------------------------------- 工具 -------------------------------- */
 
@@ -165,9 +167,15 @@ export async function refreshTasks() {
 }
 
 export function upsertTask(task: TaskDto) {
+  const before = taskStore.get().all.find((item) => item.id === task.id);
   const all = taskStore.get().all.filter((item) => item.id !== task.id);
   all.unshift(task);
   taskStore.set(indexTasks(all.slice(0, 200)));
+  // 落终态 → 一条结果回执。**在这里判重**，因为它同时被事件桥和命令返回调用：
+  // 同一个任务会从两条路进来，按"上一次是不是已经终态"去重，一次操作只弹一条。
+  const settled = (state?: string) =>
+    state === 'succeeded' || state === 'failed' || state === 'cancelled';
+  if (settled(task.state) && !settled(before?.state)) announceTask(task);
 }
 
 export function useTasks() {
@@ -192,8 +200,15 @@ export function useTaskFor(instanceId: string) {
   );
 }
 
-/* ------------------------------- 同步协议 ------------------------------- */
+/** 任务落终态时的一句话说清结果：不做这一步，玩家只能自己去任务页翻。 */
+function announceTask(task: TaskDto) {
+  const kind = kindText(task.kind);
+  if (task.state === 'succeeded') notify('ok', f(copy.notice.done, { kind }));
+  else if (task.state === 'failed') notify('fail', f(copy.notice.failed, { kind }));
+  else notify('info', f(copy.notice.cancelled, { kind }));
+}
 
+/* ------------------------------- 同步协议 ------------------------------- */
 /** 已处理的最高事件序号；快照把它抬到水位。 */
 let lastSeq = 0;
 /** 快照落地前，事件先排队——它们一定比快照新。 */

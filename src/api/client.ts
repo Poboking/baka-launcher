@@ -60,9 +60,10 @@ export const library = {
     }),
   update: (instanceId: string, patch: Record<string, unknown>) =>
     call<InstanceDto>('launcher_instance_update', { instanceId, patch }),
-  /** 移除实例。默认把存档备份另存一份：删掉的东西玩家再也拿不回来，而备份很便宜。 */
+  /** 移除实例。**返回任务**：删文件要按条目报进度，同步命令只会给玩家一颗没有变化的灰按钮。
+   *  默认把存档备份另存一份：删掉的东西玩家再也拿不回来，而备份很便宜。 */
   remove: (instanceId: string, deleteFiles: boolean, keepBackups = true) =>
-    call<void>('launcher_instance_remove', { instanceId, deleteFiles, keepBackups }),
+    call<TaskDto>('launcher_instance_remove', { instanceId, deleteFiles, keepBackups }),
   /** 上次准备被打断（state=incomplete）时的唯一出路：按基座重建实例目录。 */
   repair: (instanceId: string) =>
     call<TaskDto>('launcher_instance_repair', { instanceId }),

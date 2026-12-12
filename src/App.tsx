@@ -17,6 +17,7 @@ import { process as processApi } from './api/client';
 import { bootstrap, reportError, useLibrary, useTasks } from './store/launcher';
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
+import Notices from './components/Notices';
 import TooltipLayer from './components/Tooltip';
 import ContextMenuLayer from './components/ContextMenu';
 import { useTheme } from './theme/ThemeProvider';
@@ -454,6 +455,7 @@ export default function App() {
       </div>
 
       <ErrorNotice />
+      <Notices />
       {askNode}
       {/* 两个系统组件的替身：浏览器自带的 title 气泡与 Windows 右键菜单。
           都挂在根上、都只有一个节点，靠 fixed 定位，不属于任何视图。 */}

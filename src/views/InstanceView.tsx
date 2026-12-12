@@ -9,19 +9,23 @@ import { library as libraryApi, process as processApi, tasks as taskApi } from '
 import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
 import { useAsk } from '../components/Ask';
 import Loading from '../components/Loading';
-import { copy, exitReasonText, f, stateText } from '../copy';
+import TaskBar, { percentOf } from '../components/TaskBar';
+import { copy, exitReasonText, f, stateText, taskLine } from '../copy';
 import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
 import { launch } from '../effects/sakuga';
 import { formatBytes, formatDate, shortHash } from '../lib/format';
 import { toneOf } from '../lib/tone';
 import { usePlatformCaps } from '../lib/caps';
+import { notify } from '../store/notice';
 import {
   refreshLibrary,
   refreshProcesses,
   refreshTasks,
   reportFrom,
+  upsertTask,
   useLibrary,
   useProcess,
+  useTaskFor,
   useTasks,
 } from '../store/launcher';
 import ContentPanel from './instance/ContentPanel';
@@ -68,14 +72,29 @@ export default function InstanceView({
   const revision = `${item?.updatedAt ?? ''}|${all.find((task) => task.instanceId === instanceId)?.endedAt ?? ''}`;
   const state = status?.state ?? item?.state ?? 'idle';
   const running = state === 'running' || state === 'starting' || state === 'stopping';
+  /** 该实例身上正在跑的任务：复制 / 修复 / 移除都用它画进度，不再各自埋一颗灰按钮。 */
+  const activeTask = useTaskFor(instanceId);
+  const removing = activeTask?.kind === 'instance-remove';
+
+  // 实例没了（自己被移除，或别的窗口把它移了）：详情页没有可站的地方，立刻退回库。
+  // 不这样做，玩家会看到一张「实例不存在」的黄纸，而下面每个按钮仍然可点。
+  useEffect(() => {
+    if (loaded && !item) onBack();
+  }, [loaded, item, onBack]);
+
+  /** 实例已经不在了就别再发请求：那只会刷出一屏「实例不存在」。 */
+  const gone = loaded && !item;
 
   const load = useCallback(async () => {
+    // 实例已经从库里消失了就别再问：那只会刷出一条「实例不存在」的错误面，
+    // 而页面马上就要退回库，玩家看到的是一句莫名其妙的红字。
+    if (gone) return;
     try {
       setInspection(await libraryApi.get(instanceId));
     } catch (raw) {
       reportFrom(raw);
     }
-  }, [instanceId]);
+  }, [instanceId, gone]);
 
   useEffect(() => {
     void load();
@@ -83,6 +102,7 @@ export default function InstanceView({
 
   // 占用单独取：它要遍历实例目录，不该把详情页首帧一起拖住。
   useEffect(() => {
+    if (gone) return;
     let alive = true;
     setUsage(null);
     void libraryApi
@@ -96,7 +116,7 @@ export default function InstanceView({
     return () => {
       alive = false;
     };
-  }, [instanceId, revision]);
+  }, [instanceId, revision, gone]);
 
   // 换实例就把上一台的校验结论摘掉：那是别人的文件。
   useEffect(() => {
@@ -179,6 +199,8 @@ export default function InstanceView({
       }
       await libraryApi.restoreLast(instanceId);
       await Promise.all([refreshLibrary(), refreshTasks()]);
+      // 恢复不是任务，没有终态事件替它报信：这里自己说一声，否则玩家只看到按钮恢复原样。
+      notify('ok', copy.notice.restored);
     } catch (raw) {
       reportFrom(raw);
     } finally {
@@ -238,32 +260,31 @@ export default function InstanceView({
   const remove = async () => {
     if (!item) return;
     if (!(await ask.confirm(f(detailCopy.removeConfirm, { name: item.name })))) return;
-    setBusy(true);
     try {
+      // 跑着的任务先掐掉：它可能正握着这个实例的目录（复制/修复）。
       const active = all.find(
         (task) =>
           task.instanceId === instanceId &&
-          (task.state === 'queued' || task.state === 'running'),
+          (task.state === 'queued' || task.state === 'running') &&
+          task.cancellable,
       );
       if (active) await taskApi.cancel(active.id);
-      await libraryApi.remove(instanceId, true);
-      await refreshLibrary();
-      onBack();
+      // 移除本身也是一条任务：它有 done/total，界面靠 `activeTask` 画进度，
+      // 结束后由事件桥弹一条回执，实例从库里消失时上面的副作用会把页面退回库。
+      const task = await libraryApi.remove(instanceId, true);
+      // 命令已经带回了任务快照，先落进 store：事件可能比这一次返回晚到，
+      // 中间那几十毫秒里没有 activeTask，玩家点完还是看不到任何变化。
+      upsertTask(task);
+      await refreshTasks();
     } catch (raw) {
       reportFrom(raw);
-    } finally {
-      setBusy(false);
     }
   };
 
   if (!item) {
     return (
       <div className="view">
-        {loaded ? (
-          <div className="empty-inline">{copy.errors.LAUNCHER_INSTANCE_NOT_FOUND}</div>
-        ) : (
-          <Loading variant="detail" />
-        )}
+        <Loading variant="detail" />
       </div>
     );
   }
@@ -295,17 +316,29 @@ export default function InstanceView({
             <span>{isolationText(item.isolation)}</span>
             <span>{overlayModeText(item.overlayMode)}</span>
           </div>
+          {/* 移除是唯一会把这个页面本身拆掉的动作：进度必须在这里，不能只留在任务页。 */}
+          {removing && (
+            <div className="hero-task">
+              <span className="hero-task-label">{taskLine(activeTask)}</span>
+              <TaskBar task={activeTask} />
+              <span className="hero-task-pct">{percentOf(activeTask) ?? 0}%</span>
+            </div>
+          )}
         </div>
         <div className="hero-actions">
           {item.state === 'incomplete' && !running ? (
-            <button className="button primary launch" onClick={() => void repair()} disabled={busy}>
+            <button
+              className="button primary launch"
+              onClick={() => void repair()}
+              disabled={busy || removing}
+            >
               {busy ? detailCopy.repairing : detailCopy.repair}
             </button>
           ) : (
             <button
               className={running ? 'button' : 'button primary launch'}
               onClick={(event) => void toggle(event.currentTarget)}
-              disabled={busy || (item.state !== 'ready' && !running)}
+              disabled={busy || removing || (item.state !== 'ready' && !running)}
             >
               {/* 起进程本身要几百毫秒（映像扫描 + CLR 初始化），按钮不发话就跟点了没反应一样。 */}
               {running
@@ -490,21 +523,27 @@ export default function InstanceView({
                 <h2 className="panel-title">{detailCopy.section.maintenance}</h2>
               </div>
               <div className="panel-body panel-row">
-                <button className="button compact" onClick={() => void openBases()} disabled={busy || running}>
+                <button className="button compact" onClick={() => void openBases()} disabled={busy || running || removing}>
                   {copy.actions.versions}
                 </button>
-                <button className="button compact" onClick={() => void restore()} disabled={busy || running}>
+                <button className="button compact" onClick={() => void restore()} disabled={busy || running || removing}>
                   {pending === 'restore' ? copy.actions.restoring : copy.actions.restore}
                 </button>
                 <button
                   className="button compact ghost"
                   onClick={() => void duplicate()}
-                  disabled={busy}
+                  disabled={busy || removing}
                 >
                   {pending === 'duplicate' ? copy.actions.duplicating : copy.actions.duplicate}
                 </button>
-                <button className="button compact danger" onClick={() => void remove()} disabled={busy}>
-                  {copy.actions.remove}
+                <button
+                  className="button compact danger"
+                  onClick={() => void remove()}
+                  disabled={busy || removing}
+                >
+                  {removing
+                    ? f(copy.actions.removing, { percent: percentOf(activeTask) ?? 0 })
+                    : copy.actions.remove}
                 </button>
               </div>
             </section>

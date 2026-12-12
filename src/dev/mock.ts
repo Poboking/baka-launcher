@@ -92,6 +92,10 @@ const session = {
   stderrBytes: 0,
 };
 
+/** 假宿主：移除任务会同时出现在 `instance_remove` 的返回值和下一次 `task_list` 里，
+ *  与真宿主的行为一致（命令返回的快照 + 任务表里的同一条）。 */
+let removeTask: Record<string, unknown> | null = null;
+
 const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   launcher_instance_list: () => instances,
   launcher_instance_get: (args) => {
@@ -126,6 +130,29 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     };
   },
   launcher_instance_usage: () => ({ bytes: 2411724, files: 41 }),
+  /** 假宿主：返回一条跑到一半的移除任务，用来验进度条与实例消失后的自动退回。 */
+  launcher_instance_remove: (args) => {
+    removeTask = {
+      id: 'task-remove-1',
+      kind: 'instance-remove',
+      instanceId: String(args.instanceId),
+      state: 'running',
+      progress: {
+        done: 1780,
+        total: 4751,
+        unit: 'files',
+        message: '正在移除实例',
+        messageKey: 'removing',
+      },
+      createdAt: ISO,
+      startedAt: ISO,
+      endedAt: null,
+      error: null,
+      result: null,
+      cancellable: false,
+    };
+    return removeTask;
+  },
   launcher_storage_state: () => ({
     dataRoot: 'D:\\BakaLauncher',
     configRoot: 'C:\\Users\\player\\AppData\\Roaming\\dev.poboking.baka\\launcher',
@@ -146,6 +173,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   launcher_storage_migrate: () => null,
   launcher_process_list: () => [],
   launcher_task_list: () => [
+    ...(removeTask ? [removeTask] : []),
     {
       id: 'task-1',
       kind: 'instance-overlay',
