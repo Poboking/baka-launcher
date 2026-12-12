@@ -177,9 +177,13 @@ pub fn list(host: &LauncherHost) -> Vec<TaskDto> {
 }
 
 /// 取消：只置标记，**回滚由任务自己完成**（契约 §7.2）。终态任务不报错（幂等）。
+///
+/// `queued` 是唯一的例外：它还没有执行体，标记了也没人来收尾。若也只在标记上停手，
+/// 玩家按下取消后要等到轮到这条任务才看见"已取消"——下载队列排三条的时候，这一段
+/// 长得像卡死。所以排队中的直接就地落终态；执行体起来时见到的已经是终态，直接让路。
 pub fn cancel(host: &LauncherHost, task_id: &str) -> LauncherResult<()> {
-    let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(slot) = tasks.get(task_id) else {
+    let mut tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = tasks.get_mut(task_id) else {
         return Err(LauncherErrorDto::new(
             crate::core::error::ErrorCode::Internal,
             "找不到这个任务",
@@ -193,6 +197,30 @@ pub fn cancel(host: &LauncherHost, task_id: &str) -> LauncherResult<()> {
         return Ok(());
     }
     slot.cancel.store(true, Ordering::SeqCst);
+    if slot.dto.state != "queued" {
+        // 正在跑的：终态要等执行体走到检查点才落（回滚归它自己做），但这一行字
+        // 必须立刻变——否则玩家按下取消后界面一动不动，读起来就是"没点上"。
+        let mut dto = slot.dto.clone();
+        if let Some(progress) = dto.progress.as_mut() {
+            progress.message = "正在取消".to_string();
+            progress.message_key = "cancelling".to_string();
+        }
+        slot.dto = dto.clone();
+        drop(tasks);
+        store_task(host, dto);
+        return Ok(());
+    }
+    let mut dto = slot.dto.clone();
+    dto.state = "cancelled".to_string();
+    dto.ended_at = Some(iso_now());
+    dto.error = Some(LauncherErrorDto::new(
+        crate::core::error::ErrorCode::TaskCancelled,
+        "已取消",
+    ));
+    dto.result = None;
+    slot.dto = dto.clone();
+    drop(tasks);
+    store_task(host, dto);
     Ok(())
 }
 

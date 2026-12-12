@@ -4,14 +4,14 @@
 //! `launcher/games/<gameId>/<baseId>/` 内。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use super::paths::{self, LauncherLayout};
 use super::store::{self, BaseInstall};
-use crate::core::error::{internal, io_failure, LauncherResult};
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::core::manifest::Manifest;
 
 /// 新基座 id：`base_<uuid>`，目录名形状与实例 id 同源。
@@ -51,6 +51,7 @@ fn copy_tree<F>(
     dest: &Path,
     skip_roots: &[PathBuf],
     progress: &F,
+    cancel: Option<&AtomicBool>,
 ) -> LauncherResult<()>
 where
     F: Fn(u64, u64) + Sync,
@@ -93,6 +94,14 @@ where
     progress(0, total);
     crate::core::parallel::io_pool().install(|| {
         files.par_iter().try_for_each(|(from, to, size)| {
+            // 每个文件前看一眼取消旗：4751 个文件的基座要几秒，玩家按下取消后
+            // 界面不该还看着它一格一格往前爬。
+            if cancel
+                .map(|flag| flag.load(Ordering::SeqCst))
+                .unwrap_or(false)
+            {
+                return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消"));
+            }
             std::fs::copy(from, to).map_err(|err| io_failure("复制基座文件", to, &err))?;
             let copied = done.fetch_add(*size, Ordering::Relaxed) + *size;
             progress(copied, total);
@@ -124,11 +133,11 @@ pub fn import_into(
     skip_roots: &[PathBuf],
     now: &str,
 ) -> LauncherResult<BaseInstall> {
-    import_into_with(layout, game_id, base_id, source, skip_roots, now, |_, _| {})
+    import_into_with_cancel(layout, game_id, base_id, source, skip_roots, now, |_, _| {}, None)
 }
 
-/// 带字节进度（0..total）的导入；回调在复制线程池里调用，必须轻量且可重入。
-pub fn import_into_with<F>(
+/// 带字节进度（0..total）的导入，可带取消旗；回调在复制线程池里调用，必须轻量且可重入。
+pub fn import_into_with_cancel<F>(
     layout: &LauncherLayout,
     game_id: &str,
     base_id: &str,
@@ -136,6 +145,7 @@ pub fn import_into_with<F>(
     skip_roots: &[PathBuf],
     now: &str,
     progress: F,
+    cancel: Option<&AtomicBool>,
 ) -> LauncherResult<BaseInstall>
 where
     F: Fn(u64, u64) + Sync,
@@ -150,7 +160,7 @@ where
         }
         std::fs::create_dir_all(&base_dir)
             .map_err(|err| io_failure("创建基座目录", &base_dir, &err))?;
-        copy_tree(source, &staging, skip_roots, &progress)?;
+        copy_tree(source, &staging, skip_roots, &progress, cancel)?;
         std::fs::rename(&staging, &files)
             .map_err(|err| io_failure("提交基座文件", &files, &err))?;
         Ok(())

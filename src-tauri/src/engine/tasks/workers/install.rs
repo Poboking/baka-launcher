@@ -59,6 +59,10 @@ fn run_install(
             None => return,
         }
     };
+    // 排队期间就被取消的：`tasks::cancel` 已经替它落了终态，这里一步都不做。
+    if dto.state == "cancelled" || cancel.load(Ordering::SeqCst) {
+        return;
+    }
     dto.state = "running".to_string();
     dto.started_at = Some(iso_now());
     dto.progress = Some(TaskProgressDto {
@@ -132,7 +136,7 @@ fn run_install(
         });
         emit_task(&host, &dto);
 
-        let extracted = install::extract(&staging)?;
+        let extracted = install::extract(&staging, Some(&cancel))?;
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }

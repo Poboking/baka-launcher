@@ -3,6 +3,7 @@
 //! 下载在 `download`，任务编排在 `tasks`；这里只做可单测的纯文件操作。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 use super::paths::{self, LauncherLayout};
 use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
@@ -30,7 +31,10 @@ pub fn client() -> LauncherResult<reqwest::Client> {
 /// 不复用 `archive_guard`：内容包契约明确拒绝目录条目，而游戏发行包普遍带
 /// `dir/` 条目。这里用 `zip::ZipArchive::enclosed_name` 做逃逸闸，再按契约表
 /// 收紧条目数、深度与解压字节；符号链接/设备条目一律跳过。
-pub fn extract(staging: &Path) -> LauncherResult<PathBuf> {
+///
+/// `cancel` 每 64 个条目查一次：eraTW 有 5679 条目，全量解压是秒级，取消若只在
+/// 解压前后各看一眼，玩家按下取消后要盯着"正在取消"等到整棵树落地。
+pub fn extract(staging: &Path, cancel: Option<&AtomicBool>) -> LauncherResult<PathBuf> {
     let archive_path = staging.join(ARCHIVE_NAME);
     let target = staging.join(EXTRACT_DIR);
     let result = extract_archive(
@@ -39,6 +43,7 @@ pub fn extract(staging: &Path) -> LauncherResult<PathBuf> {
         MAX_GAME_ENTRIES,
         MAX_GAME_DEPTH,
         MAX_GAME_UNPACKED_BYTES,
+        cancel,
     );
     if result.is_err() {
         let _ = std::fs::remove_dir_all(&target);
@@ -52,6 +57,7 @@ fn extract_archive(
     max_entries: usize,
     max_depth: usize,
     max_unpacked_bytes: u64,
+    cancel: Option<&AtomicBool>,
 ) -> LauncherResult<()> {
     use std::io::Read;
 
@@ -71,6 +77,16 @@ fn extract_archive(
 
     let mut total = 0u64;
     for index in 0..archive.len() {
+        if index % 64 == 0
+            && cancel
+                .map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+                .unwrap_or(false)
+        {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::TaskCancelled,
+                "已取消",
+            ));
+        }
         let entry = archive.by_index(index).map_err(|err| {
             LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包无法解压")
                 .detail(err.to_string())
@@ -274,7 +290,7 @@ mod tests {
         zip.write_all(b"x").unwrap();
         zip.finish().unwrap();
 
-        let err = extract(&staging).unwrap_err();
+        let err = extract(&staging, None).unwrap_err();
         assert_eq!(err.code, "LAUNCHER_ARCHIVE_INVALID");
         assert!(!staging.join(EXTRACT_DIR).exists());
         assert!(!staging.parent().unwrap().join("evil.txt").exists());
@@ -299,7 +315,7 @@ mod tests {
         ))
         .expect("真实安装包下载失败");
         eprintln!("下载：{} 字节", report.bytes);
-        let source = extract(&staging).expect("真实安装包解压失败");
+        let source = extract(&staging, None).expect("真实安装包解压失败");
         let root = strip_single_wrapper(&source).expect("剥包装失败");
         let exe = probe_executable(&root).expect("没有找到 Emuera exe");
         eprintln!("游戏根：{}，程序：{exe}", root.display());

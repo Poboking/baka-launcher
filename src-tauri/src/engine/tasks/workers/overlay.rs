@@ -124,7 +124,7 @@ fn run_overlay(
                 "已取消",
             ));
         }
-        base::import_into_with(
+        base::import_into_with_cancel(
             &host.layout,
             &game_id,
             &base_id,
@@ -132,6 +132,7 @@ fn run_overlay(
             &skip_roots,
             &iso_now(),
             progress,
+            Some(&cancel),
         )?;
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(

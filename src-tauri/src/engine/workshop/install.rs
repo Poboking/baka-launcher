@@ -245,6 +245,10 @@ fn run_install(
             None => return,
         }
     };
+    // 排队期间就被取消的：`tasks::cancel` 已经替它落了终态，这里一步都不做。
+    if dto.state == "cancelled" || cancel.load(Ordering::SeqCst) {
+        return;
+    }
     dto.state = "running".to_string();
     dto.started_at = Some(crate::engine::iso_now());
     let total = resolved.len() as u64;
@@ -271,6 +275,11 @@ fn run_install(
         let outcome = (|| -> LauncherResult<InstalledPackReportDto> {
             let url = entry_with_url(&index.packages, entry)?;
             let archive = obtain_with_url(&host, &source, entry, &url, &cancel)?;
+            // 验签要整包解一遍，是这一段里最费时的一步；进门先看一眼，别让"取消"
+            // 等它跑完。
+            if cancel.load(Ordering::SeqCst) {
+                return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消"));
+            }
             let keys = super::source::keys_of(&host.layout, &source.id)?;
             let verified =
                 verify::verify_package(&archive, &keys, PackageGate::default())?;
