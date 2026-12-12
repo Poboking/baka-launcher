@@ -307,7 +307,14 @@ export default function InstanceView({
               onClick={(event) => void toggle(event.currentTarget)}
               disabled={busy || (item.state !== 'ready' && !running)}
             >
-              {running ? copy.actions.stop : copy.actions.start}
+              {/* 起进程本身要几百毫秒（映像扫描 + CLR 初始化），按钮不发话就跟点了没反应一样。 */}
+              {running
+                ? busy
+                  ? copy.state.stopping
+                  : copy.actions.stop
+                : busy
+                  ? copy.state.starting
+                  : copy.actions.start}
             </button>
           )}
         </div>

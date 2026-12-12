@@ -157,7 +157,13 @@ function InstanceRow({
           onClick={(event) => void toggle(event.currentTarget)}
           disabled={busy || locked || item.state !== 'ready'}
         >
-          {running ? copy.actions.stop : copy.actions.start}
+          {running
+            ? busy
+              ? copy.state.stopping
+              : copy.actions.stop
+            : busy
+              ? copy.state.starting
+              : copy.actions.start}
         </button>
         <button className="button compact ghost" onClick={onOpen}>
           {copy.actions.details}
