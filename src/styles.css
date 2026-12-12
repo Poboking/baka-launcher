@@ -124,36 +124,27 @@ body {
   transition:
     color var(--dur-1) var(--ease-ui),
     background var(--dur-1) var(--ease-ui),
-    border-color var(--dur-1) var(--ease-ui),
-    box-shadow var(--dur-1) var(--ease-out),
     transform var(--dur-0) var(--ease-ui);
+}
+
+/* 按下：沉下去 1px。选中态没有厚度可收，就只给位置。 */
+.rail-item:active {
+  transform: translateY(1px);
 }
 
 .rail-item:hover {
   color: var(--color-text-primary);
   background: var(--color-surface-raised);
-  /* 悬停是"这张纸被拎起来一点"：给一条浅线，别一步跨到选中态的墨线。 */
-  border-color: var(--color-border-strong);
 }
 
-/* 选中 = 涂黑：漫画里"当前这格"就是被墨填满的那格。accent 底 + 墨线 + 一条硬投影，
-   比原来的软底色明确一个量级——扫一眼就知道在哪一页。
-   投影必须带 1px spread：偏移(2px)小于圆角(8px)时，box-shadow 的影子与元素是同一个
-   圆角半径，露出来的下沿在圆弧的切点直接折成 90°——36px 的图标上这一折会把两个下角
-   填成方角，整块读作"一块黑砖垫在下面"。外扩 1px 让影子自己的圆角半径也大 1px，
-   四角才回得来圆，下沿变成一圈等厚的边。 */
+/* 选中 = 涂黑那一格：accent 填满，**不上墨线、不压硬投影**。
+   36px 的图标上，"2px 墨线 + 3px 厚度"合起来是一圈 5px 的黑边，占边长七分之一；
+   在 64px 宽的窄栏里，这圈黑比"当前在第几页"这条信息响得多，读作一块被黑框
+   套住的按钮。纸片语法是给"面"的（卡片、主按钮），"点"只需要颜色——
+   蓝块在浅蓝底上对比本来就够，描边不承担任何识别工作。 */
 .rail-item.is-active {
   color: var(--color-on-accent);
   background: var(--color-accent);
-  border-color: var(--color-ink);
-  box-shadow: 0 2px 0 1px var(--color-ink);
-}
-
-/* 按下 = 这块纸被压平：厚度收掉、落到纸上，和按钮同一句语法。 */
-.rail-item.is-active:active {
-  transform: translateY(2px);
-  box-shadow: 0 0 0 0 var(--color-ink);
-  transition-duration: var(--dur-press);
 }
 
 /* 静默查到新版本：只在图标角上点一颗红点，不弹窗、不抢焦点。 */
