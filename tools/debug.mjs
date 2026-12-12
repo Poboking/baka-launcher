@@ -9,20 +9,28 @@
  * 会话：`.baka-debug/session.json`（端口 / pid / 日志路径）。`BAKA_DEBUG_SESSION` 可指向别处。
  *
  * 子命令：
+ *   run [--exe path] [--isolated] [--cdp-port N]  # 起**已构建的 exe**（默认 release）带 CDP，等页面就绪
  *   serve [--port N] [--cdp-port N] [--fresh]   # 起 `pnpm tauri dev` 带 CDP，等页面就绪后返回
+ *   web                                         # Edge 无头 + ?mock=1，不编译 Rust
  *   status                                      # 会话 + 页面健康
+ *   state                                       # 一屏读完：前端状态 + 宿主窗口状态（含闸/尺寸/最大化）
  *   stop                                        # 按 pid 收，端口兜底
  *   eval "<js>"                                 # 页内求值（自动 await + JSON）
  *   wait "<js>" [--timeout ms]                  # 每 150 ms 求值，truthy 即成功
- *   click <选择器>                              # 真鼠标点中心（elementFromPoint 自证）
+ *   click <选择器> [--index N]                  # CDP 派发真鼠标事件（中心点，elementFromPoint 自证）
+ *   film <目录> [--frames N] [--interval ms]    # 连拍；--click <选择器> 先按再拍（动效验收）
  *   type "<文本>"                               # 聚焦元素直插文本
  *   key <enter|escape|tab|...> [ctrl|alt|shift]
- *   shot <out.png> [--full]                     # 页面截图（不吃窗口遮挡）
+ *   shot <out.png> [--full] [--selector <sel>]  # 页面/元素截图（不吃窗口遮挡）
+ *   trace [秒]                                  # 挂 Runtime/Log 收异常与 console，**不重载**
+ *   console [秒]                                # 同上但先重载（排查白屏用）
  *   dom [--testid]                              # 关键节点清单 / testid 全表
+ *   pause                                       # 卡死时中断，打调用栈
  *   invoke <命令> [JSON]                        # 直达 Tauri IPC（真命令面，不点按钮）
- *   log [n]                                     # dev.log 尾部
+ *   log [n]                                     # dev.log / run.log 尾部
+ *   nav <url> | reload                          # 导航 / 重载
  *
- * 用法：node tools/debug.mjs serve && node tools/debug.mjs shot tmp.png
+ * 用法：node tools/debug.mjs run && node tools/debug.mjs state
  */
 import { spawn, spawnSync } from 'node:child_process';
 import net from 'node:net';
@@ -550,6 +558,253 @@ function page_target_alive(target) {
   return Boolean(target);
 }
 
+/**
+ * 起**已经构建好的 exe**（默认 release）并挂上 CDP。
+ *
+ * 为什么这条回路最重要：`serve` 跑的是 `tauri dev`（未优化 + devUrl），窗口行为、
+ * 打包后的资源、启动耗时全跟玩家手上的 exe 不是一回事。以前没这条回路，验收 release
+ * 只能靠"合成鼠标点击 + 全屏截图猜像素"——误差大到能把「按钮被拖动区吃掉」这种
+ * 纯逻辑 bug 判成"动画没生效"。现在 release exe 也走 CDP：点击按选择器、截图由
+ * 渲染器自己出、状态从 IPC 拿，不需要窗口在前台、不依赖屏幕坐标。
+ *
+ * 会话写进 `.session.json`，其余所有子命令都能直接用。
+ */
+async function cmdRun(flags) {
+  const exe = flags.exe ? path.resolve(flags.exe) : path.join(REPO, 'src-tauri', 'target', 'release', 'baka-launcher.exe');
+  if (!fs.existsSync(exe)) return fail(`没有这个 exe：${exe}\n先 pnpm tauri build --no-bundle`);
+  if (process.platform !== 'win32') return fail('run 只处理 Windows 构建');
+
+  const old = readSession();
+  if (old) {
+    if (old.exe) killExe(old.exe);
+    if (old.pid) killPid(old.pid);
+    fs.rmSync(SESSION, { force: true });
+  }
+  killExe(exe);
+  // WebView2 的浏览器进程要退干净才放开画像锁，抢锁时页面会静默停在 about:blank。
+  await sleep(700);
+
+  const cdpPort = Number(flags['cdp-port'] || 9333);
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const log = path.join(STATE_DIR, 'run.log');
+  const out = fs.openSync(log, 'w');
+  const child = spawn(exe, [], {
+    cwd: path.dirname(exe),
+    env: {
+      ...process.env,
+      // 唯一需要的外部开关：WebView2 的浏览器参数。应用代码零改动。
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${cdpPort}`,
+      // 默认用应用**自己的**画像（主题、localStorage 与玩家一致）。
+      // --isolated 才换空画像：只有排查"是不是画像脏了"时才需要。
+      ...(flags.isolated ? { WEBVIEW2_USER_DATA_FOLDER: path.join(STATE_DIR, 'wv2') } : {}),
+    },
+    detached: true,
+    stdio: ['ignore', out, out],
+  });
+  child.unref();
+  writeSession({
+    mode: 'exe',
+    exe,
+    pid: child.pid,
+    cdpPort,
+    log,
+    startedAt: new Date().toISOString(),
+  });
+  console.log(`起 ${path.basename(exe)}（pid ${child.pid}，CDP ${cdpPort}，日志 ${path.relative(REPO, log)}）`);
+
+  const deadline = Date.now() + Number(flags.timeout || 60000);
+  let target = null;
+  while (Date.now() < deadline) {
+    target = await pageTarget(cdpPort);
+    if (target) break;
+    if (!alivePid(child.pid)) {
+      console.log(`进程已退。run.log：\n${tailFile(log, 30)}`);
+      return 1;
+    }
+    await sleep(300);
+  }
+  if (!target) {
+    console.log(`等不到 CDP 页面（进程还在但没挂上调试端口）。run.log：\n${tailFile(log, 30)}`);
+    return 1;
+  }
+  const ready = await waitMount(cdpPort, 60000);
+  console.log(`${ready ? '就绪' : '页面没挂起来'}：${target.url}`);
+  return ready ? 0 : 1;
+}
+
+/** 挂载 = React 真起了。只看 target 存在会假绿：白屏时 target 一样在。 */
+async function waitMount(port, ms) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    const mounted = await withPage(port, (page) =>
+      evaluate(page, `(document.getElementById('root')?.children.length ?? 0) > 0`),
+    ).catch(() => false);
+    if (mounted) return true;
+    await sleep(400);
+  }
+  return false;
+}
+
+function alivePid(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function killExe(file) {
+  spawnSync('taskkill', ['/IM', path.basename(file), '/F'], { stdio: 'ignore' });
+}
+
+/**
+ * 一屏读完的状态快照：前端（主题 / 覆盖层 / 塌缩类 / 窗口按钮）+ 宿主（窗口真的
+ * 在哪、多大、有没有最小化、动画闸有没有卡住）。
+ *
+ * 有了它，"动画播了吗"不用再看截图猜：`layerPresent` + `rootOpacity` + `host.ic`
+ * 三个字段就直接说明这一跳走到了哪一步。
+ */
+async function cmdState() {
+  const session = requireSession();
+  return withPage(session.cdpPort, async (page) => {
+    const ui = await evaluate(
+      page,
+      `(() => {
+        const root = document.getElementById('root');
+        const layer = document.querySelector('.baka-genie-layer');
+        return {
+          href: location.href,
+          route: location.hash || '',
+          nodes: document.querySelectorAll('*').length,
+          theme: document.documentElement.dataset.theme || null,
+          rootClass: root ? root.className : null,
+          rootOpacity: root ? getComputedStyle(root).opacity : null,
+          htmlClass: document.documentElement.className,
+          layer: layer ? { children: layer.children.length, opacity: getComputedStyle(layer).opacity } : null,
+          canvases: document.querySelectorAll('canvas').length,
+          collapse: (root?.className || '').includes('baka-genie-collapse'),
+          title: (document.querySelector('.topbar-title') || {}).textContent || '',
+          buttons: [...document.querySelectorAll('.win-btn')].map((b) => b.getAttribute('aria-label') || b.title || ''),
+        };
+      })()`,
+    );
+    let host;
+    try {
+      host = await evaluate(page, `window.__TAURI_INTERNALS__.invoke('launcher_window_state', {})`);
+    } catch (err) {
+      host = { error: err.message };
+    }
+    console.log(JSON.stringify({ session: { mode: session.mode, pid: session.pid, cdpPort: session.cdpPort }, ui, host }, null, 2));
+    return 0;
+  });
+}
+
+/** 挂 Runtime/Log 收一段时间（默认 5 s）的 console 与异常，**不重载**，不动页面状态。 */
+async function cmdTrace(flags, secs) {
+  const session = requireSession();
+  const page = await connect(session.cdpPort);
+  try {
+    await page.send('Runtime.enable');
+    await page.send('Log.enable');
+    await sleep(Number(secs || 5) * 1000);
+    const lines = [];
+    for (const event of page.events) {
+      if (event.method === 'Runtime.exceptionThrown') {
+        const d = event.params.exceptionDetails;
+        lines.push(`EXC  ${d.exception?.description || d.text}`);
+      } else if (event.method === 'Runtime.consoleAPICalled') {
+        const args = event.params.args.map((a) => a.value ?? a.description ?? '').join(' ');
+        lines.push(`LOG  [${event.params.type}] ${args}`);
+      } else if (event.method === 'Log.entryAdded') {
+        const e = event.params.entry;
+        lines.push(`NET  [${e.level}] ${e.text}${e.url ? ' ' + e.url : ''}`);
+      }
+    }
+    console.log(lines.length ? lines.join('\n') : '(这段时间没有 console 输出，也没有异常)');
+    return 0;
+  } finally {
+    page.close();
+  }
+}
+
+/** 元素中心点 + 自证没被遮挡。`--index` 取第 N 个匹配（同 class 的按钮靠这个挑）。 */
+async function boxOf(page, selector, index = 0) {
+  return evaluate(
+    page,
+    `(() => {
+      const list = [...document.querySelectorAll(${JSON.stringify(selector)})];
+      const el = list[${Number(index) || 0}];
+      if (!el) return { missing: true, count: list.length };
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      const hit = document.elementFromPoint(x, y);
+      return {
+        x, y, count: list.length,
+        visible: r.width > 0 && r.height > 0,
+        ok: Boolean(hit && (hit === el || el.contains(hit))),
+        label: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 40),
+      };
+    })()`,
+  );
+}
+
+/**
+ * 连拍：动效验收的主力。
+ *
+ * `--click` 在同一条 CDP 会话里先拍一张、再派发点击、然后接着拍，所以"点下去
+ * 之后发生了什么"一定有画面。窗口最小化之后渲染器会停止出帧，这里给每张图
+ * 1.5 s 上限，超时就当"已经吸走了"收工——不为了最后一张图干等 20 s。
+ */
+async function cmdFilm(flags, outDir) {
+  const session = requireSession();
+  const frames = Number(flags.frames || 12);
+  const interval = Number(flags.interval || 30);
+  const dir = path.resolve(outDir || path.join(STATE_DIR, 'film'));
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  return withPage(session.cdpPort, async (page) => {
+    const grab = async (i) => {
+      const shot = await Promise.race([
+        page.send('Page.captureScreenshot', { format: 'jpeg', quality: 72 }),
+        sleep(1500).then(() => null),
+      ]);
+      if (!shot) return null;
+      const file = path.join(dir, `f-${String(i).padStart(2, '0')}.jpg`);
+      fs.writeFileSync(file, Buffer.from(shot.data, 'base64'));
+      return file;
+    };
+    let shot = 0;
+    const saved = [];
+    const first = await grab(shot);
+    if (!first) return fail('第一张就截不出来：页面没在出帧');
+    saved.push(first);
+    shot += 1;
+
+    if (flags.click) {
+      const box = await boxOf(page, flags.click, flags.index || 0);
+      if (box?.missing) return fail(`${flags.click} 不存在（匹配 ${box.count} 个）`);
+      if (!box.ok) return fail(`${flags.click} 中心被别的节点挡着`);
+      for (const type of ['mousePressed', 'mouseReleased']) {
+        await page.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 });
+      }
+      console.log(`点了「${box.label}」(${Math.round(box.x)}, ${Math.round(box.y)})，开始连拍`);
+    }
+    for (let i = shot; i < frames; i += 1) {
+      await sleep(interval);
+      const file = await grab(i);
+      if (!file) {
+        console.log(`第 ${i} 张截不出来（窗口已最小化 / 渲染器停帧），收工`);
+        break;
+      }
+      saved.push(file);
+    }
+    console.log(`${saved.length} 张 → ${dir}`);
+    return 0;
+  });
+}
+
 async function cmdStatus() {
   const session = readSession();
   if (!session) {
@@ -575,6 +830,13 @@ async function cmdStop(flags = {}) {
   const session = readSession();
   if (!session) {
     console.log('没有会话');
+    return 0;
+  }
+  if (session.mode === 'exe') {
+    killPid(session.pid);
+    killExe(session.exe);
+    fs.rmSync(SESSION, { force: true });
+    console.log('已收 exe 会话');
     return 0;
   }
   if (session.mode === 'web') {
@@ -647,19 +909,9 @@ async function cmdWait(flags, expr) {
 async function cmdClick(flags, selector) {
   const session = requireSession();
   return withPage(session.cdpPort, async (page) => {
-    const box = await evaluate(
-      page,
-      `(() => {
-        const el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) return null;
-        el.scrollIntoView({ block: 'center' });
-        const r = el.getBoundingClientRect();
-        const x = r.left + r.width / 2, y = r.top + r.height / 2;
-        const hit = document.elementFromPoint(x, y);
-        return { x, y, ok: Boolean(hit && (hit === el || el.contains(hit))), label: (el.textContent || '').trim().slice(0, 40) };
-      })()`,
-    );
-    if (!box) return fail(`找不到元素：${selector}`);
+    const box = await boxOf(page, selector, flags.index || 0);
+    if (box?.missing) return fail(`找不到元素：${selector}（匹配 ${box.count} 个）`);
+    if (!box.visible) return fail(`元素存在但不可见（0 尺寸）：${selector}`);
     if (!box.ok) return fail(`元素中心被别的节点挡着：${selector}`);
     for (const type of ['mousePressed', 'mouseReleased']) {
       await page.send('Input.dispatchMouseEvent', {
@@ -729,7 +981,20 @@ async function cmdShot(flags, out) {
   const file = path.resolve(out);
   return withPage(session.cdpPort, async (page) => {
     const params = { format: 'png' };
-    if (flags.full) {
+    if (flags.selector) {
+      // 元素特写：clip 用视口坐标，正好是 getBoundingClientRect 的空间。
+      const box = await boxOf(page, flags.selector, flags.index || 0);
+      if (box?.missing) return fail(`找不到元素：${flags.selector}`);
+      const rect = await evaluate(
+        page,
+        `(() => {
+          const el = [...document.querySelectorAll(${JSON.stringify(flags.selector)})][${Number(flags.index) || 0}];
+          const r = el.getBoundingClientRect();
+          return { x: r.left, y: r.top, width: r.width, height: r.height };
+        })()`,
+      );
+      params.clip = { ...rect, scale: 1 };
+    } else if (flags.full) {
       const metrics = await page.send('Page.getLayoutMetrics');
       const size = metrics.cssContentSize || metrics.contentSize;
       params.captureBeyondViewport = true;
@@ -877,16 +1142,21 @@ async function cmdInvoke(flags, command, json) {
   });
 }
 
-function tailLog(n = 20) {
+function tailFile(file, n = 20) {
   try {
-    return fs.readFileSync(DEV_LOG, 'utf8').split('\n').slice(-n).join('\n');
+    return fs.readFileSync(file, 'utf8').split('\n').slice(-n).join('\n');
   } catch {
-    return '(没有 dev.log)';
+    return `(没有 ${path.basename(file)})`;
   }
 }
 
+function tailLog(n = 20) {
+  return tailFile(DEV_LOG, n);
+}
+
 async function cmdLog(flags, count) {
-  console.log(tailLog(Number(count || flags.n || 40)));
+  const session = readSession();
+  console.log(tailFile(session?.log || DEV_LOG, Number(count || flags.n || 40)));
   return 0;
 }
 
@@ -909,16 +1179,20 @@ function fail(message) {
 const { _, flags } = argv();
 const [cmd, ...rest] = _;
 const routes = {
+  run: () => cmdRun(flags),
   web: () => cmdWeb(flags),
   serve: () => cmdServe(flags),
   status: () => cmdStatus(),
+  state: () => cmdState(),
   stop: () => cmdStop(flags),
   eval: () => cmdEval(flags, rest.join(' ')),
   wait: () => cmdWait(flags, rest.join(' ')),
   click: () => cmdClick(flags, rest[0]),
+  film: () => cmdFilm(flags, rest[0]),
   type: () => cmdType(flags, rest.join(' ')),
   key: () => cmdKey(flags, rest[0], ...rest.slice(1)),
   shot: () => cmdShot(flags, rest[0] || path.join(STATE_DIR, 'shot.png')),
+  trace: () => cmdTrace(flags, rest[0]),
   console: () => cmdConsole(flags, rest[0]),
   pause: () => cmdPause(flags, rest[0]),
   nav: () => cmdNav(flags, rest[0]),
