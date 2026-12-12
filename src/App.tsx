@@ -12,6 +12,7 @@
  */
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { UIEvent as ReactUIEvent } from 'react';
+import type { MouseEvent as ReactMouseEvent } from 'react';
 import { copy, errorHeadline, f } from './copy';
 import { process as processApi } from './api/client';
 import { bootstrap, reportError, useLibrary, useTasks } from './store/launcher';
@@ -249,6 +250,29 @@ export default function App() {
   // 顶栏只报"正在干活"的任务数：结束了的不值得占一行全局位置。
   const working = tasks.filter((task) => task.state === 'running' || task.state === 'queued').length;
 
+  /**
+   * 拖动窗口自己接，**不用 `data-tauri-drag-region`**。
+   *
+   * 那个属性靠宿主注入的 document 级 `mousedown` 监听消费：一命中就进原生拖动
+   * 循环，`mouseup` 再也回不到页面，于是标题栏里所有按钮的 `onClick` 一起哑掉。
+   * 真机症状就是"点最小化毫无反应、神灯动画也不播"，而且窗口最大化时稳定复现。
+   * 现在只在**按到空白处**时拖动：按钮、链接、输入框一律放行。
+   */
+  const onDragHandle = useCallback(
+    (event: ReactMouseEvent<HTMLElement>) => {
+      if (event.button !== 0) return;
+      const target = event.target as HTMLElement;
+      if (target.closest('button, a, input, select, textarea, [data-no-drag]')) return;
+      // 双击标题栏 = 最大化/还原，和系统窗口同一条肌肉记忆。
+      if (event.detail >= 2) {
+        frameAct('toggle_maximize');
+        return;
+      }
+      frameAct('drag');
+    },
+    [frameAct],
+  );
+
   return (
     <div
       className={[
@@ -263,7 +287,12 @@ export default function App() {
       <nav className="rail" aria-label={copy.app.title}>
         {/* 图标就是品牌：原先那个 `ば` 只是占位。整块当拖动柄，
             图片本身不吃鼠标事件，否则按在图上拖不动窗口。 */}
-        <div className="brand" data-tauri-drag-region data-tip={copy.app.tagline} data-tip-pos="right">
+        <div
+          className="brand"
+          onMouseDown={onDragHandle}
+          data-tip={copy.app.tagline}
+          data-tip-pos="right"
+        >
           <img src={brand} alt="" width={32} height={32} draggable={false} />
         </div>
 
@@ -340,9 +369,9 @@ export default function App() {
       </nav>
 
       <div className="body">
-        {/* 无边框窗口的标题栏：整条可拖，双击最大化由宿主处理。
-            里面每个可交互元素都不是拖动区（宿主只认事件目标自己带不带这个属性）。 */}
-        <header className="topbar" data-tauri-drag-region>
+        {/* 无边框窗口的标题栏：按在空白处拖动、双击最大化，见 `onDragHandle`。
+            不用宿主的 `data-tauri-drag-region`——那套注入脚本会把按钮的点击一起吃掉。 */}
+        <header className="topbar" onMouseDown={onDragHandle}>
           {route.kind === 'instance' && (
             <button
               className="topbar-back"
@@ -359,7 +388,6 @@ export default function App() {
             key={title}
             data-tip={title}
             data-tip-pos="bottom"
-            data-tauri-drag-region
           >
             {title}
           </h1>

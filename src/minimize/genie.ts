@@ -66,10 +66,14 @@ export async function playMinimize(meta: GenieMeta, bitmap: ArrayBuffer): Promis
   if (!ctx) throw new Error('拿不到 2D 画布');
 
   const source = toSource(bitmap, meta.width, meta.height);
+  let finished = false;
   const finish = () => {
-    canvas.remove();
-    // 内容藏到窗口从任务栏回来为止：这时再撤，玩家点回来的才是原界面。
-    waitReturn();
+    if (finished) return;
+    finished = true;
+    // 覆盖层先留着：收尾这一刻屏幕上还应该是那个"缩到边沿的小团"，
+    // 而不是一块被抽空的界面。等窗口真的被收走（或者玩家已经点回来）
+    // 再由 `waitReturn` 一次性撤掉覆盖层并把界面放出来。
+    waitReturn(canvas);
   };
 
   // 位图是**在**藏内容之前抓的，所以覆盖层是唯一该被看见的东西。
@@ -217,18 +221,24 @@ function ensureStyle(): void {
 }
 
 /**
- * 等窗口从任务栏回来，再把界面放出来。
+ * 收尾：撤覆盖层、把界面放出来。
  *
  * 不能只信 `visibilitychange`：真机上这个窗口最小化之后 `visibilityState`
  * 一直是 `visible`（WebView2 不跟着 Win32 走），单靠它会等到超时才还原。
- * 所以三个信号取最先到的那个 —— 可见性、窗口获得焦点、玩家在窗口里点了任何地方；
- * 再加一条 1.2 s 的兜底：绝不能把界面永久藏死。
+ * 所以几个信号取最先到的那个 —— 可见性、窗口获得焦点、窗口尺寸变化、玩家在
+ * 窗口里点了任何地方；再加一条 400 ms 的兜底。
+ *
+ * 兜底必须短：这一段里 `#root` 是 opacity 0，**只剩覆盖层那张最后一帧**。
+ * 早期版本兜底给 1.2 s，玩家从任务栏点回来会在前 1.2 s 里看到一整块黑，
+ * 报上来就是"应用没了"。400 ms 足够压过 DWM 那一小段最小化动画。
  */
-function waitReturn(): void {
+function waitReturn(canvas: HTMLCanvasElement): void {
   const reveal = () => {
     document.removeEventListener('visibilitychange', onChange);
     window.removeEventListener('focus', reveal);
+    window.removeEventListener('resize', reveal);
     document.removeEventListener('pointerdown', reveal, true);
+    canvas.remove();
     document.documentElement.classList.remove(BUSY_CLASS, ARM_CLASS);
   };
   const onChange = () => {
@@ -236,8 +246,9 @@ function waitReturn(): void {
   };
   document.addEventListener('visibilitychange', onChange);
   window.addEventListener('focus', reveal);
+  window.addEventListener('resize', reveal);
   document.addEventListener('pointerdown', reveal, true);
-  window.setTimeout(reveal, 1200);
+  window.setTimeout(reveal, 400);
 }
 
 /** RGBA → 一张离屏 canvas（`drawImage` 的源）。 */

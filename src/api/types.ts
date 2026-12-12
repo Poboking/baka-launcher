@@ -516,7 +516,12 @@ export interface WindowState {
   fullscreen: boolean;
 }
 
-export type WindowAction = 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen';
+export type WindowAction =
+  | 'minimize'
+  | 'toggle_maximize'
+  | 'close'
+  | 'toggle_fullscreen'
+  | 'drag';
 
 /** 最小化时内容被吸向哪条边。 */
 export type GenieEdge = 'top' | 'bottom' | 'left' | 'right';

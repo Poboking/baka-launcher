@@ -19,6 +19,22 @@ import { armMinimize, disarmMinimize, playMinimize } from '../minimize/genie';
 const NEUTRAL: WindowState = { maximized: false, fullscreen: false };
 
 /**
+ * 抓图 + 两跳 IPC 正常在 40–90 ms 内回来。超过这个数说明宿主那边卡住了
+ * （大窗口抓图、磁盘、别的什么），与其让玩家对着没反应的按钮，不如立刻
+ * 走系统最小化 —— 动画是锦上添花，最小化本身不能等。
+ */
+const META_TIMEOUT_MS = 350;
+
+/** 发出 `genie_end` 之后，等它的应答最多等这么久；超时也照撤覆盖层。 */
+const RELEASE_MS = 240;
+
+function after(ms: number, value: null): Promise<null> {
+  return new Promise((resolve) => {
+    window.setTimeout(() => resolve(value), ms);
+  });
+}
+
+/**
  * 浏览器预览（`?mock=1`）里没有真窗口：按钮整组不画，也不去猜形态。
  * 假宿主也挂了 `__TAURI_INTERNALS__`（它顶替的是 invoke），所以要看
  * `__bakaMockCalls` 这个只有 mock 才有的标记——否则预览里会拿到 null 状态。
@@ -79,35 +95,38 @@ export function useWindowState(): {
      * 必须是"先播、后最小化"：窗口一旦最小化，它的 WebView 就被合成器收走，
      * 屏幕上一个像素都画不出来。
      *
-     * 任何一步失败都要补一次普通最小化 —— 最小化按钮不能变成"点了没反应"。
+     * 两条不能踩的线：
+     * 1. **任何一步失败都要补一次普通最小化** —— 最小化按钮不能变成"点了没反应"。
+     * 2. **撤覆盖层不许挂在 `genie_end` 的应答上** —— 那一跳发出去的同时窗口就
+     *    被最小化了，WebView 被挂起后应答可能永远回不来。真丢了应答，`#root`
+     *    会一直停在 opacity 0，从任务栏点回来是一整块黑，玩家只会说"应用没了"。
+     *    所以发出去之后就按时间兜底撤。
      */
     if (action === 'minimize') {
       armMinimize();
       void (async () => {
         try {
-          const meta = await frame.genieMinimize();
+          const meta = await Promise.race([frame.genieMinimize(), after(META_TIMEOUT_MS, null)]);
           if (!meta) {
             disarmMinimize();
             await frame.act('minimize');
             return;
           }
-          try {
-            const bitmap = await frame.genieFrame();
-            const cleanup = await playMinimize(meta, bitmap);
-            // 覆盖层要撑到窗口真的最小化之后再撤，否则中间闪一帧空窗口。
-            try {
-              await frame.genieEnd();
-            } finally {
-              cleanup();
-            }
-          } catch {
-            // 渲染器建不出来 / 位图读不出来：放掉这次动画，但窗口还得最小化。
-            disarmMinimize();
-            await frame.genieAbandon().catch(() => undefined);
-            await frame.act('minimize');
-          }
+          const bitmap = await frame.genieFrame();
+          const cleanup = await playMinimize(meta, bitmap);
+          // 收尾：窗口一被最小化，WebView 就被挂起，那一跳的应答可能永远回不来。
+          // 所以应答与超时赛跑，谁先到谁收场（`cleanup` 自己是幂等的）。
+          const settled = frame.genieEnd().catch(() => undefined);
+          const guard = window.setTimeout(cleanup, RELEASE_MS);
+          void settled.then(() => {
+            window.clearTimeout(guard);
+            cleanup();
+          });
         } catch {
+          // 渲染器建不出来 / 位图读不出来 / 覆盖层没起来：放掉这次动画，
+          // 但窗口还得最小化，而且闸必须放掉，否则下一次连动画都不播。
           disarmMinimize();
+          await frame.genieAbandon().catch(() => undefined);
           await frame.act('minimize').catch(() => undefined);
         }
       })();

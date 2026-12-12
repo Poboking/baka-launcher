@@ -75,6 +75,14 @@ pub enum WindowAction {
     /// 有游戏在跑时照样走"先问一句"，不会因为换了按钮就绕过拦截。
     Close,
     ToggleFullscreen,
+    /// 按住标题栏拖动窗口。
+    ///
+    /// **故意不用 `data-tauri-drag-region`**：那个属性靠宿主注入的 document 级
+    /// `mousedown` 监听，命中就进原生拖动循环 —— `mouseup` 再也回不到页面，
+    /// 于是标题栏里所有按钮的 `onClick` 全部哑掉（真机上表现为"最小化点了没反应，
+    /// 动画也不播"，而且只在窗口最大化时稳定复现）。宁可多一条命令，也不要把
+    /// 按钮的命交给宿主的一段注入脚本。
+    Drag,
 }
 
 /// 窗口当前形态。前端只拿它决定画"最大化"还是"还原"、要不要收起标题栏。
@@ -140,6 +148,7 @@ pub async fn launcher_window_action(
             state.fullscreen = !state.fullscreen;
             window.set_fullscreen(state.fullscreen)
         }
+        WindowAction::Drag => window.start_dragging(),
     };
     result.map_err(|err| internal("窗口操作失败").detail(format!("{action:?}：{err}")))?;
     Ok(state)

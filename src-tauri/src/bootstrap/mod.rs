@@ -153,7 +153,7 @@ fn attach_geometry_memory(app: &tauri::App) {
     let watched_file = file.clone();
     window.on_window_event(move |event| {
         if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-            if let Some(geometry) = current_geometry(&watcher) {
+            if let Some(geometry) = current_geometry(&watcher, &watched_file) {
                 host::window::write(&watched_file, &geometry);
             }
             // 关启动器 = 关 Job = 连带结束游戏进程。玩家没意识到这一点，
@@ -208,7 +208,20 @@ fn attach_geometry_memory(app: &tauri::App) {
     }
 }
 
-fn current_geometry(window: &tauri::WebviewWindow) -> Option<host::window::WindowGeometry> {
+fn current_geometry(
+    window: &tauri::WebviewWindow,
+    file: &std::path::Path,
+) -> Option<host::window::WindowGeometry> {
+    let maximized = window.is_maximized().unwrap_or(false);
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
+    if maximized || fullscreen {
+        // 最大化/全屏时 `inner_size()` 回的是整块屏幕。把它当成"窗口尺寸"存下去，
+        // 下次启动就会开成满屏，还原也回不到 1080×720（真机上窗口再也缩不回来）。
+        // 所以只翻标志，尺寸沿用上一份。
+        let mut base = host::window::read(file)?;
+        base.maximized = maximized;
+        return Some(base);
+    }
     let scale = window.scale_factor().ok()?;
     let size = window.inner_size().ok()?.to_logical::<f64>(scale);
     let position = window.outer_position().ok()?.to_logical::<f64>(scale);
@@ -217,6 +230,6 @@ fn current_geometry(window: &tauri::WebviewWindow) -> Option<host::window::Windo
         height: size.height,
         x: position.x,
         y: position.y,
-        maximized: window.is_maximized().unwrap_or(false),
+        maximized,
     })
 }

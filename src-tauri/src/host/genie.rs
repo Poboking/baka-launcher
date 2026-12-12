@@ -21,8 +21,9 @@
 //!     → invoke `launcher_genie_end`：minimize，释放位图
 //! 任何一步失败都退回普通最小化：动画是锦上添花，不能挡住最小化本身。
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
@@ -66,6 +67,43 @@ pub struct GenieState {
     pending: Mutex<Option<Pending>>,
     /// 一段动画在跑：防重入（连点最小化不许叠两层覆盖层）。
     running: AtomicBool,
+    /// 这一段是什么时候起跑的（UNIX 毫秒）。闸门必须能自己弹回来：前端在
+    /// `end` 之前断掉（IPC 应答丢了、页面重载、渲染进程没了）就没人来关闸，
+    /// 之后**每一次**最小化都会静默退回系统动画 —— 玩家看到的是"动画突然
+    /// 永久失效"，而且再也恢复不了。所以带时间戳，超时即接管。
+    since: AtomicU64,
+}
+
+/// 闸门的保质期。一次动画 440 ms，收尾两跳 IPC，1.5 s 已经是 3 倍余量。
+const GATE_TTL_MS: u64 = 1500;
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 拿防重入闸：`true` = 这一轮归我们接管。上一段卡的太久就夺过来。
+fn take_gate(state: &GenieState, stage: &str) -> bool {
+    let now = now_ms();
+    if !state.running.swap(true, Ordering::SeqCst) {
+        state.since.store(now, Ordering::SeqCst);
+        return true;
+    }
+    let idle = now.saturating_sub(state.since.load(Ordering::SeqCst));
+    if idle < GATE_TTL_MS {
+        eprintln!("[launcher] 最小化动画：上一段仍在收尾（{idle} ms），{stage} 不接管");
+        return false;
+    }
+    eprintln!("[launcher] 最小化动画：上一段闸已超时（{idle} ms），{stage} 接管");
+    state.since.store(now, Ordering::SeqCst);
+    true
+}
+
+fn release_gate(state: &GenieState) {
+    state.since.store(0, Ordering::SeqCst);
+    state.running.store(false, Ordering::SeqCst);
 }
 
 /// 内容该往哪条边吸：任务栏在哪边就往哪边。
@@ -99,15 +137,14 @@ fn edge(physical: screen::PhysRect) -> GenieEdge {
 /// 起一段最小化动画：抓图 + 定方向。返回 `None` 表示"没接管，请直接最小化"。
 pub fn begin(app: &AppHandle) -> Option<GenieMeta> {
     let state = app.try_state::<Arc<GenieState>>()?;
-    if state.running.swap(true, Ordering::SeqCst) {
+    if !take_gate(&state, "begin") {
         // 上一段还没收尾：不排队、不等待，这次直接走系统最小化。
-        eprintln!("[launcher] 最小化动画：上一段仍在收尾，本次走系统最小化");
         return None;
     }
 
-    // 任何一条 `?` 提前返回都必须把 running 放掉，否则动画一辈子都起不来。
+    // 任何一条 `?` 提前返回都必须把闸放掉，否则动画一辈子都起不来。
     let Some(meta) = start(app, &state) else {
-        state.running.store(false, Ordering::SeqCst);
+        release_gate(&state);
         return None;
     };
     Some(meta)
@@ -158,7 +195,12 @@ pub fn meta(app: &AppHandle) -> Option<GenieMeta> {
 pub fn frame(app: &AppHandle) -> Option<Vec<u8>> {
     let state = app.try_state::<Arc<GenieState>>()?;
     let pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
-    pending.as_ref().map(|item| item.bytes.clone())
+    let bytes = pending.as_ref().map(|item| item.bytes.clone());
+    eprintln!(
+        "[launcher] 最小化动画：取位图 {} 字节",
+        bytes.as_ref().map(|b| b.len()).unwrap_or(0)
+    );
+    bytes
 }
 
 /// 收尾：真正最小化，然后释放位图。
@@ -169,11 +211,12 @@ pub fn frame(app: &AppHandle) -> Option<Vec<u8>> {
 /// 看上去就是"被吸走、飞进任务栏"，而不是两段动作。
 pub fn end(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
+        eprintln!("[launcher] 最小化动画：收尾 minimize");
         let _ = window.minimize();
     }
     if let Some(state) = app.try_state::<Arc<GenieState>>() {
         *state.pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        state.running.store(false, Ordering::SeqCst);
+        release_gate(&state);
     }
     Ok(())
 }
@@ -181,7 +224,8 @@ pub fn end(app: &AppHandle) -> Result<(), String> {
 /// 放弃这次动画（前端播不下去 / 遮罩建不出来）：只清状态，不动窗口。
 pub fn abandon(app: &AppHandle) {
     if let Some(state) = app.try_state::<Arc<GenieState>>() {
+        eprintln!("[launcher] 最小化动画：前端放弃，放闸");
         *state.pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        state.running.store(false, Ordering::SeqCst);
+        release_gate(&state);
     }
 }
