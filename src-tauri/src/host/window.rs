@@ -38,6 +38,12 @@ impl WindowGeometry {
         if self.width > max_width || self.height > max_height {
             return None;
         }
+        // 顶满整块屏 = 记的其实是"最大化时的屏幕"，不是窗口尺寸。早期版本就这么写过
+        // （最大化时 `inner_size()` 回的是整屏），读回来会让窗口再也缩不回去，
+        // 而且看着像"还原了但还是最大化"。留 8 px 余量，避开边框/阴影那点差。
+        if self.width >= max_width - 8.0 && self.height >= max_height - 8.0 {
+            return None;
+        }
         Some(self)
     }
 }
@@ -87,6 +93,34 @@ mod tests {
             width: MIN_WIDTH - 1.0,
             ..fits
         };
-        assert!(too_small.sane(2560.0, 1440.0).is_none(), "小于最小尺寸的要丢掉");
+        assert!(
+            too_small.sane(2560.0, 1440.0).is_none(),
+            "小于最小尺寸的要丢掉"
+        );
+    }
+
+    /// 风险：最大化时抓到的整屏尺寸被当成"窗口尺寸"存下来，还原再也回不到 1080×720，
+    /// 玩家看到的是"取消了最大化，窗口还是满屏"。
+    #[test]
+    fn sane_rejects_geometry_captured_while_maximized() {
+        let fullscreen = WindowGeometry {
+            width: 2576.0,
+            height: 1456.0,
+            x: -8.0,
+            y: -8.0,
+            maximized: true,
+        };
+        assert!(
+            fullscreen.sane(2560.0, 1440.0).is_none(),
+            "顶满屏幕的尺寸要丢掉，回落到默认窗口"
+        );
+
+        // 差一点点没顶满（比如 2560 宽的屏上记了 2520）仍算真窗口，不能误杀。
+        let nearly = WindowGeometry {
+            width: 2380.0,
+            height: 1320.0,
+            ..fullscreen
+        };
+        assert!(nearly.sane(2560.0, 1440.0).is_some(), "没顶满的还是真窗口");
     }
 }
