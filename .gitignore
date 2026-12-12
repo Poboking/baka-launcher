@@ -1,5 +1,6 @@
 node_modules/
 dist/
+/dist-exe/
 /copy/
 target/
 src-tauri/gen/
