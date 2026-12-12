@@ -37,6 +37,7 @@ import type {
   WindowAction,
   WindowState,
   GenieMeta,
+  GenieOutcome,
 } from './types';
 
 const call = invoke;
@@ -259,11 +260,12 @@ export const frame = {
   genieArm: () => call<GenieMeta | null>('launcher_genie_arm'),
   /** 播动画：**整段在宿主里跑**，播到 94% 宿主自己把窗口最小化。
    *
-   * `false` = 没接管（抓图失败 / 分层窗口建不出来），调用方补一次普通最小化。
+   * 只有 `skipped` 才表示没接管，调用方补一次普通最小化；`handled` 是全屏态
+   * （宿主已直接最小化），`played` 是动画在播 —— 这两种都不能再补。
    * 位图从不离开进程：实测把它递给渲染器要 224 ms（15 MB / 60 MB·s⁻¹），
    * 而绘制只要 0.2 ms/帧 —— 渲染器不参与，那 224 ms 就不存在。
    */
-  genieMinimize: () => call<boolean>('launcher_genie_minimize'),
+  genieMinimize: () => call<GenieOutcome>('launcher_genie_minimize'),
   /** 放弃预抓与闸（按下之后又拖走时用），不动窗口。 */
   genieAbandon: () => call<void>('launcher_genie_abandon'),
 };

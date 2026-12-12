@@ -107,18 +107,21 @@ export function useWindowState(): {
      * 页面这边不参与任何一帧，所以掉帧、WebView 被挂起、合成器抢锁这些事
      * 全都伤不到动画。
      *
-     * 一条不能踩的线：**没接管就必须补一次普通最小化** —— 最小化按钮不能变成
-     * "点了没反应"。所以 `false` 和异常都走替身塌缩 + 系统最小化。
+     * 三种答复，一种都不能错：
+     * - `played`  动画在播，窗口由它自己最小化 —— 页面什么都不做；
+     * - `handled` 全屏态，宿主已经直接最小化了 —— 页面也不能再做一遍；
+     * - `skipped` 没接管，必须补一次普通最小化。
+     *
+     * 一条不能踩的线：**没接管就必须补** —— 最小化按钮不能变成"点了没反应"。
      */
     if (action === 'minimize') {
       consumeArm();
       void (async () => {
         try {
-          const took = await frame.genieMinimize();
-          if (!took) {
-            await collapseMinimize();
-            await frame.act('minimize');
-          }
+          const outcome = await frame.genieMinimize();
+          if (outcome !== 'skipped') return;
+          await collapseMinimize();
+          await frame.act('minimize');
         } catch {
           await frame.genieAbandon().catch(() => undefined);
           await collapseMinimize().catch(() => undefined);

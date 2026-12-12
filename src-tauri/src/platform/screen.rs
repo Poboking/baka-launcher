@@ -4,15 +4,19 @@
 //! 相关的行为特征，装到玩家机器上先挨一轮杀软。这里只抓**自己**的窗口，一次
 //! `PrintWindow`，不开任何后台钩子。
 
-/// 一帧窗口位图：RGBA8，行序自上而下，前端的 `ImageData` 可以整块塞进去，不用翻转。
+/// 一帧窗口位图：`0xAARRGGBB` 打包像素，行序自上而下。
+///
+/// 直接给打包像素、不给 `Vec<u8>`：绘制那一侧每帧要搬几百万个像素，用 u32 一次搬完；
+/// 先交字节再让调用方转一遍，等于每次最小化白跑一趟 15 MB 的循环（真机上 debug
+/// 版这一趟要 290 ms，正好把"按下→松开"那段预算吃干净）。
 pub struct WindowBitmap {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub pixels: Vec<u32>,
 }
 
 /// 物理像素矩形（左上原点，屏幕坐标）。
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PhysRect {
     pub x: i32,
     pub y: i32,
@@ -69,6 +73,39 @@ mod imp {
         window_rect(hwnd as isize)
     }
 
+    /// 窗口所在显示器的物理矩形。
+    ///
+    /// 最小化动画的落点是"dock 中心"，所以必须知道**这块屏**的边界：多屏下不能拿主屏
+    /// 或者虚拟桌面去算，否则漏斗会朝屏幕外飞。
+    pub fn monitor_rect(hwnd: isize) -> Option<PhysRect> {
+        use windows_sys::Win32::Graphics::Gdi::{
+            GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+        };
+        // SAFETY: hwnd 由调用方保证活着；MONITORINFO 要事先写好 cbSize。
+        let monitor = unsafe { MonitorFromWindow(hwnd as HWND, MONITOR_DEFAULTTONEAREST) };
+        if monitor.is_null() {
+            return None;
+        }
+        let mut info: MONITORINFO = unsafe { std::mem::zeroed() };
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        // SAFETY: info 的 cbSize 已经填好，写的是本栈上的结构。
+        if unsafe { GetMonitorInfoW(monitor, &mut info) } == 0 {
+            return None;
+        }
+        let rect = info.rcMonitor;
+        let width = (rect.right - rect.left).max(0) as u32;
+        let height = (rect.bottom - rect.top).max(0) as u32;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some(PhysRect {
+            x: rect.left,
+            y: rect.top,
+            width,
+            height,
+        })
+    }
+
     /// 抓一张窗口位图。失败（被遮挡 / 最小化 / DWM 拒绝 / 抓到的是空帧）返回 `None`，
     /// 调用方走降级。
     ///
@@ -109,7 +146,7 @@ mod imp {
             }
             let previous = SelectObject(memory, bitmap as HGDIOBJ);
 
-            let mut rgba = None;
+            let mut pixels = None;
             let started = std::time::Instant::now();
             let mut spans = [0_u128; 2];
 
@@ -121,15 +158,15 @@ mod imp {
             // 这条，BitBlt 只当兜底。
             if PrintWindow(hwnd as HWND, memory, PW_RENDERFULLCONTENT) != 0 {
                 spans[0] = started.elapsed().as_millis();
-                rgba = read_pixels(memory, bitmap, width, height).filter(|bytes| !is_blank(bytes));
+                pixels = read_pixels(memory, bitmap, width, height).filter(|px| !is_blank(px));
                 spans[1] = started.elapsed().as_millis() - spans[0];
             }
 
             // 兜底：窗口不是前台 / PrintWindow 被系统拒了，就抄屏幕上那一块。
-            if rgba.is_none() {
+            if pixels.is_none() {
                 BitBlt(memory, 0, 0, width, height, screen, rect.x, rect.y, SRCCOPY);
                 spans[0] = started.elapsed().as_millis();
-                rgba = read_pixels(memory, bitmap, width, height).filter(|bytes| !is_blank(bytes));
+                pixels = read_pixels(memory, bitmap, width, height).filter(|px| !is_blank(px));
             }
 
             SelectObject(memory, previous);
@@ -152,21 +189,21 @@ mod imp {
             Some(WindowBitmap {
                 width: rect.width,
                 height: rect.height,
-                rgba: rgba?,
+                pixels: pixels?,
             })
         }
     }
 
-    /// 把 GDI 位图读成 RGBA。
+    /// 把 GDI 位图读成打包像素。
     ///
     /// GDI 给的是 BGRA，而且 alpha 位通常是 0（不是"全透明"，是"没填"）：
-    /// 统一改成不透明，纹理才不会被当成全透明上屏。
+    /// 统一改成不透明，合成器才不会把整窗当成透明的。
     unsafe fn read_pixels(
         memory: windows_sys::Win32::Graphics::Gdi::HDC,
         bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP,
         width: i32,
         height: i32,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<Vec<u32>> {
         let mut info: BITMAPINFO = std::mem::zeroed();
         info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
         info.bmiHeader.biWidth = width;
@@ -176,54 +213,47 @@ mod imp {
         info.bmiHeader.biBitCount = 32;
         info.bmiHeader.biCompression = BI_RGB;
 
-        let mut bgra = vec![0_u8; (width as usize) * (height as usize) * 4];
+        let count = (width as usize).saturating_mul(height as usize);
+        // 直接按 u32 收：GDI 给的就是 BGRA 四个字节一个像素，读回来之后一次 swizzle
+        // 成 `0xAARRGGBB`，下游拿到的就是能直接往分层窗口里搬的像素。
+        let mut pixels = vec![0_u32; count];
         let rows = GetDIBits(
             memory,
             bitmap,
             0,
             height as u32,
-            bgra.as_mut_ptr().cast(),
+            pixels.as_mut_ptr().cast(),
             &mut info,
             DIB_RGB_COLORS,
         );
         if rows == 0 {
             return None;
         }
-        // BGRA → RGBA，一次处理一个 u32：逐字节 swap 是 4 倍的指令数，而这段
-        // 每次最小化都要跑 90 万～375 万像素（15 MB 上差 3–4 ms）。
-        //
         // 低字节 B 挪到 bit16，bit16 的 R 挪到低字节，G 原地不动；alpha 直接写满
         // （GDI 给的 alpha 恒为 0，那是"没填"不是"透明"）。
-        let words = std::slice::from_raw_parts_mut(bgra.as_mut_ptr().cast::<u32>(), bgra.len() / 4);
-        for word in words.iter_mut() {
+        for word in pixels.iter_mut() {
             let value = *word;
             *word = 0xFF00_0000
                 | (value & 0x0000_FF00)
                 | ((value & 0x0000_00FF) << 16)
                 | ((value >> 16) & 0x0000_00FF);
         }
-        Some(bgra)
+        Some(pixels)
     }
 
     /// 空帧判断：按 8 px 网格采样，所有采样点 RGB 完全一致就认为没抓到内容。
     ///
     /// 真实界面不可能整块同色（有标题、有列表、有描边）；而这张图正是玩家眼前的窗口，
     /// 所以只在"合成器没交内容"时才会命中。采样密度足够高，纯色面板漏掉文字的概率可以忽略。
-    fn is_blank(rgba: &[u8]) -> bool {
+    fn is_blank(pixels: &[u32]) -> bool {
         const STEP: usize = 8;
-        let Some(first) = rgba.get(..3) else {
+        let Some(first) = pixels.first().map(|px| px & 0x00FF_FFFF) else {
             return true;
         };
-        let pixel_count = rgba.len() / 4;
-        let mut index = 0;
-        while index < pixel_count {
-            let offset = index * 4;
-            if rgba[offset..offset + 3] != *first {
-                return false;
-            }
-            index += STEP;
-        }
-        true
+        pixels
+            .iter()
+            .step_by(STEP)
+            .all(|px| (px & 0x00FF_FFFF) == first)
     }
 }
 
@@ -239,9 +269,13 @@ mod imp {
         None
     }
 
+    pub fn monitor_rect(_hwnd: isize) -> Option<PhysRect> {
+        None
+    }
+
     pub fn capture(_hwnd: isize, _rect: PhysRect) -> Option<WindowBitmap> {
         None
     }
 }
 
-pub use imp::{capture, taskbar_rect, window_rect};
+pub use imp::{capture, monitor_rect, taskbar_rect, window_rect};

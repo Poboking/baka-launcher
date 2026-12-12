@@ -536,3 +536,12 @@ export interface GenieMeta {
   height: number;
   edge: GenieEdge;
 }
+
+/**
+ * 一次最小化的结论。
+ *
+ * - `played`  动画由宿主在播，窗口会在 94% 处自己最小化；
+ * - `handled` 全屏态不播动画，宿主已经直接最小化了；
+ * - `skipped` 没接管，调用方必须补一次普通最小化。
+ */
+export type GenieOutcome = 'played' | 'handled' | 'skipped';

@@ -44,7 +44,7 @@ mod imp {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, UpdateLayeredWindow, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     /// `AC_SRC_OVER` / `AC_SRC_ALPHA` / `ULW_ALPHA`：windows-sys 里散在 Graphics 模块，
@@ -80,9 +80,15 @@ mod imp {
             let title: Vec<u16> = "baka-genie\0".encode_utf16().collect();
             // SAFETY: 类名与标题都是活到调用结束的 UTF-16 缓冲；没有父窗口、没有菜单、
             // 没有实例句柄（`STATIC` 是系统预先注册的类）。
+            // `WS_EX_TRANSPARENT` 让点击穿透：普通窗口时覆盖层可能盖住任务栏，
+            // 那 500 ms 里鼠标不能被我这一层吃掉。
             let hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    WS_EX_LAYERED
+                        | WS_EX_TOPMOST
+                        | WS_EX_TOOLWINDOW
+                        | WS_EX_NOACTIVATE
+                        | WS_EX_TRANSPARENT,
                     class.as_ptr(),
                     title.as_ptr(),
                     WS_POPUP | WS_VISIBLE,
