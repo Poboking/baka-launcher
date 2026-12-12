@@ -1001,6 +1001,29 @@ mod tests {
         );
     }
 
+    /// 风险：从抓图到上屏这条链上任何一处把 R 和 B 弄反，整段最小化动画就会
+    /// 从幽蓝变砖红 —— 静态截图看不出来，因为整条链路是对称自洽的。
+    #[test]
+    fn funnel_keeps_source_colors_exactly() {
+        let flight = windowed();
+        let src_w = flight.src_w as usize;
+        let src_h = flight.src_h as usize;
+        // 界面的暗蓝底色，RGB = 10 14 1F。
+        let navy = 0xFF10_141F;
+        let source = vec![navy; src_w * src_h];
+        let dst_w = flight.overlay.width as usize;
+        let dst_h = flight.overlay.height as usize;
+        let mut scratch = Scratch::new(dst_h);
+        let mut out = vec![0_u32; dst_w * dst_h];
+        plan(&mut scratch, &flight, 0.0);
+        render(&mut out, &source, dst_w, src_w, &scratch, (0, dst_h - 1));
+        let opaque: Vec<u32> = out.iter().copied().filter(|px| px >> 24 == 0xFF).collect();
+        assert!(!opaque.is_empty(), "整帧没有不透明像素");
+        for px in opaque {
+            assert_eq!(px, navy, "漏斗里的像素必须就是源像素，不能偏色");
+        }
+    }
+
     /// 风险：末行宽度趋零时 `row_w.recip()` 放大成大数 —— 光标一步跨出画面，
     /// 或者边缘混出一个"rgb > a"的像素（DWM 按预乘合成，那会是一圈白边）。
     #[test]

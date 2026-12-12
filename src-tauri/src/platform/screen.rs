@@ -229,16 +229,21 @@ mod imp {
         if rows == 0 {
             return None;
         }
-        // 低字节 B 挪到 bit16，bit16 的 R 挪到低字节，G 原地不动；alpha 直接写满
-        // （GDI 给的 alpha 恒为 0，那是"没填"不是"透明"）。
         for word in pixels.iter_mut() {
-            let value = *word;
-            *word = 0xFF00_0000
-                | (value & 0x0000_FF00)
-                | ((value & 0x0000_00FF) << 16)
-                | ((value >> 16) & 0x0000_00FF);
+            *word = opaque(*word);
         }
         Some(pixels)
+    }
+
+    /// GDI 的 32bpp DIB 在内存里是一个像素 `B,G,R,X` 四个字节，按小端读成 u32 就是
+    /// `X<<24 | R<<16 | G<<8 | B` —— 这**正好**就是分层窗口 DIB 要的 `0xAARRGGBB`。
+    /// 所以一个字节都不许挪，只把最高字节填成不透明（GDI 给的 alpha 恒为 0，
+    /// 那是"没填"而不是"透明"）。
+    ///
+    /// 这里曾经把 R 和 B 对调过一次：整条绘制链路因为对称而自洽、静态截图看不出问题，
+    /// 直到最小化动画上真机才暴露成"漏斗从幽蓝变砖红"。
+    fn opaque(value: u32) -> u32 {
+        value | 0xFF00_0000
     }
 
     /// 空帧判断：按 8 px 网格采样，所有采样点 RGB 完全一致就认为没抓到内容。
@@ -254,6 +259,26 @@ mod imp {
             .iter()
             .step_by(STEP)
             .all(|px| (px & 0x00FF_FFFF) == first)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::opaque;
+
+        /// 风险：通道顺序弄反不会 panic、也不会让任何断言失败 —— 只会让整段
+        /// 最小化动画从幽蓝变砖红（真机上就是这么翻车的）。
+        #[test]
+        fn gdi_pixels_keep_channel_order_and_become_opaque() {
+            // 屏幕上的 `#10141F`（暗蓝）在 GDI 内存里是 B=1F, G=14, R=10，
+            // 按小端读成 u32 就是 0x0010141F。
+            let px = opaque(0x0010_141F);
+            assert_eq!(px, 0xFF10_141F, "只许把 alpha 填满");
+            assert_eq!((px >> 16) & 0xFF, 0x10, "bit16 必须是红");
+            assert_eq!((px >> 8) & 0xFF, 0x14, "bit8 必须是绿");
+            assert_eq!(px & 0xFF, 0x1F, "低字节必须是蓝");
+            // 纯红必须留在红的位置：对调 R/B 的老 bug 会把它扔到最低字节去。
+            assert_eq!(opaque(0x00FF_0000), 0xFFFF_0000);
+        }
     }
 }
 
