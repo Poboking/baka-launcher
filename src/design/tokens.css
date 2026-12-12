@@ -193,6 +193,21 @@
   /* 布局骨架：图标栏与顶栏的固定尺寸，只在 styles.css 里被引用一次。 */
   --rail-width: 64px;
   --topbar-height: 52px;
+
+  /* ---------- 纸面：背景的三层质地 ----------
+   * 底色是一张纸，不是一块色板。三样全静态、全 CSS 渐变（无图、无 canvas、
+   * 无动画），一次光栅化之后滚动不再碰主线程。
+   * 值一律从 --color-text-primary 派生，所以换主题自动跟着翻：
+   * 亮底是墨点，暗底是粉笔点，不需要三套色值。
+   */
+  /* 漫画网点（screentone）：6px 一周期的细点，密度只在 6–9%——再高就成脏屏了。 */
+  --paper-dot: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+  /* 排线：只在右上角渗出来，往左下淡掉，压在卡片底下当"纸的纹理"。 */
+  --paper-hatch: color-mix(in srgb, var(--color-text-primary) 7%, transparent);
+  /* 四周暗角：把注意力收向中间。 */
+  --paper-edge: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+  /* 顶部透气：标题栏往下由纸白渐到底色，整片纯色才不会显得平。 */
+  --paper-sky: color-mix(in srgb, var(--color-surface) 70%, transparent);
 }
 
 /* ============================================================================
@@ -268,6 +283,13 @@
      58% 时每张卡片底下那条硬投影会亮成一排白杠，抢走正文的注意力。 */
   --color-ink: color-mix(in srgb, var(--palette-snow-50) 44%, transparent);
 
+  /* 纸面在暗底要整体压下去：同一个 9% 在浅底是纸的颗粒，在深底就是一屏白噪点
+     （实测整片像磨砂屏幕，卡片反而更脏）。暗底只用亮底的三分之一上下。 */
+  --paper-dot: color-mix(in srgb, var(--color-text-primary) 3.5%, transparent);
+  --paper-hatch: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+  --paper-edge: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+  --paper-sky: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
+
   --color-accent: var(--palette-sakura-400);
   --color-accent-hover: var(--palette-sakura-300);
   --color-accent-soft: color-mix(in srgb, var(--color-accent) 14%, transparent);
@@ -310,6 +332,12 @@
   --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
   --color-border-strong: color-mix(in srgb, var(--color-text-primary) 20%, transparent);
   --color-ink: color-mix(in srgb, var(--palette-snow-100) 44%, transparent);
+
+  /* 同 dark：暗底纸面压到亮底的三分之一。 */
+  --paper-dot: color-mix(in srgb, var(--color-text-primary) 3.5%, transparent);
+  --paper-hatch: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+  --paper-edge: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+  --paper-sky: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
 
   --color-accent: var(--palette-lunar-400);
   --color-accent-hover: var(--palette-lunar-300);

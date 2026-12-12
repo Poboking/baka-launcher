@@ -169,7 +169,33 @@ body {
      看不见了。窄屏/大量实例时才会撞上，所以用 `min-height: 0` 把两行钉死在窗口高度内，
      让滚动只发生在舞台里。 */
   min-height: 0;
-  background: var(--color-background);
+  position: relative;
+  /* 纸面三层，从下往上：底色、顶部透气、漫画网点、四周暗角。
+     全部静态渐变——一次光栅化，滚动时零重绘、零合成层。
+     单调的根因不是"缺纹理"而是"整片色温均匀"：所以顶部给一段由纸白渐回底色的
+     过渡、四周压一圈极淡墨边，网点只负责最后那点纸的颗粒。 */
+  background:
+    radial-gradient(125% 95% at 50% 0%, transparent 38%, var(--paper-edge) 100%),
+    radial-gradient(circle at 1px 1px, var(--paper-dot) 1.05px, transparent 1.55px) 0 0 / 6px 6px,
+    linear-gradient(180deg, var(--paper-sky) 0, transparent 200px),
+    var(--color-background);
+}
+
+/* 排线：漫画里空白处那层斜线，从右上角渗出来往左下淡掉。卡片不透明，会把线压在
+   自己底下——所以它始终是纸面纹理，不是盖在 UI 上的图层。 */
+.body::after {
+  content: '';
+  position: absolute;
+  inset: var(--topbar-height) 0 0 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    48deg,
+    var(--paper-hatch) 0 1px,
+    transparent 1px 9px
+  );
+  -webkit-mask-image: radial-gradient(110% 100% at 100% 0%, #000 0%, transparent 72%);
+  mask-image: radial-gradient(110% 100% at 100% 0%, #000 0%, transparent 72%);
 }
 
 /* 顶栏：同时是窗口标题栏（`decorations:false`）。
@@ -337,6 +363,10 @@ body {
   min-width: 0;
   /* 同上：不钉住的话舞台会跟着内容长高，滚动条跑到整个窗口上。 */
   min-height: 0;
+  /* 抬到 .body::after 的排线之上：舞台自己不透明吗？不，它必须是透明的，
+     纸纹才能从留白里透出来；只抬层叠顺序，不抬背景。 */
+  position: relative;
+  z-index: 1;
   overflow: auto;
   /* 纵向交给 stage 滚；横向一律不滚（宽内容自己缩，别让整页左右晃）。 */
   overflow-x: hidden;
