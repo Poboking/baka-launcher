@@ -93,10 +93,10 @@ fn take_gate(state: &GenieState, stage: &str) -> bool {
     }
     let idle = now.saturating_sub(state.since.load(Ordering::SeqCst));
     if idle < GATE_TTL_MS {
-        eprintln!("[launcher] 最小化动画：上一段仍在收尾（{idle} ms），{stage} 不接管");
+        crate::blog!("[launcher] 最小化动画：上一段仍在收尾（{idle} ms），{stage} 不接管");
         return false;
     }
-    eprintln!("[launcher] 最小化动画：上一段闸已超时（{idle} ms），{stage} 接管");
+    crate::blog!("[launcher] 最小化动画：上一段闸已超时（{idle} ms），{stage} 接管");
     state.since.store(now, Ordering::SeqCst);
     true
 }
@@ -159,12 +159,12 @@ fn start(app: &AppHandle, state: &Arc<GenieState>) -> Option<GenieMeta> {
 
     let grabbed = std::time::Instant::now();
     let Some(bitmap) = screen::capture(hwnd, physical) else {
-        eprintln!("[launcher] 最小化动画：抓图失败，走系统最小化");
+        crate::blog!("[launcher] 最小化动画：抓图失败，走系统最小化");
         return None;
     };
     // 抓图是整条链路里唯一有不确定耗时的一步（窗口越大越慢）：
     // 真机上"动画偶尔晚半拍"时先看这个数。
-    eprintln!(
+    crate::blog!(
         "[launcher] 最小化动画：抓图 {}×{} 用时 {} ms",
         bitmap.width,
         bitmap.height,
@@ -196,7 +196,7 @@ pub fn frame(app: &AppHandle) -> Option<Vec<u8>> {
     let state = app.try_state::<Arc<GenieState>>()?;
     let pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
     let bytes = pending.as_ref().map(|item| item.bytes.clone());
-    eprintln!(
+    crate::blog!(
         "[launcher] 最小化动画：取位图 {} 字节",
         bytes.as_ref().map(|b| b.len()).unwrap_or(0)
     );
@@ -211,7 +211,7 @@ pub fn frame(app: &AppHandle) -> Option<Vec<u8>> {
 /// 看上去就是"被吸走、飞进任务栏"，而不是两段动作。
 pub fn end(app: &AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
-        eprintln!("[launcher] 最小化动画：收尾 minimize");
+        crate::blog!("[launcher] 最小化动画：收尾 minimize");
         let _ = window.minimize();
     }
     if let Some(state) = app.try_state::<Arc<GenieState>>() {
@@ -224,7 +224,7 @@ pub fn end(app: &AppHandle) -> Result<(), String> {
 /// 放弃这次动画（前端播不下去 / 遮罩建不出来）：只清状态，不动窗口。
 pub fn abandon(app: &AppHandle) {
     if let Some(state) = app.try_state::<Arc<GenieState>>() {
-        eprintln!("[launcher] 最小化动画：前端放弃，放闸");
+        crate::blog!("[launcher] 最小化动画：前端放弃，放闸");
         *state.pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
         release_gate(&state);
     }

@@ -7,6 +7,19 @@ mod platform;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// 诊断日志：写失败就算了，**绝不 panic**。
+///
+/// 不用 `eprintln!`：GUI 子系统在没有继承到 stderr 时（资源管理器双击启动，
+/// `STD_ERROR_HANDLE` 为空）写入返回 ERROR_INVALID_HANDLE，`eprintln!` 直接 panic ——
+/// 一行日志能把进程和任务栏按钮一起送走，现象是「点了最小化，应用没了」。
+#[macro_export]
+macro_rules! blog {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 /// 关窗放行标记：前端确认过「游戏还在跑，仍然关闭」之后才置位。
 static CLOSE_ALLOWED: AtomicBool = AtomicBool::new(false);
 

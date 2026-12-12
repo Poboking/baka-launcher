@@ -26,7 +26,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let resolved = engine::storage::resolve(&config_root)
         .map_err(|err| format!("初始化数据目录失败：{}", err.message))?;
     if resolved.legacy {
-        eprintln!(
+        crate::blog!(
             "[setup] 数据目录仍在 AppData（旧布局）：{}",
             resolved.layout.root().display()
         );
@@ -47,15 +47,15 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         .ensure_root()
         .map_err(|err| format!("初始化启动器目录失败：{}", err.message))?;
     if let Err(err) = host.recover_interrupted() {
-        eprintln!("[setup] 收口未完成实例失败：{}", err.message);
+        crate::blog!("[setup] 收口未完成实例失败：{}", err.message);
     }
     // 已安装的第三方运行时也在这里登记：实例声明 runtimeId 时才找得到驱动。
     engine::runtime::package::register_installed(&host.layout);
     if !app.manage(host) {
-        eprintln!("[setup] 启动器宿主重复登记");
+        crate::blog!("[setup] 启动器宿主重复登记");
     }
     if !app.manage(std::sync::Arc::new(host::genie::GenieState::default())) {
-        eprintln!("[setup] 最小化动画状态重复登记");
+        crate::blog!("[setup] 最小化动画状态重复登记");
     }
 
     create_main_window(app, &webview_cache)?;
@@ -184,6 +184,9 @@ fn attach_geometry_memory(app: &tauri::App) {
         }
     }
     let Some(geometry) = stored.sane(max_w.max(1.0), max_h.max(1.0)) else {
+        // 几何不可信（另一台机器 / 最大化时记下的整屏尺寸）：回到配置里的默认窗口，
+        // 也**不**恢复"最大化"—— 那条记忆和脏尺寸是同一批写出来的，一起丢掉，
+        // 下次开就是一个尺寸正常的窗口，而不是"还原了却还顶着满屏"。
         return;
     };
     let _ = window.set_size(tauri::LogicalSize::new(geometry.width, geometry.height));
