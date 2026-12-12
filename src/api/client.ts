@@ -257,7 +257,12 @@ export const frame = {
    * （抓图失败 / 上一段还没收尾），调用方补一次 `act('minimize')` 走系统最小化。
    */
   genieMinimize: () => call<GenieMeta | null>('launcher_genie_minimize'),
-  /** 位图本体：二进制 IPC，回来是 `ArrayBuffer`，不是 `number[]`。 */
+  /** 位图本体：二进制 IPC，回来是 `ArrayBuffer`，不是 `number[]`。
+   *
+   * 试过换成自定义协议（`genie://frame`）：同样是 15 MB，协议 237 ms、IPC 224 ms，
+   * 一条线。瓶颈在 WebView2 把字节递进渲染器那一步（约 60 MB/s），换通道换不掉，
+   * 所以别在这上面再花时间 —— 要么少传字节，要么根本不传。
+   */
   genieFrame: () => call<ArrayBuffer>('launcher_genie_frame'),
   /** 收尾：藏窗口 + 最小化 + 释放位图。 */
   genieEnd: () => call<void>('launcher_genie_end'),

@@ -13,10 +13,62 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { frame } from '../api/client';
-import type { WindowAction, WindowState } from '../api/types';
+import type { GenieMeta, WindowAction, WindowState } from '../api/types';
 import { armMinimize, collapseMinimize, disarmMinimize, playMinimize } from '../minimize/genie';
 
 const NEUTRAL: WindowState = { maximized: false, fullscreen: false };
+
+/**
+ * 按下最小化按钮就把整条取图链路（抓图 + 取位图）先跑起来，松开时直接用手上这份。
+ *
+ * 实测（release，2576×1456）：抓图 101 ms、位图 15 MB 到渲染器 220 ms —— 加起来
+ * 三百毫秒，全在"点了之后"和"看见动画"之间。而玩家从按下到松开通常有 80–200 ms，
+ * 这段时间本来什么都不做；把它压进去，点击到首帧能砍掉一大半。
+ *
+ * 预取必须能自己收尾：按下之后拖走、不松手（于是没有 click），`armMinimize`
+ * 加上的 0.4% 缩放会一直挂着，抓图吃掉的闸也占着，所以到点就撤、就还。
+ */
+const PRIME_TTL_MS = 1200;
+
+type Primed = { meta: GenieMeta; bitmap: ArrayBuffer };
+
+let primed: { at: number; ready: Promise<Primed | null>; timer: number } | null = null;
+
+/** 按下（不是松开）时调用。 */
+export function primeMinimize(): void {
+  if (!frameSupported()) return;
+  if (primed) {
+    window.clearTimeout(primed.timer);
+    // 连点：上一段的抓图可能还占着闸，不还回去这一发就抓不到图。
+    void frame.genieAbandon().catch(() => undefined);
+  }
+  armMinimize();
+  const at = performance.now();
+  const timer = window.setTimeout(() => {
+    if (primed?.at !== at) return;
+    primed = null;
+    disarmMinimize();
+    // 抓图已经吃掉了这一段的闸，不还回去的话紧接着的一次最小化会被判成
+    // "上一段仍在收尾"，直接掉到替身动画。位图已经取走时这里只是放闸。
+    void frame.genieAbandon().catch(() => undefined);
+  }, PRIME_TTL_MS);
+  // 抓图和取位图都摊在"按下"这一刻：实测抓图 101 ms（2576×1456）、位图
+  // 15 MB 要 220 ms 才到渲染器；而真实的按下→松开有 80–200 ms，白等也是白等。
+  const ready = frame
+    .genieMinimize()
+    .then((meta) => (meta ? frame.genieFrame().then((bitmap) => ({ meta, bitmap })) : null))
+    .catch(() => null);
+  primed = { at, ready, timer };
+}
+
+/** 取走预抓的那一对；没有或过期就返回 null，让调用方自己抓。 */
+function takePrimed(): Promise<Primed | null> | null {
+  const taken = primed;
+  if (!taken) return null;
+  primed = null;
+  window.clearTimeout(taken.timer);
+  return performance.now() - taken.at <= PRIME_TTL_MS ? taken.ready : null;
+}
 
 /**
  * 抓图 + 两跳 IPC 正常在 40–90 ms 内回来。超过这个数说明宿主那边卡住了
@@ -104,9 +156,16 @@ export function useWindowState(): {
      */
     if (action === 'minimize') {
       armMinimize();
+      const primedReady = takePrimed();
       void (async () => {
         try {
-          const meta = await Promise.race([frame.genieMinimize(), after(META_TIMEOUT_MS, null)]);
+          const metaStart = performance.now();
+          // 按下时已经开跑的那一段：抓图 + 取位图都在路上，这里只是等。
+          const ready = primedReady ? await primedReady : null;
+          const meta =
+            ready?.meta ??
+            (await Promise.race([frame.genieMinimize(), after(META_TIMEOUT_MS, null)]));
+          const metaMs = performance.now() - metaStart;
           if (!meta) {
             // 宿主没接管（抓图失败 / 上一段还没收尾）：仍要给出"走了"的反馈。
             disarmMinimize();
@@ -114,7 +173,13 @@ export function useWindowState(): {
             await frame.act('minimize');
             return;
           }
-          const bitmap = await frame.genieFrame();
+          const frameStart = performance.now();
+          const bitmap = ready?.bitmap ?? (await frame.genieFrame());
+          window.__bakaGenieIpc = {
+            metaMs,
+            frameMs: performance.now() - frameStart,
+            bytes: bitmap.byteLength,
+          };
           const cleanup = await playMinimize(meta, bitmap);
           // 收尾：窗口一被最小化，WebView 就被挂起，那一跳的应答可能永远回不来。
           // 所以应答与超时赛跑，谁先到谁收场（`cleanup` 自己是幂等的）。

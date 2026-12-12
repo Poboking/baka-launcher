@@ -157,19 +157,12 @@ fn start(app: &AppHandle, state: &Arc<GenieState>) -> Option<GenieMeta> {
     // 一个荒谬的小尺寸（真机上是 144×19），方向判断会跟着错。
     let physical = screen::window_rect(hwnd)?;
 
-    let grabbed = std::time::Instant::now();
+    // 抓图的耗时与拆解由 `screen::capture` 自己打一行（窗口越大越慢，
+    // 真机上"动画偶尔晚半拍"先看那行）。
     let Some(bitmap) = screen::capture(hwnd, physical) else {
         crate::blog!("[launcher] 最小化动画：抓图失败，走系统最小化");
         return None;
     };
-    // 抓图是整条链路里唯一有不确定耗时的一步（窗口越大越慢）：
-    // 真机上"动画偶尔晚半拍"时先看这个数。
-    crate::blog!(
-        "[launcher] 最小化动画：抓图 {}×{} 用时 {} ms",
-        bitmap.width,
-        bitmap.height,
-        grabbed.elapsed().as_millis()
-    );
 
     let meta = GenieMeta {
         width: bitmap.width,
@@ -190,17 +183,23 @@ pub fn meta(app: &AppHandle) -> Option<GenieMeta> {
     pending.as_ref().map(|item| item.meta)
 }
 
-/// 位图本体。走 `Response` 走二进制 IPC（不 base64）：4 MB 的 RGBA 编码成 base64
-/// 是 5.6 MB 的字符串，光 JSON 解析就够掉两帧。
+/// 位图本体：**取走**，不复制。
+///
+/// 15 MB 复制一遍是 5–10 ms 的白给；同一次动画也只该有一个人来取，取走之后
+/// 再问就是空 —— 两条都能靠 `mem::take` 一起解决。
+///
+/// 实测两条通道的同速：IPC 3.66 MB / 71 ms、15 MB / 224 ms；自定义协议
+/// `genie://frame` 15 MB / 237 ms。**换通道没用**，瓶颈在 WebView2 往渲染器
+/// 递字节这一步（约 60 MB/s），所以这里就留在 IPC 上，少一层自定义协议。
 pub fn frame(app: &AppHandle) -> Option<Vec<u8>> {
     let state = app.try_state::<Arc<GenieState>>()?;
-    let pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
-    let bytes = pending.as_ref().map(|item| item.bytes.clone());
+    let mut pending = state.pending.lock().unwrap_or_else(|e| e.into_inner());
+    let bytes = pending.as_mut().map(|item| std::mem::take(&mut item.bytes));
     crate::blog!(
         "[launcher] 最小化动画：取位图 {} 字节",
         bytes.as_ref().map(|b| b.len()).unwrap_or(0)
     );
-    bytes
+    bytes.filter(|data| !data.is_empty())
 }
 
 /// 收尾：真正最小化，然后释放位图。

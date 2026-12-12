@@ -41,7 +41,7 @@ import {
 } from './components/icons';
 import { checkInBackground, SILENT_CHECK_DELAY_MS, updateSupported } from './lib/updater';
 import type { UpdateInfo } from './lib/updater';
-import { frameSupported, useWindowState } from './lib/window';
+import { frameSupported, primeMinimize, useWindowState } from './lib/window';
 import brand from './assets/brand.png';
 
 const LibraryView = lazy(() => import('./views/LibraryView'));
@@ -425,6 +425,7 @@ export default function App() {
                   data-tip={copy.window.minimize}
                   data-tip-pos="bottom"
                   aria-label={copy.window.minimize}
+                  onPointerDown={primeMinimize}
                   onClick={() => frameAct('minimize')}
                 >
                   <IconWinMinimize />

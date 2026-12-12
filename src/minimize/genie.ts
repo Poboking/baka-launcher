@@ -92,22 +92,62 @@ export function disarmMinimize(): void {
 }
 
 /**
+ * 一次动画的耗时读数。
+ *
+ * 放在 `window.__bakaGenieTiming` 上是给调试回路看的（`node tools/debug.mjs eval
+ * __bakaGenieTiming`）：性能改动必须能给出改前/改后数字，"感觉变快了"不算。
+ * 只在动画结束时写一次，静息态没有任何开销。
+ */
+export interface GenieTiming {
+  /** 位图 → `drawImage` 源（`putImageData`）用了多久。 */
+  decodeMs: number;
+  /** 从进入动画到第一帧真正提交的间隔。 */
+  firstFrameMs: number;
+  /** 播了多少帧。 */
+  frames: number;
+  /** 单帧绘制平均 / 最慢。 */
+  paintAvgMs: number;
+  paintMaxMs: number;
+  /** 整段动画的墙钟时间。 */
+  totalMs: number;
+  rows: number;
+  pixels: number;
+  /** 峰值帧间隔（抖动）：与 16.7 ms 的差越大越"卡"。 */
+  worstGapMs: number;
+  /** 最抖的那一帧是第几帧（`-1` = 没有抖动记录）。 */
+  worstGapAt: number;
+}
+
+declare global {
+  interface Window {
+    __bakaGenieTiming?: GenieTiming;
+    /** 两跳 IPC 各自的往返耗时（含位图传输）。同样只给调试回路看。 */
+    __bakaGenieIpc?: { metaMs: number; frameMs: number; bytes: number };
+  }
+}
+
+/**
  * 播一段最小化动画。返回的是一个**收尾函数**：
  * 调用方必须在这之后调 `frame.genieEnd()`（真正最小化），再调它撤掉覆盖层。
  */
 export async function playMinimize(meta: GenieMeta, bitmap: ArrayBuffer): Promise<() => void> {
   ensureStyle();
 
+  const createdAt = performance.now();
   const canvas = document.createElement('canvas');
   canvas.className = LAYER_CLASS;
   const ctx = canvas.getContext('2d', { alpha: true });
   if (!ctx) throw new Error('拿不到 2D 画布');
 
-  const source = toSource(bitmap, meta.width, meta.height);
+  const source = await toSource(bitmap, meta.width, meta.height);
+  const decodeMs = performance.now() - createdAt;
   let finished = false;
   const finish = () => {
     if (finished) return;
     finished = true;
+    // 位图攥着 15 MB：不还回去，下一次抓图就要和 GC 抢时间（真机上传输耗时
+    // 在 95–237 ms 之间晃，差的就是这一段）。
+    if (source instanceof ImageBitmap) source.close();
     // 覆盖层先留着：收尾这一刻屏幕上还应该是那个"缩到边沿的小团"，
     // 而不是一块被抽空的界面。等窗口真的被收走（或者玩家已经点回来）
     // 再由 `waitReturn` 一次性撤掉覆盖层并把界面放出来。
@@ -141,7 +181,9 @@ export async function playMinimize(meta: GenieMeta, bitmap: ArrayBuffer): Promis
     y: meta.edge === 'top' ? -BLOB_H / 2 : meta.edge === 'bottom' ? vh + BLOB_H / 2 : vh / 2,
   };
 
+  const timing = { frames: 0, paintTotal: 0, paintMax: 0, worstGap: 0, worstGapAt: -1, last: 0 };
   const paint = (t: number) => {
+    const t0 = performance.now();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, fromW, fromH);
 
@@ -192,14 +234,29 @@ export async function playMinimize(meta: GenieMeta, bitmap: ArrayBuffer): Promis
         bandH,
       );
     }
+
+    const cost = performance.now() - t0;
+    timing.frames += 1;
+    timing.paintTotal += cost;
+    if (cost > timing.paintMax) timing.paintMax = cost;
+    if (timing.last) {
+      const gap = performance.now() - timing.last;
+      if (gap > timing.worstGap) {
+        timing.worstGap = gap;
+        timing.worstGapAt = timing.frames;
+      }
+    }
+    timing.last = performance.now();
   };
 
+  let firstFrameMs = 0;
   try {
     // 第一帧先落地，再等两帧才真正开跑：覆盖层刚从 DOM 里插进去，合成器还需要
     // 一帧把它贴上去，否则开头会缺一帧。
     paint(0);
     await nextFrame();
     await nextFrame();
+    firstFrameMs = performance.now() - createdAt;
 
     await new Promise<void>((resolve) => {
       const start = performance.now();
@@ -216,6 +273,19 @@ export async function playMinimize(meta: GenieMeta, bitmap: ArrayBuffer): Promis
     finish();
     throw error;
   }
+
+  window.__bakaGenieTiming = {
+    decodeMs,
+    firstFrameMs,
+    frames: timing.frames,
+    paintAvgMs: timing.frames ? timing.paintTotal / timing.frames : 0,
+    paintMaxMs: timing.paintMax,
+    totalMs: performance.now() - createdAt,
+    rows: ROWS,
+    pixels: meta.width * meta.height,
+    worstGapMs: timing.worstGap,
+    worstGapAt: timing.worstGapAt,
+  };
 
   return finish;
 }
@@ -298,15 +368,31 @@ function waitReturn(canvas: HTMLCanvasElement): void {
   window.setTimeout(reveal, 400);
 }
 
-/** RGBA → 一张离屏 canvas（`drawImage` 的源）。 */
-function toSource(rgba: ArrayBuffer, width: number, height: number): HTMLCanvasElement {
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, width);
-  canvas.height = Math.max(1, height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('2D 上下文不可用');
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
-  return canvas;
+/**
+ * RGBA → 一张可直接采样的位图源。
+ *
+ * 优先 `createImageBitmap`：它是**不可变的**现成纹理，`drawImage` 只是采样。
+ * 退化成 canvas 的话，Skia 会在第一帧整块上传那张 15 MB 的画布，真机上就是
+ * 动画开头一次 70 ms 的停顿（`worstGapMs` 记到的就是这个）。
+ * 建不出来（老 WebView2 / 极端尺寸）就退回 canvas，画面一样，只是会卡一下。
+ */
+async function toSource(
+  rgba: ArrayBuffer,
+  width: number,
+  height: number,
+): Promise<HTMLCanvasElement | ImageBitmap> {
+  const pixels = new ImageData(new Uint8ClampedArray(rgba), width, height);
+  try {
+    return await createImageBitmap(pixels);
+  } catch {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, width);
+    canvas.height = Math.max(1, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('2D 上下文不可用');
+    ctx.putImageData(pixels, 0, 0);
+    return canvas;
+  }
 }
 
 function nextFrame(): Promise<void> {
