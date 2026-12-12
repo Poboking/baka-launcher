@@ -39,6 +39,7 @@ use crate::engine::{iso_now, LauncherHost};
 mod catalog;
 mod content;
 mod games;
+mod genie;
 mod instance;
 mod platform;
 mod process;
@@ -52,6 +53,7 @@ mod workshop;
 pub use catalog::*;
 pub use content::*;
 pub use games::*;
+pub use genie::*;
 pub use instance::*;
 pub use platform::*;
 pub use process::*;
@@ -170,7 +172,7 @@ fn now() -> String {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 77] = [
+pub const COMMAND_NAMES: [&str; 82] = [
     "launcher_platform_caps",
     "launcher_game_probe",
     "launcher_game_define",
@@ -199,6 +201,11 @@ pub const COMMAND_NAMES: [&str; 77] = [
     "launcher_window_state",
     "launcher_window_action",
     "launcher_window_background",
+    "launcher_genie_minimize",
+    "launcher_genie_meta",
+    "launcher_genie_frame",
+    "launcher_genie_end",
+    "launcher_genie_abandon",
     "launcher_snapshot",
     "launcher_instance_list",
     "launcher_instance_get",

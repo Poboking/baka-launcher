@@ -10,4 +10,5 @@ pub mod caps;
 pub mod fs;
 pub mod job;
 pub mod process;
+pub mod screen;
 pub mod shell;

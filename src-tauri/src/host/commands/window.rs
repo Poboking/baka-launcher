@@ -123,6 +123,9 @@ pub async fn launcher_window_action(
     };
     let mut state = state_of(&window);
     let result = match action {
+        // 最小化：动画在前端调这条命令**之前**播（覆盖层在主窗口页面里，
+        // 见 `host::genie` 顶部注释）。命令层只负责最后那一下系统最小化 ——
+        // 这样键盘快捷键、系统手势直接触发时也有一条确定的行为，不会半路卡住。
         WindowAction::Minimize => window.minimize(),
         WindowAction::ToggleMaximize => {
             state.maximized = !state.maximized;

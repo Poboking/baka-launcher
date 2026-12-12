@@ -36,6 +36,7 @@ import type {
   WorkshopUpdate,
   WindowAction,
   WindowState,
+  GenieMeta,
 } from './types';
 
 const call = invoke;
@@ -251,6 +252,17 @@ export const frame = {
   state: () => call<WindowState>('launcher_window_state'),
   /** 动作本身回目标形态（Win32 异步生效，回读会拿到旧值）。 */
   act: (action: WindowAction) => call<WindowState>('launcher_window_action', { action }),
+  /**
+   * 起一段最小化动画：宿主抓一张窗口位图、算好几何后返回 `null` 表示"没接管"
+   * （抓图失败 / 上一段还没收尾），调用方补一次 `act('minimize')` 走系统最小化。
+   */
+  genieMinimize: () => call<GenieMeta | null>('launcher_genie_minimize'),
+  /** 位图本体：二进制 IPC，回来是 `ArrayBuffer`，不是 `number[]`。 */
+  genieFrame: () => call<ArrayBuffer>('launcher_genie_frame'),
+  /** 收尾：藏窗口 + 最小化 + 释放位图。 */
+  genieEnd: () => call<void>('launcher_genie_end'),
+  /** 放弃本次动画但不动窗口（渲染器建不出来时用），之后补一次普通最小化。 */
+  genieAbandon: () => call<void>('launcher_genie_abandon'),
 };
 
 /* ------------------------------ 宿主能力 ------------------------------ */

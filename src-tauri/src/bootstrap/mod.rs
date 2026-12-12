@@ -54,6 +54,9 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if !app.manage(host) {
         eprintln!("[setup] 启动器宿主重复登记");
     }
+    if !app.manage(std::sync::Arc::new(host::genie::GenieState::default())) {
+        eprintln!("[setup] 最小化动画状态重复登记");
+    }
 
     create_main_window(app, &webview_cache)?;
 

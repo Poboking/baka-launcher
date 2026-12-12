@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { frame } from '../api/client';
 import type { WindowAction, WindowState } from '../api/types';
+import { armMinimize, disarmMinimize, playMinimize } from '../minimize/genie';
 
 const NEUTRAL: WindowState = { maximized: false, fullscreen: false };
 
@@ -70,6 +71,49 @@ export function useWindowState(): {
 
   const act = useCallback((action: WindowAction) => {
     if (!frameSupported()) return;
+
+    /**
+     * 最小化：先在页面里播神灯动画，播完再让宿主真正最小化。
+     *
+     * 动画覆盖层属于主窗口自己（见 `src/minimize/genie.ts` 顶部注释），所以顺序
+     * 必须是"先播、后最小化"：窗口一旦最小化，它的 WebView 就被合成器收走，
+     * 屏幕上一个像素都画不出来。
+     *
+     * 任何一步失败都要补一次普通最小化 —— 最小化按钮不能变成"点了没反应"。
+     */
+    if (action === 'minimize') {
+      armMinimize();
+      void (async () => {
+        try {
+          const meta = await frame.genieMinimize();
+          if (!meta) {
+            disarmMinimize();
+            await frame.act('minimize');
+            return;
+          }
+          try {
+            const bitmap = await frame.genieFrame();
+            const cleanup = await playMinimize(meta, bitmap);
+            // 覆盖层要撑到窗口真的最小化之后再撤，否则中间闪一帧空窗口。
+            try {
+              await frame.genieEnd();
+            } finally {
+              cleanup();
+            }
+          } catch {
+            // 渲染器建不出来 / 位图读不出来：放掉这次动画，但窗口还得最小化。
+            disarmMinimize();
+            await frame.genieAbandon().catch(() => undefined);
+            await frame.act('minimize');
+          }
+        } catch {
+          disarmMinimize();
+          await frame.act('minimize').catch(() => undefined);
+        }
+      })();
+      return;
+    }
+
     // 宿主回的是**目标**形态：先用它把图标翻过去，窗口真正变完之后
     // resize 会把事实再校正一次（Win32 的切换是异步的，回读会拿到旧值）。
     void frame

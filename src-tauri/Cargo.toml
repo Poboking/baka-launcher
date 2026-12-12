@@ -41,6 +41,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
     "Win32_Storage_FileSystem",
+    "Win32_Storage_Xps",
 ] }
 scraper = "0.29.0"
 blake3 = "1.8.9"

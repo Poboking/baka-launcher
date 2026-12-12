@@ -517,3 +517,19 @@ export interface WindowState {
 }
 
 export type WindowAction = 'minimize' | 'toggle_maximize' | 'close' | 'toggle_fullscreen';
+
+/** 最小化时内容被吸向哪条边。 */
+export type GenieEdge = 'top' | 'bottom' | 'left' | 'right';
+
+/**
+ * 最小化动画的全部输入：一张窗口位图 + 一个方向。
+ *
+ * 几何不从这里来：客户区尺寸、落点、DPI 全由前端按自己的坐标系算。
+ * 宿主从 Rust 侧取 `inner_size()` 会拿到窗口最小化之后的假尺寸。
+ */
+export interface GenieMeta {
+  /** 位图的物理像素尺寸。 */
+  width: number;
+  height: number;
+  edge: GenieEdge;
+}

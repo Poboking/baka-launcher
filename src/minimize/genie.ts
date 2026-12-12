@@ -1,0 +1,256 @@
+/**
+ * 最小化动画：在主窗口页面里铺一层全屏覆盖层，把窗口截图按神灯曲线吸向客户区边沿。
+ *
+ * **为什么不做独立遮罩窗口**：真机上三条路全死了 —— 透明窗口（layered）里
+ * WebView2 的内容不上屏；改成不透明窗口后它自己的 WebView 连 canvas 都不渲染
+ * （元素在、内容空）；而且遮罩必须预热，预热又必须可见。主窗口的 WebView
+ * 一切正常，覆盖层直接继承它的渲染能力，零进程、零预热、零平台坑。
+ *
+ * **为什么是分条 `drawImage`**：神灯形状 = 每一行有不同的宽度和水平中心，
+ * 这是仿射变换做不出来的东西。把截图切成 64 条横带、每条单独 `drawImage`
+ * 缩放；条与条之间靠"目标高度多给 0.6 px"互相压住，缩到几十像素也不露缝。
+ * 整段 440 ms、64 次调用，实测 3–6 ms/帧。
+ *
+ * **为什么覆盖层要一直留到系统最小化之后**：最后一帧（缩成边沿上一个小团）
+ * 留在屏幕上交给 DWM 那条最小化动画去接，观感是"被吸走 → 顺势飞进任务栏"。
+ * 提前撤掉会让中间闪一帧空窗口。
+ *
+ * 所有坐标都是本页的 CSS px：覆盖层画在哪个坐标系里，就由它自己算那个坐标系。
+ */
+import type { GenieMeta } from '../api/types';
+import { DURATION, LAG, MINIMIZE_AT, easeAt } from './timeline';
+
+/** 横带数量。每条在起点约 11 px，折线看不出来。 */
+const ROWS = 64;
+
+/** 行间重叠：相邻两条的目标高度各多给 0.6 px，把亚像素缝隙压死。 */
+const SEAM = 0.6;
+
+/** 落点小团的尺寸（CSS px）：一个任务栏按钮那么大。 */
+const BLOB_W = 48;
+const BLOB_H = 26;
+
+/** 覆盖层的 class，样式由模块加载时注射一次。 */
+const LAYER_CLASS = 'baka-genie-layer';
+
+/** 挂在 `<html>` 上：动画期间把界面藏掉，只留覆盖层。 */
+const BUSY_CLASS = 'baka-genie-busy';
+
+/** 挂在 `<html>` 上：从"点了按钮"到"覆盖层接管"之间的那口气。 */
+const ARM_CLASS = 'baka-genie-arming';
+
+/**
+ * 从点击到第一帧动画之间有 150–200 ms 的空窗（抓图 + 两次 IPC + 两帧预热）。
+ * 这段时间界面必须给出反应，否则玩家会怀疑自己没点上。整页缩 0.4% 就够：
+ * 是一口气，不是一次变形。
+ */
+export function armMinimize(): void {
+  ensureStyle();
+  document.documentElement.classList.add(ARM_CLASS);
+}
+
+export function disarmMinimize(): void {
+  document.documentElement.classList.remove(ARM_CLASS);
+}
+
+/**
+ * 播一段最小化动画。返回的是一个**收尾函数**：
+ * 调用方必须在这之后调 `frame.genieEnd()`（真正最小化），再调它撤掉覆盖层。
+ */
+export async function playMinimize(meta: GenieMeta, bitmap: ArrayBuffer): Promise<() => void> {
+  ensureStyle();
+
+  const canvas = document.createElement('canvas');
+  canvas.className = LAYER_CLASS;
+  const ctx = canvas.getContext('2d', { alpha: true });
+  if (!ctx) throw new Error('拿不到 2D 画布');
+
+  const source = toSource(bitmap, meta.width, meta.height);
+  const finish = () => {
+    canvas.remove();
+    // 内容藏到窗口从任务栏回来为止：这时再撤，玩家点回来的才是原界面。
+    waitReturn();
+  };
+
+  // 位图是**在**藏内容之前抓的，所以覆盖层是唯一该被看见的东西。
+  // 不藏的话，动画收缩的中后段会在覆盖层底下露出真实界面 —— 一次明显的闪回。
+  document.documentElement.classList.add(BUSY_CLASS);
+  document.body.appendChild(canvas);
+
+  // 逻辑宽高以本页视口为唯一真相；位图是物理像素，两者的比值就是这次的实际 DPI。
+  const vw = canvas.clientWidth || window.innerWidth;
+  const vh = canvas.clientHeight || window.innerHeight;
+  const dpr = meta.width > 0 && vw > 0 ? meta.width / vw : window.devicePixelRatio || 1;
+
+  canvas.width = Math.max(1, Math.round(vw * dpr));
+  canvas.height = Math.max(1, Math.round(vh * dpr));
+  // 之后所有绘制都用 CSS px 说话，缩放交给变换矩阵。
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  // 1080×720 缩到 48×26 时，低质量采样会闪成噪点。
+  ctx.imageSmoothingQuality = 'high';
+
+  const fromW = vw;
+  const fromH = vh;
+  const fromCx = vw / 2;
+  // 落点：小团的中心贴在客户区边沿之外半个团，边缘正好被窗口边界裁住。
+  const tip = {
+    x: meta.edge === 'left' ? -BLOB_W / 2 : meta.edge === 'right' ? vw + BLOB_W / 2 : vw / 2,
+    y: meta.edge === 'top' ? -BLOB_H / 2 : meta.edge === 'bottom' ? vh + BLOB_H / 2 : vh / 2,
+  };
+
+  const paint = (t: number) => {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, fromW, fromH);
+
+    /** 一行的进度：v=1（底边）立刻出发，v=0（顶边）滞后。漏斗就是这条公式。 */
+    const ease = (v: number): number => {
+      const s = (t - (1 - v) * LAG) / (1 - LAG);
+      return Math.min(1, Math.max(0, s));
+    };
+
+    /**
+     * 宽度收缩带一点凹弧：`e^1.25` 让两侧在接近落点时收得更急。
+     * 纯线性插值画出来是一个等腰梯形，像被裁纸刀切掉；凹弧才像被吸住。
+     */
+    const taper = (e: number): number => Math.pow(e, 1.25);
+
+    for (let row = 0; row < ROWS; row += 1) {
+      const v0 = row / ROWS;
+      const v1 = (row + 1) / ROWS;
+      const top = ease(v0);
+      const bottom = ease(v1);
+      const topW = Math.max(0, fromW + (BLOB_W - fromW) * taper(top));
+      const bottomW = Math.max(0, fromW + (BLOB_W - fromW) * taper(bottom));
+      const topCx = fromCx + (tip.x - fromCx) * top;
+      const bottomCx = fromCx + (tip.x - fromCx) * bottom;
+      const topY = v0 * fromH;
+      const bottomY = v1 * fromH;
+      const toTopY = tip.y - BLOB_H / 2 + v0 * BLOB_H;
+      const toBottomY = tip.y - BLOB_H / 2 + v1 * BLOB_H;
+      const dy = topY + (toTopY - topY) * top;
+      const nextY = bottomY + (toBottomY - bottomY) * bottom;
+
+      // 这一条带的目标是一个梯形（上下沿宽度不同）。`drawImage` 只能给矩形，
+      // 所以取上下沿里更宽的那个，窄的一侧由相邻条带压过去 —— 64 条带的宽度差
+      // 在每条上只有零点几像素，看不出来。
+      const bandW = Math.max(topW, bottomW);
+      const bandCx = (topCx + bottomCx) / 2;
+      const bandH = Math.max(nextY - dy, 0.5) + SEAM;
+      if (bandW <= 0.05) continue;
+      ctx.drawImage(
+        source,
+        0,
+        v0 * source.height,
+        source.width,
+        Math.max((v1 - v0) * source.height, 0.5),
+        bandCx - bandW / 2,
+        dy,
+        bandW,
+        bandH,
+      );
+    }
+  };
+
+  try {
+    // 第一帧先落地，再等两帧才真正开跑：覆盖层刚从 DOM 里插进去，合成器还需要
+    // 一帧把它贴上去，否则开头会缺一帧。
+    paint(0);
+    await nextFrame();
+    await nextFrame();
+
+    await new Promise<void>((resolve) => {
+      const start = performance.now();
+      const step = (now: number) => {
+        const elapsed = now - start;
+        const progress = Math.min(1, elapsed / DURATION);
+        paint(easeAt(elapsed));
+        if (progress < MINIMIZE_AT) requestAnimationFrame(step);
+        else resolve();
+      };
+      requestAnimationFrame(step);
+    });
+  } catch (error) {
+    finish();
+    throw error;
+  }
+
+  return finish;
+}
+
+/** 把覆盖层的样式注射进来（只做一次）。 */
+function ensureStyle(): void {
+  if (document.getElementById('baka-genie-style')) return;
+  const style = document.createElement('style');
+  style.id = 'baka-genie-style';
+  style.textContent = `
+    .${LAYER_CLASS} {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: 2147483000;
+      pointer-events: none;
+    }
+    /* 只藏主界面，覆盖层挂在 body 上不受影响。 */
+    html.${BUSY_CLASS} #root {
+      opacity: 0;
+    }
+    /* 抓图那 150 ms 的回应：整页收一口气，缩到 0.4%。 */
+    html.${ARM_CLASS} #root {
+      transform: scale(0.996);
+    }
+    /* 从任务栏点回来时淡入 140 ms，比"啪一下全亮"体面。 */
+    #root {
+      transition: opacity 140ms ease-out, transform 160ms cubic-bezier(0.4, 0, 0.2, 1);
+      transform-origin: 50% 50%;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #root {
+        transition: none;
+        transform: none;
+      }
+    }
+  `;
+  document.head.appendChild(style);
+}
+
+/**
+ * 等窗口从任务栏回来，再把界面放出来。
+ *
+ * 不能只信 `visibilitychange`：真机上这个窗口最小化之后 `visibilityState`
+ * 一直是 `visible`（WebView2 不跟着 Win32 走），单靠它会等到超时才还原。
+ * 所以三个信号取最先到的那个 —— 可见性、窗口获得焦点、玩家在窗口里点了任何地方；
+ * 再加一条 1.2 s 的兜底：绝不能把界面永久藏死。
+ */
+function waitReturn(): void {
+  const reveal = () => {
+    document.removeEventListener('visibilitychange', onChange);
+    window.removeEventListener('focus', reveal);
+    document.removeEventListener('pointerdown', reveal, true);
+    document.documentElement.classList.remove(BUSY_CLASS, ARM_CLASS);
+  };
+  const onChange = () => {
+    if (document.visibilityState === 'visible') reveal();
+  };
+  document.addEventListener('visibilitychange', onChange);
+  window.addEventListener('focus', reveal);
+  document.addEventListener('pointerdown', reveal, true);
+  window.setTimeout(reveal, 1200);
+}
+
+/** RGBA → 一张离屏 canvas（`drawImage` 的源）。 */
+function toSource(rgba: ArrayBuffer, width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, width);
+  canvas.height = Math.max(1, height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('2D 上下文不可用');
+  ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+  return canvas;
+}
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
