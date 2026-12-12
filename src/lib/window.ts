@@ -14,7 +14,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { frame } from '../api/client';
 import type { WindowAction, WindowState } from '../api/types';
-import { armMinimize, disarmMinimize, playMinimize } from '../minimize/genie';
+import { armMinimize, collapseMinimize, disarmMinimize, playMinimize } from '../minimize/genie';
 
 const NEUTRAL: WindowState = { maximized: false, fullscreen: false };
 
@@ -108,7 +108,9 @@ export function useWindowState(): {
         try {
           const meta = await Promise.race([frame.genieMinimize(), after(META_TIMEOUT_MS, null)]);
           if (!meta) {
+            // 宿主没接管（抓图失败 / 上一段还没收尾）：仍要给出"走了"的反馈。
             disarmMinimize();
+            await collapseMinimize();
             await frame.act('minimize');
             return;
           }
@@ -127,6 +129,7 @@ export function useWindowState(): {
           // 但窗口还得最小化，而且闸必须放掉，否则下一次连动画都不播。
           disarmMinimize();
           await frame.genieAbandon().catch(() => undefined);
+          await collapseMinimize().catch(() => undefined);
           await frame.act('minimize').catch(() => undefined);
         }
       })();

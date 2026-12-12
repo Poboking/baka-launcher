@@ -39,6 +39,44 @@ const BUSY_CLASS = 'baka-genie-busy';
 /** 挂在 `<html>` 上：从"点了按钮"到"覆盖层接管"之间的那口气。 */
 const ARM_CLASS = 'baka-genie-arming';
 
+/** 抓不到位图时的替身动画：让整页朝任务栏塌缩一小段。 */
+const FALLBACK_CLASS = 'baka-genie-collapse';
+
+/** 替身动画的收尾监听是否已经挂上（重复最小化时不要叠加监听器）。 */
+let collapseArmed = false;
+
+/**
+ * 抓图失败 / 宿主没接管时的退路：**不能什么都不演**。
+ *
+ * 玩家点了最小化，如果窗口是"啪一下没了"，他会怀疑自己点错了或者程序崩了；
+ * 给一段 220 ms 的就地塌缩（整页缩向任务栏那一侧、同时淡出），至少让人确认
+ * "是我点的、它走了"。这一段不需要位图，纯 CSS，永远不会失败。
+ */
+export async function collapseMinimize(): Promise<void> {
+  ensureStyle();
+  if (!document.getElementById('root')) return;
+  document.documentElement.classList.add(FALLBACK_CLASS);
+  await nextFrame();
+  await new Promise<void>((resolve) => {
+    window.setTimeout(resolve, 220);
+  });
+  // 类**不在这里撤**：紧接着窗口就最小化了，撤早一帧就会闪回一整屏。
+  // 等它回来（焦点 / 尺寸变化）再撤，兜底 4 s —— 那时代码已经缩在任务栏里，
+  // 删类也不会被看见。
+  if (collapseArmed) return;
+  collapseArmed = true;
+  const clear = () => {
+    collapseArmed = false;
+    document.documentElement.classList.remove(FALLBACK_CLASS);
+    window.removeEventListener('focus', clear);
+    window.removeEventListener('resize', clear);
+    window.clearTimeout(timer);
+  };
+  const timer = window.setTimeout(clear, 4000);
+  window.addEventListener('focus', clear);
+  window.addEventListener('resize', clear);
+}
+
 /**
  * 从点击到第一帧动画之间有 150–200 ms 的空窗（抓图 + 两次 IPC + 两帧预热）。
  * 这段时间界面必须给出反应，否则玩家会怀疑自己没点上。整页缩 0.4% 就够：
@@ -204,6 +242,15 @@ function ensureStyle(): void {
     /* 抓图那 150 ms 的回应：整页收一口气，缩到 0.4%。 */
     html.${ARM_CLASS} #root {
       transform: scale(0.996);
+    }
+    /* 没有位图时的替身：朝任务栏那头塌缩并淡出，纯 CSS，不可能失败。 */
+    html.${FALLBACK_CLASS} #root {
+      transform: scale(0.06) translateY(18%);
+      transform-origin: 50% 100%;
+      opacity: 0;
+      transition:
+        transform 220ms cubic-bezier(0.45, 0, 0.9, 1),
+        opacity 200ms ease-in;
     }
     /* 从任务栏点回来时淡入 140 ms，比"啪一下全亮"体面。 */
     #root {
