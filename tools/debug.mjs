@@ -13,6 +13,7 @@
  *   serve [--port N] [--cdp-port N] [--fresh]   # 起 `pnpm tauri dev` 带 CDP，等页面就绪后返回
  *   web                                         # Edge 无头 + ?mock=1，不编译 Rust
  *   status                                      # 会话 + 页面健康
+ *   targets                                     # 列全部页面 target（多窗口：遮罩 / 弹窗）
  *   state                                       # 一屏读完：前端状态 + 宿主窗口状态（含闸/尺寸/最大化）
  *   stop                                        # 按 pid 收，端口兜底
  *   eval "<js>"                                 # 页内求值（自动 await + JSON）
@@ -31,6 +32,7 @@
  *   nav <url> | reload                          # 导航 / 重载
  *
  * 用法：node tools/debug.mjs run && node tools/debug.mjs state
+ * 多窗口：`--target=遮罩标签` 让本条命令落到那个窗口上（targets 先看有哪些）。
  */
 import { spawn, spawnSync } from 'node:child_process';
 import net from 'node:net';
@@ -45,14 +47,25 @@ const STATE_DIR = path.join(REPO, '.baka-debug');
 const SESSION = process.env.BAKA_DEBUG_SESSION || path.join(STATE_DIR, 'session.json');
 const DEV_LOG = path.join(STATE_DIR, 'dev.log');
 
+/** `--target=xxx`：本次调用的所有 CDP 操作落到哪个窗口上（多窗口时用）。 */
+let TARGET_FILTER = null;
+
 function argv() {
   const out = { _: [], flags: {} };
-  for (const raw of process.argv.slice(2)) {
-    if (raw.startsWith('--')) {
-      const [k, v] = raw.slice(2).split('=');
-      out.flags[k] = v ?? true;
+  const raw = process.argv.slice(2);
+  for (let i = 0; i < raw.length; i += 1) {
+    const token = raw[i];
+    if (token.startsWith('--')) {
+      const [k, v] = token.slice(2).split('=');
+      // `--exe path` 和 `--exe=path` 都得能用：后面那个不以 -- 开头的 token 当值吃。
+      if (v === undefined && raw[i + 1] && !raw[i + 1].startsWith('--')) {
+        out.flags[k] = raw[i + 1];
+        i += 1;
+      } else {
+        out.flags[k] = v ?? true;
+      }
     } else {
-      out._.push(raw);
+      out._.push(token);
     }
   }
   return out;
@@ -82,20 +95,27 @@ async function cdpTargets(port) {
   }
 }
 
-async function pageTarget(port) {
+/** `match` 命中 url / title / label 任一段即可：多窗口时用它指定挂哪个。 */
+async function pageTarget(port, match) {
   const list = await cdpTargets(port);
   if (!list) return null;
+  const pages = list.filter((t) => t.type === 'page');
+  if (match) {
+    return (
+      pages.find((t) => `${t.url} ${t.title}`.includes(match)) ||
+      pages.find((t) => (t.url || '').includes(encodeURIComponent(match))) ||
+      null
+    );
+  }
   return (
-    list.find((t) => t.type === 'page' && /tauri|localhost|127\.0\.0\.1/.test(t.url || '')) ||
-    list.find((t) => t.type === 'page') ||
-    null
+    pages.find((t) => /tauri|localhost|127\.0\.0\.1/.test(t.url || '')) || pages[0] || null
   );
 }
 
 /** 一次 CDP 连接：请求/响应按 id 配对，页面事件丢进 events（只留最近 200 条）。 */
-async function connect(port) {
-  const target = await pageTarget(port);
-  if (!target) throw new Error(`CDP 上没有页面（127.0.0.1:${port}）——先跑 serve`);
+async function connect(port, match) {
+  const target = await pageTarget(port, match);
+  if (!target) throw new Error(`CDP 上没有${match ? `匹配「${match}」的` : ''}页面（127.0.0.1:${port}）——先跑 run/serve`);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     ws.onopen = resolve;
@@ -140,13 +160,26 @@ async function connect(port) {
   return { send, events, close: () => ws.close(), target };
 }
 
-async function withPage(port, fn) {
-  const page = await connect(port);
+async function withPage(port, fn, match) {
+  // `--target=xxx` 是全局的：遮罩那类第二个窗口只要在命令行上点名一次，
+  // 后面 eval/shot/click/film 就全落到它身上，不必每个子命令各记一遍。
+  const page = await connect(port, match ?? TARGET_FILTER);
   try {
     return await fn(page);
   } finally {
     page.close();
   }
+}
+
+/** 列全部页面 target：多窗口（遮罩、弹窗）时先看这里，再用 --target 挂上去。 */
+async function cmdTargets() {
+  const session = requireSession();
+  const list = await cdpTargets(session.cdpPort);
+  if (!list) return fail(`CDP ${session.cdpPort} 不通`);
+  for (const t of list.filter((item) => item.type === 'page')) {
+    console.log(`${t.title || '(无标题)'}\t${t.url}`);
+  }
+  return 0;
 }
 
 function evalError(res) {
@@ -1178,7 +1211,9 @@ function fail(message) {
 
 const { _, flags } = argv();
 const [cmd, ...rest] = _;
+TARGET_FILTER = typeof flags.target === 'string' ? flags.target : null;
 const routes = {
+  targets: () => cmdTargets(),
   run: () => cmdRun(flags),
   web: () => cmdWeb(flags),
   serve: () => cmdServe(flags),
