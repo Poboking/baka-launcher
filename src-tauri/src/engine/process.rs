@@ -252,9 +252,14 @@ fn new_session_id(seq: u64) -> String {
 
 /// 校验链（§13.2 第 1~8 步）+ 起进程（第 9 步前半）。**只在阻塞线程里调用**。
 fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> LauncherResult<Spawned> {
+    // 细分读数：玩家感知到的「点了没反应」只有两处来源，要么是我们在这几行里做事，
+    // 要么是 CreateProcess 之后游戏自己初始化。分开计时，别再靠猜。
+    let clock = Instant::now();
     let game_root = instance.game_root(&host.layout)?;
     let exe = resolve_executable(instance, &game_root)?;
+    let at_exe = clock.elapsed();
     let digest = super::trust::sha256_file(&exe)?;
+    let at_hash = clock.elapsed();
     // 玩家不做信任裁决：缺失或变化时由宿主就地重登记，变更痕迹留在清单的 updatedAt。
     let matches = instance
         .executable_trust
@@ -294,6 +299,7 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
                 .unwrap_or_else(|| format!("runtime={} instance={}", driver.id(), ctx.instance_id)),
         )
     })?;
+    let at_plan = clock.elapsed();
     // 宿主形态的**唯一**分叉点：这里之外没有第二个 `if 平台` 或 `if 运行时`。
     // 形态读数进宿主日志：排"这台机器为什么起不来"第一眼看的就是它。
     eprintln!(
@@ -303,10 +309,20 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
         ctx.instance_id
     );
     let session_id = new_session_id(host.next_seq());
-    match plan {
+    let spawned = match plan {
         RuntimePlan::Process(spec) => spawn(host, &spec, session_id),
         RuntimePlan::InProcess(spec) => Err(in_process_unsupported(driver.id(), &spec)),
-    }
+    };
+    let at_spawn = clock.elapsed();
+    eprintln!(
+        "[launcher] 起进程细分：解析 {}ms · 哈希 {}ms · 预检+计划 {}ms · CreateProcess {}ms · 合计 {}ms",
+        at_exe.as_millis(),
+        at_hash.as_millis() - at_exe.as_millis(),
+        at_plan.as_millis() - at_hash.as_millis(),
+        at_spawn.as_millis() - at_plan.as_millis(),
+        at_spawn.as_millis()
+    );
+    spawned
 }
 
 /// 进程内形态：本机还没有承载器（加载器 / 画面面 / 输入转发三件套缺一不可）。
@@ -415,6 +431,9 @@ pub fn start_blocking(
         json!({ "instanceId": instance_id, "status": starting }),
     );
 
+    // 启动手感的唯一读数：这三段就是玩家点下去到窗口出现之间的全部工作。
+    // 排「点了没反应」第一眼看这里，别再凭感觉猜是游戏慢还是我们慢。
+    let clock = Instant::now();
     // 老实例的顶层小文件可能还链在基座上：启动前拆开，免得游戏退出时写坏基座。
     if let Err(err) = super::overlay::detach_top_level_files(&host.layout, &instance) {
         eprintln!(
@@ -431,6 +450,7 @@ pub fn start_blocking(
             instance_id, err.message, err.detail
         ),
     }
+    let detached_at = clock.elapsed();
 
     // 启动前快照已挪到 spawn 之后提交（见 `start_blocking`）：它不该占 spawn 前的时钟。
 
@@ -447,6 +467,7 @@ pub fn start_blocking(
             return Err(err);
         }
     };
+    let spawned_at = clock.elapsed();
 
     // 启动前快照挪到进程起来之后：读+哈希+zip+prune 是几十毫秒的活，
     // 挡在 spawn 前就是白等一段「点了没反应」。Emuera 真写存档在几秒之后，
@@ -490,7 +511,15 @@ pub fn start_blocking(
         }
     }
 
-    attach(host, &instance, spawned)
+    let status = attach(host, &instance, spawned)?;
+    eprintln!(
+        "[launcher] 启动分段：拆链 {}ms · 起进程 {}ms（含哈希与预检）· 登记会话 {}ms · 合计 {}ms（instance={instance_id}）",
+        detached_at.as_millis(),
+        spawned_at.as_millis() - detached_at.as_millis(),
+        clock.elapsed().as_millis() - spawned_at.as_millis(),
+        clock.elapsed().as_millis()
+    );
+    Ok(status)
 }
 
 fn busy_error(instance_id: &str, detail: &str) -> LauncherErrorDto {
