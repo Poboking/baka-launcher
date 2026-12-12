@@ -492,6 +492,11 @@ impl Scratch {
 /// 落点走二次贝塞尔：控制点取终点，于是 y 是"先走"（`1-(1-q)²`）、x 是"后甩"（`q²`）。
 /// 这条 y 单调，所以"多条源行落到同一目标行"的整行覆盖规则仍然成立 —— 逐行并行
 /// 那套渲染不用改成逐像素贴图。
+///
+/// 两个方向都要补：**收缩**时多条源行落到同一目标行（后写覆盖先写，取更靠下的那条）；
+/// **拉伸**时相邻两条源行会隔开好几个目标行，中间那些行没有任何源行 —— 不补就是
+/// 一道道透明黑缝，屏幕上像百叶窗（真机上这就是"色彩变了"的样子）。补法是按
+/// 宽度与中心插值铺满，和位图被拉开是一回事。
 fn plan(scratch: &mut Scratch, flight: &Flight, t: f32) {
     let dst_h = scratch.from_row.len();
     if dst_h == 0 || flight.src_h < 1.0 {
@@ -503,7 +508,8 @@ fn plan(scratch: &mut Scratch, flight: &Flight, t: f32) {
 
     let h = flight.src_h;
     let x0 = flight.src_x + flight.src_w / 2.0;
-    let mut previous = 0_usize;
+    let mut previous: Option<usize> = None;
+    let (mut prev_w, mut prev_cx) = (flight.src_w, x0);
     for i in 0..h as usize {
         let v = (i as f32 + 0.5) / h;
         let e = row_ease(v, t);
@@ -518,17 +524,37 @@ fn plan(scratch: &mut Scratch, flight: &Flight, t: f32) {
         let dy = (y0 + along * (y1 - y0)).round();
         // 单调保护：宁可让多出来的行挤在上一行，也不许出现"下面的行跳回上面"，
         // 否则同一目标行会被来回覆盖，锥体内部露出旧宽度。
-        let d = (dy.clamp(0.0, (dst_h - 1) as f32) as usize).max(previous);
-        previous = d;
+        let floor = previous.unwrap_or(0);
+        let d = (dy.clamp(0.0, (dst_h - 1) as f32) as usize).max(floor);
 
-        // 后写覆盖先写：收缩时多条源行落到同一目标行，取更靠后的那条。
-        if scratch.from_row[d] == u32::MAX {
-            scratch.first_row[d] = i as u32;
+        let w = (flight.src_w + (flight.blob_w - flight.src_w) * taper(e)).max(0.0);
+        let cx = x0 + swing * (flight.anchor_x - x0);
+
+        // 上一行写到 `floor`，这一行要写到 `d`：中间空出来的就是拉伸区。
+        let start = previous.map_or(d, |p| (p + 1).min(d));
+        let gap = (d - start) as f32;
+        for row in start..=d {
+            // 拉伸区按行的位置在"上一行的宽度/中心"和"这一行的宽度/中心"之间插值，
+            // 这样锥体两侧的轮廓还是连续的，而不是一级级台阶。
+            let f = if gap > 0.0 { (row - start) as f32 / (gap + 1.0) } else { 1.0 };
+            let live = row == d;
+            let (row_w, row_cx) = if live {
+                (w, cx)
+            } else {
+                (prev_w + (w - prev_w) * f, prev_cx + (cx - prev_cx) * f)
+            };
+            // 后写覆盖先写：收缩时多条源行落到同一目标行，取更靠后的那条。
+            if scratch.from_row[row] == u32::MAX {
+                scratch.first_row[row] = i as u32;
+            }
+            scratch.from_row[row] = i as u32;
+            scratch.width[row] = row_w;
+            scratch.center[row] = row_cx;
+            scratch.band = (scratch.band.0.min(row), scratch.band.1.max(row));
         }
-        scratch.from_row[d] = i as u32;
-        scratch.width[d] = (flight.src_w + (flight.blob_w - flight.src_w) * taper(e)).max(0.0);
-        scratch.center[d] = x0 + swing * (flight.anchor_x - x0);
-        scratch.band = (scratch.band.0.min(d), scratch.band.1.max(d));
+        previous = Some(d);
+        prev_w = w;
+        prev_cx = cx;
     }
 }
 
@@ -1043,6 +1069,39 @@ mod tests {
                     "t={t}：源行 {sy} 落在第 {d} 行，但该行只认 {}..={}",
                     scratch.first_row[d],
                     scratch.from_row[d]
+                );
+            }
+        }
+    }
+
+    /// 风险：两条源行之间被整数取整吃掉一行 —— 那一条目标行没有内容，漏斗上就是
+    /// 一道透明黑缝。真机上表现为百叶窗式的横向条纹、整体发黑。
+    #[test]
+    fn funnel_has_no_transparent_holes_between_rows() {
+        let flight = windowed();
+        let dst_w = flight.overlay.width as usize;
+        let dst_h = flight.overlay.height as usize;
+        let src_w = flight.src_w as usize;
+        let src_h = flight.src_h as usize;
+        let src = vec![0xFF60_80A0_u32; src_w * src_h];
+        let mut out = vec![0_u32; dst_w * dst_h];
+        let mut scratch = Scratch::new(dst_h);
+
+        for step in 0..=20 {
+            let t = step as f32 / 20.0;
+            out.fill(0);
+            plan(&mut scratch, &flight, t);
+            render(&mut out, &src, dst_w, src_w, &scratch, (0, dst_h - 1));
+            let painted: Vec<bool> = (0..dst_h)
+                .map(|d| out[d * dst_w..(d + 1) * dst_w].iter().any(|px| *px != 0))
+                .collect();
+            let top = painted.iter().position(|p| *p).unwrap_or(usize::MAX);
+            assert!(top != usize::MAX, "t={t}：整帧没内容");
+            let bottom = painted.iter().rposition(|p| *p).unwrap_or(top);
+            for (d, hit) in painted.iter().enumerate().take(bottom + 1).skip(top) {
+                assert!(
+                    *hit,
+                    "t={t}：第 {d} 行（{top}..={bottom}）没有内容 —— 屏幕上是一道透明黑缝"
                 );
             }
         }
