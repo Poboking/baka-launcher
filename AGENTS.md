@@ -207,6 +207,26 @@ pnpm tauri build           # NSIS
 | schema / 迁移 | 迁移测试 + 旧数据夹具；启动不阻塞 |
 | 打包 / Tauri 配置 | `pnpm tauri build`；安装包启动一次 |
 
+### 5.1 调试回路（CDP，不用合成鼠标）
+
+`tools/debug.mjs` 把 WebView2 的 DevTools 协议接到命令行：`run` 起**已构建的 release exe** 并挂 CDP，之后按选择器点击、由渲染器自己截图、从 IPC 读窗口状态。
+
+合成鼠标（`SetCursorPos` + `mouse_event`）和全屏抓图猜像素**不进验收流程**：它慢，而且会把「按钮被标题栏拖动区吃掉」这种纯逻辑 bug 判成「动画没生效」。
+
+```powershell
+node tools/debug.mjs run                                                  # 起 target\release\baka-launcher.exe，--exe 指定别的
+node tools/debug.mjs state                                                # 前端（主题/覆盖层/按钮）+ 宿主（最大化/最小化）
+node tools/debug.mjs film .baka-debug\f --frames=14 --interval=25 --click=.win-btn --index=1
+node tools/debug.mjs shot .baka-debug\bar.png --selector=.topbar          # 元素特写
+node tools/debug.mjs trace 5                                              # console 与异常，不重载
+node tools/debug.mjs log 20                                               # 宿主 blog! 日志（stderr → .baka-debug\run.log）
+node tools/debug.mjs stop
+```
+
+- 动效验收看 `film --click` 的帧：帧上有形变就是真的播了。
+- 「真的最小化了」只认 `state.host.minimized`；页面的 `visibilityState` 在 WebView2 里即使窗口被吸进任务栏也一直是 `visible`。
+- 真鼠标只用来验**系统级**输入路径（拖动标题栏、从任务栏还原），一次为限，不当回归手段。
+
 ---
 
 ## 6. Git 与文档纪律
