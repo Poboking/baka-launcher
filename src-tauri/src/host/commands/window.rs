@@ -86,11 +86,16 @@ pub enum WindowAction {
 }
 
 /// 窗口当前形态。前端只拿它决定画"最大化"还是"还原"、要不要收起标题栏。
+///
+/// `minimized` 只给调试回路用（`node tools/debug.mjs state`）：验收"点了最小化
+/// 真的最小化了"必须问宿主，页面的 `visibilityState` 在 WebView2 里即使窗口被
+/// 吸进任务栏也一直报 `visible`，照它会得出完全相反的结论。
 #[derive(Debug, Clone, Copy, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowStateDto {
     pub maximized: bool,
     pub fullscreen: bool,
+    pub minimized: bool,
 }
 
 fn main_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
@@ -102,6 +107,7 @@ fn state_of(window: &tauri::WebviewWindow) -> WindowStateDto {
     WindowStateDto {
         maximized: window.is_maximized().unwrap_or(false),
         fullscreen: window.is_fullscreen().unwrap_or(false),
+        minimized: window.is_minimized().unwrap_or(false),
     }
 }
 
