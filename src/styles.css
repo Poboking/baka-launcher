@@ -1968,6 +1968,199 @@ body {
   font-size: var(--text-md);
 }
 
+/* ----------------------------- 在线安装 ----------------------------- */
+
+/* 一张能挑的清单：搜索在上，条目在中，动作压在底。
+   行本身还是那张小纸片（描边 + 悬停抬一像素），选中的那行落平并染成强调底色，
+   替代"选中"这个概念——这个界面里没有勾选框，也不需要。 */
+.install-dialog {
+  gap: var(--space-6);
+}
+
+.install-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+}
+
+.install-search {
+  width: 100%;
+  padding: var(--space-4) var(--space-5);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-md);
+}
+
+.install-search::placeholder {
+  color: var(--color-text-tertiary);
+}
+
+.install-search:focus {
+  background: var(--color-accent-soft);
+  outline: none;
+}
+
+.install-note {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.install-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: min(46vh, 420px);
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.install-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2) var(--space-5);
+  width: 100%;
+  padding: var(--space-4) var(--space-6);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    transform var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out),
+    background var(--dur-1) var(--ease-ui);
+}
+
+.install-row:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hard);
+  background: var(--color-accent-soft);
+}
+
+.install-row.is-group {
+  background: var(--color-accent-soft);
+}
+
+/* 选中 = 涂黑，与侧栏、分段开关同一句语法：不画勾、不描边，整块换色。 */
+.install-row.is-chosen {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.install-row.is-chosen .install-meta {
+  color: color-mix(in srgb, var(--color-on-accent) 78%, transparent);
+}
+
+.install-row.is-chosen .install-badge {
+  background: color-mix(in srgb, var(--color-on-accent) 22%, transparent);
+  color: var(--color-on-accent);
+}
+
+.install-name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.install-meta {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.install-row .install-meta {
+  grid-column: 1 / -1;
+}
+
+.install-badge {
+  align-self: center;
+  justify-self: end;
+  padding: 1px var(--space-4);
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.install-variants {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: var(--space-2) 0 0 var(--space-8);
+}
+
+.install-variant {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-5);
+  padding: var(--space-2) var(--space-5);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-ui);
+}
+
+.install-variant:hover {
+  background: var(--color-accent-soft);
+}
+
+.install-variant.is-chosen {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.install-variant.is-chosen .install-meta {
+  color: color-mix(in srgb, var(--color-on-accent) 78%, transparent);
+}
+
+.install-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+}
+
+.install-actions {
+  display: flex;
+  gap: var(--space-4);
+  margin-left: auto;
+}
+
+.install-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.install-readout {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-5);
+  min-height: 1em;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
 /* -------------------------------- 工坊 -------------------------------- */
 
 .form-grid {

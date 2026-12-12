@@ -127,13 +127,24 @@ export interface CandidateExecutable {
 export interface CatalogEntry {
   id: string;
   name: string;
+  version: string | null;
+  author: string | null;
+  description: string;
   fileName: string | null;
+  size: string | null;
+  updatedAt: string | null;
   downloadUrl: string | null;
   sha1: string | null;
+  commitUrl: string | null;
 }
 
 export interface CatalogPage {
+  source: string;
+  series: string;
+  fetchedAt: string;
+  etag: string | null;
   entries: CatalogEntry[];
+  warnings: string[];
 }
 
 export interface BaseVersion {

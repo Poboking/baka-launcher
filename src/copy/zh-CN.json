@@ -13,7 +13,8 @@
   "nav": {
     "library": "库",
     "workshop": "工坊",
-    "tasks": "任务"
+    "tasks": "任务",
+    "tasksWorking": "任务（{count} 个在跑）"
   },
   "menu": {
     "cut": "剪切",
@@ -241,6 +242,22 @@
   "candidates": {
     "recommended": "推荐"
   },
+  "install": {
+    "title": "在线安装",
+    "search": "搜索游戏",
+    "loading": "正在取清单",
+    "failed": "清单取不到，检查网络后再试。",
+    "empty": "清单里没有可装的条目。",
+    "updated": "更新于 {time}",
+    "variants": "{count} 个版本",
+    "otherVersions": "其他版本请用「添加游戏」选已解压的目录。",
+    "start": "开始安装",
+    "starting": "正在排队",
+    "background": "后台继续",
+    "done": "装好了，回库页就能启动。",
+    "doneFailed": "没装成，任务页有原因。",
+    "cancelled": "已取消。"
+  },
   "confirm": {
     "restore": "恢复到上次正常状态？当前内容改动将被撤销。"
   },
@@ -250,6 +267,7 @@
     "installPreparing": "正在准备游戏文件",
     "installDone": "安装包已就绪",
     "installCancelled": "已取消",
+    "cancelling": "正在取消",
     "overlayImporting": "正在导入游戏文件",
     "overlayPreparing": "正在准备实例文件",
     "overlayDone": "准备完成",

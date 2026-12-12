@@ -287,10 +287,17 @@ export default function App() {
           <IconWorkshop />
         </button>
         <button
-          className={route.kind === 'tasks' ? 'rail-item is-active' : 'rail-item'}
+          className={[
+            'rail-item',
+            route.kind === 'tasks' ? 'is-active' : '',
+            // 红点只报"有活在跑"：不然玩家点了在线安装、关掉那张纸，就再也找不到自己刚下的东西。
+            working > 0 && route.kind !== 'tasks' ? 'has-dot' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
           aria-current={route.kind === 'tasks'}
           aria-label={copy.nav.tasks}
-          data-tip={copy.nav.tasks}
+          data-tip={working > 0 ? f(copy.nav.tasksWorking, { count: working }) : copy.nav.tasks}
           data-tip-pos="right"
           onClick={() => navigate({ kind: 'tasks' })}
         >

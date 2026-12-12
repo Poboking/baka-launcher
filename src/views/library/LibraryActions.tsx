@@ -6,10 +6,10 @@
  */
 import { useState } from 'react';
 
-import { catalog, games, library as libraryApi, pick } from '../../api/client';
+import { games, library as libraryApi, pick } from '../../api/client';
 import type { CandidateExecutable } from '../../api/types';
 import { copy } from '../../copy';
-import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../../lib/era';
+import { eraDefinition, eraProfile, eraRequest } from '../../lib/era';
 import { lastSegment } from '../../lib/format';
 import {
   refreshLibrary,
@@ -18,11 +18,11 @@ import {
   reportFrom,
   useStorageMigrating,
 } from '../../store/launcher';
-
-const ONLINE_PACKAGE = 'eratheworld.zip';
+import InstallDialog from './InstallDialog';
 
 export default function LibraryActions({ variant }: { variant: 'header' | 'empty' }) {
   const [busy, setBusy] = useState<string | null>(null);
+  const [installing, setInstalling] = useState(false);
   const [pending, setPending] = useState<{ dir: string; candidates: CandidateExecutable[] } | null>(
     null,
   );
@@ -67,36 +67,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
     }
   };
 
-  const installOnline = async () => {
-    setBusy('install');
-    try {
-      const page = await catalog.touhou(false);
-      const entry = page.entries.find(
-        (item) =>
-          item.fileName?.toLowerCase() === ONLINE_PACKAGE && item.downloadUrl && item.sha1,
-      );
-      const def = await eraDefinition();
-      if (!entry) {
-        reportError({ message: copy.errors.noCatalogEntry });
-        return;
-      }
-      const candidate = recommendedCandidate(def);
-      if (!candidate) {
-        reportError({ message: copy.errors.noExecutable });
-        return;
-      }
-      await catalog.install(
-        entry.id,
-        eraRequest(entry.name, '', candidate.id, def.runtimeId),
-        eraProfile(def, candidate.id, candidate.file),
-      );
-      await refreshTasks();
-    } catch (raw) {
-      reportFrom(raw);
-    } finally {
-      setBusy(null);
-    }
-  };
+  const installOnline = () => setInstalling(true);
 
   return (
     <>
@@ -113,7 +84,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
             </button>
             <button
               className="button primary"
-              onClick={() => void installOnline()}
+              onClick={installOnline}
               disabled={busy !== null || migrating}
             >
               {copy.actions.installOnline}
@@ -123,7 +94,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
           <>
             <button
               className="button primary"
-              onClick={() => void installOnline()}
+              onClick={installOnline}
               disabled={busy !== null || migrating}
             >
               {copy.actions.installOnline}
@@ -138,6 +109,8 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
           </>
         )}
       </div>
+
+      {installing && <InstallDialog onClose={() => setInstalling(false)} />}
 
       {pending && (
         <div className="overlay" role="dialog" aria-modal="true">
