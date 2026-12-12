@@ -92,6 +92,9 @@ body {
   height: 32px;
   margin-bottom: var(--space-6);
   border-radius: var(--radius-md);
+  /* 不描墨线：logo 是位图，自带一圈浅色边。试过叠 1.5px 墨线，亮底是"贴纸"、
+     暗底却是一圈半透明白（--color-ink 在深底翻白）压在浅蓝上，整块发糊。
+     32px 的尺寸下这条线换不来统一感，只换来噪声。 */
   overflow: hidden;
   user-select: none;
 }
@@ -129,15 +132,28 @@ body {
 .rail-item:hover {
   color: var(--color-text-primary);
   background: var(--color-surface-raised);
+  /* 悬停是"这张纸被拎起来一点"：给一条浅线，别一步跨到选中态的墨线。 */
+  border-color: var(--color-border-strong);
 }
 
 /* 选中 = 涂黑：漫画里"当前这格"就是被墨填满的那格。accent 底 + 墨线 + 一条硬投影，
-   比原来的软底色明确一个量级——扫一眼就知道在哪一页。 */
+   比原来的软底色明确一个量级——扫一眼就知道在哪一页。
+   投影必须带 1px spread：偏移(2px)小于圆角(8px)时，box-shadow 的影子与元素是同一个
+   圆角半径，露出来的下沿在圆弧的切点直接折成 90°——36px 的图标上这一折会把两个下角
+   填成方角，整块读作"一块黑砖垫在下面"。外扩 1px 让影子自己的圆角半径也大 1px，
+   四角才回得来圆，下沿变成一圈等厚的边。 */
 .rail-item.is-active {
   color: var(--color-on-accent);
   background: var(--color-accent);
   border-color: var(--color-ink);
-  box-shadow: 0 2px 0 var(--color-ink);
+  box-shadow: 0 2px 0 1px var(--color-ink);
+}
+
+/* 按下 = 这块纸被压平：厚度收掉、落到纸上，和按钮同一句语法。 */
+.rail-item.is-active:active {
+  transform: translateY(2px);
+  box-shadow: 0 0 0 0 var(--color-ink);
+  transition-duration: var(--dur-press);
 }
 
 /* 静默查到新版本：只在图标角上点一颗红点，不弹窗、不抢焦点。 */
