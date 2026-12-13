@@ -22,6 +22,7 @@
 import { useEffect, useRef } from 'react';
 
 import { onFrame } from './sakuga';
+import { motionOn } from '../lib/motion';
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 
@@ -62,7 +63,7 @@ export function useProgressChase(percent: number | null) {
     }
     goal.current = next;
 
-    if (calm() || Math.abs(goal.current - value.current) < 0.0005) {
+    if (calm() || !motionOn('chase') || Math.abs(goal.current - value.current) < 0.0005) {
       value.current = goal.current;
       paint(value.current);
       return;

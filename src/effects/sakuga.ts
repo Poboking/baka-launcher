@@ -21,6 +21,7 @@
  * 调色只读 `--fx-*`（tokens.css 每个主题各给一份，且必须是能直接喂 canvas 的纯色值：
  * canvas 认不得 `color-mix()` 这种"还没算成颜色"的表达式）。
  */
+import { motionOn } from '../lib/motion';
 
 /** 子步积分：dt 大的时候拆成 8ms 的小步，弹簧才不会随帧率变软。 */
 export class Spring {
@@ -71,6 +72,11 @@ function calm(): boolean {
   } catch {
     return false;
   }
+}
+
+/** 画不画：系统处方或玩家自己在设置里关掉，两条任一成立就整层不启动。 */
+function muted(): boolean {
+  return calm() || !motionOn('sakuga');
 }
 
 function palette(): Palette {
@@ -177,14 +183,14 @@ function start(): void {
 
 /** 让一段绘制活 `life` 秒。效果为零时整层不启动。 */
 function add(life: number, draw: Draw): void {
-  if (calm() || !ensureCanvas()) return;
+  if (muted() || !ensureCanvas()) return;
   live.push({ life, t: 0, draw });
   start();
 }
 
 /** 共享时钟上的延时（和特效同一条时间轴，不会在画布摘掉之后还在跑）。 */
 function later(ms: number, fn: () => void): void {
-  if (calm()) return;
+  if (muted()) return;
   timers.push({ at: now + ms / 1000, fn });
   start();
 }
@@ -385,7 +391,7 @@ function visibleCenter(el: HTMLElement | null): { x: number; y: number; w: numbe
  * `petals: false` 只留字：一排按钮挨在一起时，樱瓣会飘到邻键上去，那片纸已经够花了。
  */
 export function launch(el: HTMLElement | null, text?: string, { petals: bloom = true } = {}): void {
-  if (!el || calm()) return;
+  if (!el || muted()) return;
   const at = visibleCenter(el);
   if (!at) return;
   pal = palette();
@@ -421,7 +427,7 @@ export function launch(el: HTMLElement | null, text?: string, { petals: bloom = 
  * 那时候开给谁看——更别提画布会被重新挂起来又摘掉。
  */
 export function complete(el: HTMLElement | null): void {
-  if (!el || calm()) return;
+  if (!el || muted()) return;
   const at = visibleCenter(el);
   if (!at) return;
   pal = palette();

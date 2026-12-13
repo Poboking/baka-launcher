@@ -3166,6 +3166,139 @@ body {
   white-space: nowrap;
 }
 
+/* --------------------------- 动效（可折叠） ---------------------------
+   整行是一个按钮：只让那颗折角吃点击，等于把 40 px 高的头变成"必须瞄准三角"。
+   折角自己转 180°，不另画一只朝上的——同一颗图形换个角度就是同一件事的另一个状态。 */
+.fold-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  min-height: 40px;
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-6);
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fold-head:hover .panel-title {
+  color: var(--color-text-primary);
+}
+
+.fold-head:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -3px;
+}
+
+/* 展开之后才在头下面画线：合着的时候那是一条没有下半截的分隔线，像少了点什么。 */
+.fold-head[aria-expanded='true'] {
+  padding-bottom: var(--space-2);
+}
+
+.fold-head[aria-expanded='true'] + .panel-body {
+  padding-top: var(--space-2);
+  border-top: var(--stroke) solid var(--color-border-subtle);
+}
+
+/* `hidden` 的优先级低于 `.panel-body` 的 `display: flex`，必须自己按住它——
+   少了这一条，合上的卡照样摊开四条开关（真机上就是这么发现的）。 */
+.motion-body[hidden] {
+  display: none;
+}
+
+.motion-body {
+  padding-inline: var(--space-6);
+}
+
+.fold-caret {
+  display: grid;
+  place-items: center;
+  margin-left: auto;
+  color: var(--color-text-tertiary);
+  transition: transform var(--dur-2) var(--ease-out);
+}
+
+.fold-head[aria-expanded='true'] .fold-caret {
+  transform: rotate(180deg);
+}
+
+/* 一行 = 一颗开关：标签靠左、轨道靠右，点哪都算。 */
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-6);
+  width: 100%;
+  /* 左右各让出一点再收回，鼠标扫过时那块底色才不会顶到卡片边线上；
+     文字左沿仍与上面的"动效"同一条竖线。 */
+  margin-inline: calc(-1 * var(--space-3));
+  padding: var(--space-4) var(--space-3);
+  border: 0;
+  border-radius: var(--radius-button);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+
+.switch-row:hover {
+  background: var(--color-surface-hover);
+}
+
+.switch-row + .switch-row {
+  border-top: var(--stroke) solid var(--color-border-subtle);
+}
+
+.switch-label {
+  color: var(--color-text-primary);
+  font-size: var(--text-md);
+}
+
+.switch-row:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-button);
+}
+
+/* 轨道：墨线胶囊，关着是下沉纸色，开着是强调色。旋钮始终是纸色 + 墨线，
+   在任何主题上都和轨道分得开（深色主题里"纸"就是那块偏白的纸）。 */
+.switch-track {
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 24px;
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-sunken);
+  transition: background-color var(--dur-2) var(--ease-out);
+}
+
+.switch-track.is-on {
+  background: var(--color-accent);
+}
+
+.switch-knob {
+  position: absolute;
+  top: 50%;
+  left: 1.5px;
+  width: 17px;
+  height: 17px;
+  margin-top: -8.5px;
+  border: 1.5px solid var(--color-ink);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  transition: transform var(--dur-2) var(--ease-spring);
+}
+
+.switch-track.is-on .switch-knob {
+  transform: translateX(20px);
+}
+
 /**
  * 版权页的下沿：一条实墨细线加一条下沉的纸条。
  *

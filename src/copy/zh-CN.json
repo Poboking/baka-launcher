@@ -32,7 +32,14 @@
     "groupTip": "加入 QQ 群",
     "groupNo": "1135716720",
     "version": "版本",
-    "update": "检查更新"
+    "update": "检查更新",
+    "motion": "动效",
+    "motionHint": "吃性能的那几项，可以单独关。",
+    "motionSummary": "{on} / {all} 开启",
+    "motionGenie": "最小化漏斗",
+    "motionJelly": "换页回弹",
+    "motionSakuga": "拟声字与樱瓣",
+    "motionChase": "进度追数"
   },
   "menu": {
     "cut": "剪切",

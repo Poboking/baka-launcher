@@ -42,6 +42,7 @@ import type { ThemeId } from './theme/themes';
 import { checkInBackground, SILENT_CHECK_DELAY_MS, updateSupported } from './lib/updater';
 import type { UpdateInfo } from './lib/updater';
 import { frameSupported, primeMinimize, useWindowState } from './lib/window';
+import { motionOn } from './lib/motion';
 import brand from './assets/brand.png';
 
 const LibraryView = lazy(() => import('./views/LibraryView'));
@@ -194,7 +195,7 @@ export default function App() {
   useEffect(() => {
     jellyStop.current?.();
     jellyStop.current = null;
-    if (routeKey === 'library') return;
+    if (routeKey === 'library' || !motionOn('jelly')) return;
     const stage = stageRef.current;
     if (!stage) return;
 

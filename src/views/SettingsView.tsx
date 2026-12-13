@@ -13,11 +13,12 @@
  */
 import { useEffect, useState } from 'react';
 import avatar from '../assets/avatar-poboking.png';
-import { IconCat, IconCheck, IconMonitor, IconPenguin } from '../components/icons';
+import { IconCat, IconCheck, IconChevron, IconMonitor, IconPenguin } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
 import { copy, f } from '../copy';
 import { isDefaultTheme, THEMES, type ThemeId } from '../theme/themes';
 import { useTheme } from '../theme/ThemeProvider';
+import { setMotion, useMotionPrefs, type MotionKey } from '../lib/motion';
 import { updateSupported } from '../lib/updater';
 
 /** 项目仓库。地址是玩家可见的链接目标，与文案表里的 `repoPath` 必须一致。 */
@@ -27,9 +28,21 @@ const AUTHOR = 'https://github.com/Poboking';
 /** QQ 群邀请页。与文案里的 `groupNo` 是同一个群，换群时两处一起改。 */
 const GROUP = 'https://qm.qq.com/q/O0K9qn4k8K';
 
+/** 开关顺序 = 玩家感觉得到的顺序：先是最费的那一下，再是常驻的那些。 */
+const MOTION_ROWS: { key: MotionKey; label: string }[] = [
+  { key: 'genie', label: copy.settings.motionGenie },
+  { key: 'jelly', label: copy.settings.motionJelly },
+  { key: 'sakuga', label: copy.settings.motionSakuga },
+  { key: 'chase', label: copy.settings.motionChase },
+];
+
 export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => void }) {
   const { pref, select } = useTheme();
   const [version, setVersion] = useState<string | null>(null);
+  const prefs = useMotionPrefs();
+  const onCount = MOTION_ROWS.filter((row) => prefs[row.key]).length;
+  /** 折叠状态不落盘：每次进设置都从合起来开始。 */
+  const [open, setOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -122,6 +135,47 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
             </div>
           </div>
           {pref === 'system' && <p className="settings-note">{copy.theme.systemHint}</p>}
+        </div>
+      </section>
+
+      {/*
+        动效：默认折起来。开屏三张卡里要是再摊开四条开关，这一页就成了"设置堆"——
+        玩家进来是要换外观、看版本，动效是少数人为省性能才翻的东西。
+        折叠头整行可点（不是只点那颗三角），这是"手到得了"的最小代价。
+      */}
+      <section className="panel">
+        <button
+          type="button"
+          className="fold-head"
+          aria-expanded={open}
+          aria-controls="motion-rows"
+          onClick={() => setOpen((v) => !v)}
+        >
+          <h2 className="panel-title">{copy.settings.motion}</h2>
+          <span className="panel-note">{f(copy.settings.motionSummary, { on: onCount, all: MOTION_ROWS.length })}</span>
+          <span className="fold-caret" aria-hidden="true">
+            <IconChevron size={16} />
+          </span>
+        </button>
+        <div className="panel-body motion-body" id="motion-rows" hidden={!open}>
+          {MOTION_ROWS.map(({ key, label }) => {
+            const on = prefs[key];
+            return (
+              <button
+                key={key}
+                type="button"
+                role="switch"
+                aria-checked={on}
+                className="switch-row"
+                onClick={() => setMotion(key, !on)}
+              >
+                <span className="switch-label">{label}</span>
+                <span className={on ? 'switch-track is-on' : 'switch-track'} aria-hidden="true">
+                  <span className="switch-knob" />
+                </span>
+              </button>
+            );
+          })}
         </div>
       </section>
 

@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { frame } from '../api/client';
 import type { WindowAction, WindowState } from '../api/types';
 import { collapseMinimize } from '../minimize/genie';
+import { motionOn } from './motion';
 
 const NEUTRAL: WindowState = { maximized: false, fullscreen: false };
 
@@ -32,7 +33,7 @@ let armTimer = 0;
 
 /** 按下（不是松开）时调用。 */
 export function primeMinimize(): void {
-  if (!frameSupported()) return;
+  if (!frameSupported() || !motionOn('genie')) return;
   window.clearTimeout(armTimer);
   armTimer = window.setTimeout(() => {
     void frame.genieAbandon().catch(() => undefined);
@@ -116,6 +117,12 @@ export function useWindowState(): {
      */
     if (action === 'minimize') {
       consumeArm();
+      // 玩家关掉了神灯：直接最小化，不抓图、不留替身动画——关掉动效的机器连
+      // 那 220 ms 的整页缩放也不想多付。
+      if (!motionOn('genie')) {
+        void frame.act('minimize').catch(() => undefined);
+        return;
+      }
       void (async () => {
         try {
           const outcome = await frame.genieMinimize();

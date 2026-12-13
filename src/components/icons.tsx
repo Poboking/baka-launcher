@@ -147,6 +147,15 @@ export function IconCheck(props: Props) {
   );
 }
 
+/** 折叠：折角。`open` 时由 CSS 转 180°（旋转归 transform，不另画一只向上的）。 */
+export function IconChevron(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="m7 10 5 5 5-5" />
+    </Svg>
+  );
+}
+
 /* --------------------------- 项目与联系 --------------------------- */
 
 /**
