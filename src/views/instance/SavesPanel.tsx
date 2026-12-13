@@ -43,7 +43,8 @@ export default function SavesPanel({
       setListing(listingResult.value);
       setListingFailed(false);
     } else {
-      reportFrom(listingResult.reason);
+      // 不弹错误条：这一页自己就写着「存档读不出来」并给着重试，
+      // 右下角再飘一张同样的失败卡，等于同一件事报两遍。
       setListing(null);
       setListingFailed(true);
     }
@@ -51,8 +52,7 @@ export default function SavesPanel({
       setBackups(backupsResult.value);
       setBackupsFailed(false);
     } else {
-      reportFrom(backupsResult.reason);
-      setBackups([]);
+      setBackups(null);
       setBackupsFailed(true);
     }
   }, [instanceId]);
@@ -278,7 +278,12 @@ export default function SavesPanel({
       </h3>
 
       {backupsFailed ? (
-        <div className="empty-inline">{savesCopy.backupsFailed}</div>
+        <div className="empty-inline">
+          <span>{savesCopy.backupsFailed}</span>
+          <button className="button tiny" onClick={() => void load()} disabled={busy}>
+            {copy.actions.retry}
+          </button>
+        </div>
       ) : (
         backups !== null &&
         backups.length === 0 && <div className="empty-inline">{savesCopy.noBackups}</div>

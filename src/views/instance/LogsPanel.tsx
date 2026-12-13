@@ -53,9 +53,9 @@ export default function LogsPanel({
       setSelected((current) =>
         current && list.some((session) => session.id === current) ? current : (list[0]?.id ?? null),
       );
-    } catch (raw) {
-      reportFrom(raw);
+    } catch {
       // 读失败保持 null（显示重试），不要伪装成「没有日志」。
+      // 也不再弹失败卡：重试就在原处，同一件事报两遍只是噪声。
       setSessions(null);
       setSessionsFailed(true);
     }

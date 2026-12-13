@@ -48,8 +48,8 @@ export default function ContentPanel({
       setLoadFailed(false);
       setIssues(null);
       setLock(locked?.packages ?? []);
-    } catch (raw) {
-      reportFrom(raw);
+    } catch {
+      // 这一页自己写着「内容包读不出来」并给着重试；不再弹第二张失败卡。
       // 读失败不能退化成「没有内容包」：玩家会以为自己的包被删了。
       setPacks(null);
       setLoadFailed(true);
