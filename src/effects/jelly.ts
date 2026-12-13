@@ -1,22 +1,19 @@
 /**
  * 果冻入场：换页那一拍，纸被端上来。
  *
- * 不是缩放。单个 `scale` 出来的是"放大"，不是"果冻"——果冻要的是**体积守恒的反向摆**：
- * 落定时纵向冲过 1，横向同时被挤瘦；再反过来摆一次，两次之后停住。
+ * 物理交给 `@react-spring/web` 的 `SpringValue`：tension/friction 是社区验证过的口径，
+ * 它自己也把所有弹簧挂在同一帧循环上（rafz 合帧），不需要我们再维护一条 rAF。
+ * 但**不包 `animated.div`**：那会往 `.stage` 和 `.view` 之间插一层 DOM，`.view` 的
+ * `min-height: 100%`、`margin-inline: auto` 全部要重算。这里只订阅数值、写内联样式。
  *
- * 所以这里用两条同参弹簧分别喂 x/y，起点是一压一挤（0.9 / 1.045）：两条曲线过冲的
- * 方向天然相反，不需要额外写插值。第三个弹簧只管"抬起来 6px 再落下"。
+ * 果冻不是缩放：x/y 两条同参弹簧起点一压一挤（1.048 / 0.87），落定时过冲方向天然相反，
+ * 就是体积守恒的反向摆；第三条管"抬起 8px 再落下"。
  *
- * 复用 sakuga 的 `Spring`（子步积分，低帧率下不会变软）与共享时钟：页面里没别的特效时
- * rAF 整条停下，不为入场白烧帧。参数是照 ζ≈0.43 试出来的：约两次可见回摆，0.85 s 收净。
- *
- * 系统要求减动效时整段不启动——一次都不写内联样式，免得闪一下再清。
+ * 系统要求减动效时整段不启动——一次都不写内联样式。
  */
-import { onFrame, Spring } from './sakuga';
+import { SpringValue } from '@react-spring/web';
 
-/** 0.85 s 后收工：留内联 transform 会让这个元素变成后代 `position: fixed` 的包含块。 */
-const LIFE = 0.85;
-const FADE = 0.16;
+const CONFIG = { tension: 300, friction: 14 };
 
 function calm(): boolean {
   try {
@@ -29,37 +26,33 @@ function calm(): boolean {
 export function jelly(el: HTMLElement | null): () => void {
   if (!el || calm()) return () => undefined;
 
-  const sy = new Spring(0.87, 300, 14);
-  const sx = new Spring(1.048, 300, 14);
-  const lift = new Spring(8, 300, 14);
-  sy.to = 1;
-  sx.to = 1;
-  lift.to = 0;
+  const sx = new SpringValue(1.048);
+  const sy = new SpringValue(0.87);
+  const lift = new SpringValue(8);
 
-  el.classList.add('is-jelly');
-  let t = 0;
-  let off: (() => void) | null = null;
-
-  const finish = () => {
-    off?.();
-    off = null;
-    el.style.transform = '';
-    el.style.opacity = '';
-    el.classList.remove('is-jelly');
+  const apply = () => {
+    el.style.transform = `translate3d(0, ${lift.get().toFixed(2)}px, 0) scale(${sx.get().toFixed(4)}, ${sy.get().toFixed(4)})`;
   };
 
-  off = onFrame((dt) => {
-    t += dt;
-    if (t >= LIFE) {
-      finish();
-      return;
-    }
-    sy.step(dt);
-    sx.step(dt);
-    lift.step(dt);
-    el.style.transform = `translate3d(0, ${lift.x.toFixed(2)}px, 0) scale(${sx.x.toFixed(4)}, ${sy.x.toFixed(4)})`;
-    el.style.opacity = String(Math.min(1, 0.55 + 0.45 * (t / FADE)));
-  });
+  let stop = false;
+  const cleanup = () => {
+    if (stop) return;
+    stop = true;
+    sx.stop();
+    sy.stop();
+    lift.stop();
+    el.style.transform = '';
+    el.classList.remove('is-jelly');
+  };
+  const done = () => {
+    if (!sx.isAnimating && !sy.isAnimating && !lift.isAnimating) cleanup();
+  };
 
-  return finish;
+  el.classList.add('is-jelly');
+  const props = { config: CONFIG, onChange: apply, onRest: done };
+  sx.start({ to: 1, ...props });
+  sy.start({ to: 1, ...props });
+  lift.start({ to: 0, ...props });
+
+  return cleanup;
 }

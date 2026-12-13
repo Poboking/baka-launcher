@@ -562,14 +562,25 @@ body {
 }
 
 /**
- * 换页入场（见 `effects/jelly.ts`）：位移由共同的那条弹簧算，这里只钉住原点。
+ * 换页入场（见 `effects/jelly.ts`）：位移由弹簧写内联 transform，这里只管原点与淡入。
  *
  * 原点在**上沿中段**：从中心缩会显得整页往中间塌，上沿缩才像纸被托着压下去再弹起来。
- * `will-change` 只在这 0.85 s 里有意义，JS 收工时连 class 一起摘掉。
+ * 淡入交给 CSS 关键帧（合成层上跑，不进 JS 帧循环）；`will-change` 跟着 class 一起摘。
  */
 .view.is-jelly {
   transform-origin: 50% 0;
   will-change: transform;
+  animation: baka-jelly-fade 160ms var(--ease-out) both;
+}
+
+@keyframes baka-jelly-fade {
+  from {
+    opacity: 0.55;
+  }
+
+  to {
+    opacity: 1;
+  }
 }
 
 /* 视图头现在是工具条，不是标题：标题在顶栏，这里只放计数与操作。 */
