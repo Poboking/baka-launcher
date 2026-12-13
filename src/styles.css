@@ -8,19 +8,6 @@
   box-sizing: border-box;
 }
 
-/**
- * 正文列在宽窗口里可以长一点。
- *
- * 960 是 1080 窗口（可用宽正好 960）的尺寸，全屏 2560 上原样搬过去就是中间一条窄带，
- * 两边各空 800。1600 起收到 1180：一行能放下更多实例，又不至于把行拉成电话簿。
- * 顶栏标题跟着同一条 `--page-max` 走，所以放宽之后依然对齐。
- */
-@media (min-width: 1600px) {
-  :root {
-    --page-max: 1180px;
-  }
-}
-
 html,
 body,
 #root {
@@ -382,8 +369,9 @@ body {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  /* 标题的左边缘 = 舞台内容列的左边缘。舞台是「两侧 28 的 padding + 960 居中」，
-     两侧等宽 ⇒ 内容左边缘就是 (窗口宽 - 960)/2；顶栏没有左右 padding，直接用同一条算式。
+  /* 标题的左边缘 = 舞台内容列的左边缘。舞台是「两侧 28 的 padding + 最多 1200 居中」，
+     两侧等宽 ⇒ 列没到顶时内容左边缘就是 28，到顶后是 (窗口宽 - 列宽)/2；
+     顶栏没有左右 padding，直接用同一条算式，所以两处永远落在同一条竖线上。
      窗口不够宽时它退化成 28，与舞台的 gutter 一致，所以窄屏也对齐。 */
   padding: 0 0 0 max(var(--space-14), calc((100% - var(--page-max)) / 2));
   border-bottom: 1px solid var(--color-border);
@@ -566,9 +554,9 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
+  /* 只给上限、不给固定宽：窗口拉宽时这一列跟着长，最长 1200 再居中。
+     1080 窗口的可容宽正好 960，所以默认尺寸下的观感与之前一致。 */
   max-width: var(--page-max);
-  /* 宽屏（尤其全屏 2560 宽）时内容居中，而不是贴左边留一大片空。
-     默认 1080 窗口的可用宽正好 960，这条在那里等于不生效。 */
   margin-inline: auto;
   min-height: 100%;
 }
@@ -1309,7 +1297,7 @@ body {
 
 .task-track {
   position: relative;
-  /* 行内进度条：吃掉这一行的空余宽度，最多 320——宽屏 1180 的列里，132 的固定条
+  /* 行内进度条：吃掉这一行的空余宽度，最多 320——宽屏 1200 的列里，132 的固定条
      只是"50%"旁边的一小截，看不出还剩多少；但也不能让它横穿整行，那太吵。 */
   flex: 1 1 auto;
   min-width: 132px;
@@ -1324,6 +1312,8 @@ body {
 .task-track.wide {
   flex: 1 1 auto;
   width: 100%;
+  /* 任务卡里的条是这张卡的主信息，铺满整行；上面那条 320 的上限只属于实例行。 */
+  max-width: none;
   height: 10px;
   margin-top: var(--space-3);
 }
@@ -3002,11 +2992,20 @@ body {
   gap: var(--space-9);
 }
 
+/* 七套配色是一整组，别让它按 auto-fill 排成 5+2 —— 第二行孤零零两张会看成排错了。
+   够宽就一行排满（1016 起，每张仍有 110 以上）；不够宽就 4+3 两行，两种都是完整的组。
+   窗口继续拉宽时每张跟着长，1200 的列里约 155，全屏时不再"怎么拖都不动"。 */
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  grid-template-columns: repeat(7, minmax(0, 1fr));
   gap: var(--space-5);
   padding-top: var(--space-2);
+}
+
+@media (max-width: 1015px) {
+  .theme-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 /* 卡片自己带 `data-theme`：界面里的纸、墨、强调色全部换成那套的值。
