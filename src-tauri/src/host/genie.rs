@@ -659,6 +659,12 @@ fn dump_enabled() -> Option<std::path::PathBuf> {
     std::env::var_os("BAKA_GENIE_DUMP").map(std::path::PathBuf::from)
 }
 
+/// `BAKA_GENIE_NODIRT=1` 关掉每帧的脏矩形提交，退回整块 —— 只为了 A/B 读数：
+/// 同一个二进制里跑两遍，才比得出"少拷多少行"到底省了多少毫秒。
+fn no_dirty() -> bool {
+    std::env::var_os("BAKA_GENIE_NODIRT").is_some_and(|v| v != "0")
+}
+
 /// 一帧的降采样快照：宽度、高度、像素（漏斗外是 0 = 全透明）。
 fn snapshot(out: &[u32], width: usize, height: usize, step: usize) -> (usize, usize, Vec<u32>) {
     let w = width.div_ceil(step);
@@ -793,6 +799,8 @@ fn run(mut surface: Surface, pending: Pending, clicked: Instant, handle: AppHand
     let mut frames = 0_u32;
     let mut paint_total = 0.0_f32;
     let mut paint_max = 0.0_f32;
+    let mut commit_total = 0.0_f32;
+    let mut commit_max = 0.0_f32;
     let mut worst_gap = 0.0_f32;
     let mut last = 0.0_f32;
     let mut minimized = false;
@@ -829,7 +837,18 @@ fn run(mut surface: Surface, pending: Pending, clicked: Instant, handle: AppHand
             let fade = 1.0 - (elapsed - flight.duration) / FADE_MS;
             (fade.clamp(0.0, 1.0) * 255.0) as u8
         };
-        surface.commit(alpha);
+        // 飞行阶段只提交**变过的那几条行**（`clear` 已经是上下两帧的并集），淡出阶段整块：
+        // 不透明度是整层的属性，局部更新管不了它。
+        let commit_at = Instant::now();
+        let dirty = alpha == 255 && !no_dirty();
+        if !dirty || !surface.commit_rows(clear) {
+            surface.commit(alpha);
+        }
+        let commit_cost = commit_at.elapsed().as_secs_f32() * 1000.0;
+        commit_total += commit_cost;
+        if commit_cost > commit_max {
+            commit_max = commit_cost;
+        }
         // 调试回路：隔帧采样，落盘在播完之后做，不占这 16 ms。
         if frames % 2 == 0 {
             recorder.push(frames as usize, elapsed, surface.pixels(), dst_w, dst_h);
@@ -862,7 +881,7 @@ fn run(mut surface: Surface, pending: Pending, clicked: Instant, handle: AppHand
     }
 
     crate::blog!(
-        "[launcher] 最小化动画：{}×{} → {}×{} / 首帧 {:.0} ms / {} 帧 / 绘制平均 {:.2} ms 最大 {:.2} ms / 峰值帧间隔 {:.0} ms",
+        "[launcher] 最小化动画：{}×{} → {}×{} / 首帧 {:.0} ms / {} 帧 / 绘制平均 {:.2} ms 最大 {:.2} ms / 提交平均 {:.2} ms 最大 {:.2} ms / 峰值帧间隔 {:.0} ms",
         src_w,
         src_h,
         dst_w,
@@ -871,6 +890,8 @@ fn run(mut surface: Surface, pending: Pending, clicked: Instant, handle: AppHand
         frames,
         if frames > 0 { paint_total / frames as f32 } else { 0.0 },
         paint_max,
+        if frames > 0 { commit_total / frames as f32 } else { 0.0 },
+        commit_max,
         worst_gap
     );
     // 分层窗口必须在这个线程里销毁（窗口属于创建它的线程）。
