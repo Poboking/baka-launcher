@@ -1,21 +1,35 @@
 /**
- * 设置。目前只有两件真正重要的事：外观、版本。
+ * 设置。三件事：外观、项目、版本。
  *
  * 外观不放在"关于"里，也不藏进某个下拉——玩家要换口味，第一反应是找"设置"。
  * 每张卡片的底色/墨线/强调色**就是那套主题本身**（嵌套 `data-theme`），选之前
  * 就看得见，不需要先切过去试错。
+ *
+ * 项目卡是唯一带"人"的一格：作者头像（打包进资源，不联网取）、仓库入口、群号。
+ * 群号点一下就复制，并放一拍拟声字——那是玩家真的会反复要的东西（贴给别人）。
  */
-import { useEffect, useState } from 'react';
-import { IconCheck, IconMonitor } from '../components/icons';
+import { useEffect, useRef, useState } from 'react';
+import avatar from '../assets/avatar-poboking.png';
+import { IconCat, IconCheck, IconMonitor, IconPenguin } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
 import { copy, f } from '../copy';
+import { launch } from '../effects/sakuga';
+import { notify } from '../store/notice';
 import { isDefaultTheme, THEMES, type ThemeId } from '../theme/themes';
 import { useTheme } from '../theme/ThemeProvider';
 import { updateSupported } from '../lib/updater';
 
+/** 仓库入口。地址是玩家可见的链接目标，与文案表里的 `repoPath` 必须一致。 */
+const REPO = 'https://github.com/Poboking/baka-launcher';
+
 export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => void }) {
   const { pref, select } = useTheme();
   const [version, setVersion] = useState<string | null>(null);
+  /** 复制成的那一下让整颗键亮起来；文案回执交给右下角的纸条，键本身不改宽度。 */
+  const [flash, setFlash] = useState(false);
+  const flashTimer = useRef(0);
+  /** 拟声字从这**一组**入口的左侧空地起，不从某颗键的中心起——两颗粒子挤在一个按钮上会糊住键名。 */
+  const linksRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -31,10 +45,60 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     })();
     return () => {
       alive = false;
+      window.clearTimeout(flashTimer.current);
     };
   }, []);
 
   const pick = (id: ThemeId, origin: Element | null) => select(id, origin);
+
+  /** 浏览器打开仓库。插件不可用（浏览器回路、或能力被拒）时退到 window.open，不让按钮变死键。 */
+  const openRepo = async () => {
+    try {
+      const { openUrl } = await import('@tauri-apps/plugin-opener');
+      await openUrl(REPO);
+    } catch {
+      window.open(REPO, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  /**
+   * 写剪贴板。
+   *
+   * 先用 navigator.clipboard；WebView2 偶尔不给写权限，退到一次 execCommand 的老路——
+   * 为一次复制去弹权限框比复制失败更烦人。两条都不成，调用方负责直说失败。
+   */
+  const copyText = async (text: string): Promise<boolean> => {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.top = '0';
+      area.style.opacity = '0';
+      document.body.append(area);
+      area.select();
+      const ok = document.execCommand('copy');
+      area.remove();
+      return ok;
+    }
+  };
+
+  const copyGroup = async () => {
+    const ok = await copyText(copy.settings.groupNo);
+    if (!ok) {
+      notify('fail', copy.settings.copyFailed);
+      return;
+    }
+    // 三样回声同时给：纸条说结果、樱瓣与拟声字说"这一拍按对了"、整组键亮一下。
+    notify('ok', copy.settings.copied);
+    launch(linksRef.current, copy.fx.copied);
+    setFlash(true);
+    window.clearTimeout(flashTimer.current);
+    flashTimer.current = window.setTimeout(() => setFlash(false), 1300);
+  };
 
   return (
     <div className="view settings">
@@ -98,6 +162,51 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
             </div>
           </div>
           {pref === 'system' && <p className="settings-note">{copy.theme.systemHint}</p>}
+        </div>
+      </section>
+
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">{copy.settings.project}</h2>
+          <span className="panel-note">{copy.settings.projectHint}</span>
+        </div>
+        <div className="panel-body">
+          <div className="author">
+            <span className="author-badge" aria-hidden="true">
+              <span className="author-frame">
+                <img src={avatar} alt="" width={64} height={64} draggable={false} />
+              </span>
+            </span>
+
+            <span className="author-meta">
+              <span className="author-name">{copy.app.title}</span>
+              <span className="author-path mono">{copy.settings.repoPath}</span>
+            </span>
+
+            <span className="author-links" ref={linksRef}>
+              <button
+                type="button"
+                className="chip-link"
+                data-tip={copy.settings.githubTip}
+                data-tip-pos="bottom"
+                onClick={() => void openRepo()}
+              >
+                <IconCat size={18} className="chip-icon" />
+                {copy.settings.github}
+              </button>
+              <button
+                type="button"
+                className={flash ? 'chip-link is-copied' : 'chip-link'}
+                data-tip={copy.settings.groupTip}
+                data-tip-pos="bottom"
+                aria-label={`${copy.settings.groupTip} ${copy.settings.groupNo}`}
+                onClick={() => void copyGroup()}
+              >
+                <IconPenguin size={18} className="chip-icon" />
+                {f(copy.settings.groupChip, { no: copy.settings.groupNo })}
+              </button>
+            </span>
+          </div>
         </div>
       </section>
 

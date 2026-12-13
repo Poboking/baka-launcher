@@ -406,6 +406,11 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   },
   /** 关于页读版本号：真宿主由 app 插件提供，假宿主给一个和 package.json 对得上的数。 */
   'plugin:app|version': () => '0.1.4',
+  /**
+   * 打开外部链接：假宿主只把地址记进 calls（`mock calls` 里查得到点没点对），
+   * 真开一个浏览器标签页会打断预览流程——何况这里根本没装浏览器。
+   */
+  'plugin:opener|open_url': () => null,
   /** 假宿主按「桌面 + 无进程内承载器」报：与当前唯一发行形态一致。 */
   launcher_platform_caps: () => ({
     processLaunch: true,

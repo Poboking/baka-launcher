@@ -3152,3 +3152,180 @@ body {
   gap: var(--space-5);
   padding-top: var(--space-1);
 }
+
+/* ------------------------------ 项目卡 ------------------------------ */
+
+/**
+ * 头像是一张贴纸：墨线方框、硬投影、往左歪两度半。
+ *
+ * 静息态是歪的——一张贴上去没撕齐的贴纸才是这套语言里的"人"；正的方框看着像表格。
+ * 入场只放一次"拍上去"（baka-stamp，0.34 s，带一点过冲），之后屏幕就安静了。
+ * 悬停/按下由内层 `.author-frame` 自己扛，外层只负责入场——两层分开是因为
+ * 动画带 `both` 时会盖住同一个元素上的 `transform`，合在一层悬停就没反应了。
+ */
+.author {
+  display: flex;
+  align-items: center;
+  gap: var(--space-7);
+  flex-wrap: wrap;
+}
+
+.author-badge {
+  flex: none;
+  display: block;
+  animation: baka-stamp var(--dur-4) var(--ease-spring) both;
+}
+
+@keyframes baka-stamp {
+  from {
+    transform: rotate(-11deg) scale(0.8);
+    opacity: 0;
+  }
+
+  62% {
+    transform: rotate(2.4deg) scale(1.04);
+    opacity: 1;
+  }
+
+  to {
+    transform: rotate(0deg) scale(1);
+    opacity: 1;
+  }
+}
+
+.author-frame {
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  padding: 4px;
+  border: var(--stroke-strong) solid var(--color-ink);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: 0 4px 0 var(--color-ink);
+  transform: rotate(-2.6deg);
+  /* 只有"贴纸"会动：换主题时它不该跟着翻，翻的是纸与墨。 */
+  transition:
+    transform var(--dur-3) var(--ease-spring),
+    box-shadow var(--dur-3) var(--ease-out);
+}
+
+/* 悬停：把贴纸捻起来一点、摆正——手上有纸的份量，不是发光。 */
+.author-frame:hover {
+  transform: rotate(2deg) translateY(-3px);
+  box-shadow: 0 7px 0 var(--color-ink);
+}
+
+.author-frame img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: calc(var(--radius-card) - 8px);
+  object-fit: cover;
+  /* 头像本身是亮色彩图；给它一圈内描边，深浅主题下都不至于糊在纸里。 */
+  box-shadow: inset 0 0 0 1px var(--color-border-subtle);
+}
+
+.author-meta {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.author-name {
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-tight);
+}
+
+.author-path {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* 两条入口贴在右边：宽列里跟"检查更新"落在同一条竖线上。 */
+.author-links {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+/**
+ * 入口是"小纸片按钮"，比正文按钮矮一档：它不改变任何状态，点下去只是"去别处 / 拿一串号"。
+ * 悬停抬 1px、按下压回去——和全站的按压口径一致（--dur-press 比松开快）。
+ */
+.chip-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: 30px;
+  padding: 0 var(--space-6);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  box-shadow: 0 2px 0 var(--color-ink);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition:
+    transform var(--dur-2) var(--ease-out),
+    box-shadow var(--dur-2) var(--ease-out),
+    background var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out),
+    color var(--dur-2) var(--ease-out);
+}
+
+.chip-link:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 0 var(--color-ink);
+}
+
+.chip-link:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--color-ink);
+  transition-duration: var(--dur-press);
+}
+
+.chip-link .chip-icon {
+  color: var(--color-text-secondary);
+  transition: color var(--dur-2) var(--ease-out);
+}
+
+.chip-link:hover .chip-icon {
+  color: var(--color-accent);
+}
+
+/* 复制成了：整颗换成强调色，企鹅跳一下——这是玩家唯一会反复按的键，给点回声。 */
+.chip-link.is-copied {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.chip-link.is-copied .chip-icon {
+  color: var(--color-accent);
+  animation: baka-hop var(--dur-5) var(--ease-spring) both;
+}
+
+@keyframes baka-hop {
+  0% {
+    transform: translateY(0) rotate(0deg);
+  }
+
+  38% {
+    transform: translateY(-5px) rotate(-6deg);
+  }
+
+  72% {
+    transform: translateY(1px) rotate(2deg);
+  }
+
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+}

@@ -147,6 +147,48 @@ export function IconCheck(props: Props) {
   );
 }
 
+/* --------------------------- 项目与联系 --------------------------- */
+
+/**
+ * 项目地址：一只猫头。
+ *
+ * GitHub 的吉祥物是猫，但不描那张官方剪影——24 格里那张剪影只剩一团黑，
+ * 而且它的版权形态不该被抄。这里画成描线的小猫脸：耳朵两只、眼睛两颗点、一条笑弧，
+ * 20 px 上还认得出是猫，也正好接上这套墨线语言。
+ */
+export function IconCat(props: Props) {
+  return (
+    <Svg {...props}>
+      <ellipse cx="12" cy="13.6" rx="6.5" ry="5.9" />
+      <path d="M6.1 10.7 5.6 5.2l4.5 2.2" />
+      <path d="M17.9 10.7 18.4 5.2l-4.5 2.2" />
+      <circle cx="9.7" cy="12.9" r="1.05" fill="currentColor" stroke="none" />
+      <circle cx="14.3" cy="12.9" r="1.05" fill="currentColor" stroke="none" />
+      <path d="M10.5 15.9q1.5 1.2 3 0" />
+    </Svg>
+  );
+}
+
+/**
+ * QQ 群：一只企鹅。
+ *
+ * 圆身、两只鳍、一片白肚、缩成三角的喙——QQ 的那只就是这副样子，不需要写出 logo。
+ * 喙与眼睛用实色：这颗小三角若是描线，在 18 px 上会变成第三条横线，反而不像嘴。
+ */
+export function IconPenguin(props: Props) {
+  return (
+    <Svg {...props}>
+      <ellipse cx="12" cy="12.9" rx="5.7" ry="7.3" />
+      <path d="M6.5 14.4c-.8 1.6-.5 3.1.9 4.1" />
+      <path d="M17.5 14.4c.8 1.6.5 3.1-.9 4.1" />
+      <path d="M9 14.4c0 3 1.3 4.9 3 4.9s3-1.9 3-4.9" />
+      <path d="M10.4 11.3 12 10.2l1.6 1.1-1.6 1Z" fill="currentColor" stroke="none" />
+      <circle cx="9.8" cy="8.9" r="0.95" fill="currentColor" stroke="none" />
+      <circle cx="14.2" cy="8.9" r="0.95" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
 /* ------------------------------ 窗口按钮 ------------------------------ */
 
 /**

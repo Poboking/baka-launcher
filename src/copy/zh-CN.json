@@ -8,7 +8,8 @@
     "tagline": "东方 era 系启动器"
   },
   "fx": {
-    "start": "バカ"
+    "start": "バカ",
+    "copied": "コピー"
   },
   "nav": {
     "library": "库",
@@ -20,6 +21,16 @@
   "settings": {
     "appearance": "外观",
     "appearanceHint": "纸与墨的颜色。",
+    "project": "项目",
+    "projectHint": "源码、问题与发布都在这。",
+    "repoPath": "Poboking/baka-launcher",
+    "github": "GitHub",
+    "githubTip": "在浏览器打开",
+    "groupChip": "群 {no}",
+    "groupTip": "复制群号",
+    "groupNo": "1135716720",
+    "copied": "群号已复制",
+    "copyFailed": "复制失败",
     "about": "关于",
     "version": "版本 {version}",
     "update": "检查更新"
