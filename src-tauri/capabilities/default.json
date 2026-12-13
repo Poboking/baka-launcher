@@ -14,7 +14,7 @@
     "process:allow-restart",
     {
       "identifier": "opener:allow-open-url",
-      "allow": [{ "url": "https://github.com/*" }]
+      "allow": [{ "url": "https://github.com/*" }, { "url": "https://qm.qq.com/*" }]
     }
   ]
 }

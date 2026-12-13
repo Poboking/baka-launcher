@@ -8,8 +8,7 @@
     "tagline": "东方 era 系启动器"
   },
   "fx": {
-    "start": "バカ",
-    "copied": "コピー"
+    "start": "バカ"
   },
   "nav": {
     "library": "库",
@@ -30,10 +29,8 @@
     "github": "GitHub",
     "githubTip": "打开项目仓库",
     "groupChip": "群 {no}",
-    "groupTip": "复制群号",
+    "groupTip": "加入 QQ 群",
     "groupNo": "1135716720",
-    "copied": "群号已复制",
-    "copyFailed": "复制失败",
     "version": "版本",
     "update": "检查更新"
   },

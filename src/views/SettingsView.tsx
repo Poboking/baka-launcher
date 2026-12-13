@@ -9,15 +9,13 @@
  * 这是第几版（版本号、检查更新）。作者与项目是两个不同的去处，就必须是两个不同的控件，
  * 且靠图形分开——两颗都写着 GitHub 的键等于让玩家猜。
  *
- * 群号点一下就复制，并放一拍拟声字——那是玩家真的会反复要的东西（贴给别人）。
+ * 群号点一下直接开会话（qq.com 的群邀请页），不复制——玩家点它是要进群，不是要背号码。
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import avatar from '../assets/avatar-poboking.png';
 import { IconCat, IconCheck, IconMonitor, IconPenguin } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
 import { copy, f } from '../copy';
-import { launch } from '../effects/sakuga';
-import { notify } from '../store/notice';
 import { isDefaultTheme, THEMES, type ThemeId } from '../theme/themes';
 import { useTheme } from '../theme/ThemeProvider';
 import { updateSupported } from '../lib/updater';
@@ -26,15 +24,12 @@ import { updateSupported } from '../lib/updater';
 const REPO = 'https://github.com/Poboking/baka-launcher';
 /** 作者主页。账号 Poboking，显示名 Antaneta——链接打账号，屏幕上写显示名。 */
 const AUTHOR = 'https://github.com/Poboking';
+/** QQ 群邀请页。与文案里的 `groupNo` 是同一个群，换群时两处一起改。 */
+const GROUP = 'https://qm.qq.com/q/O0K9qn4k8K';
 
 export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => void }) {
   const { pref, select } = useTheme();
   const [version, setVersion] = useState<string | null>(null);
-  /** 复制成的那一下让整颗键亮起来；文案回执交给右下角的纸条，键本身不改宽度。 */
-  const [flash, setFlash] = useState(false);
-  const flashTimer = useRef(0);
-  /** 拟声字从这**一组**入口的左侧空地起，不从某颗键的中心起——两颗粒子挤在一个按钮上会糊住键名。 */
-  const linksRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     let alive = true;
@@ -50,7 +45,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     })();
     return () => {
       alive = false;
-      window.clearTimeout(flashTimer.current);
     };
   }, []);
 
@@ -64,46 +58,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     } catch {
       window.open(url, '_blank', 'noopener,noreferrer');
     }
-  };
-
-  /**
-   * 写剪贴板。
-   *
-   * 先用 navigator.clipboard；WebView2 偶尔不给写权限，退到一次 execCommand 的老路——
-   * 为一次复制去弹权限框比复制失败更烦人。两条都不成，调用方负责直说失败。
-   */
-  const copyText = async (text: string): Promise<boolean> => {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      const area = document.createElement('textarea');
-      area.value = text;
-      area.setAttribute('readonly', '');
-      area.style.position = 'fixed';
-      area.style.top = '0';
-      area.style.opacity = '0';
-      document.body.append(area);
-      area.select();
-      const ok = document.execCommand('copy');
-      area.remove();
-      return ok;
-    }
-  };
-
-  const copyGroup = async () => {
-    const ok = await copyText(copy.settings.groupNo);
-    if (!ok) {
-      notify('fail', copy.settings.copyFailed);
-      return;
-    }
-    // 回声只留三样：纸条说结果、拟声字说"这一拍按对了"、整组键亮一下。
-    // 不放樱瓣——两颗键挨着，花瓣会飘到邻键上，而亮键已经指清了是哪一颗。
-    notify('ok', copy.settings.copied);
-    launch(linksRef.current, copy.fx.copied, { petals: false });
-    setFlash(true);
-    window.clearTimeout(flashTimer.current);
-    flashTimer.current = window.setTimeout(() => setFlash(false), 1300);
   };
 
   return (
@@ -201,7 +155,7 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               </button>
             </span>
 
-            <span className="author-links" ref={linksRef}>
+            <span className="author-links">
               <button
                 type="button"
                 className="chip-link"
@@ -214,11 +168,11 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               </button>
               <button
                 type="button"
-                className={flash ? 'chip-link is-copied' : 'chip-link'}
+                className="chip-link"
                 data-tip={copy.settings.groupTip}
                 data-tip-pos="bottom"
                 aria-label={`${copy.settings.groupTip} ${copy.settings.groupNo}`}
-                onClick={() => void copyGroup()}
+                onClick={() => void openExternal(GROUP)}
               >
                 <IconPenguin size={18} className="chip-icon" />
                 {f(copy.settings.groupChip, { no: copy.settings.groupNo })}
