@@ -411,6 +411,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
    * 真开一个浏览器标签页会打断预览流程——何况这里根本没装浏览器。
    */
   'plugin:opener|open_url': () => null,
+  /**
+   * 事件订阅：假宿主发不出事件，但必须回一个 id——否则 api/event 拿到 null 去登记回调表，
+   * 卸载时 `unlisten()` 会去翻一个不存在的条目，整个页面在路由切换的瞬间进错误边界。
+   */
+  'plugin:event|listen': () => 1,
+  'plugin:event|unlisten': () => null,
   /** 假宿主按「桌面 + 无进程内承载器」报：与当前唯一发行形态一致。 */
   launcher_platform_caps: () => ({
     processLaunch: true,
