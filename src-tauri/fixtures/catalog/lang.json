@@ -331,22 +331,22 @@
    "zh": 350
   },
   "eratw-snake-code": {
-   "en": 0,
+   "en": 3,
    "ja": 0,
    "ko": 0,
-   "zh": 233
+   "zh": 806
   },
   "eratw-snake-full": {
-   "en": 0,
+   "en": 3,
    "ja": 0,
    "ko": 0,
-   "zh": 233
+   "zh": 806
   },
   "eratw-snake-lite": {
-   "en": 0,
+   "en": 3,
    "ja": 0,
    "ko": 0,
-   "zh": 233
+   "zh": 806
   },
   "eratype-moon": {
    "en": 4,
@@ -366,29 +366,41 @@
    "ko": 0,
    "zh": 303
   },
-  "gg-era-dac": {
-   "en": 48,
-   "ja": 14,
+  "gg-cpm": {
+   "en": 4,
+   "ja": 0,
    "ko": 0,
-   "zh": 19
+   "zh": 387
+  },
+  "gg-era-dac": {
+   "en": 85,
+   "ja": 89,
+   "ko": 0,
+   "zh": 42
   },
   "gg-era-inschoola-chinese": {
-   "en": 8,
-   "ja": 6,
+   "en": 0,
+   "ja": 43,
    "ko": 0,
-   "zh": 600
+   "zh": 43
   },
-  "gg-eraakumamaid": {
-   "en": 6,
-   "ja": 66,
-   "ko": 0,
-   "zh": 761
-  },
-  "gg-eraas": {
+  "gg-era4x": {
    "en": 0,
    "ja": 0,
    "ko": 0,
-   "zh": 82
+   "zh": 96
+  },
+  "gg-eraakumamaid": {
+   "en": 4,
+   "ja": 319,
+   "ko": 0,
+   "zh": 420
+  },
+  "gg-eraas": {
+   "en": 8,
+   "ja": 0,
+   "ko": 0,
+   "zh": 393
   },
   "gg-erablue-archive": {
    "en": 9,
@@ -397,262 +409,298 @@
    "zh": 46
   },
   "gg-erablue-resort": {
-   "en": 45,
-   "ja": 58,
+   "en": 54,
+   "ja": 0,
    "ko": 0,
    "zh": 0
   },
   "gg-eracatsarnia": {
-   "en": 0,
-   "ja": 88,
+   "en": 9,
+   "ja": 203,
    "ko": 0,
-   "zh": 308
+   "zh": 301
   },
   "gg-eraduo": {
-   "en": 4,
-   "ja": 15,
+   "en": 0,
+   "ja": 4,
    "ko": 0,
-   "zh": 92
+   "zh": 30
   },
   "gg-eraeirintuu": {
    "en": 0,
-   "ja": 0,
+   "ja": 1,
    "ko": 0,
-   "zh": 314
+   "zh": 50
   },
   "gg-erafgo-k": {
    "en": 0,
-   "ja": 9,
+   "ja": 1,
    "ko": 0,
-   "zh": 94
+   "zh": 251
+  },
+  "gg-erafl": {
+   "en": 7,
+   "ja": 1,
+   "ko": 0,
+   "zh": 78
   },
   "gg-eragvt": {
-   "en": 6,
-   "ja": 19,
+   "en": 1,
+   "ja": 105,
    "ko": 0,
-   "zh": 510
+   "zh": 120
   },
   "gg-erah": {
    "en": 0,
-   "ja": 5,
+   "ja": 94,
    "ko": 0,
-   "zh": 114
+   "zh": 55
+  },
+  "gg-erahetacpm": {
+   "en": 7,
+   "ja": 0,
+   "ko": 0,
+   "zh": 118
   },
   "gg-erahetar": {
    "en": 0,
-   "ja": 1,
+   "ja": 75,
    "ko": 0,
-   "zh": 222
+   "zh": 276
   },
   "gg-eraidle": {
    "en": 0,
-   "ja": 0,
+   "ja": 1,
    "ko": 0,
-   "zh": 122
+   "zh": 57
   },
   "gg-eraimascgpro": {
    "en": 0,
-   "ja": 3,
+   "ja": 1,
    "ko": 0,
-   "zh": 199
+   "zh": 124
   },
   "gg-erajk": {
    "en": 0,
-   "ja": 12,
+   "ja": 13,
    "ko": 0,
-   "zh": 337
+   "zh": 304
   },
   "gg-erajogio": {
    "en": 0,
-   "ja": 1,
-   "ko": 0,
-   "zh": 298
-  },
-  "gg-erakgb": {
-   "en": 3,
    "ja": 0,
    "ko": 0,
-   "zh": 62
+   "zh": 155
+  },
+  "gg-erakancolle": {
+   "en": 1,
+   "ja": 11,
+   "ko": 0,
+   "zh": 425
+  },
+  "gg-erakoihime": {
+   "en": 0,
+   "ja": 11,
+   "ko": 0,
+   "zh": 436
   },
   "gg-erakoumakanprotontr": {
    "en": 0,
-   "ja": 24,
+   "ja": 2,
    "ko": 0,
-   "zh": 224
+   "zh": 424
   },
   "gg-eramakaipasture": {
    "en": 0,
    "ja": 0,
    "ko": 0,
-   "zh": 255
+   "zh": 401
   },
   "gg-eramaouex": {
-   "en": 4,
-   "ja": 2,
+   "en": 1,
+   "ja": 0,
    "ko": 0,
-   "zh": 75
+   "zh": 683
+  },
+  "gg-eramegatenpkojo": {
+   "en": 0,
+   "ja": 1239,
+   "ko": 0,
+   "zh": 5
+  },
+  "gg-erameiqgaiden": {
+   "en": 1,
+   "ja": 218,
+   "ko": 0,
+   "zh": 51
   },
   "gg-eramobamasj": {
-   "en": 4,
-   "ja": 88,
+   "en": 2,
+   "ja": 159,
    "ko": 0,
-   "zh": 336
+   "zh": 129
   },
   "gg-eraneonew": {
-   "en": 1,
-   "ja": 387,
+   "en": 2,
+   "ja": 24,
    "ko": 0,
-   "zh": 57
+   "zh": 84
+  },
+  "gg-eraocg2": {
+   "en": 0,
+   "ja": 21,
+   "ko": 0,
+   "zh": 391
   },
   "gg-erapog": {
    "en": 0,
-   "ja": 0,
+   "ja": 16,
    "ko": 0,
-   "zh": 210
+   "zh": 19
   },
-  "gg-erar2r": {
-   "en": 136,
-   "ja": 185,
+  "gg-eraqueena": {
+   "en": 0,
+   "ja": 1,
    "ko": 0,
-   "zh": 4
-  },
-  "gg-erarl": {
-   "en": 1,
-   "ja": 2,
-   "ko": 0,
-   "zh": 411
+   "zh": 312
   },
   "gg-erarl2": {
-   "en": 2,
+   "en": 0,
    "ja": 0,
    "ko": 0,
-   "zh": 220
+   "zh": 46
   },
   "gg-erarpg": {
-   "en": 4,
+   "en": 0,
    "ja": 0,
    "ko": 0,
-   "zh": 70
+   "zh": 136
   },
   "gg-erasas": {
-   "en": 2,
+   "en": 0,
    "ja": 0,
    "ko": 0,
-   "zh": 126
+   "zh": 230
   },
-  "gg-erasekaq": {
-   "en": 16,
-   "ja": 20,
+  "gg-erashingeki": {
+   "en": 0,
+   "ja": 0,
    "ko": 0,
-   "zh": 42
+   "zh": 98
   },
   "gg-erasqc-chinese": {
    "en": 0,
-   "ja": 19,
+   "ja": 39,
    "ko": 0,
-   "zh": 554
+   "zh": 1155
   },
   "gg-erasumireteru": {
-   "en": 0,
-   "ja": 115,
+   "en": 4,
+   "ja": 31,
    "ko": 0,
-   "zh": 449
+   "zh": 132
   },
   "gg-eratohlovekh": {
-   "en": 5,
+   "en": 0,
    "ja": 0,
    "ko": 0,
-   "zh": 109
+   "zh": 478
   },
   "gg-eratohlover": {
-   "en": 4,
-   "ja": 3,
+   "en": 3,
+   "ja": 128,
    "ko": 0,
-   "zh": 33
+   "zh": 191
   },
   "gg-eratohoj": {
    "en": 0,
    "ja": 0,
    "ko": 0,
-   "zh": 409
+   "zh": 123
   },
   "gg-eratohok": {
    "en": 0,
-   "ja": 116,
+   "ja": 3,
    "ko": 0,
-   "zh": 19
+   "zh": 120
   },
   "gg-eratohok-geshe": {
    "en": 0,
-   "ja": 116,
+   "ja": 0,
    "ko": 0,
-   "zh": 23
+   "zh": 81
+  },
+  "gg-eratohokaguya": {
+   "en": 1,
+   "ja": 0,
+   "ko": 0,
+   "zh": 179
   },
   "gg-eratoholoa": {
-   "en": 4,
-   "ja": 1,
+   "en": 2,
+   "ja": 7,
    "ko": 0,
-   "zh": 58
+   "zh": 28
   },
   "gg-eratohopm": {
-   "en": 1,
-   "ja": 17,
-   "ko": 0,
-   "zh": 540
-  },
-  "gg-eratohoreversedshokushupalace": {
    "en": 0,
-   "ja": 0,
+   "ja": 7,
    "ko": 0,
-   "zh": 67
+   "zh": 154
+  },
+  "gg-eratohoreverse": {
+   "en": 2,
+   "ja": 565,
+   "ko": 0,
+   "zh": 369
   },
   "gg-eratohosb-koumakan": {
-   "en": 5,
-   "ja": 13,
+   "en": 0,
+   "ja": 4,
    "ko": 0,
-   "zh": 269
+   "zh": 356
   },
-  "gg-eratohoshokushuhen": {
-   "en": 1,
-   "ja": 13,
+  "gg-eratohot": {
+   "en": 0,
+   "ja": 40,
    "ko": 0,
-   "zh": 67
-  },
-  "gg-eratohoshokushupalace": {
-   "en": 1,
-   "ja": 3,
-   "ko": 0,
-   "zh": 256
+   "zh": 26
   },
   "gg-eratohoymaem-chinese": {
-   "en": 10,
-   "ja": 0,
+   "en": 0,
+   "ja": 33,
    "ko": 0,
-   "zh": 93
+   "zh": 1010
   },
   "gg-eratw": {
-   "en": 1,
-   "ja": 0,
-   "ko": 0,
-   "zh": 257
-  },
-  "gg-eratw-fgo": {
-   "en": 1,
-   "ja": 16,
-   "ko": 0,
-   "zh": 113
-  },
-  "gg-eratw-sub-modding": {
    "en": 0,
    "ja": 0,
    "ko": 0,
-   "zh": 233
+   "zh": 272
+  },
+  "gg-eratw-fgo": {
+   "en": 0,
+   "ja": 24,
+   "ko": 0,
+   "zh": 124
+  },
+  "gg-eratw-sub-modding": {
+   "en": 3,
+   "ja": 0,
+   "ko": 0,
+   "zh": 806
   },
   "gg-eratype-moon": {
-   "en": 63,
-   "ja": 1,
+   "en": 5,
+   "ja": 0,
    "ko": 0,
-   "zh": 131
+   "zh": 210
+  },
+  "gg-erav": {
+   "en": 2,
+   "ja": 51,
+   "ko": 0,
+   "zh": 182
   },
   "gg-eravampire": {
    "en": 1,
@@ -662,27 +710,27 @@
   },
   "gg-erayabou": {
    "en": 0,
-   "ja": 3,
+   "ja": 55,
    "ko": 0,
-   "zh": 132
+   "zh": 158
   },
   "gg-omo-tw": {
-   "en": 293,
-   "ja": 9,
-   "ko": 0,
-   "zh": 41
-  },
-  "gg-pops-tw": {
-   "en": 286,
-   "ja": 9,
-   "ko": 0,
-   "zh": 41
-  },
-  "gg-rorona": {
-   "en": 31,
+   "en": 227,
    "ja": 0,
    "ko": 0,
-   "zh": 144
+   "zh": 5
+  },
+  "gg-pops-tw": {
+   "en": 377,
+   "ja": 0,
+   "ko": 0,
+   "zh": 2
+  },
+  "gg-rorona": {
+   "en": 7,
+   "ja": 0,
+   "ko": 0,
+   "zh": 135
   },
   "gg-tohoprekoa": {
    "en": 0,
@@ -709,5 +757,5 @@
    "zh": 107
   }
  },
- "generatedAt": "2026-12-13T12:52:02Z"
+ "generatedAt": "2026-12-13T13:54:30Z"
 }

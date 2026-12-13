@@ -292,13 +292,15 @@ def gitgud_groups():
             print(f"  组 {group} 取不到：{exc}", file=sys.stderr)
 
 
-def gitgud_tree(project_id, branch, path="ERB"):
+def gitgud_tree(project_id, branch, path="ERB", recursive=False):
     out = []
-    for page in (1, 2, 3):
+    pages = 10 if recursive else 3
+    for page in range(1, pages + 1):
         url = (
             f"{GITGUD}/api/v4/projects/{project_id}/repository/tree"
             f"?path={urllib.parse.quote(path)}&per_page=100&page={page}"
             f"&ref={urllib.parse.quote(branch)}"
+            + ("&recursive=true" if recursive else "")
         )
         try:
             chunk = fetch_json(url)
@@ -323,17 +325,27 @@ def gitgud_raw(project_id, path, branch):
 
 
 def probe_gitgud(project_id, branch):
-    tree = gitgud_tree(project_id, branch)
-    names = erb_names([item["path"] for item in tree if item.get("type") == "blob"])
+    # 目录里的 ERB 常常是「ERB/ -> 一堆子目录 -> 台词文件」，只列一层只能拿到目录名，
+    # 一个 .erb 都取不到 —— 那 27 个 gg- 条目就是这么丢的。这里递归列，大小写两种都试。
+    names = []
+    for path in ("ERB", "erb"):
+        names += [
+            item["path"]
+            for item in gitgud_tree(project_id, branch, path, recursive=True)
+            if item.get("type") == "blob" and item["path"].lower().endswith(".erb")
+        ]
+    names = sorted(set(names))
     if not names:
         return None
     counts = new_counts()
+    read = 0
     for name in pick(names):
         try:
             count_text(decode(gitgud_raw(project_id, name, branch)), counts)
+            read += 1
         except Exception:
             continue
-    return counts
+    return counts if read else None
 
 
 # ------------------------------- github -------------------------------
