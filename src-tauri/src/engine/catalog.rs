@@ -369,27 +369,19 @@ const SNAKE_NAME: &str = "eraTW 画蛇添足";
 const SNAKE_CODE: &str =
     "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/archive/main/eratw-sub-modding-main.zip";
 /// 官方 `resources.lock` 指向的全量素材（4482 文件 / 820 MB）：立绘、背景、差分都在里面。
+/// 那个仓的顶层就是主仓 `resources/` 的整目录快照，所以落点是 `resources/`。
 const SNAKE_ASSETS_FULL: &str =
     "https://gitgud.io/dominare/eratw-resources/-/archive/resources-clean/eratw-resources-resources-clean.zip";
 /// 画蛇版自己的 BGI 素材库（210 MB）：`BGI.csv` + 角色编号目录 + 通用背景。
-const SNAKE_ASSETS_LITE: &str = "https://codeload.github.com/Paradox-Phenomenon/eratw-sub-modding-BGI_Resource/zip/refs/heads/main";
+/// 它的顶层是 `BGI.csv`、`00`…`1x`、`通用` —— 也就是主仓 `resources/BGI/` 的内容，
+/// 差一级落点，游戏就找不到立绘表了。
+const SNAKE_ASSETS_LITE: &str =
+    "https://codeload.github.com/Paradox-Phenomenon/eratw-sub-modding-BGI_Resource/zip/refs/heads/main";
 
-fn snake_variant(id: &str, variant: &str, size: &str, assets: Option<(&str, &str)>) -> CatalogEntryDto {
-    let mut parts = vec![CatalogPartDto {
-        url: SNAKE_CODE.to_string(),
-        sha1: None,
-        into: None,
-        label: Some("代码".to_string()),
-    }];
-    if let Some((url, label)) = assets {
-        parts.push(CatalogPartDto {
-            url: url.to_string(),
-            sha1: None,
-            // 两个素材仓的顶层就是 resources/ 的内容，直接并进去。
-            into: Some("resources".to_string()),
-            label: Some(label.to_string()),
-        });
-    }
+/// 蛇版每个条目都是「代码包 + 素材包」两个部件：代码库单独一个 zip 只有 ERB 与引擎，
+/// 素材库单独一个 zip 只有图 —— 缺一个都开不了游戏，绝不能让玩家自己拼文件夹。
+fn snake_variant(id: &str, variant: &str, size: &str, assets: (&str, &str, &str)) -> CatalogEntryDto {
+    let (url, label, into) = assets;
     CatalogEntryDto {
         id: id.to_string(),
         name: SNAKE_NAME.to_string(),
@@ -404,30 +396,43 @@ fn snake_variant(id: &str, variant: &str, size: &str, assets: Option<(&str, &str
         commit_url: Some(
             "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding".to_string(),
         ),
-        parts,
+        parts: vec![
+            CatalogPartDto {
+                url: SNAKE_CODE.to_string(),
+                sha1: None,
+                into: None,
+                label: Some("代码".to_string()),
+            },
+            CatalogPartDto {
+                url: url.to_string(),
+                sha1: None,
+                into: Some(into.to_string()),
+                label: Some(label.to_string()),
+            },
+        ],
         lang: None,
     }
 }
 
-/// 三个变体共用同一个 `name`，前端按名字分组 → 一个卡片里三个「版本」。
+/// 两个变体共用同一个 `name`，前端按名字分组 → 一个卡片里两个「版本」。
+/// 只剩全量素材 / 轻量立绘两种：都带代码库，装完即可启动，不存在「仅代码」这种半成品。
 ///
-/// `size` 只写素材体积（归档不给 Content-Length，代码包量不出来）；这两个数字来自
-/// `resources.lock` 的 4482 文件 / 820,070,548 字节 与 BGI 库的 214,835 KB。
+/// `size` 写的是「代码 + 素材」的总观感（归档不给 Content-Length，代码包量不出来，只用素材体积托底）：
+/// 这两个数字来自 `resources.lock` 的 4482 文件 / 820,070,548 字节 与 BGI 库的 214,835 KB。
 fn snake_entries() -> Vec<CatalogEntryDto> {
     vec![
         snake_variant(
             "eratw-snake-full",
-            "蛇版 · 完整素材",
-            "素材 820 MB",
-            Some((SNAKE_ASSETS_FULL, "全量素材")),
+            "蛇版 · 全量素材",
+            "代码 + 素材 820 MB",
+            (SNAKE_ASSETS_FULL, "全量素材", "resources"),
         ),
         snake_variant(
             "eratw-snake-lite",
             "蛇版 · 轻量立绘",
-            "素材 210 MB",
-            Some((SNAKE_ASSETS_LITE, "BGI 立绘")),
+            "代码 + 素材 210 MB",
+            (SNAKE_ASSETS_LITE, "BGI 立绘", "resources/BGI"),
         ),
-        snake_variant("eratw-snake-code", "蛇版 · 仅代码", "纯代码", None),
     ]
 }
 
@@ -890,28 +895,34 @@ mod tests {
             .any(|e| e.download_url.as_deref().unwrap_or("").ends_with("/erafl-main.zip")));
     }
 
-    // 风险：蛇版三变体的部件顺序/落点错了，素材会解到游戏根、把代码树搅乱。
+    // 风险：蛇版两个变体的部件顺序/落点错了，素材会解到游戏根、把代码树搅乱；
+    // 或者少掉代码包，装出来的是「有图没程序」的半成品。
     #[test]
-    fn snake_variants_put_code_first_and_assets_into_resources() {
+    fn snake_variants_carry_code_and_assets_into_distinct_slots() {
         let entries = snake_entries();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 2, "只留全量素材与轻量立绘两种");
         for entry in &entries {
-            assert_eq!(entry.name, "eraTW 画蛇添足", "三个变体靠 name 分组，必须同名");
-            assert_eq!(entry.parts.len() >= 1, true);
-            assert!(entry.parts[0].into.is_none(), "代码包必须排第一、落在游戏根");
+            assert_eq!(entry.name, "eraTW 画蛇添足", "两个变体靠 name 分组，必须同名");
+            assert_eq!(entry.parts.len(), 2, "每个变体都必须自带代码库与素材库");
+            assert_eq!(entry.parts[0].url, SNAKE_CODE, "代码包必须排第一");
+            assert!(entry.parts[0].into.is_none(), "代码包落在游戏根");
+            assert!(entry.parts[1].into.is_some(), "素材包落子目录，不能糊在根上");
             assert!(entry.download_url.is_none(), "多部件条目不再用单包地址");
         }
         let full = entries
             .iter()
             .find(|e| e.id == "eratw-snake-full")
             .unwrap();
-        assert_eq!(full.parts.len(), 2);
         assert_eq!(full.parts[1].into.as_deref(), Some("resources"));
-        let code_only = entries
+        let lite = entries
             .iter()
-            .find(|e| e.id == "eratw-snake-code")
+            .find(|e| e.id == "eratw-snake-lite")
             .unwrap();
-        assert_eq!(code_only.parts.len(), 1);
+        assert_eq!(
+            lite.parts[1].into.as_deref(),
+            Some("resources/BGI"),
+            "BGI 库的顶层就是 resources/BGI 的内容"
+        );
     }
 
     // 风险：追加组里混着字体/口上/安装器仓，全部收下会让玩家点进去必然拿到

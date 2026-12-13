@@ -458,10 +458,10 @@ def main():
             if counts and sum(counts.values()) >= 30:
                 result[ident] = counts
 
-    # 画蛇添足三个变体共用同一份代码，标签也必须一致。
+    # 画蛇添足两个变体共用同一份代码，标签也必须一致。
     snake = probe_gitgud(SNAKE_PROJECT, "main")
     if snake:
-        for variant in ("eratw-snake-full", "eratw-snake-lite", "eratw-snake-code"):
+        for variant in ("eratw-snake-full", "eratw-snake-lite"):
             result[variant] = dict(snake)
 
     payload = {

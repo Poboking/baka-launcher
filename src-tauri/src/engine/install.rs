@@ -379,6 +379,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    // 风险：轻量立绘并进 `resources/BGI` 时把 `resources/` 下已有的东西一起清掉 ——
+    // 蛇版两个变体共用同一套落位代码，写错一层就只剩一堆没有背景的立绘。
+    #[test]
+    fn nested_asset_slot_keeps_resources_siblings() {
+        let base = temp_dir("merge-nested");
+        let game = base.join("game");
+        let assets = base.join("assets");
+        std::fs::create_dir_all(game.join("resources").join("BGM")).unwrap();
+        std::fs::create_dir_all(assets.join("00")).unwrap();
+        std::fs::write(game.join("resources").join("BGM").join("bgm.ogg"), b"bgm").unwrap();
+        std::fs::write(assets.join("BGI.csv"), b"bgi").unwrap();
+        std::fs::write(assets.join("00").join("face.webp"), b"face").unwrap();
+
+        let moved = merge_tree(&assets, &game.join("resources").join("BGI")).unwrap();
+
+        assert_eq!(moved, 2);
+        assert!(game.join("resources").join("BGI").join("BGI.csv").is_file());
+        assert!(game.join("resources").join("BGI").join("00").join("face.webp").is_file());
+        assert!(game.join("resources").join("BGM").join("bgm.ogg").is_file());
+        assert!(!game.join("BGI.csv").exists(), "素材不能漏到游戏根");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     // 风险：素材包解出空树（上游改了包结构），静默合并会装出一个空 resources/。
     #[test]
     fn rejects_empty_asset_tree() {
