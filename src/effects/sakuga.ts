@@ -56,7 +56,7 @@ type Palette = {
   petal: string;
   petalDeep: string;
 };
-type Draw = (k: number, t: number) => void;
+type Draw = (k: number, t: number, dt: number) => void;
 type Effect = { life: number; t: number; draw: Draw };
 
 const TAU = Math.PI * 2;
@@ -110,7 +110,10 @@ function ensureCanvas(): CanvasRenderingContext2D | null {
 
 function sizeCanvas(): void {
   if (!canvas) return;
-  const dpr = Math.min(2.5, devicePixelRatio || 1);
+  // 上限 2 而不是 2.5：这层是**整屏透明画布**，每个有特效的帧都要往合成器重新贴一整张
+  // ARGB 位图（1080×720 在 2.5 倍下是 4.9M 像素 ≈ 19 MB/帧）。拟声字改成了预渲染位图，
+  // 2 倍已经够锐；再往上加只是拿填充率换看不出来的细节。
+  const dpr = Math.min(2, devicePixelRatio || 1);
   canvas.width = Math.round(innerWidth * dpr);
   canvas.height = Math.round(innerHeight * dpr);
   ctx?.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -122,10 +125,16 @@ function paint(dt: number): void {
   if (!ctx || !canvas) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.lineJoin = ctx.lineCap = 'round';
-  live = live.filter((fx) => (fx.t += dt) < fx.life);
+  // 就地压掉已经走完的，不每帧 `filter` 出一只新数组（这一拍每 16ms 都跑）。
+  let n = 0;
+  for (const fx of live) {
+    fx.t += dt;
+    if (fx.t < fx.life) live[n++] = fx;
+  }
+  live.length = n;
   for (const fx of live) {
     ctx.save();
-    fx.draw(fx.t / fx.life, fx.t);
+    fx.draw(fx.t / fx.life, fx.t, dt);
     ctx.restore();
   }
 }
@@ -261,6 +270,61 @@ function petals(
   }
 }
 
+const WORD_FONT = (size: number) =>
+  `900 ${size}px "Noto Sans JP", "Yu Gothic", "Meiryo", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif`;
+
+/**
+ * 拟声字是**预渲染位图**，不是每帧的 `strokeText`。
+ *
+ * 44px / 900 重的字描一圈 8.8px 边，是 Skia 里最贵的那类操作（要把轮廓偏移再光栅化一遍），
+ * 而它每秒要重画 60 次——字本身却从头到尾是同一张。所以：起手在离屏画布上按 2 倍画一次，
+ * 之后每帧只 `drawImage`（一个带纹理的四边形）。缩放交给 `ctx.scale`，比重新光栅化便宜两个数量级。
+ *
+ * 缓存键带上墨与纸：换主题后颜色变了就是另一张图，不能复用。
+ */
+const sprites = new Map<string, { src: HTMLCanvasElement; w: number; h: number }>();
+const SPRITE_SCALE = 2;
+
+function wordSprite(text: string, size: number): { src: HTMLCanvasElement; w: number; h: number } | null {
+  const key = `${text}|${size}|${pal.ink}|${pal.paper}`;
+  const hit = sprites.get(key);
+  if (hit) return hit;
+
+  const probe = document.createElement('canvas').getContext('2d');
+  if (!probe) return null;
+  probe.font = WORD_FONT(size);
+  const outline = Math.max(3, size * 0.2);
+  // 留白 = 描边外沿 + 投影错位 + 一点余量，否则描边与投影会被裁在画布边上。
+  const pad = outline / 2 + size * 0.12 + 4;
+  const w = Math.ceil(probe.measureText(text).width + pad * 2);
+  const h = Math.ceil(size * 1.25 + pad * 2);
+
+  const src = document.createElement('canvas');
+  src.width = Math.ceil(w * SPRITE_SCALE);
+  src.height = Math.ceil(h * SPRITE_SCALE);
+  const c = src.getContext('2d');
+  if (!c) return null;
+  c.scale(SPRITE_SCALE, SPRITE_SCALE);
+  c.font = WORD_FONT(size);
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.lineJoin = 'round';
+  // 硬投影（垫底）→ 描边 → 字身，和直接画的次序一致。
+  c.fillStyle = pal.ink;
+  c.fillText(text, w / 2 + size * 0.1, h / 2 + size * 0.12);
+  c.lineWidth = outline;
+  c.strokeStyle = pal.ink;
+  c.strokeText(text, w / 2, h / 2);
+  c.fillStyle = pal.paper;
+  c.fillText(text, w / 2, h / 2);
+
+  const entry = { src, w, h };
+  // 词表就那么几个，但字号/主题组合会累积；超了就整批丢，不值得做 LRU。
+  if (sprites.size > 12) sprites.clear();
+  sprites.set(key, entry);
+  return entry;
+}
+
 /**
  * 拟声字。词由调用方给（写在 `copy` 里，见 `fx.start`），这里只管画。
  *
@@ -281,9 +345,12 @@ function word(
 ): void {
   const s = new Spring(0.35, 380, 15);
   s.to = 1;
-  add(life, (k) => {
+  const sprite = wordSprite(text, size);
+  if (!sprite) return;
+  add(life, (k, _t, dt) => {
     if (!ctx) return;
-    s.step(1 / 60);
+    // 用真实帧间隔推进，不写死 1/60——144Hz 屏上写死等于把整套动画放快 2.4 倍。
+    s.step(dt);
     // 1 → 0：最后三成缩回去，和上游"离场靠缩"一致。
     const leave = 1 - inCubic(clamp((k - 0.7) / 0.3));
     const scale = s.x * leave;
@@ -291,19 +358,7 @@ function word(
     ctx.translate(x, y - (1 - leave) * 10);
     ctx.rotate(rot);
     ctx.scale(scale, scale);
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = `900 ${size}px "Noto Sans JP", "Yu Gothic", "Meiryo", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif`;
-
-    // 硬投影先画（它垫在最底下），再描边，再字身。
-    ctx.fillStyle = pal.ink;
-    ctx.fillText(text, size * 0.1, size * 0.12);
-    ctx.lineJoin = 'round';
-    ctx.lineWidth = Math.max(3, size * 0.2);
-    ctx.strokeStyle = pal.ink;
-    ctx.strokeText(text, 0, 0);
-    ctx.fillStyle = pal.paper;
-    ctx.fillText(text, 0, 0);
+    ctx.drawImage(sprite.src, -sprite.w / 2, -sprite.h / 2, sprite.w, sprite.h);
   });
 }
 
