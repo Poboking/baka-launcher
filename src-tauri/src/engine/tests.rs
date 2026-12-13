@@ -2869,6 +2869,7 @@ fn catalog_install_downloads_and_creates_ready_instance() {
         sha1: Some(sha1),
         commit_url: None,
         parts: Vec::new(),
+        lang: None,
     };
     let request = crate::engine::request::CreateInstanceRequest {
         name: String::new(),
@@ -2993,6 +2994,7 @@ fn multi_part_install_merges_assets_into_resources() {
                 label: Some("BGI 立绘".to_string()),
             },
         ],
+        lang: None,
     };
     let request = crate::engine::request::CreateInstanceRequest {
         name: String::new(),

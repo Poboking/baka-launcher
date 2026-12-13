@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { catalog, tasks as taskApi } from '../../api/client';
-import type { CatalogEntry, CatalogPage, TaskDto } from '../../api/types';
+import type { CatalogEntry, CatalogLang, CatalogPage, TaskDto } from '../../api/types';
 import Modal from '../../components/Modal';
 import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
@@ -33,6 +33,24 @@ function group(entries: CatalogEntry[]): Group[] {
     else byName.set(entry.name, [entry]);
   }
   return [...byName].map(([name, list]) => ({ name, entries: list }));
+}
+
+/** 语言：一个形状固定的胶囊，只有左边那颗点换色。文字在「已汉化」附近才有意义，
+ *  所以不做成按钮、也不加图标 —— 它只是让人在长清单里一眼扫到「能不能直接玩」。 */
+function LangPill({ lang }: { lang?: CatalogLang | null }) {
+  if (!lang) return null;
+  return (
+    <span className={`lang-pill is-${lang}`}>
+      <i aria-hidden="true" />
+      {copy.lang[lang]}
+    </span>
+  );
+}
+
+/** 组头只在所有版本语言一致时表态；不一致就留空，别替玩家下结论。 */
+function sharedLang(entries: { lang?: CatalogLang | null }[]): CatalogLang | null {
+  const first = entries[0]?.lang ?? null;
+  return entries.every((entry) => (entry.lang ?? null) === first) ? first : null;
 }
 
 function Bar({ percent }: { percent: number | null }) {
@@ -249,7 +267,12 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                       .join(' ')}
                     onClick={() => choose(item)}
                   >
-                    <span className="install-name">{item.name}</span>
+                    <span className="install-title">
+                      <span className="install-name">{item.name}</span>
+                      {/* 多版之间语言可能不同（蛇版只代码、别的仓带立绘），这时
+                          组头不表态 —— 标签的意义是「这行能不能直接玩」，说错更坏。 */}
+                      <LangPill lang={sharedLang(item.entries)} />
+                    </span>
                     {item.entries.length > 1 && (
                       <span className="install-badge">
                         {f(copy.install.variants, { count: item.entries.length })}
@@ -269,7 +292,10 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                           }
                           onClick={() => setPicked(candidate.id)}
                         >
-                          <span>{variantLabel(candidate)}</span>
+                          <span className="install-title">
+                            {variantLabel(candidate)}
+                            <LangPill lang={candidate.lang} />
+                          </span>
                           <span className="install-meta">{meta(candidate)}</span>
                         </button>
                       ))}

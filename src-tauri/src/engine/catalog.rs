@@ -6,6 +6,7 @@
 //! 结构对不上时**不猜**：缺字段的条目照样返回，同时进 `warnings`，让前端能显示
 //! "这条缺下载地址"，而不是整页解析失败。
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use scraper::{Html, Selector};
@@ -14,9 +15,26 @@ use serde::{Deserialize, Serialize};
 use super::paths::LauncherLayout;
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 
-const SOURCE: &str = "https://erag.eu.org/touhou/";
-const SERIES: &str = "touhou";
+const SOURCE: &str = "https://erag.eu.org";
+/// 站上三个世界观分页各挂一批游戏，同一个 `div.era-game-box` 结构，全都要。
+const SERIES: &[&str] = &["touhou", "doujin", "original"];
 const MAX_HTML_BYTES: u64 = 4 * 1024 * 1024;
+const CACHE_NAME: &str = "zh";
+
+/// 打印文本的语言分类。`zh*` 三档是「汉化进度」，其余是原语种。
+///
+/// 只由 `lang.json` 里的行计数推出（见 `classify_lang`）；样品不够就一个都不给，
+/// 宁可不标，也不给玩家一个假的「已汉化」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LangTag {
+    ZhFull,
+    ZhMost,
+    ZhSome,
+    Ja,
+    En,
+    Ko,
+}
 
 /// 「中文 era 游戏全收录计划」的 gitgud 组：wiki 只挂了 16 个单 zip，
 /// 组里还有 70 多个游戏仓（东方 / 同人 / 原创），每个都能直接取分支归档。
@@ -34,8 +52,9 @@ const GITHUB_GAMES: &[(&str, &str, &str)] = &[
     ("DeusSeuca/eratohok", "main", "eratohoK 中文版"),
 ];
 
-/// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓。
-const CATALOG_REVISION: u32 = 3;
+/// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓；
+/// v4 = 三个世界观分页 + 语言标签。
+const CATALOG_REVISION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +74,9 @@ pub struct CatalogEntryDto {
     /// 空 = 就是 `download_url` 那一个包。老缓存没有这个字段，`default` 兜住。
     #[serde(default)]
     pub parts: Vec<CatalogPartDto>,
+    /// 打印文本的语言。`None` = 样品不够，界面不标（不猜）。
+    #[serde(default)]
+    pub lang: Option<LangTag>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,12 +104,18 @@ pub struct CatalogPageDto {
     pub revision: u32,
 }
 
+/// 只看东方向页面的测试入口；生产路径按世界观分页各跑一次 `parse_series`。
+#[cfg(test)]
+pub fn parse(html: &str) -> Result<CatalogPageDto, String> {
+    parse_series(html, "touhou")
+}
+
 fn fail(message: impl Into<String>) -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::Internal, message)
 }
 
 fn cache_path(layout: &LauncherLayout) -> PathBuf {
-    layout.root().join("catalog").join(format!("{SERIES}.json"))
+    layout.root().join("catalog").join(format!("{CACHE_NAME}.json"))
 }
 
 fn read_cache(layout: &LauncherLayout) -> Option<CatalogPageDto> {
@@ -221,6 +249,7 @@ impl GitgudProject {
             sha1: None,
             commit_url: Some(self.web.clone()),
             parts: Vec::new(),
+            lang: None,
         })
     }
 }
@@ -376,6 +405,7 @@ fn snake_variant(id: &str, variant: &str, size: &str, assets: Option<(&str, &str
             "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding".to_string(),
         ),
         parts,
+        lang: None,
     }
 }
 
@@ -401,7 +431,7 @@ fn snake_entries() -> Vec<CatalogEntryDto> {
     ]
 }
 
-fn id_of(name: &str, file: Option<&str>, index: usize) -> String {
+fn id_of(name: &str, file: Option<&str>, index: usize, series: &str) -> String {
     let from_file = file
         .and_then(|file| file.strip_suffix(".zip").or_else(|| file.strip_suffix(".ZIP")))
         .map(slug)
@@ -410,7 +440,7 @@ fn id_of(name: &str, file: Option<&str>, index: usize) -> String {
     if let Some(id) = from_file.or((!from_name.is_empty()).then_some(from_name)) {
         return id;
     }
-    format!("{SERIES}-{index}")
+    format!("{series}-{index}")
 }
 
 fn size_in(meta: &str) -> Option<String> {
@@ -439,7 +469,10 @@ fn sha1_in(button: Option<scraper::ElementRef<'_>>) -> Option<String> {
 }
 
 /// 解析 wiki 页面。字段缺失不抛错，进 `warnings`。
-pub fn parse(html: &str) -> Result<CatalogPageDto, String> {
+///
+/// `series` 是世界观分页（touhou / doujin / original）；同一个解析器跑三页，
+/// 页与页之间只有出处不同。
+fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
     let document = Html::parse_document(html);
     let box_sel = Selector::parse("div.era-game-box").map_err(|e| e.to_string())?;
     let title_sel = Selector::parse("h3.era-game-title b").map_err(|e| e.to_string())?;
@@ -493,7 +526,7 @@ pub fn parse(html: &str) -> Result<CatalogPageDto, String> {
         }
 
         entries.push(CatalogEntryDto {
-            id: id_of(&name, file_name.as_deref(), index),
+            id: id_of(&name, file_name.as_deref(), index, series),
             name,
             version: text_of(node, &version_sel),
             author: text_of(node, &author_sel).or_else(|| {
@@ -512,6 +545,7 @@ pub fn parse(html: &str) -> Result<CatalogPageDto, String> {
             sha1,
             commit_url,
             parts: Vec::new(),
+            lang: None,
         });
     }
 
@@ -521,7 +555,7 @@ pub fn parse(html: &str) -> Result<CatalogPageDto, String> {
 
     Ok(CatalogPageDto {
         source: SOURCE.to_string(),
-        series: SERIES.to_string(),
+        series: series.to_string(),
         fetched_at: super::iso_now(),
         etag: None,
         entries,
@@ -547,51 +581,82 @@ pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<Catalo
         .build()
         .map_err(|e| fail(format!("创建 HTTP 客户端失败：{e}")))?;
 
-    let mut request = client.get(SOURCE);
-    if let Some(etag) = cached.as_ref().and_then(|page| page.etag.as_deref()) {
-        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
-    }
-    let response = request
-        .send()
-        .await
-        .map_err(|e| fail(format!("抓取 wiki 失败：{e}")))?;
-
-    if response.status() == reqwest::StatusCode::NOT_MODIFIED {
-        return cached.ok_or_else(|| fail("服务器返回 304，但本地没有缓存"));
-    }
-    if !response.status().is_success() {
-        return Err(fail(format!("抓取 wiki 失败：HTTP {}", response.status())));
-    }
-    if response.content_length().unwrap_or(0) > MAX_HTML_BYTES {
-        return Err(fail("wiki 页面超过 4 MB，拒绝解析"));
-    }
-
-    let etag = response
-        .headers()
-        .get(reqwest::header::ETAG)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
-    let body = response
-        .text()
-        .await
-        .map_err(|e| fail(format!("读取 wiki 响应失败：{e}")))?;
-    let mut page = parse(&body).map_err(fail)?;
-    page.etag = etag;
-
     // 画蛇添足排最前：它是东方这边玩家最常指名要的那个版本，且 wiki 里没有。
-    let mut entries = snake_entries();
-    entries.append(&mut page.entries);
+    let snake = snake_entries();
+    let mut entries: Vec<CatalogEntryDto> = Vec::new();
+    let mut warnings = Vec::new();
+    let mut wiki_ok = 0usize;
+
+    for series in SERIES {
+        let url = format!("{SOURCE}/{series}/");
+        match fetch_series(&client, &url, series).await {
+            Ok(mut page) => {
+                wiki_ok += page.entries.len();
+                warnings.append(&mut page.warnings);
+                entries.append(&mut page.entries);
+            }
+            // 单个世界观分页挂了不该拖垮整张清单：另外两页还是能看。
+            Err(message) => warnings.push(format!("{series} 页：{message}")),
+        }
+    }
+    if wiki_ok == 0 {
+        return Err(fail(format!("三个世界观分页都没取到：{}", warnings.join("；"))));
+    }
 
     // era 宇宙群组是**软失败**：wiki 拿到就够用，组里挂了不该整页报错。
     match fetch_gitgud(&client).await {
         Ok(mut more) => entries.append(&mut more),
-        Err(message) => page.warnings.push(message),
+        Err(message) => warnings.push(message),
     }
     entries.append(&mut github_entries());
-    page.entries = entries;
 
+    // 同一个游戏可能同时出现在 wiki 与群组里（名字不同、id 不同，允许）；
+    // 真正重复的是同一 id：先到的（画蛇添足、wiki）赢。
+    let mut unique: Vec<CatalogEntryDto> = Vec::with_capacity(entries.len());
+    let mut seen = std::collections::HashSet::new();
+    for entry in entries {
+        if seen.insert(entry.id.clone()) {
+            unique.push(entry);
+        }
+    }
+    unique.splice(0..0, snake);
+    apply_lang(&mut unique);
+
+    let page = CatalogPageDto {
+        source: SOURCE.to_string(),
+        series: "zh".to_string(),
+        fetched_at: super::iso_now(),
+        etag: None,
+        entries: unique,
+        warnings,
+        revision: CATALOG_REVISION,
+    };
     write_cache(layout, &page)?;
     Ok(page)
+}
+
+/// 取一个世界观分页并解析。响应体积设上限：出错的页面可能是几百 MB 的迷宫页。
+async fn fetch_series(
+    client: &reqwest::Client,
+    url: &str,
+    series: &str,
+) -> Result<CatalogPageDto, String> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("抓取失败：{e}"))?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status()));
+    }
+    if response.content_length().unwrap_or(0) > MAX_HTML_BYTES {
+        return Err("页面超过 4 MB，拒绝解析".to_string());
+    }
+    let body = response
+        .text()
+        .await
+        .map_err(|e| format!("读取响应失败：{e}"))?;
+    parse_series(&body, series)
 }
 
 /// `groups/:id/projects?include_subgroups=true`：主组一次拿全 75 个仓。
@@ -673,9 +738,77 @@ fn github_entries() -> Vec<CatalogEntryDto> {
                 sha1: None,
                 commit_url: Some(format!("https://github.com/{repo}")),
                 parts: Vec::new(),
+                lang: None,
             })
         })
         .collect()
+}
+
+/* ------------------------------ 语言标签 ------------------------------ */
+
+/// 由 `tools/lang-probe.py` 生成：条目 id → ERB 里 PRINT/MES 字符串的行计数。
+///
+/// 采样只读远程 zip 的目录区与十来份 ERB（CDN 支持 Range），不下整包；表跟着版本
+/// 走，运行时零网络。没探到的条目就不出标签 —— 一个猜出来的「已汉化」比不标更坏：
+/// 玩家会为一个打不开的汉化版排半天队。
+const LANG_TABLE: &str = include_str!("../../fixtures/catalog/lang.json");
+
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+struct ScriptCounts {
+    zh: u32,
+    ja: u32,
+    en: u32,
+    ko: u32,
+}
+
+#[derive(Deserialize)]
+struct LangTable {
+    entries: HashMap<String, ScriptCounts>,
+}
+
+fn lang_table() -> LangTable {
+    serde_json::from_str(LANG_TABLE).unwrap_or(LangTable {
+        entries: HashMap::new(),
+    })
+}
+
+/// 行计数 → 标签。阈值写在这里，只有这一处。
+///
+/// 日文里必然混着假名，中文里基本没有 —— 所以「有假名」几乎等价于「这句没汉化」。
+/// 韩文、英文先按整包占比判：era-games 那批是英化版，原文残留再多也不该标成日语。
+fn classify_lang(counts: &ScriptCounts) -> Option<LangTag> {
+    let total = counts.zh + counts.ja + counts.en + counts.ko;
+    // 样品太少时一句话就能翻盘，宁可不标。
+    if total < 30 {
+        return None;
+    }
+    let share = |n: u32| n as f32 / total as f32;
+    if share(counts.ko) >= 0.5 {
+        return Some(LangTag::Ko);
+    }
+    if share(counts.en) >= 0.5 {
+        return Some(LangTag::En);
+    }
+    if counts.ja == 0 {
+        return (counts.zh > 0).then_some(LangTag::ZhFull);
+    }
+    let done = counts.zh as f32 / (counts.zh + counts.ja) as f32;
+    Some(if done >= 0.85 {
+        LangTag::ZhFull
+    } else if done >= 0.55 {
+        LangTag::ZhMost
+    } else if done >= 0.20 {
+        LangTag::ZhSome
+    } else {
+        LangTag::Ja
+    })
+}
+
+fn apply_lang(entries: &mut [CatalogEntryDto]) {
+    let table = lang_table();
+    for entry in entries {
+        entry.lang = table.entries.get(&entry.id).copied().and_then(|c| classify_lang(&c));
+    }
 }
 
 pub fn ensure_root(layout: &LauncherLayout) -> LauncherResult<()> {
@@ -832,6 +965,120 @@ mod tests {
         )
         .unwrap();
         assert!(page.entries[0].parts.is_empty());
+    }
+
+    fn counts(zh: u32, ja: u32, en: u32, ko: u32) -> ScriptCounts {
+        ScriptCounts { zh, ja, en, ko }
+    }
+
+    // 风险：分级阈值挑错，界面会把「只汉化了一小半」的游戏标成「已汉化」，
+    // 玩家为它排半天下载，进游戏发现大半还是日文。
+    #[test]
+    fn classify_lang_by_chinese_share() {
+        assert_eq!(classify_lang(&counts(100, 5, 0, 0)), Some(LangTag::ZhFull));
+        assert_eq!(classify_lang(&counts(100, 40, 0, 0)), Some(LangTag::ZhMost));
+        assert_eq!(classify_lang(&counts(40, 120, 0, 0)), Some(LangTag::ZhSome));
+        assert_eq!(classify_lang(&counts(10, 200, 0, 0)), Some(LangTag::Ja));
+        // 英化版：原文残留再多也不该盖成日语。
+        assert_eq!(classify_lang(&counts(10, 0, 40, 0)), Some(LangTag::En));
+        assert_eq!(classify_lang(&counts(5, 5, 0, 60)), Some(LangTag::Ko));
+        // 样品不够，一个都不给。
+        assert_eq!(classify_lang(&counts(20, 0, 0, 0)), None);
+    }
+
+    // 风险：`lang.json` 生成时被截断/写坏，整张表悄悄变空，界面从此一个标签都不出，
+    // 而且没人看得出来 —— 少个胶囊不会报错。
+    #[test]
+    fn lang_table_is_well_formed() {
+        let table = lang_table();
+        assert!(
+            table.entries.len() >= 60,
+            "语言表只有 {} 条，探测脚本多半没跑完",
+            table.entries.len()
+        );
+        for (id, item) in &table.entries {
+            assert!(!id.is_empty(), "条目 id 不能为空");
+            assert!(
+                item.zh + item.ja + item.en + item.ko > 0,
+                "{id} 全是零计数，不该留在表里"
+            );
+            assert!(
+                classify_lang(item).is_some(),
+                "{id} 样品不足以分类，不该留在表里"
+            );
+        }
+    }
+
+    // 风险：只解析东方向那一页，另外两个世界观分页的游戏永远进不了清单。
+    #[test]
+    fn parses_doujin_and_original_pages_too() {
+        let html = r#"
+        <div class=era-game-box>
+          <h3 class=era-game-title><span><b>同人游戏甲</b></span></h3>
+          <div class=era-game-desc>说明</div>
+          <div class=era-game-meta><span><code>doujin-a.zip</code>(12 MB)</span></div>
+          <div class=era-game-content><button onclick='window.open("https://cdn.erag.eu.org/doujin-a.zip")'></button></div>
+        </div>
+        <div class=era-game-box>
+          <h3 class=era-game-title><span><b>原创游戏乙</b></span></h3>
+          <div class=era-game-desc>说明</div>
+          <div class=era-game-meta><span><code>original-b.zip</code>(30 MB)</span></div>
+          <div class=era-game-content><button onclick='window.open("https://cdn.erag.eu.org/original-b.zip")'></button></div>
+        </div>
+        </main>"#;
+        let page = parse_series(html, "doujin").unwrap();
+        assert_eq!(page.series, "doujin");
+        assert_eq!(page.entries.len(), 2);
+        assert_eq!(page.entries[0].id, "doujin-a");
+        assert_eq!(page.entries[1].id, "original-b");
+        assert_eq!(page.entries[1].size.as_deref(), Some("30 MB"));
+    }
+
+    // 风险：表里查不到的条目被标上标签（或反之），等于给玩家编造语言信息。
+    #[test]
+    fn apply_lang_only_tags_known_entries() {
+        let table = lang_table();
+        let known = table
+            .entries
+            .iter()
+            .next()
+            .map(|(id, _)| id.clone())
+            .expect("语言表不能是空的");
+        let mut entries = vec![
+            CatalogEntryDto {
+                id: known,
+                name: "已知".into(),
+                version: None,
+                author: None,
+                description: String::new(),
+                file_name: None,
+                size: None,
+                updated_at: None,
+                download_url: None,
+                sha1: None,
+                commit_url: None,
+                parts: Vec::new(),
+                lang: None,
+            },
+            CatalogEntryDto {
+                id: "no-such-game".into(),
+                name: "没探过".into(),
+                version: None,
+                author: None,
+                description: String::new(),
+                file_name: None,
+                size: None,
+                updated_at: None,
+                download_url: None,
+                sha1: None,
+                commit_url: None,
+                parts: Vec::new(),
+                lang: None,
+            },
+        ];
+        apply_lang(&mut entries);
+        assert!(entries[0].lang.is_some(), "表里有的必须出标签");
+        assert!(entries[1].lang.is_none(), "表里没有的必须留空");
     }
 
     /// 真网络冒烟（默认不跑）：`cargo test --lib live_wiki -- --ignored --nocapture`

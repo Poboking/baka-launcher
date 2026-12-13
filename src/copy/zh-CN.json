@@ -292,6 +292,14 @@
   "candidates": {
     "recommended": "推荐"
   },
+  "lang": {
+    "zhFull": "已汉化",
+    "zhMost": "大部分汉化",
+    "zhSome": "少部分汉化",
+    "ja": "日语版",
+    "en": "英语版",
+    "ko": "韩语版"
+  },
   "install": {
     "title": "在线安装",
     "search": "搜索游戏",

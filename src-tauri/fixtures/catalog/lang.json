@@ -1,0 +1,713 @@
+{
+ "entries": {
+  "era": {
+   "en": 0,
+   "ja": 2022,
+   "ko": 0,
+   "zh": 22
+  },
+  "era-ntr": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 361
+  },
+  "era4x": {
+   "en": 0,
+   "ja": 129,
+   "ko": 0,
+   "zh": 241
+  },
+  "eraakumamaid": {
+   "en": 4,
+   "ja": 1101,
+   "ko": 0,
+   "zh": 1979
+  },
+  "eraalk": {
+   "en": 0,
+   "ja": 2869,
+   "ko": 0,
+   "zh": 21
+  },
+  "eraas": {
+   "en": 12,
+   "ja": 589,
+   "ko": 0,
+   "zh": 1809
+  },
+  "eraav": {
+   "en": 0,
+   "ja": 162,
+   "ko": 0,
+   "zh": 1135
+  },
+  "eraawt": {
+   "en": 18,
+   "ja": 237,
+   "ko": 0,
+   "zh": 1943
+  },
+  "erablue-archive": {
+   "en": 1,
+   "ja": 4,
+   "ko": 0,
+   "zh": 429
+  },
+  "eracatsarnia": {
+   "en": 16,
+   "ja": 1024,
+   "ko": 0,
+   "zh": 1262
+  },
+  "eraduo": {
+   "en": 8,
+   "ja": 96,
+   "ko": 0,
+   "zh": 26
+  },
+  "erafgok": {
+   "en": 0,
+   "ja": 6,
+   "ko": 0,
+   "zh": 2933
+  },
+  "eragvt": {
+   "en": 7,
+   "ja": 1738,
+   "ko": 0,
+   "zh": 816
+  },
+  "erah": {
+   "en": 2,
+   "ja": 2068,
+   "ko": 0,
+   "zh": 152
+  },
+  "erahetacpm": {
+   "en": 0,
+   "ja": 1424,
+   "ko": 0,
+   "zh": 287
+  },
+  "erahetar": {
+   "en": 0,
+   "ja": 238,
+   "ko": 0,
+   "zh": 1191
+  },
+  "eraimascgpro": {
+   "en": 0,
+   "ja": 139,
+   "ko": 0,
+   "zh": 1226
+  },
+  "erainschoola": {
+   "en": 0,
+   "ja": 4,
+   "ko": 0,
+   "zh": 1412
+  },
+  "erajk": {
+   "en": 2,
+   "ja": 14,
+   "ko": 0,
+   "zh": 873
+  },
+  "erajogio": {
+   "en": 1,
+   "ja": 261,
+   "ko": 0,
+   "zh": 2235
+  },
+  "erakancolle-sj": {
+   "en": 0,
+   "ja": 54,
+   "ko": 0,
+   "zh": 2311
+  },
+  "erakgb": {
+   "en": 2,
+   "ja": 0,
+   "ko": 0,
+   "zh": 117
+  },
+  "erakoihime": {
+   "en": 1,
+   "ja": 38,
+   "ko": 0,
+   "zh": 1638
+  },
+  "erakoumakanprotontr": {
+   "en": 0,
+   "ja": 601,
+   "ko": 0,
+   "zh": 683
+  },
+  "eramaouex": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 2751
+  },
+  "eramegaten": {
+   "en": 7,
+   "ja": 3076,
+   "ko": 0,
+   "zh": 104
+  },
+  "erameiqgaiden": {
+   "en": 27,
+   "ja": 1260,
+   "ko": 0,
+   "zh": 210
+  },
+  "eramobamasj": {
+   "en": 0,
+   "ja": 1395,
+   "ko": 0,
+   "zh": 198
+  },
+  "eraneonew": {
+   "en": 0,
+   "ja": 827,
+   "ko": 0,
+   "zh": 100
+  },
+  "erapog": {
+   "en": 0,
+   "ja": 537,
+   "ko": 0,
+   "zh": 717
+  },
+  "eraqueena": {
+   "en": 1,
+   "ja": 22,
+   "ko": 0,
+   "zh": 2248
+  },
+  "erarl": {
+   "en": 0,
+   "ja": 443,
+   "ko": 0,
+   "zh": 2166
+  },
+  "erarl2": {
+   "en": 15,
+   "ja": 2,
+   "ko": 0,
+   "zh": 378
+  },
+  "erarpg": {
+   "en": 5,
+   "ja": 0,
+   "ko": 0,
+   "zh": 345
+  },
+  "erasas": {
+   "en": 5,
+   "ja": 0,
+   "ko": 0,
+   "zh": 677
+  },
+  "erasekaq": {
+   "en": 0,
+   "ja": 869,
+   "ko": 0,
+   "zh": 194
+  },
+  "erashingeki": {
+   "en": 0,
+   "ja": 1,
+   "ko": 0,
+   "zh": 498
+  },
+  "erasqc": {
+   "en": 0,
+   "ja": 59,
+   "ko": 0,
+   "zh": 3403
+  },
+  "erasumireteru": {
+   "en": 0,
+   "ja": 11,
+   "ko": 0,
+   "zh": 1644
+  },
+  "eratheworld": {
+   "en": 5,
+   "ja": 598,
+   "ko": 1,
+   "zh": 1758
+  },
+  "eratohlovekh": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 1705
+  },
+  "eratohlover": {
+   "en": 0,
+   "ja": 1112,
+   "ko": 0,
+   "zh": 210
+  },
+  "eratoho": {
+   "en": 2,
+   "ja": 561,
+   "ko": 0,
+   "zh": 1126
+  },
+  "eratoho-everse": {
+   "en": 1,
+   "ja": 1900,
+   "ko": 0,
+   "zh": 670
+  },
+  "eratohoj": {
+   "en": 1,
+   "ja": 2,
+   "ko": 0,
+   "zh": 1068
+  },
+  "eratohok": {
+   "en": 0,
+   "ja": 11,
+   "ko": 0,
+   "zh": 2255
+  },
+  "eratohokaguya": {
+   "en": 0,
+   "ja": 1,
+   "ko": 0,
+   "zh": 1346
+  },
+  "eratoholoa": {
+   "en": 7,
+   "ja": 20,
+   "ko": 0,
+   "zh": 306
+  },
+  "eratohopm": {
+   "en": 1,
+   "ja": 4,
+   "ko": 0,
+   "zh": 1991
+  },
+  "eratohoreversedshokushupalace": {
+   "en": 0,
+   "ja": 1765,
+   "ko": 0,
+   "zh": 17
+  },
+  "eratohosb-koumakan": {
+   "en": 0,
+   "ja": 3,
+   "ko": 0,
+   "zh": 1515
+  },
+  "eratohoshokushupalace": {
+   "en": 0,
+   "ja": 150,
+   "ko": 0,
+   "zh": 1286
+  },
+  "eratohot": {
+   "en": 2,
+   "ja": 178,
+   "ko": 0,
+   "zh": 414
+  },
+  "eratohoymaem": {
+   "en": 1,
+   "ja": 1671,
+   "ko": 0,
+   "zh": 1450
+  },
+  "eratw-fgo": {
+   "en": 32,
+   "ja": 2461,
+   "ko": 0,
+   "zh": 350
+  },
+  "eratw-snake-code": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 233
+  },
+  "eratw-snake-full": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 233
+  },
+  "eratw-snake-lite": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 233
+  },
+  "eratype-moon": {
+   "en": 4,
+   "ja": 240,
+   "ko": 0,
+   "zh": 1726
+  },
+  "eravampire": {
+   "en": 1,
+   "ja": 271,
+   "ko": 0,
+   "zh": 1426
+  },
+  "erayabou": {
+   "en": 0,
+   "ja": 552,
+   "ko": 0,
+   "zh": 303
+  },
+  "gg-era-dac": {
+   "en": 48,
+   "ja": 14,
+   "ko": 0,
+   "zh": 19
+  },
+  "gg-era-inschoola-chinese": {
+   "en": 8,
+   "ja": 6,
+   "ko": 0,
+   "zh": 600
+  },
+  "gg-eraakumamaid": {
+   "en": 6,
+   "ja": 66,
+   "ko": 0,
+   "zh": 761
+  },
+  "gg-eraas": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 82
+  },
+  "gg-erablue-archive": {
+   "en": 9,
+   "ja": 10,
+   "ko": 0,
+   "zh": 46
+  },
+  "gg-erablue-resort": {
+   "en": 45,
+   "ja": 58,
+   "ko": 0,
+   "zh": 0
+  },
+  "gg-eracatsarnia": {
+   "en": 0,
+   "ja": 88,
+   "ko": 0,
+   "zh": 308
+  },
+  "gg-eraduo": {
+   "en": 4,
+   "ja": 15,
+   "ko": 0,
+   "zh": 92
+  },
+  "gg-eraeirintuu": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 314
+  },
+  "gg-erafgo-k": {
+   "en": 0,
+   "ja": 9,
+   "ko": 0,
+   "zh": 94
+  },
+  "gg-eragvt": {
+   "en": 6,
+   "ja": 19,
+   "ko": 0,
+   "zh": 510
+  },
+  "gg-erah": {
+   "en": 0,
+   "ja": 5,
+   "ko": 0,
+   "zh": 114
+  },
+  "gg-erahetar": {
+   "en": 0,
+   "ja": 1,
+   "ko": 0,
+   "zh": 222
+  },
+  "gg-eraidle": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 122
+  },
+  "gg-eraimascgpro": {
+   "en": 0,
+   "ja": 3,
+   "ko": 0,
+   "zh": 199
+  },
+  "gg-erajk": {
+   "en": 0,
+   "ja": 12,
+   "ko": 0,
+   "zh": 337
+  },
+  "gg-erajogio": {
+   "en": 0,
+   "ja": 1,
+   "ko": 0,
+   "zh": 298
+  },
+  "gg-erakgb": {
+   "en": 3,
+   "ja": 0,
+   "ko": 0,
+   "zh": 62
+  },
+  "gg-erakoumakanprotontr": {
+   "en": 0,
+   "ja": 24,
+   "ko": 0,
+   "zh": 224
+  },
+  "gg-eramakaipasture": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 255
+  },
+  "gg-eramaouex": {
+   "en": 4,
+   "ja": 2,
+   "ko": 0,
+   "zh": 75
+  },
+  "gg-eramobamasj": {
+   "en": 4,
+   "ja": 88,
+   "ko": 0,
+   "zh": 336
+  },
+  "gg-eraneonew": {
+   "en": 1,
+   "ja": 387,
+   "ko": 0,
+   "zh": 57
+  },
+  "gg-erapog": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 210
+  },
+  "gg-erar2r": {
+   "en": 136,
+   "ja": 185,
+   "ko": 0,
+   "zh": 4
+  },
+  "gg-erarl": {
+   "en": 1,
+   "ja": 2,
+   "ko": 0,
+   "zh": 411
+  },
+  "gg-erarl2": {
+   "en": 2,
+   "ja": 0,
+   "ko": 0,
+   "zh": 220
+  },
+  "gg-erarpg": {
+   "en": 4,
+   "ja": 0,
+   "ko": 0,
+   "zh": 70
+  },
+  "gg-erasas": {
+   "en": 2,
+   "ja": 0,
+   "ko": 0,
+   "zh": 126
+  },
+  "gg-erasekaq": {
+   "en": 16,
+   "ja": 20,
+   "ko": 0,
+   "zh": 42
+  },
+  "gg-erasqc-chinese": {
+   "en": 0,
+   "ja": 19,
+   "ko": 0,
+   "zh": 554
+  },
+  "gg-erasumireteru": {
+   "en": 0,
+   "ja": 115,
+   "ko": 0,
+   "zh": 449
+  },
+  "gg-eratohlovekh": {
+   "en": 5,
+   "ja": 0,
+   "ko": 0,
+   "zh": 109
+  },
+  "gg-eratohlover": {
+   "en": 4,
+   "ja": 3,
+   "ko": 0,
+   "zh": 33
+  },
+  "gg-eratohoj": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 409
+  },
+  "gg-eratohok": {
+   "en": 0,
+   "ja": 116,
+   "ko": 0,
+   "zh": 19
+  },
+  "gg-eratohok-geshe": {
+   "en": 0,
+   "ja": 116,
+   "ko": 0,
+   "zh": 23
+  },
+  "gg-eratoholoa": {
+   "en": 4,
+   "ja": 1,
+   "ko": 0,
+   "zh": 58
+  },
+  "gg-eratohopm": {
+   "en": 1,
+   "ja": 17,
+   "ko": 0,
+   "zh": 540
+  },
+  "gg-eratohoreversedshokushupalace": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 67
+  },
+  "gg-eratohosb-koumakan": {
+   "en": 5,
+   "ja": 13,
+   "ko": 0,
+   "zh": 269
+  },
+  "gg-eratohoshokushuhen": {
+   "en": 1,
+   "ja": 13,
+   "ko": 0,
+   "zh": 67
+  },
+  "gg-eratohoshokushupalace": {
+   "en": 1,
+   "ja": 3,
+   "ko": 0,
+   "zh": 256
+  },
+  "gg-eratohoymaem-chinese": {
+   "en": 10,
+   "ja": 0,
+   "ko": 0,
+   "zh": 93
+  },
+  "gg-eratw": {
+   "en": 1,
+   "ja": 0,
+   "ko": 0,
+   "zh": 257
+  },
+  "gg-eratw-fgo": {
+   "en": 1,
+   "ja": 16,
+   "ko": 0,
+   "zh": 113
+  },
+  "gg-eratw-sub-modding": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 233
+  },
+  "gg-eratype-moon": {
+   "en": 63,
+   "ja": 1,
+   "ko": 0,
+   "zh": 131
+  },
+  "gg-eravampire": {
+   "en": 1,
+   "ja": 1,
+   "ko": 0,
+   "zh": 633
+  },
+  "gg-erayabou": {
+   "en": 0,
+   "ja": 3,
+   "ko": 0,
+   "zh": 132
+  },
+  "gg-omo-tw": {
+   "en": 293,
+   "ja": 9,
+   "ko": 0,
+   "zh": 41
+  },
+  "gg-pops-tw": {
+   "en": 286,
+   "ja": 9,
+   "ko": 0,
+   "zh": 41
+  },
+  "gg-rorona": {
+   "en": 31,
+   "ja": 0,
+   "ko": 0,
+   "zh": 144
+  },
+  "gg-tohoprekoa": {
+   "en": 0,
+   "ja": 1,
+   "ko": 0,
+   "zh": 90
+  },
+  "gh-era-koumakan-protontr-flow": {
+   "en": 1,
+   "ja": 45,
+   "ko": 0,
+   "zh": 387
+  },
+  "gh-erark": {
+   "en": 0,
+   "ja": 10,
+   "ko": 0,
+   "zh": 154
+  },
+  "gh-eratohok": {
+   "en": 0,
+   "ja": 0,
+   "ko": 0,
+   "zh": 107
+  }
+ },
+ "generatedAt": "2026-12-13T12:52:02Z"
+}

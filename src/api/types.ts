@@ -138,7 +138,12 @@ export interface CatalogEntry {
   commitUrl: string | null;
   /** 多部件条目（代码 + 素材分仓）：空或缺省 = 只有 `downloadUrl` 一个包。 */
   parts?: CatalogPart[];
+  /** 打印文本的语言；null/缺省 = 没探到足够样品，不标。 */
+  lang?: CatalogLang | null;
 }
+
+/** 汉化三档按「日文残留在多少行」分，其余是原语种。 */
+export type CatalogLang = 'zhFull' | 'zhMost' | 'zhSome' | 'ja' | 'en' | 'ko';
 
 export interface CatalogPart {
   url: string;
