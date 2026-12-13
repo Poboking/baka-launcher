@@ -561,6 +561,17 @@ body {
   min-height: 100%;
 }
 
+/**
+ * 换页入场（见 `effects/jelly.ts`）：位移由共同的那条弹簧算，这里只钉住原点。
+ *
+ * 原点在**上沿中段**：从中心缩会显得整页往中间塌，上沿缩才像纸被托着压下去再弹起来。
+ * `will-change` 只在这 0.85 s 里有意义，JS 收工时连 class 一起摘掉。
+ */
+.view.is-jelly {
+  transform-origin: 50% 0;
+  will-change: transform;
+}
+
 /* 视图头现在是工具条，不是标题：标题在顶栏，这里只放计数与操作。 */
 .view-head,
 .detail-head {

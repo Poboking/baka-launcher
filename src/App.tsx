@@ -22,6 +22,7 @@ import Notices from './components/Notices';
 import TooltipLayer from './components/Tooltip';
 import ContextMenuLayer from './components/ContextMenu';
 import { useTheme } from './theme/ThemeProvider';
+import { jelly } from './effects/jelly';
 import {
   IconBack,
   IconFullscreen,
@@ -144,6 +145,8 @@ export default function App() {
    */
   const stageRef = useRef<HTMLElement | null>(null);
   const scrollMemory = useRef(new Map<string, number>());
+  /** 换页前那一个 `.view`（见 `navigate`）：它会在新页面挂上来之前多活一两帧。 */
+  const prevView = useRef<HTMLElement | null>(null);
   const routeKey = route.kind === 'instance' ? `instance:${route.id}` : route.kind;
 
   // 开发期把当前路由挂到根元素上：路由是 React 状态、不写 URL，`tools/debug.mjs scene`
@@ -156,7 +159,11 @@ export default function App() {
   const navigate = useCallback(
     (next: Route) => {
       const stage = stageRef.current;
-      if (stage) scrollMemory.current.set(routeKey, stage.scrollTop);
+      if (stage) {
+        scrollMemory.current.set(routeKey, stage.scrollTop);
+        // 换页前一帧那张纸：新页面挂上来之前它会多活一两帧，别把它当成"新的一页"去弹。
+        prevView.current = stage.querySelector<HTMLElement>('.view');
+      }
       setRoute(next);
     },
     [routeKey],
@@ -174,6 +181,55 @@ export default function App() {
       if (stageRef.current === stage && stage.scrollTop === 0) stage.scrollTop = target;
     });
     return () => cancelAnimationFrame(frame);
+  }, [routeKey]);
+
+  /**
+   * 换页那一拍的回弹（`effects/jelly.ts`）：库页是落地的那一页，不弹；其余页面都被"端上来"。
+   *
+   * 懒载视图的首帧只有 fallback——对着加载态弹一下，等真正内容挂上来又纹丝不动，
+   * 比不弹更糟。所以等 `.view` 真的出现在舞台里再放：先立刻试一次（chunk 已在缓存时
+   * 没有 mutation 可等），没有就守着 DOM 变更，2 s 还没等到就放弃。
+   */
+  const jellyStop = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    jellyStop.current?.();
+    jellyStop.current = null;
+    if (routeKey === 'library') return;
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    /**
+     * 等它站稳再放：懒载视图在 chunk 到齐那一刻会**重挂一次**（先 fallback、再真内容），
+     * 对着前一个节点起手，等画面真正出现时那个节点已经不在 DOM 里了——class 和内联
+     * transform 全落在被丢掉的那张纸上，屏幕上什么都没有。所以要求同一个节点连续两帧
+     * 都在，才认它是这一页。
+     */
+    let frame = 0;
+    let last: HTMLElement | null = null;
+    let seen: HTMLElement | null = null;
+    let stable = 0;
+    const deadline = performance.now() + 1600;
+
+    const poll = () => {
+      const view = stage.querySelector<HTMLElement>('.view');
+      stable = view && view === seen ? stable + 1 : 0;
+      seen = view;
+      // 同一节点连续两帧、且不是换页前那张纸——两个条件都满足才是"新的一页站稳了"。
+      if (view && stable >= 1 && view !== last && view !== prevView.current) {
+        last = view;
+        jellyStop.current?.();
+        jellyStop.current = jelly(view);
+        return;
+      }
+      if (performance.now() < deadline) frame = requestAnimationFrame(poll);
+    };
+    frame = requestAnimationFrame(poll);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      jellyStop.current?.();
+      jellyStop.current = null;
+    };
   }, [routeKey]);
 
   /**
