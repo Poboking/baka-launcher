@@ -96,6 +96,10 @@ body {
 }
 
 .ctx-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-9);
   padding: 5px 10px;
   border: 0;
   border-radius: 6px;
@@ -105,6 +109,25 @@ body {
   font-size: var(--text-sm);
   text-align: left;
   cursor: pointer;
+}
+
+/* 没有选区时的「剪切/复制」是死键：压灰而不是让玩家点一下才发现没反应。 */
+.ctx-item:disabled {
+  color: var(--color-text-tertiary);
+  background: transparent;
+  cursor: default;
+}
+
+.ctx-item:disabled:hover {
+  background: transparent;
+}
+
+/* 快捷键用等宽小字标在右侧：菜单本身就是"键盘动作的备忘录"。 */
+.ctx-key {
+  color: var(--color-text-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-wide);
 }
 
 .ctx-item:hover {
@@ -181,6 +204,12 @@ body {
 .pick-item.is-active {
   background: var(--color-accent);
   color: var(--color-on-accent);
+}
+
+/* 靠近窗口下沿时翻到触发键上方：列表被窗口裁掉一半等于盲选。 */
+.pick-list.drop-up {
+  top: auto;
+  bottom: calc(100% + var(--space-2));
 }
 
 /* ------------------------------- 骨架 ------------------------------- */
@@ -529,6 +558,7 @@ body {
 
 .view-head {
   min-height: 30px;
+  flex-wrap: wrap;
 }
 
 .detail-head {
@@ -577,7 +607,13 @@ body {
 
 .view-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-4);
+  margin-left: auto;
+}
+
+/* 头栏里的分段（任务筛选）靠右，和右侧那组按钮站在同一条线上。 */
+.view-head > .segmented {
   margin-left: auto;
 }
 
@@ -669,6 +705,19 @@ body {
 .button.danger:active:not(:disabled) {
   transform: translateY(1px);
   box-shadow: none;
+}
+
+/* 不可逆动作的确认键：整块实心红。红字白底（`.danger`）是"这一行里能删"，实心红是
+   "按下去就没了"——两者不该长成同一个样子。文字吃纸色，浅底/深底两套主题都过对比度。 */
+.button.danger-solid {
+  background: var(--color-danger);
+  border-width: var(--stroke-strong);
+  color: var(--color-background);
+  font-weight: var(--weight-semibold);
+}
+
+.button.danger-solid:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 86%, var(--color-ink));
 }
 
 .button.tiny {
@@ -1011,6 +1060,13 @@ body {
   padding-top: var(--space-1);
 }
 
+/* 一组按钮被同一个原因挡住时，把原因写在按钮上方一行。 */
+.panel-note {
+  flex-basis: 100%;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
 .path-line {
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
@@ -1329,6 +1385,11 @@ body {
   text-align: center;
 }
 
+.empty-inline > .muted {
+  margin-top: var(--space-3);
+  font-size: var(--text-sm);
+}
+
 .loading {
   padding: var(--space-20);
   color: var(--color-text-secondary);
@@ -1644,6 +1705,25 @@ body {
   font-size: var(--text-sm);
 }
 
+/* 一条带动作的提醒（索引过期、程序变过、数据目录在系统盘）：左侧一句话，右侧一个
+   当场能按的键。提醒如果只说不给出口，它就是一块噪声。 */
+.warn-line {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-5) var(--space-4) var(--space-7);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
+  background: var(--color-accent-soft);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-text-primary));
+  font-size: var(--text-sm);
+}
+
+.warn-line .button {
+  flex: none;
+  margin-left: auto;
+}
+
 .findings {
   margin: 0;
   padding: var(--space-4) var(--space-7) var(--space-4) var(--space-13);
@@ -1763,6 +1843,43 @@ body {
   font-size: var(--text-md);
 }
 
+/* 搜索框的清除键：不用 `type=search` 的原生小叉（那是系统画的另一张皮）。 */
+.search-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.search-wrap .search {
+  flex: 1;
+  padding-right: var(--space-12);
+}
+
+.search-clear {
+  position: absolute;
+  top: 50%;
+  right: var(--space-3);
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-md);
+  line-height: 1;
+  transform: translateY(-50%);
+  cursor: pointer;
+}
+
+.search-clear:hover {
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+
 .list-tools .search:focus {
   outline: none;
   background: var(--color-accent-soft);
@@ -1851,6 +1968,7 @@ body {
 }
 
 .log-body {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
@@ -1860,6 +1978,23 @@ body {
   background: var(--color-surface);
   box-shadow: var(--shadow-hard);
   padding: var(--space-5) var(--space-6);
+}
+
+/* 玩家往上翻着读的时候，新日志照样进——但不许把他拽回底部。留一颗"回到最新"，
+   按了才跟。 */
+.log-jump {
+  position: absolute;
+  right: var(--space-6);
+  bottom: var(--space-13);
+  padding: var(--space-2) var(--space-5);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-full);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
 }
 
 .log-hint {
@@ -2204,16 +2339,39 @@ body {
   outline: none;
 }
 
-.form-grid .segmented {
-  align-self: flex-start;
-  margin-left: 84px;
+/* 分段键跟着"类型"这个字段走，别让 flex 把它拉满整行——那颗长条会被误读成输入框。 */
+.field > .segmented {
+  justify-self: start;
+}
+
+/* 表单级说明：还差哪几项、公钥是什么形状。写在提交键上方，不弹错误面。 */
+.form-hint {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.form-hint.is-bad {
+  color: var(--color-danger);
 }
 
 .workshop-search {
   display: flex;
   gap: var(--space-4);
   align-items: center;
-  max-width: 420px;
+  max-width: 560px;
+}
+
+.workshop-search .found {
+  flex: none;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.workshop-search .search-wrap input {
+  flex: 1;
+  padding-right: var(--space-12);
 }
 
 .workshop-search input {
@@ -2235,6 +2393,16 @@ body {
 /* ------------------------------- 可访问性 ------------------------------- */
 /* 键盘焦点统一由 token 定义；鼠标点击不出现，避免三端原生 focus 外观分叉。 */
 :focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: var(--space-1);
+}
+
+/* 文本框的聚焦反馈本来是"纸色变暖"（`:focus`），鼠标看得懂，键盘却差一条清晰的边。
+   这里只补 `:focus-visible`，不动鼠标态。 */
+.list-tools .search:focus-visible,
+.workshop-search input:focus-visible,
+.install-search:focus-visible,
+.ask-input:focus-visible {
   outline: 2px solid var(--color-focus-ring);
   outline-offset: var(--space-1);
 }
@@ -2383,6 +2551,13 @@ body {
 .ask-input:focus {
   outline: none;
   background: var(--color-accent-soft);
+}
+
+/* 输入框就地报错：空白名字不提交，也不把对话框直接关掉。 */
+.ask-error {
+  margin: calc(var(--space-6) * -1) 0 var(--space-6);
+  color: var(--color-danger);
+  font-size: var(--text-sm);
 }
 
 /* ---------------------------- 数据目录条 ---------------------------- */

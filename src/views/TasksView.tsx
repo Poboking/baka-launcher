@@ -8,9 +8,28 @@ import { tasks as taskApi } from '../api/client';
 import { useAsk } from '../components/Ask';
 import { copy, errorDetail, errorHeadline, f, kindText, taskLine, taskStateText } from '../copy';
 import { useProgressChase } from '../effects/chase';
-import { formatDate } from '../lib/format';
+import { useNow } from '../lib/clock';
+import { formatDate, formatElapsed } from '../lib/format';
 import { refreshTasks, reportFrom, useLibrary, useTasks } from '../store/launcher';
 import type { TaskDto } from '../api/types';
+
+type Filter = 'all' | 'active' | 'finished';
+
+/**
+ * 一条任务跑了多久。结束的用 `endedAt - startedAt` 定死；在跑的跟着共享时钟走，
+ * 但只在真在跑时才订阅——已结束的行不该继续唤醒任何东西。
+ */
+function Duration({ task }: { task: TaskDto }) {
+  const running = task.state === 'queued' || task.state === 'running';
+  const now = useNow(running && Boolean(task.startedAt));
+  const started = task.startedAt ? Date.parse(task.startedAt) : Number.NaN;
+  if (Number.isNaN(started)) return null;
+  const end = task.endedAt ? Date.parse(task.endedAt) : now;
+  const ms = end - started;
+  // 一秒以内不值得占一格：装包这种任务开始和结束挨得很近。
+  if (!Number.isFinite(ms) || ms < 1000) return null;
+  return <span className="mono">{formatElapsed(ms)}</span>;
+}
 
 /**
  * 一条任务的进度条。单独成组件只为一件事：钩子不能写在 `map` 里。
@@ -44,6 +63,7 @@ export default function TasksView() {
   const { all } = useTasks();
   const { items } = useLibrary();
   const [busy, setBusy] = useState<string | null>(null);
+  const [filter, setFilter] = useState<Filter>('all');
   const ask = useAsk();
 
   const cancel = async (taskId: string) => {
@@ -59,14 +79,15 @@ export default function TasksView() {
   };
 
   // 实例删了就别拿 UUID 当名字糊在界面上。
-  const nameOf = (instanceId: string | null) =>
-    instanceId
-      ? (items.find((item) => item.id === instanceId)?.name ?? copy.tasks.goneInstance)
-      : '—';
+  const nameOf = (instanceId: string) =>
+    items.find((item) => item.id === instanceId)?.name ?? copy.tasks.goneInstance;
 
+  const active = all.filter((task) => task.state === 'queued' || task.state === 'running');
   const finished = all.filter((task) => task.state !== 'queued' && task.state !== 'running');
+  const shown = filter === 'active' ? active : filter === 'finished' ? finished : all;
+
   const clearFinished = async () => {
-    if (!(await ask.confirm(copy.tasks.clearConfirm))) return;
+    if (!(await ask.confirm(copy.tasks.clearConfirm, { danger: true }))) return;
     setBusy('clear');
     try {
       await taskApi.clearFinished();
@@ -82,6 +103,25 @@ export default function TasksView() {
     <div className="view">
       <header className="view-head">
         <span className="view-sub">{f(copy.tasks.count, { count: all.length })}</span>
+        {all.length > 0 && (
+          <div className="segmented" role="group" aria-label={copy.tasks.title}>
+            {(['all', 'active', 'finished'] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={filter === option ? 'seg is-active' : 'seg'}
+                aria-pressed={filter === option}
+                onClick={() => setFilter(option)}
+              >
+                {option === 'all'
+                  ? copy.tasks.filterAll
+                  : option === 'active'
+                    ? copy.tasks.filterActive
+                    : copy.tasks.filterFinished}
+              </button>
+            ))}
+          </div>
+        )}
         {finished.length > 0 && (
           <button
             className="button ghost tiny"
@@ -93,30 +133,42 @@ export default function TasksView() {
         )}
       </header>
 
-      {all.length === 0 && <div className="empty-inline">{copy.tasks.empty}</div>}
+      {all.length === 0 && (
+        <div className="empty-inline">
+          <div>{copy.tasks.empty}</div>
+          <div className="muted">{copy.tasks.emptyHint}</div>
+        </div>
+      )}
 
-      {all.length > 0 && (
-        <ul className={all.length > 60 ? 'rows long' : 'rows'}>
-          {all.map((task) => {
+      {all.length > 0 && shown.length === 0 && (
+        <div className="empty-inline">
+          {filter === 'active' ? copy.tasks.emptyActive : copy.tasks.emptyFinished}
+        </div>
+      )}
+
+      {shown.length > 0 && (
+        <ul className={shown.length > 60 ? 'rows long' : 'rows'}>
+          {shown.map((task) => {
             const percent =
               task.progress && task.progress.total > 0
                 ? Math.min(100, Math.floor((task.progress.done / task.progress.total) * 100))
                 : null;
-            const active = task.state === 'queued' || task.state === 'running';
+            const running = task.state === 'queued' || task.state === 'running';
             return (
               <li key={task.id} className={`row-item task-${task.state}`}>
                 <div className="row-main">
                   <div className="row-title">
                     <span>{kindText(task.kind)}</span>
-                    <span className="muted">{nameOf(task.instanceId)}</span>
+                    {task.instanceId && <span className="muted">{nameOf(task.instanceId)}</span>}
                     <span className={`pill state-${task.state}`}>{taskStateText(task.state)}</span>
                   </div>
                   <div className="row-sub">
                     <span>{taskLine(task)}</span>
+                    <Duration task={task} />
                     {percent !== null && <span className="mono">{percent}%</span>}
                     <span>{formatDate(task.createdAt)}</span>
                   </div>
-                  {percent !== null && active && <TaskBar percent={percent} />}
+                  {percent !== null && running && <TaskBar percent={percent} />}
                   {task.state === 'failed' && task.error && (
                     <p className="row-error">{errorHeadline(task.error)}</p>
                   )}
@@ -143,13 +195,13 @@ export default function TasksView() {
                   )}
                 </div>
                 <div className="row-actions">
-                  {active && task.cancellable && (
+                  {running && task.cancellable && (
                     <button
                       className="button tiny"
                       onClick={() => void cancel(task.id)}
                       disabled={busy === task.id}
                     >
-                      {copy.tasks.cancel}
+                      {busy === task.id ? copy.tasks.cancelling : copy.tasks.cancel}
                     </button>
                   )}
                 </div>

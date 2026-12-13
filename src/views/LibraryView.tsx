@@ -6,13 +6,14 @@
  */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { process as processApi } from '../api/client';
+import { process as processApi, tasks as taskApi } from '../api/client';
 import { complete, launch } from '../effects/sakuga';
 import { useProgressChase } from '../effects/chase';
 import type { InstanceDto } from '../api/types';
 import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
 import brand from '../assets/brand.png';
-import { formatDate, lastSegment } from '../lib/format';
+import { elapsedSince, useNow } from '../lib/clock';
+import { formatDate, formatElapsed, lastSegment } from '../lib/format';
 import { toneOf } from '../lib/tone';
 import {
   refreshLibrary,
@@ -52,6 +53,7 @@ function InstanceRow({
   const status = useProcess(item.id);
   const task = useTaskFor(item.id);
   const [busy, setBusy] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
 
   const state = status?.state ?? item.state;
   const running = state === 'running' || state === 'starting' || state === 'stopping';
@@ -63,6 +65,9 @@ function InstanceRow({
       ? Math.min(99, Math.floor((progress.done / progress.total) * 100))
       : null;
   const initial = Array.from(item.name)[0] ?? 'ば';
+
+  // 运行时长：只在真的在跑时订那只共享时钟（静息行零定时器）。
+  const now = useNow(running && Boolean(status?.startedAt));
 
   // 进度条：宿主按 10 Hz 抛数字，条按"每秒最多 90%、最少 12%"去追——跳变也是骑着走的，
   // 不会"啪"地闪过去。宽度逐帧写进 DOM，不进 state（否则整行每帧重渲染）。
@@ -101,6 +106,20 @@ function InstanceRow({
     }
   };
 
+  /** 行内取消：装包/复制/修复跑在这一行上，退出口就该在这一行上，不必去任务页找。 */
+  const cancelTask = async () => {
+    if (!task) return;
+    setCancelling(true);
+    try {
+      await taskApi.cancel(task.id);
+      await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   return (
     <li className="inst" ref={rowRef} style={{ '--tone': toneOf(item) } as CSSProperties}>
       <span className="inst-mark" aria-hidden="true">
@@ -127,12 +146,26 @@ function InstanceRow({
           ) : (
             <span>{copy.library.never}</span>
           )}
-          {item.lastLaunchedAt && (
-            <span>
-              {f(copy.library.lastLaunched, { time: formatDate(item.lastLaunchedAt) })}
+          {/* 跑着的时候「上次启动」指的就是这一次，再写一遍等于自相矛盾：
+              这一格换成「已运行」，PID 退进提示（排障时才要）。 */}
+          {running && status?.startedAt ? (
+            <span
+              className="mono"
+              data-tip={status.pid ? f(copy.library.pid, { pid: status.pid }) : undefined}
+            >
+              {f(copy.library.running, {
+                time: formatElapsed(elapsedSince(status.startedAt, now)),
+              })}
             </span>
+          ) : (
+            // 「从未启动」旁边再挂一个「上次启动」会自相矛盾；只信次数，时间只在真跑过时才有意义。
+            item.launchCount > 0 &&
+            item.lastLaunchedAt && (
+              <span>
+                {f(copy.library.lastLaunched, { time: formatDate(item.lastLaunchedAt) })}
+              </span>
+            )
           )}
-          {running && status?.pid && <span>{f(copy.library.pid, { pid: status.pid })}</span>}
         </div>
 
         {task && (
@@ -149,6 +182,16 @@ function InstanceRow({
                 <span className="task-bar" ref={barRef} />
               </span>
             )}
+            {task.cancellable && (
+              <button
+                type="button"
+                className="button tiny ghost"
+                onClick={() => void cancelTask()}
+                disabled={cancelling}
+              >
+                {cancelling ? copy.tasks.cancelling : copy.actions.cancel}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -159,13 +202,16 @@ function InstanceRow({
           onClick={(event) => void toggle(event.currentTarget)}
           disabled={busy || locked || removing || item.state !== 'ready'}
         >
-          {running
-            ? busy
-              ? copy.state.stopping
-              : copy.actions.stop
-            : busy
-              ? copy.state.starting
-              : copy.actions.start}
+          {/* 被数据目录迁移挡住时，按钮自己说清楚为什么按不动——灰键不给理由是死路。 */}
+          {locked
+            ? copy.storage.migrating
+            : running
+              ? busy
+                ? copy.state.stopping
+                : copy.actions.stop
+              : busy
+                ? copy.state.starting
+                : copy.actions.start}
         </button>
         <button className="button compact ghost" onClick={onOpen} disabled={removing}>
           {copy.actions.details}
@@ -187,7 +233,7 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     const needle = query.trim().toLowerCase();
     const list = needle
       ? items.filter((item) =>
-          `${item.name} ${item.gameId} ${item.executable.relativePath}`
+          `${item.name} ${item.gameId} ${item.executable.relativePath} ${item.sourceRoot ?? ''}`
             .toLowerCase()
             .includes(needle),
         )
@@ -217,19 +263,42 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
 
       {crowded && (
         <div className="list-tools">
-          <input
-            className="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={copy.library.search}
-            aria-label={copy.library.search}
-          />
+          <div className="search-wrap">
+            <input
+              className="search"
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                // Esc 只清搜索，不冒泡成「返回上一级」。
+                if (event.key === 'Escape' && query) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setQuery('');
+                }
+              }}
+              placeholder={copy.library.search}
+              aria-label={copy.library.search}
+            />
+            {query && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label={copy.library.searchClear}
+                data-tip={copy.library.searchClear}
+                onClick={() => setQuery('')}
+              >
+                ×
+              </button>
+            )}
+          </div>
           <div className="segmented">
             {(['recent', 'name'] as const).map((option) => (
               <button
                 key={option}
                 type="button"
                 className={sort === option ? 'seg is-active' : 'seg'}
+                aria-pressed={sort === option}
                 onClick={() => setSort(option)}
               >
                 {option === 'recent' ? copy.library.sortRecent : copy.library.sortName}

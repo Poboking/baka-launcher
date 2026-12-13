@@ -242,8 +242,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     truncated: false,
   }),
   launcher_log_export: () => null,
-  launcher_saves_list: () => ({ entries: [], roots: [], warnings: [], sourcePending: 2 }),
-  launcher_saves_backups: () => [],
+  launcher_save_list: () => ({ entries: [], roots: [], warnings: [], sourcePending: 2 }),
+  launcher_save_backups: () => [],
   launcher_content_list: () => [
     {
       manifest: {

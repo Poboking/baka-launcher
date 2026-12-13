@@ -4,41 +4,56 @@
  * 「恢复」永远先自动备份当前存档（宿主保证），所以这里只弹一句确认。
  */
 import { useCallback, useEffect, useState } from 'react';
-import { pick, saves as saveApi } from '../../api/client';
+import { library as libraryApi, pick, saves as saveApi } from '../../api/client';
 import type { SaveBackup, SaveImportPlan, SaveListing } from '../../api/types';
 import { useAsk } from '../../components/Ask';
+import Loading from '../../components/Loading';
+import Modal from '../../components/Modal';
 import { copy, f } from '../../copy';
-import { backupReasonText, savesCopy } from '../../copy/detail';
+import { backupReasonText, detailCopy, savesCopy } from '../../copy/detail';
 import { formatBytes, formatDate } from '../../lib/format';
-import { refreshTasks, reportFrom } from '../../store/launcher';
+import { notify, refreshTasks, reportFrom } from '../../store/launcher';
 
 export default function SavesPanel({
   instanceId,
   revision,
   running,
+  canReveal,
 }: {
   instanceId: string;
   revision: string;
   running: boolean;
+  canReveal: boolean;
 }) {
   const [listing, setListing] = useState<SaveListing | null>(null);
+  const [listingFailed, setListingFailed] = useState(false);
   const [backups, setBackups] = useState<SaveBackup[] | null>(null);
+  const [backupsFailed, setBackupsFailed] = useState(false);
   const [plan, setPlan] = useState<SaveImportPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const ask = useAsk();
 
   const load = useCallback(async () => {
-    try {
-      const [nextListing, nextBackups] = await Promise.all([
-        saveApi.list(instanceId),
-        saveApi.backups(instanceId),
-      ]);
-      setListing(nextListing);
-      setBackups(nextBackups);
-    } catch (raw) {
-      reportFrom(raw);
-      setListing({ entries: [], roots: [], warnings: [], sourcePending: 0 });
+    // 两半分开算：备份读失败不该把"当前存档"一起改写成"没有存档"——那是在撒谎。
+    const [listingResult, backupsResult] = await Promise.allSettled([
+      saveApi.list(instanceId),
+      saveApi.backups(instanceId),
+    ]);
+    if (listingResult.status === 'fulfilled') {
+      setListing(listingResult.value);
+      setListingFailed(false);
+    } else {
+      reportFrom(listingResult.reason);
+      setListing(null);
+      setListingFailed(true);
+    }
+    if (backupsResult.status === 'fulfilled') {
+      setBackups(backupsResult.value);
+      setBackupsFailed(false);
+    } else {
+      reportFrom(backupsResult.reason);
       setBackups([]);
+      setBackupsFailed(true);
     }
   }, [instanceId]);
 
@@ -74,7 +89,12 @@ export default function SavesPanel({
   };
 
   const remove = async (backupItem: SaveBackup) => {
-    if (!(await ask.confirm(f(savesCopy.deleteConfirm, { label: backupItem.label })))) return;
+    if (
+      !(await ask.confirm(f(savesCopy.deleteConfirm, { label: backupItem.label }), {
+        danger: true,
+      }))
+    )
+      return;
     setBusy(true);
     try {
       await saveApi.deleteBackup(instanceId, backupItem.id);
@@ -117,11 +137,21 @@ export default function SavesPanel({
   const exportAll = async () => {
     setBusy(true);
     try {
-      await saveApi.export(instanceId);
+      // 导出成功 = 磁盘上多了一个文件。不把路径说出来，玩家点完只有"什么都没发生"。
+      const path = await saveApi.export(instanceId);
+      if (path) notify('ok', f(savesCopy.exported, { path }));
     } catch (raw) {
       reportFrom(raw);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const openBackups = async () => {
+    try {
+      await libraryApi.openFolder(instanceId, 'backups');
+    } catch (raw) {
+      reportFrom(raw);
     }
   };
 
@@ -141,17 +171,43 @@ export default function SavesPanel({
 
   const entries = listing?.entries ?? [];
   const totalBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  if (listing === null) {
+    // 读失败 ≠ 没有存档。前者要给重试，后者才配一句「没有存档」。
+    return (
+      <div className="stack">
+        {listingFailed ? (
+          <div className="empty-inline">
+            <div>{savesCopy.readFailed}</div>
+            <button className="button ghost tiny" onClick={() => void load()}>
+              {copy.actions.retry}
+            </button>
+          </div>
+        ) : (
+          <Loading />
+        )}
+        {ask.node}
+      </div>
+    );
+  }
 
   return (
     <div className="stack">
       <div className="toolbar">
-        <button className="button primary" onClick={() => void backup()} disabled={busy || running}>
+        <button
+          className="button primary"
+          onClick={() => void backup()}
+          disabled={busy || running || entries.length === 0}
+        >
           {savesCopy.backupAll}
         </button>
         <button className="button ghost" onClick={() => void startImport()} disabled={busy || running}>
           {copy.actions.import}
         </button>
-        <button className="button ghost" onClick={() => void exportAll()} disabled={busy}>
+        <button
+          className="button ghost"
+          onClick={() => void exportAll()}
+          disabled={busy || entries.length === 0}
+        >
           {copy.actions.export}
         </button>
         {(listing?.sourcePending ?? 0) > 0 && (
@@ -159,12 +215,18 @@ export default function SavesPanel({
             {f(savesCopy.adoptSource, { count: listing?.sourcePending ?? 0 })}
           </button>
         )}
+        {canReveal && (
+          <button className="button ghost" onClick={() => void openBackups()} disabled={busy}>
+            {copy.actions.openBackups}
+          </button>
+        )}
         <span className="muted">
           {f(savesCopy.entries, { count: entries.length })} · {formatBytes(totalBytes)}
         </span>
+        {running && <span className="muted">{detailCopy.stopFirst}</span>}
       </div>
 
-      {listing && listing.warnings.length > 0 && (
+      {listing.warnings.length > 0 && (
         <ul className="findings">
           {listing.warnings.map((warning) => (
             <li key={warning} className="muted">
@@ -215,8 +277,11 @@ export default function SavesPanel({
         )}
       </h3>
 
-      {backups !== null && backups.length === 0 && (
-        <div className="empty-inline">{savesCopy.noBackups}</div>
+      {backupsFailed ? (
+        <div className="empty-inline">{savesCopy.backupsFailed}</div>
+      ) : (
+        backups !== null &&
+        backups.length === 0 && <div className="empty-inline">{savesCopy.noBackups}</div>
       )}
 
       {backups !== null && backups.length > 0 && (
@@ -258,41 +323,39 @@ export default function SavesPanel({
       )}
 
       {plan && (
-        <div className="overlay" role="dialog" aria-modal="true">
-          <div className="dialog">
-            <h2>{savesCopy.importTitle}</h2>
-            <div className="plan">
-              <div>
-                {f(savesCopy.importPlan, {
-                  count: plan.entryCount,
-                  size: formatBytes(plan.totalBytes),
-                })}
+        <Modal label={savesCopy.importTitle} onClose={() => setPlan(null)}>
+          <h2>{savesCopy.importTitle}</h2>
+          <div className="plan">
+            <div>
+              {f(savesCopy.importPlan, {
+                count: plan.entryCount,
+                size: formatBytes(plan.totalBytes),
+              })}
+            </div>
+            {plan.overwrites.length > 0 && (
+              <div className="bad">
+                {f(savesCopy.importOverwrite, { count: plan.overwrites.length })}
               </div>
-              {plan.overwrites.length > 0 && (
-                <div className="bad">
-                  {f(savesCopy.importOverwrite, { count: plan.overwrites.length })}
-                </div>
-              )}
-            </div>
-            {plan.warnings.length > 0 && (
-              <ul className="findings">
-                {plan.warnings.map((warning) => (
-                  <li key={warning} className="muted">
-                    {warning}
-                  </li>
-                ))}
-              </ul>
             )}
-            <div className="row">
-              <button className="button primary" onClick={() => void applyImport()} disabled={busy}>
-                {copy.actions.import}
-              </button>
-              <button className="button ghost" onClick={() => setPlan(null)}>
-                {copy.actions.cancel}
-              </button>
-            </div>
           </div>
-        </div>
+          {plan.warnings.length > 0 && (
+            <ul className="findings">
+              {plan.warnings.map((warning) => (
+                <li key={warning} className="muted">
+                  {warning}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="row">
+            <button className="button primary" onClick={() => void applyImport()} disabled={busy || running}>
+              {copy.actions.import}
+            </button>
+            <button className="button ghost" onClick={() => setPlan(null)} disabled={busy}>
+              {copy.actions.cancel}
+            </button>
+          </div>
+        </Modal>
       )}
       {ask.node}
     </div>

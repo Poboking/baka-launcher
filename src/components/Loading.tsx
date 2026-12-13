@@ -58,5 +58,9 @@ export default function Loading({ variant = 'plain' }: { variant?: Variant }) {
     );
   }
 
-  return <div className="loading">{copy.dialog.loading}</div>;
+  return (
+    <div className="loading" role="status">
+      {copy.dialog.loading}
+    </div>
+  );
 }

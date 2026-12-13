@@ -24,7 +24,23 @@ interface NoticeState {
 const store = createNoticeStore();
 let seq = 0;
 /** 同一条文案连播时只留一条：重复点同一个按钮不该叠出一摞一样的条。 */
-const TIMEOUT_MS = 4500;
+const MIN_TIMEOUT_MS = 4500;
+const MAX_TIMEOUT_MS = 9000;
+/** 计时器按 id 存：鼠标停在纸条上时要把这一条的时间冻住，不能被别的条顶掉。 */
+const timers = new Map<number, number>();
+
+/**
+ * 一句话该留多久。固定 4.5 秒对「已保存」够用，对一条带完整路径的回执太短——
+ * 玩家刚看清开头，条就没了。按字数给，封顶 9 秒，免得长错误一直赖着。
+ */
+function durationFor(text: string) {
+  return Math.min(MAX_TIMEOUT_MS, Math.max(MIN_TIMEOUT_MS, 2200 + text.length * 90));
+}
+
+function schedule(id: number, text: string) {
+  const timer = window.setTimeout(() => dismissNotice(id), durationFor(text));
+  timers.set(id, timer);
+}
 
 function createNoticeStore() {
   let snapshot: NoticeState = { items: [] };
@@ -48,7 +64,26 @@ function createNoticeStore() {
 }
 
 export function dismissNotice(id: number) {
+  const timer = timers.get(id);
+  if (timer !== undefined) {
+    window.clearTimeout(timer);
+    timers.delete(id);
+  }
   store.set({ items: store.get().items.filter((item) => item.id !== id) });
+}
+
+/** 玩家在读这条（悬停/键盘聚焦）：把自走计时停掉，读完再走。 */
+export function holdNotice(id: number) {
+  const timer = timers.get(id);
+  if (timer === undefined) return;
+  window.clearTimeout(timer);
+  timers.delete(id);
+}
+
+export function releaseNotice(id: number, text: string) {
+  if (timers.has(id)) return;
+  if (!store.get().items.some((item) => item.id === id)) return;
+  schedule(id, text);
 }
 
 export function notify(tone: NoticeTone, text: string) {
@@ -61,7 +96,7 @@ export function notify(tone: NoticeTone, text: string) {
   const id = ++seq;
   // 最多摞三条：再多就盖住页面了，玩家也读不过来。
   store.set({ items: [...kept, { id, tone, text: trimmed }].slice(-3) });
-  window.setTimeout(() => dismissNotice(id), TIMEOUT_MS);
+  schedule(id, trimmed);
 }
 
 export function useNotices() {

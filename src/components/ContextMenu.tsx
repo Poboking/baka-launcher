@@ -4,6 +4,12 @@ import { copy } from '../copy';
 interface MenuState {
   x: number;
   y: number;
+  /** 输入框里有没有选中：剪切/复制在没有选区时是死键，别让它看起来可点。 */
+  hasSelection: boolean;
+  /** 只读输入框：粘贴会静默失败。 */
+  readOnly: boolean;
+  /** 选中的正文（日志、报错详情）。和输入框走两套动作：这里只能复制。 */
+  selection?: string;
 }
 
 /**
@@ -18,19 +24,37 @@ interface MenuState {
  */
 export default function ContextMenuLayer() {
   const [menu, setMenu] = useState<MenuState | null>(null);
-  const [pos, setPos] = useState<MenuState | null>(null);
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onContext = (event: MouseEvent) => {
       event.preventDefault();
       const target = event.target as Element | null;
-      const field = target?.closest?.('input, textarea');
+      const field = target?.closest?.('input, textarea') as
+        | HTMLInputElement
+        | HTMLTextAreaElement
+        | null;
       if (!field) {
-        setMenu(null);
+        // 正文（日志、报错详情）里的选中文字：系统菜单被我们全局干掉了，
+        // 不给一个复制出口，等于把"把这段错误贴给作者"这条路一起删了。
+        const selection = window.getSelection()?.toString().trim() ?? '';
+        if (!selection) {
+          setMenu(null);
+          return;
+        }
+        setMenu({ x: event.clientX, y: event.clientY, hasSelection: true, readOnly: true, selection });
+        setPos({ x: event.clientX, y: event.clientY });
         return;
       }
-      setMenu({ x: event.clientX, y: event.clientY });
+      const start = field.selectionStart ?? 0;
+      const end = field.selectionEnd ?? 0;
+      setMenu({
+        x: event.clientX,
+        y: event.clientY,
+        hasSelection: end > start,
+        readOnly: field.readOnly || field.disabled,
+      });
       setPos({ x: event.clientX, y: event.clientY });
     };
     document.addEventListener('contextmenu', onContext);
@@ -108,19 +132,59 @@ export default function ContextMenuLayer() {
       onMouseDown={(event) => event.preventDefault()}
       role="menu"
     >
-      <button type="button" className="ctx-item" role="menuitem" onClick={run('cut')}>
-        {copy.menu.cut}
-      </button>
-      <button type="button" className="ctx-item" role="menuitem" onClick={run('copy')}>
-        {copy.menu.copy}
-      </button>
-      <button type="button" className="ctx-item" role="menuitem" onClick={() => void paste()}>
-        {copy.menu.paste}
-      </button>
-      <span className="ctx-rule" aria-hidden="true" />
-      <button type="button" className="ctx-item" role="menuitem" onClick={run('selectAll')}>
-        {copy.menu.selectAll}
-      </button>
+      {menu.selection ? (
+        <button
+          type="button"
+          className="ctx-item"
+          role="menuitem"
+          onClick={() => {
+            // 复制的是文档选区本身；selection 只用来决定弹不弹这张纸。
+            document.execCommand('copy');
+            setMenu(null);
+          }}
+        >
+          {copy.menu.copy}
+          <kbd className="ctx-key">Ctrl+C</kbd>
+        </button>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="ctx-item"
+            role="menuitem"
+            disabled={menu.readOnly || !menu.hasSelection}
+            onClick={run('cut')}
+          >
+            {copy.menu.cut}
+            <kbd className="ctx-key">Ctrl+X</kbd>
+          </button>
+          <button
+            type="button"
+            className="ctx-item"
+            role="menuitem"
+            disabled={!menu.hasSelection}
+            onClick={run('copy')}
+          >
+            {copy.menu.copy}
+            <kbd className="ctx-key">Ctrl+C</kbd>
+          </button>
+          <button
+            type="button"
+            className="ctx-item"
+            role="menuitem"
+            disabled={menu.readOnly}
+            onClick={() => void paste()}
+          >
+            {copy.menu.paste}
+            <kbd className="ctx-key">Ctrl+V</kbd>
+          </button>
+          <span className="ctx-rule" aria-hidden="true" />
+          <button type="button" className="ctx-item" role="menuitem" onClick={run('selectAll')}>
+            {copy.menu.selectAll}
+            <kbd className="ctx-key">Ctrl+A</kbd>
+          </button>
+        </>
+      )}
     </div>
   );
 }

@@ -7,9 +7,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { logs as logApi } from '../../api/client';
 import type { GameLog, LogPage, LogSession } from '../../api/types';
+import Loading from '../../components/Loading';
 import { copy, f } from '../../copy';
 import { formatBytes, formatDate } from '../../lib/format';
-import { reportFrom } from '../../store/launcher';
+import { notify, reportFrom } from '../../store/launcher';
 
 /** 实时日志在内存里最多留这么多，再多就丢头部（快照还能重新读）。 */
 const LIVE_MAX = 192 * 1024;
@@ -29,21 +30,34 @@ export default function LogsPanel({
   revision: string;
 }) {
   const [sessions, setSessions] = useState<LogSession[] | null>(null);
+  const [sessionsFailed, setSessionsFailed] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [page, setPage] = useState<LogPage | null>(null);
   const [gameLog, setGameLog] = useState<GameLog | null>(null);
   const [stream, setStream] = useState<'stdout' | 'stderr'>('stdout');
   const bodyRef = useRef<HTMLPreElement | null>(null);
   const [live, setLive] = useState('');
+  /**
+   * 是否跟着尾部走。玩家往上翻着读旧行时，新日志照样追加，但**不许**把他拽回底部——
+   * 以前的实现无条件 `scrollTop = scrollHeight`，等于每来一行就把人的阅读位置抢走一次。
+   * 滚动条拖回底部（或按「回到最新」）才重新粘住。
+   */
+  const [stick, setStick] = useState(true);
 
   const loadSessions = useCallback(async () => {
     try {
       const list = await logApi.sessions(instanceId);
       setSessions(list);
-      setSelected((current) => current ?? list[0]?.id ?? null);
+      setSessionsFailed(false);
+      // 选中的那次被清理了就换最近一次；选中的还在就别动——玩家可能正读到一半。
+      setSelected((current) =>
+        current && list.some((session) => session.id === current) ? current : (list[0]?.id ?? null),
+      );
     } catch (raw) {
       reportFrom(raw);
-      setSessions([]);
+      // 读失败保持 null（显示重试），不要伪装成「没有日志」。
+      setSessions(null);
+      setSessionsFailed(true);
     }
   }, [instanceId]);
 
@@ -82,10 +96,18 @@ export default function LogsPanel({
 
   const exportLog = async () => {
     try {
-      await logApi.export(instanceId, selected ?? undefined);
+      // 导出会静默写一个文件：路径说出来，玩家才知道去哪儿找。
+      const path = await logApi.export(instanceId, selected ?? undefined);
+      if (path) notify('ok', f(copy.logs.exported, { path }));
     } catch (raw) {
       reportFrom(raw);
     }
+  };
+
+  const jumpToLatest = () => {
+    const node = bodyRef.current;
+    setStick(true);
+    if (node) node.scrollTop = node.scrollHeight;
   };
 
   const chunk = page?.chunks.find((item) => item.stream === stream) ?? null;
@@ -126,11 +148,22 @@ export default function LogsPanel({
     (name === stream && live.length > 0) ||
     (page?.chunks.some((item) => item.stream === name) ?? false);
 
-  // 跟着新内容走到底（快照换了、实时块到了都算）。
+  // 当前流是空的、另一条有内容（Emuera 的 GUI 运行时几乎只写 stderr 或只写战报文件）：
+  // 自动切到有字的那条，别让玩家先看一屏「这次运行没有输出」再自己去点。
+  useEffect(() => {
+    if (!page) return;
+    if (page.chunks.some((item) => item.stream === stream && item.text.length > 0)) return;
+    const other = page.chunks.find((item) => item.text.length > 0);
+    if (other && other.stream !== stream) {
+      setStream(other.stream === 'stderr' ? 'stderr' : 'stdout');
+    }
+  }, [page, stream]);
+
+  // 跟着新内容走到底——只在玩家本来就在底部时。
   useEffect(() => {
     const node = bodyRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
-  }, [text, stream]);
+    if (node && stick) node.scrollTop = node.scrollHeight;
+  }, [text, stream, stick]);
 
   return (
     <div className="stack">
@@ -158,6 +191,18 @@ export default function LogsPanel({
         )}
       </div>
 
+      {sessions === null &&
+        (sessionsFailed ? (
+          <div className="empty-inline">
+            <div>{copy.logs.readFailed}</div>
+            <button className="button ghost tiny" onClick={() => void loadSessions()}>
+              {copy.actions.retry}
+            </button>
+          </div>
+        ) : (
+          <Loading />
+        ))}
+
       {sessions !== null && sessions.length === 0 && (
         <div className="empty-inline">{copy.logs.empty}</div>
       )}
@@ -169,9 +214,15 @@ export default function LogsPanel({
               <li key={session.id}>
                 <button
                   className={session.id === selected ? 'log-session is-active' : 'log-session'}
-                  onClick={() => setSelected(session.id)}
+                  aria-pressed={session.id === selected}
+                  onClick={() => {
+                    setSelected(session.id);
+                    // 换会话 = 换一份文本，回到尾部重新跟。
+                    setStick(true);
+                  }}
                 >
                   <span>{formatDate(session.startedAt)}</span>
+                  {session.endedAt === null && <span className="pill state-running">{copy.logs.live}</span>}
                   <span className="muted mono">
                     {formatBytes(session.stdoutBytes + session.stderrBytes)}
                   </span>
@@ -203,9 +254,23 @@ export default function LogsPanel({
             <div className="empty-inline">{copy.logs.sessionEmpty}</div>
           )}
           {text.length > 0 && (
-            <pre className="log-text" ref={bodyRef}>
+            <pre
+              className="log-text"
+              ref={bodyRef}
+              onScroll={(event) => {
+                const node = event.currentTarget;
+                const atBottom =
+                  node.scrollHeight - node.scrollTop - node.clientHeight < 24;
+                setStick(atBottom);
+              }}
+            >
               {text}
             </pre>
+          )}
+          {text.length > 0 && !stick && (
+            <button type="button" className="log-jump" onClick={jumpToLatest}>
+              {copy.logs.jumpLatest}
+            </button>
           )}
           {page && (
             <div className="log-foot muted">

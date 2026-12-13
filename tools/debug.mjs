@@ -979,6 +979,8 @@ async function cmdKey(flags, name, ...mods) {
     backspace: { key: 'Backspace', code: 'Backspace', vk: 8 },
     arrowdown: { key: 'ArrowDown', code: 'ArrowDown', vk: 40 },
     arrowup: { key: 'ArrowUp', code: 'ArrowUp', vk: 38 },
+    arrowleft: { key: 'ArrowLeft', code: 'ArrowLeft', vk: 37 },
+    arrowright: { key: 'ArrowRight', code: 'ArrowRight', vk: 39 },
     end: { key: 'End', code: 'End', vk: 35 },
     home: { key: 'Home', code: 'Home', vk: 36 },
   };

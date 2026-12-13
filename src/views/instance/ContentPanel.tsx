@@ -12,6 +12,8 @@ import type {
   WorkshopLockPackage,
 } from '../../api/types';
 import { useAsk } from '../../components/Ask';
+import Loading from '../../components/Loading';
+import Modal from '../../components/Modal';
 import { copy, f } from '../../copy';
 import { conflictKindText, contentCopy, detailCopy } from '../../copy/detail';
 import { formatBytes, formatDate } from '../../lib/format';
@@ -27,6 +29,7 @@ export default function ContentPanel({
   running: boolean;
 }) {
   const [packs, setPacks] = useState<InstalledContent[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [lock, setLock] = useState<WorkshopLockPackage[]>([]);
   const [issues, setIssues] = useState<ContentIssue[] | null>(null);
   const [plan, setPlan] = useState<ContentPlan | null>(null);
@@ -42,11 +45,14 @@ export default function ContentPanel({
         shopApi.lock(instanceId).catch(() => null),
       ]);
       setPacks(list);
+      setLoadFailed(false);
       setIssues(null);
       setLock(locked?.packages ?? []);
     } catch (raw) {
       reportFrom(raw);
-      setPacks([]);
+      // 读失败不能退化成「没有内容包」：玩家会以为自己的包被删了。
+      setPacks(null);
+      setLoadFailed(true);
     }
   }, [instanceId]);
 
@@ -76,19 +82,26 @@ export default function ContentPanel({
     }
   };
 
-  const apply = async (overwrite: boolean) => {
+  /**
+   * 落盘。冲突必须**逐条**给决定：宿主 `match_decisions` 是"漏一条即整包拒绝"，
+   * 传空决议不会自动跳过，只会报「还有冲突没有决断」。所以两条路都要把
+   * 每一条冲突显式写出来——skip 也是决定。
+   */
+  const apply = async (mode: 'skip' | 'overwrite') => {
     if (!plan) return;
     setBusy(true);
     try {
-      const resolutions = overwrite
-        ? plan.conflicts.map((conflict) => ({
-            rootId: conflict.rootId,
-            path: conflict.path,
-            action:
-              conflict.kind === 'other-pack' || conflict.existingPackId ? 'replace' : 'overwrite',
-          }))
-        : undefined;
-      await contentApi.apply(plan.planId, resolutions);
+      const resolutions = plan.conflicts.map((conflict) => ({
+        rootId: conflict.rootId,
+        path: conflict.path,
+        action:
+          mode === 'skip'
+            ? 'skip'
+            : conflict.kind === 'other-pack' || conflict.existingPackId
+              ? 'replace'
+              : 'overwrite',
+      }));
+      await contentApi.apply(plan.planId, resolutions.length > 0 ? resolutions : undefined);
       setPlan(null);
       await refreshTasks();
       await load();
@@ -131,7 +144,11 @@ export default function ContentPanel({
   };
 
   const uninstall = async (pack: InstalledContent) => {
-    if (!(await ask.confirm(f(contentCopy.confirmUninstall, { name: pack.manifest.name }))))
+    if (
+      !(await ask.confirm(f(contentCopy.confirmUninstall, { name: pack.manifest.name }), {
+        danger: true,
+      }))
+    )
       return;
     setBusy(true);
     try {
@@ -186,6 +203,8 @@ export default function ContentPanel({
               : f(contentCopy.issues, { count: issues.length })}
           </span>
         )}
+        {/* 跑着的时候装包会撞上被占用的文件：先说明，再让按钮自己灰着。 */}
+        {running && <span className="muted">{detailCopy.stopFirst}</span>}
       </div>
 
       {issues && issues.length > 0 && (
@@ -198,6 +217,18 @@ export default function ContentPanel({
           ))}
         </ul>
       )}
+
+      {packs === null &&
+        (loadFailed ? (
+          <div className="empty-inline">
+            <div>{contentCopy.readFailed}</div>
+            <button className="button ghost tiny" onClick={() => void load()}>
+              {copy.actions.retry}
+            </button>
+          </div>
+        ) : (
+          <Loading />
+        ))}
 
       {packs !== null && ordered.length === 0 && (
         <div className="empty-inline">
@@ -221,6 +252,8 @@ export default function ContentPanel({
                   )}
                 </div>
                 <div className="row-sub">
+                  {/* 顺序就是覆盖先后：↑↓ 按了之后要看得见"现在是第几个"，否则是无反馈的挪动。 */}
+                  <span>{f(contentCopy.order, { order: index + 1 })}</span>
                   <span>{pack.manifest.id}</span>
                   {lockById.get(pack.manifest.id) && (
                     <span className="pill">
@@ -243,7 +276,7 @@ export default function ContentPanel({
                 <button
                   className="button tiny"
                   onClick={() => void move(index, -1)}
-                  disabled={busy || index === 0}
+                  disabled={busy || running || index === 0}
                   aria-label={copy.actions.moveUp}
                 >
                   ↑
@@ -251,7 +284,7 @@ export default function ContentPanel({
                 <button
                   className="button tiny"
                   onClick={() => void move(index, 1)}
-                  disabled={busy || index === ordered.length - 1}
+                  disabled={busy || running || index === ordered.length - 1}
                   aria-label={copy.actions.moveDown}
                 >
                   ↓
@@ -277,78 +310,97 @@ export default function ContentPanel({
       )}
 
       {plan && (
-        <div className="overlay" role="dialog" aria-modal="true">
-          <div className="dialog wide">
-            <h2>
-              {f(contentCopy.planTitle, {
-                name: plan.manifest.name || plan.manifest.id,
-              })}
-            </h2>
-            <div className="plan">
-              <div>{f(contentCopy.planAdd, { count: plan.additions.length })}</div>
-              <div>{f(contentCopy.planOverwrite, { count: plan.overwrites.length })}</div>
-              {plan.merges.length > 0 && (
-                <div>{f(contentCopy.planMerge, { count: plan.merges.length })}</div>
-              )}
-              {plan.conflicts.length > 0 && (
-                <div className="bad">{f(contentCopy.planConflict, { count: plan.conflicts.length })}</div>
-              )}
-              {plan.missingRequirements.length > 0 && (
-                <div className="bad">
-                  {f(contentCopy.planMissing, { list: plan.missingRequirements.join('、') })}
-                </div>
-              )}
-            </div>
-
+        <Modal
+          wide
+          label={f(contentCopy.planTitle, { name: plan.manifest.name || plan.manifest.id })}
+          onClose={() => setPlan(null)}
+        >
+          <h2>{f(contentCopy.planTitle, { name: plan.manifest.name || plan.manifest.id })}</h2>
+          <div className="plan">
+            <div>{f(contentCopy.planAdd, { count: plan.additions.length })}</div>
+            <div>{f(contentCopy.planOverwrite, { count: plan.overwrites.length })}</div>
+            {plan.merges.length > 0 && (
+              <div>{f(contentCopy.planMerge, { count: plan.merges.length })}</div>
+            )}
             {plan.conflicts.length > 0 && (
-              <ul className="findings scroll">
-                {plan.conflicts.slice(0, 40).map((conflict) => (
-                  <li key={`${conflict.rootId}/${conflict.path}`}>
-                    <span className="mono">
-                      {conflict.rootId}/{conflict.path}
-                    </span>
-                    <span className="muted">
-                      {' '}
-                      · {conflictKindText(conflict.kind)}
-                      {conflict.existingPackId ? ` · ${conflict.existingPackId}` : ''}
-                    </span>
-                  </li>
-                ))}
-                {plan.conflicts.length > 40 && (
-                  <li className="muted">
-                    {f(detailCopy.findingsMore, {
-                      shown: 40,
-                      total: plan.conflicts.length,
-                    })}
-                  </li>
-                )}
-              </ul>
+              <div className="bad">{f(contentCopy.planConflict, { count: plan.conflicts.length })}</div>
             )}
-
-            {plan.warnings.length > 0 && (
-              <ul className="findings">
-                {plan.warnings.map((warning) => (
-                  <li key={warning} className="muted">
-                    {warning}
-                  </li>
-                ))}
-              </ul>
+            {plan.missingRequirements.length > 0 && (
+              <div className="bad">
+                {f(contentCopy.planMissing, { list: plan.missingRequirements.join('、') })}
+              </div>
             )}
+          </div>
 
-            <div className="row">
+          {plan.conflicts.length > 0 && (
+            <ul className="findings scroll">
+              {plan.conflicts.slice(0, 40).map((conflict) => (
+                <li key={`${conflict.rootId}/${conflict.path}`}>
+                  <span className="mono">
+                    {conflict.rootId}/{conflict.path}
+                  </span>
+                  <span className="muted">
+                    {' '}
+                    · {conflictKindText(conflict.kind)}
+                    {conflict.existingPackId ? ` · ${conflict.existingPackId}` : ''}
+                  </span>
+                </li>
+              ))}
+              {plan.conflicts.length > 40 && (
+                <li className="muted">
+                  {f(detailCopy.findingsMore, {
+                    shown: 40,
+                    total: plan.conflicts.length,
+                  })}
+                </li>
+              )}
+            </ul>
+          )}
+
+          {plan.warnings.length > 0 && (
+            <ul className="findings">
+              {plan.warnings.map((warning) => (
+                <li key={warning} className="muted">
+                  {warning}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          <div className="row">
+            {plan.conflicts.length > 0 ? (
+              <>
+                {/* 冲突时给两条路：跳过是默认（保住别人的文件），覆盖要明说。以前只有一颗
+                    "覆盖冲突并安装"，等于替玩家做了最危险的那个决定。 */}
+                <button
+                  className="button primary"
+                  onClick={() => void apply('skip')}
+                  disabled={busy || running || plan.missingRequirements.length > 0}
+                >
+                  {contentCopy.applySkip}
+                </button>
+                <button
+                  className="button danger"
+                  onClick={() => void apply('overwrite')}
+                  disabled={busy || running || plan.missingRequirements.length > 0}
+                >
+                  {contentCopy.applyOverwrite}
+                </button>
+              </>
+            ) : (
               <button
                 className="button primary"
-                onClick={() => void apply(plan.conflicts.length > 0)}
-                disabled={busy}
+                onClick={() => void apply('skip')}
+                disabled={busy || running || plan.missingRequirements.length > 0}
               >
-                {plan.conflicts.length > 0 ? contentCopy.applyOverwrite : contentCopy.apply}
+                {contentCopy.apply}
               </button>
-              <button className="button ghost" onClick={() => setPlan(null)}>
-                {copy.actions.cancel}
-              </button>
-            </div>
+            )}
+            <button className="button ghost" onClick={() => setPlan(null)}>
+              {copy.actions.cancel}
+            </button>
           </div>
-        </div>
+        </Modal>
       )}
       {ask.node}
     </div>

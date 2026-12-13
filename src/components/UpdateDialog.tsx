@@ -8,6 +8,7 @@ import { copy, f } from '../copy';
 import { useProgressChase } from '../effects/chase';
 import { checkForUpdate, downloadUpdate, restartForUpdate } from '../lib/updater';
 import type { UpdateInfo, UpdateOutcome } from '../lib/updater';
+import Modal from './Modal';
 
 interface Props {
   onClose: () => void;
@@ -23,31 +24,20 @@ export default function UpdateDialog({ onClose, initial }: Props) {
   // 下载进度：宿主只给整百分比，条还要自己追过去（口径同任务中心）。
   const barRef = useProgressChase(state.percent ?? null);
 
-  useEffect(() => {
-    if (initial) return;
-    let alive = true;
-    void (async () => {
-      try {
-        const outcome = await checkForUpdate();
-        if (alive) setState(outcome);
-      } catch (raw) {
-        if (alive) {
-          setState({ phase: 'failed', message: raw instanceof Error ? raw.message : String(raw) });
-        }
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, [initial]);
+  // Esc 与点背板由 Modal 统一处理；这一层只负责"检查/下载"。
+  const check = async () => {
+    setState({ phase: 'checking' });
+    try {
+      setState(await checkForUpdate());
+    } catch (raw) {
+      setState({ phase: 'failed', message: raw instanceof Error ? raw.message : String(raw) });
+    }
+  };
 
   useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+    if (!initial) void check();
+    // 只在挂载时自动查一次；重查走面板里的「重试」。
+  }, []);
 
   const install = async () => {
     setBusy(true);
@@ -115,6 +105,18 @@ export default function UpdateDialog({ onClose, initial }: Props) {
   };
 
   const action = () => {
+    if (state.phase === 'failed') {
+      // 下载失败的 `info` 还在：重试即重下；检查失败的重新查一遍。
+      return (
+        <button
+          className="button primary"
+          onClick={() => void (state.info ? install() : check())}
+          disabled={busy}
+        >
+          {copy.actions.retry}
+        </button>
+      );
+    }
     if (state.phase === 'available') {
       return (
         <button className="button primary" onClick={() => void install()} disabled={busy}>
@@ -133,24 +135,17 @@ export default function UpdateDialog({ onClose, initial }: Props) {
   };
 
   return (
-    <div className="ask-backdrop" onClick={onClose}>
-      <div
-        className="ask update"
-        role="dialog"
-        aria-modal="true"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <p className="update-title">{copy.update.title}</p>
-        {body()}
-        <div className="ask-actions">
-          <button className="button ghost" onClick={onClose}>
-            {state.phase === 'available' || state.phase === 'ready'
-              ? copy.update.later
-              : copy.dialog.cancel}
-          </button>
-          {action()}
-        </div>
+    <Modal variant="ask" className="update" label={copy.update.title} onClose={onClose}>
+      <p className="update-title">{copy.update.title}</p>
+      {body()}
+      <div className="ask-actions">
+        <button className="button ghost" onClick={onClose}>
+          {state.phase === 'available' || state.phase === 'ready'
+            ? copy.update.later
+            : copy.dialog.cancel}
+        </button>
+        {action()}
       </div>
-    </div>
+    </Modal>
   );
 }

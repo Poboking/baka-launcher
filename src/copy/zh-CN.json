@@ -32,6 +32,8 @@
   },
   "actions": {
     "addGame": "添加游戏",
+    "probing": "正在检查",
+    "creating": "正在创建",
     "installOnline": "在线安装",
     "chooseFolder": "选择目录",
     "start": "启动",
@@ -62,7 +64,8 @@
     "apply": "应用",
     "delete": "删除",
     "duplicate": "复制实例",
-    "details": "详情"
+    "details": "详情",
+    "openBackups": "备份目录"
   },
   "library": {
     "empty": "还没有实例",
@@ -74,9 +77,11 @@
     "lastLaunched": "上次 {time}",
     "pid": "PID {pid}",
     "search": "搜索实例",
+    "searchClear": "清空搜索",
     "sortRecent": "最近启动",
     "sortName": "名称",
-    "noMatch": "没有匹配的实例"
+    "noMatch": "没有匹配的实例",
+    "running": "已运行 {time}"
   },
   "storage": {
     "label": "数据目录",
@@ -84,10 +89,12 @@
     "legacy": "旧位置",
     "auto": "自动选择",
     "autoHint": "已自动选择空间最大的非系统盘，可随时更改。",
+    "running": "有游戏正在运行，先停止再更换位置。",
     "migrate": "迁移…",
     "change": "更改位置…",
     "clean": "清理",
     "migrating": "迁移中…",
+    "migratePercent": "迁移中 {percent}%",
     "cleaning": "清理中…",
     "migrateConfirm": "迁移数据目录？实例与基座会搬到新位置，完成后启动器自动重启。",
     "cleanConfirm": "清理无主实例与过期快照？此操作不可撤销。",
@@ -163,8 +170,15 @@
   "tasks": {
     "title": "任务",
     "empty": "没有任务",
+    "emptyHint": "安装、更新、修复都会在这里排队。",
     "count": "{count} 个任务",
+    "filterAll": "全部",
+    "filterActive": "进行中",
+    "filterFinished": "已结束",
+    "emptyActive": "没有进行中的任务",
+    "emptyFinished": "还没有结束的任务",
     "cancel": "取消任务",
+    "cancelling": "正在取消…",
     "clear": "清空已结束",
     "clearConfirm": "清空已结束的任务记录？",
     "partial": "已装好 {done} 个，未装完的是 {id}",
@@ -189,6 +203,7 @@
     "removeSourceConfirm": "移除「{name}」？已安装的内容不受影响。",
     "sync": "同步",
     "syncing": "同步中",
+    "loading": "正在读取索引…",
     "search": "搜索内容包",
     "noIndex": "这个源还没有索引，先同步一次。",
     "staleIndex": "这个源已 {days} 天没有同步成功，装包前请先同步。",
@@ -197,11 +212,18 @@
     "update": "更新至 {version}",
     "updateAll": "更新全部（{count}）",
     "installTo": "安装到",
+    "installToName": "安装到「{name}」",
     "pickInstance": "选择实例",
     "noInstance": "先创建一个实例",
+    "stopFirst": "目标实例正在运行，先停止游戏再装包。",
     "requires": "依赖 {list}",
     "conflicts": "与 {list} 冲突",
     "queued": "已加入任务",
+    "uninstallConfirm": "卸载「{name}」？它写过的文件会被还原。",
+    "needFields": "还需填写：{list}",
+    "keyHint": "公钥是 64 位十六进制",
+    "keyBad": "公钥必须是 64 位十六进制",
+    "found": "找到 {count} 个包",
     "signer": "签名者 {id}",
     "fields": {
       "id": "标识",
@@ -225,11 +247,15 @@
   },
   "logs": {
     "empty": "还没有运行记录",
+    "readFailed": "运行记录读不出来。",
     "stdout": "输出",
     "stderr": "错误",
     "truncated": "日志较长，只显示最近一段",
     "sessionEmpty": "这次运行没有输出",
     "gameLog": "游戏日志",
+    "live": "实时",
+    "jumpLatest": "回到最新",
+    "exported": "日志已导出到 {path}",
     "pages": "{count} 页",
     "exitCode": "退出码 {code}",
     "export": "导出日志"
@@ -245,6 +271,7 @@
     "loading": "正在读取",
     "ok": "确定",
     "cancel": "取消",
+    "required": "这一项不能为空。",
     "closeRunning": "还有 {count} 个游戏在运行，关闭启动器会一并结束它们。"
   },
   "candidates": {
@@ -258,12 +285,14 @@
     "empty": "清单里没有可装的条目。",
     "updated": "更新于 {time}",
     "variants": "{count} 个版本",
+    "pickHint": "选一个条目，再按「开始安装」。",
     "otherVersions": "其他版本请用「添加游戏」选已解压的目录。",
     "start": "开始安装",
     "starting": "正在排队",
     "background": "后台继续",
     "done": "装好了，回库页就能启动。",
-    "doneFailed": "没装成，任务页有原因。",
+    "doneFailed": "没装成。",
+    "noRuntime": "没有可用的运行时，先在内容里装好 Emuera。",
     "cancelled": "已取消。"
   },
   "confirm": {

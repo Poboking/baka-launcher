@@ -61,9 +61,25 @@ export default function TooltipLayer() {
 
     // 位置一旦变了（滚动、点下去、按键、窗口失焦）就收起：固定定位的气泡跟不住滚动，
     // 留着只会变成一块飘在原地的纸。
+    // 键盘走到哪，提示就跟到哪：只认鼠标的话，Tab 出来的那颗图标永远没有说明。
+    // 但鼠标点出来的焦点不算——按钮被点完仍持焦，气泡会在正上方赖着不走，挡住它刚打开的东西。
+    // 所以只在 `:focus-visible` 成立时当作"键盘走到这里"。
+    const onFocus = (event: FocusEvent) => {
+      const el = (event.target as Element | null)?.closest?.<HTMLElement>('[data-tip]') ?? null;
+      window.clearTimeout(timerRef.current);
+      setTip(null);
+      currentRef.current = null;
+      if (el && el.matches(':focus-visible')) {
+        currentRef.current = el;
+        show(el);
+      }
+    };
+
     const onLeave = () => clear();
 
     document.addEventListener('mouseover', onOver);
+    document.addEventListener('focusin', onFocus);
+    document.addEventListener('focusout', onLeave);
     document.addEventListener('mouseleave', onLeave, true);
     document.addEventListener('mousedown', clear, true);
     document.addEventListener('keydown', clear, true);
@@ -73,6 +89,8 @@ export default function TooltipLayer() {
 
     return () => {
       document.removeEventListener('mouseover', onOver);
+      document.removeEventListener('focusin', onFocus);
+      document.removeEventListener('focusout', onLeave);
       document.removeEventListener('mouseleave', onLeave, true);
       document.removeEventListener('mousedown', clear, true);
       document.removeEventListener('keydown', clear, true);

@@ -10,7 +10,7 @@ import { storage as storageApi } from '../api/client';
 import type { StorageClean, StorageState } from '../api/types';
 import { copy, f } from '../copy';
 import { formatBytes } from '../lib/format';
-import { refreshTasks, reportFrom, useStorageMigrating } from '../store/launcher';
+import { refreshTasks, reportFrom, useAnyRunning, useStorageMigrating, useTasks } from '../store/launcher';
 import { useAsk } from './Ask';
 
 /** 明细先摊这么多条：清理一次通常只有几项，摊满一屏反而看不清总数。 */
@@ -24,6 +24,18 @@ export default function StorageBar() {
   const [cleaned, setCleaned] = useState<StorageClean | null>(null);
   const ask = useAsk();
   const migrating = useStorageMigrating();
+  const running = useAnyRunning();
+  const { all } = useTasks();
+  // 迁移是唯一会把整个数据目录搬走的动作：几百 MB 的搬运必须看得见百分比，
+  // 否则「迁移中…」四个字会押着玩家等上几分钟而不知道它是否还活着。
+  const migrateTask = all.find(
+    (task) =>
+      task.kind === 'storage-migrate' && (task.state === 'queued' || task.state === 'running'),
+  );
+  const migratePercent =
+    migrateTask?.progress && migrateTask.progress.total > 0
+      ? Math.min(99, Math.floor((migrateTask.progress.done / migrateTask.progress.total) * 100))
+      : null;
 
   useEffect(() => {
     let alive = true;
@@ -44,7 +56,7 @@ export default function StorageBar() {
   );
 
   const clean = async () => {
-    if (!(await ask.confirm(copy.storage.cleanConfirm))) return;
+    if (!(await ask.confirm(copy.storage.cleanConfirm, { danger: true }))) return;
     setBusy('clean');
     setNote(null);
     setCleaned(null);
@@ -100,10 +112,12 @@ export default function StorageBar() {
         <button
           className={risky ? 'button' : 'button ghost'}
           onClick={() => void migrate()}
-          disabled={busy !== null || migrating}
+          disabled={busy !== null || migrating || running}
         >
           {busy === 'migrate' || migrating
-            ? copy.storage.migrating
+            ? migratePercent !== null
+              ? f(copy.storage.migratePercent, { percent: migratePercent })
+              : copy.storage.migrating
             : data.chosenByUser
               ? copy.storage.migrate
               : copy.storage.change}
@@ -122,7 +136,11 @@ export default function StorageBar() {
           games: formatBytes(bytesOf('games')),
           other: formatBytes(bytesOf('other') + bytesOf('trash') + bytesOf('cache')),
         })}
-        {note && <span className="storage-note">{note}</span>}
+        {note && (
+          <span className="storage-note" role="status">
+            {note}
+          </span>
+        )}
       </div>
       {cleaned && (
         <details className="detail">
@@ -141,7 +159,8 @@ export default function StorageBar() {
           </ul>
         </details>
       )}
-      {!data.chosenByUser && !risky && (
+      {running && <div className="storage-hint">{copy.storage.running}</div>}
+      {!data.chosenByUser && !risky && !running && (
         <div className="storage-hint">{copy.storage.autoHint}</div>
       )}
       {ask.node}

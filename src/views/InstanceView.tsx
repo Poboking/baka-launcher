@@ -9,6 +9,7 @@ import { library as libraryApi, process as processApi, tasks as taskApi } from '
 import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
 import { useAsk } from '../components/Ask';
 import Loading from '../components/Loading';
+import Modal from '../components/Modal';
 import TaskBar, { percentOf } from '../components/TaskBar';
 import { copy, exitReasonText, f, stateText, taskLine } from '../copy';
 import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
@@ -21,6 +22,7 @@ import {
   refreshLibrary,
   refreshProcesses,
   refreshTasks,
+  reportError,
   reportFrom,
   upsertTask,
   useLibrary,
@@ -39,9 +41,11 @@ const TABS: Tab[] = ['overview', 'content', 'saves', 'logs'];
 export default function InstanceView({
   instanceId,
   onBack,
+  onOpen,
 }: {
   instanceId: string;
   onBack: () => void;
+  onOpen: (id: string) => void;
 }) {
   const { items, loaded } = useLibrary();
   // 平台能力位：只用来决定入口出不出现，不参与任何业务判断。
@@ -60,6 +64,8 @@ export default function InstanceView({
   const [verify, setVerify] = useState<VerifyResult | null>(null);
   const [verifyBusy, setVerifyBusy] = useState<'quick' | 'deep' | null>(null);
   const [verifyMs, setVerifyMs] = useState<number | null>(null);
+  /** 校验进行中的秒数：几千个文件要跑好一阵，按钮转不动字就等于卡死。 */
+  const [verifyTick, setVerifyTick] = useState(0);
   const [bases, setBases] = useState<BaseVersion[] | null>(null);
   const [usage, setUsage] = useState<DiskUsage | null>(null);
   const [busy, setBusy] = useState(false);
@@ -75,6 +81,15 @@ export default function InstanceView({
   /** 该实例身上正在跑的任务：复制 / 修复 / 移除都用它画进度，不再各自埋一颗灰按钮。 */
   const activeTask = useTaskFor(instanceId);
   const removing = activeTask?.kind === 'instance-remove';
+  // 校验在读整棵树：这时候另有任务在写同一批文件，读出来的"缺失"全是假的。
+  const fileBusy = activeTask !== undefined;
+  /**
+   * 宿主的 warnings 里混着「实例当前状态：x」——状态在上面的药丸里已经有了，再列一遍
+   * 是噪声，而且带的是英文枚举。其余每一条都是真事实（程序不在、运行时不可用），照留。
+   */
+  const warnings = (inspection?.warnings ?? []).filter(
+    (warning) => !warning.startsWith('实例当前状态'),
+  );
 
   // 实例没了（自己被移除，或别的窗口把它移了）：详情页没有可站的地方，立刻退回库。
   // 不这样做，玩家会看到一张「实例不存在」的黄纸，而下面每个按钮仍然可点。
@@ -124,6 +139,14 @@ export default function InstanceView({
     setVerifyMs(null);
   }, [instanceId]);
 
+  useEffect(() => {
+    if (!verifyBusy) return;
+    setVerifyTick(0);
+    const started = performance.now();
+    const timer = window.setInterval(() => setVerifyTick(performance.now() - started), 250);
+    return () => window.clearInterval(timer);
+  }, [verifyBusy]);
+
   // 按下「启动」那一拍散几片樱瓣、落一声拟声字。效果只装饰，`toggle` 不依赖它。
   // 按压手感由样式负责（纸片落平），这里不挂弹簧。
   const toggle = async (button: HTMLButtonElement) => {
@@ -145,6 +168,8 @@ export default function InstanceView({
 
   const runVerify = async (deep: boolean) => {
     setBusy(true);
+    setVerify(null);
+    setVerifyMs(null);
     setVerifyBusy(deep ? 'deep' : 'quick');
     const startedAt = performance.now();
     try {
@@ -181,6 +206,7 @@ export default function InstanceView({
     setBases(null);
     try {
       await libraryApi.switchBase(instanceId, baseId);
+      notify('info', detailCopy.baseSwitching);
       await refreshTasks();
     } catch (raw) {
       reportFrom(raw);
@@ -188,15 +214,16 @@ export default function InstanceView({
   };
 
   const restore = async () => {
-    if (!(await ask.confirm(copy.confirm.restore))) return;
     setBusy(true);
     setPending('restore');
     try {
+      // 先看有没有备份，再问"要不要恢复"：顺序反了就是让玩家白点一次确定。
       const points = await libraryApi.restorePoints(instanceId);
       if (points.length === 0) {
-        reportFrom({ message: copy.errors.noRestorePoint });
+        reportError({ code: 'noRestorePoint' });
         return;
       }
+      if (!(await ask.confirm(copy.confirm.restore))) return;
       await libraryApi.restoreLast(instanceId);
       await Promise.all([refreshLibrary(), refreshTasks()]);
       // 恢复不是任务，没有终态事件替它报信：这里自己说一声，否则玩家只看到按钮恢复原样。
@@ -213,8 +240,11 @@ export default function InstanceView({
     setBusy(true);
     setPending('duplicate');
     try {
-      await libraryApi.duplicate(instanceId);
+      const created = await libraryApi.duplicate(instanceId);
       await Promise.all([refreshLibrary(), refreshTasks()]);
+      notify('ok', f(detailCopy.duplicated, { name: created.instance.name }));
+      // 副本就是玩家这一下做出来的东西：直接带他过去，别让他在库里逐行找。
+      onOpen(created.instance.id);
     } catch (raw) {
       reportFrom(raw);
     } finally {
@@ -225,13 +255,15 @@ export default function InstanceView({
 
   const rename = async () => {
     if (!item) return;
-    const next = await ask.prompt(detailCopy.renamePrompt, item.name);
+    const next = await ask.prompt(detailCopy.renamePrompt, item.name, {
+      maxLength: 30,
+      required: true,
+    });
     if (next === null) return;
-    const name = next.trim();
-    if (!name || name === item.name) return;
+    if (!next || next === item.name) return;
     setBusy(true);
     try {
-      await libraryApi.update(instanceId, { name });
+      await libraryApi.update(instanceId, { name: next });
       await refreshLibrary();
     } catch (raw) {
       reportFrom(raw);
@@ -259,7 +291,8 @@ export default function InstanceView({
 
   const remove = async () => {
     if (!item) return;
-    if (!(await ask.confirm(f(detailCopy.removeConfirm, { name: item.name })))) return;
+    if (!(await ask.confirm(f(detailCopy.removeConfirm, { name: item.name }), { danger: true })))
+      return;
     try {
       // 跑着的任务先掐掉：它可能正握着这个实例的目录（复制/修复）。
       const active = all.find(
@@ -353,21 +386,48 @@ export default function InstanceView({
         </div>
       </header>
 
-      <nav className="tabs" role="tablist">
+      <nav className="tabs" role="tablist" aria-label={detailCopy.tabsLabel}>
         {TABS.map((entry) => (
           <button
             key={entry}
             role="tab"
+            id={`instance-tab-${entry}`}
+            aria-controls={`instance-panel-${entry}`}
             aria-selected={tab === entry}
+            tabIndex={tab === entry ? 0 : -1}
             className={tab === entry ? 'tab is-active' : 'tab'}
             onClick={() => setTab(entry)}
+            onKeyDown={(event) => {
+              // 页签是一组单选：方向键在四个格子里走，Tab 只停在当前那一格。
+              const index = TABS.indexOf(entry);
+              const next =
+                event.key === 'ArrowRight'
+                  ? (index + 1) % TABS.length
+                  : event.key === 'ArrowLeft'
+                    ? (index - 1 + TABS.length) % TABS.length
+                    : event.key === 'Home'
+                      ? 0
+                      : event.key === 'End'
+                        ? TABS.length - 1
+                        : null;
+              if (next === null) return;
+              event.preventDefault();
+              const target = TABS[next];
+              setTab(target);
+              document.getElementById(`instance-tab-${target}`)?.focus();
+            }}
           >
             {detailCopy.tabs[entry]}
           </button>
         ))}
       </nav>
 
-      <div className="tab-body">
+      <div
+        className="tab-body"
+        id={`instance-panel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`instance-tab-${tab}`}
+      >
         {tab === 'overview' && (
           <div className="stack">
             {item.state === 'incomplete' && (
@@ -376,9 +436,9 @@ export default function InstanceView({
               </ul>
             )}
 
-            {inspection && inspection.warnings.length > 0 && (
+            {warnings.length > 0 && (
               <ul className="warns">
-                {inspection.warnings.map((warning) => (
+                {warnings.map((warning) => (
                   <li key={warning}>{warning}</li>
                 ))}
               </ul>
@@ -398,7 +458,10 @@ export default function InstanceView({
               <div className="tile">
                 <span className="tile-label">{detailCopy.section.lastLaunch}</span>
                 <span className="tile-value">
-                  {item.lastLaunchedAt ? formatDate(item.lastLaunchedAt) : '—'}
+                  {/* 启动 0 次却报一个「上次启动」= 两格数字互相打脸；次数是唯一的真话。 */}
+                  {item.launchCount > 0 && item.lastLaunchedAt
+                    ? formatDate(item.lastLaunchedAt)
+                    : '—'}
                 </span>
               </div>
               <div className="tile">
@@ -407,7 +470,12 @@ export default function InstanceView({
                   {item.lastExit ? exitReasonText(item.lastExit.reason) : '—'}
                 </span>
                 {item.lastExit && (
-                  <span className="tile-hint">{formatDate(item.lastExit.endedAt)}</span>
+                  <span className="tile-hint">
+                    {formatDate(item.lastExit.endedAt)}
+                    {item.lastExit.exitCode !== null && item.lastExit.exitCode !== 0
+                      ? ` · ${f(detailCopy.exitCode, { code: item.lastExit.exitCode })}`
+                      : ''}
+                  </span>
                 )}
               </div>
             </div>
@@ -420,36 +488,48 @@ export default function InstanceView({
                   <button
                     className="button compact"
                     onClick={() => void runVerify(false)}
-                    disabled={busy}
+                    disabled={busy || running || fileBusy}
                   >
-                    {verifyBusy === 'quick' ? detailCopy.verifying : copy.actions.verify}
+                    {verifyBusy === 'quick'
+                      ? f(detailCopy.verifyingSeconds, { seconds: Math.floor(verifyTick / 1000) })
+                      : copy.actions.verify}
                   </button>
                   <button
                     className="button compact ghost"
                     onClick={() => void runVerify(true)}
-                    disabled={busy}
+                    disabled={busy || running || fileBusy}
+                    data-tip={detailCopy.verifyDeepHint}
                   >
-                    {verifyBusy === 'deep' ? detailCopy.verifying : copy.actions.verifyDeep}
+                    {verifyBusy === 'deep'
+                      ? f(detailCopy.verifyingSeconds, { seconds: Math.floor(verifyTick / 1000) })
+                      : copy.actions.verifyDeep}
                   </button>
                 </div>
               </div>
               <div className="panel-body">
-                {verify ? (
-                  verify.ok ? (
-                    <>
-                      <span className="ok">{detailCopy.verifyOk}</span>
-                      {verifyMs !== null && (
-                        <span className="muted"> · {(verifyMs / 1000).toFixed(1)} s</span>
-                      )}
-                    </>
+                <div className="row">
+                  {running ? (
+                    <span className="muted">{detailCopy.stopFirst}</span>
+                  ) : fileBusy ? (
+                    <span className="muted">{detailCopy.busyTask}</span>
+                  ) : verify ? (
+                    verify.ok ? (
+                      <>
+                        <span className="ok">{detailCopy.verifyOk}</span>
+                        {verifyMs !== null && (
+                          <span className="muted">{(verifyMs / 1000).toFixed(1)} s</span>
+                        )}
+                      </>
+                    ) : (
+                      <span className="bad">
+                        {f(detailCopy.verifyBad, { count: verify.findings.length })}
+                      </span>
+                    )
                   ) : (
-                    <span className="bad">
-                      {f(detailCopy.verifyBad, { count: verify.findings.length })}
-                    </span>
-                  )
-                ) : (
-                  <span className="muted">{detailCopy.unverified}</span>
-                )}
+                    <span className="muted">{detailCopy.unverified}</span>
+                  )}
+                  {verify && <span className="muted">{formatDate(verify.checkedAt)}</span>}
+                </div>
               </div>
 
               {verify && verify.findings.length > 0 && (
@@ -504,6 +584,20 @@ export default function InstanceView({
                     <span className="mono muted">{shortHash(inspection.executable.sha256, 12)}</span>
                   )}
                 </div>
+                {/* 程序身份是这一页最该被看见的安全事实：变了要说，没登记也要说。
+                    以前只有宿主在 warnings 里提一句，而 warnings 里还混着状态复述。 */}
+                {inspection && (
+                  <div className="fact-line">
+                    <span className="muted">{detailCopy.section.executable}</span>
+                    {inspection.executable.changedSinceTrust ? (
+                      <span className="bad">{detailCopy.trustChanged}</span>
+                    ) : inspection.executable.trusted ? (
+                      <span className="ok">{detailCopy.trusted}</span>
+                    ) : (
+                      <span className="muted">{detailCopy.untrusted}</span>
+                    )}
+                  </div>
+                )}
                 <div className="fact-line">
                   <span className="muted">{detailCopy.section.runtime}</span>
                   <span>
@@ -523,6 +617,9 @@ export default function InstanceView({
                 <h2 className="panel-title">{detailCopy.section.maintenance}</h2>
               </div>
               <div className="panel-body panel-row">
+                {/* 跑着的时候这一排都按不动：切版本 / 恢复 / 复制 / 移除都要在静态文件上做事。
+                    灰一排而不说为什么，就是死路——一句话解释放在按钮上方。 */}
+                {running && <span className="panel-note">{detailCopy.stopFirst}</span>}
                 <button className="button compact" onClick={() => void openBases()} disabled={busy || running || removing}>
                   {copy.actions.versions}
                 </button>
@@ -532,14 +629,14 @@ export default function InstanceView({
                 <button
                   className="button compact ghost"
                   onClick={() => void duplicate()}
-                  disabled={busy || removing}
+                  disabled={busy || running || removing}
                 >
                   {pending === 'duplicate' ? copy.actions.duplicating : copy.actions.duplicate}
                 </button>
                 <button
                   className="button compact danger"
                   onClick={() => void remove()}
-                  disabled={busy || removing}
+                  disabled={busy || running || removing}
                 >
                   {removing
                     ? f(copy.actions.removing, { percent: percentOf(activeTask) ?? 0 })
@@ -551,16 +648,24 @@ export default function InstanceView({
         )}
 
         {tab === 'content' && <ContentPanel instanceId={instanceId} revision={revision} running={running} />}
-        {tab === 'saves' && <SavesPanel instanceId={instanceId} revision={revision} running={running} />}
+        {tab === 'saves' && (
+          <SavesPanel
+            instanceId={instanceId}
+            revision={revision}
+            running={running}
+            canReveal={caps.revealInFolder}
+          />
+        )}
         {tab === 'logs' && <LogsPanel instanceId={instanceId} revision={revision} />}
       </div>
 
       {bases && (
-        <div className="overlay" role="dialog" aria-modal="true">
-          <div className="dialog">
-            <h2>{copy.dialog.baseVersion}</h2>
+        <Modal label={copy.dialog.baseVersion} onClose={() => setBases(null)}>
+          <h2>{copy.dialog.baseVersion}</h2>
+          {bases.length === 0 ? (
+            <p className="muted">{detailCopy.basesEmpty}</p>
+          ) : (
             <div className="options">
-              {bases.length === 0 && <div className="muted">{copy.errors.noRestorePoint}</div>}
               {bases.map((base) => (
                 <button
                   key={base.id}
@@ -579,11 +684,11 @@ export default function InstanceView({
                 </button>
               ))}
             </div>
-            <button className="button ghost" onClick={() => setBases(null)}>
-              {copy.actions.cancel}
-            </button>
-          </div>
-        </div>
+          )}
+          <button className="button ghost" onClick={() => setBases(null)}>
+            {copy.actions.cancel}
+          </button>
+        </Modal>
       )}
       {ask.node}
     </div>

@@ -21,6 +21,9 @@ import type {
 import { copy, f, kindText } from '../copy';
 import { notify } from './notice';
 
+/** 各面板（日志/存档/工坊）都要发同一种提示，统一从 store 出去，别各自 import notice。 */
+export { notify } from './notice';
+
 /* -------------------------------- 工具 -------------------------------- */
 
 function toError(raw: unknown): LauncherError {
@@ -128,6 +131,18 @@ export function patchProcess(status: ProcessStatus) {
 export function useProcess(instanceId: string | null) {
   return useSyncExternalStore(processStore.subscribe, () =>
     instanceId ? processStore.get().byId[instanceId] : undefined,
+  );
+}
+
+/** 有没有任何一个实例在跑。迁移数据目录前必须知道这件事：搬盘时进程还攥着文件句柄。 */
+export function useAnyRunning() {
+  return useSyncExternalStore(processStore.subscribe, () =>
+    // 不能只看表里有没有条目：退出的记录会留着（详情页要显示退出码），
+    // 那样玩过一次游戏之后迁移就永远点不动了。
+    Object.values(processStore.get().byId).some(
+      (status) =>
+        status.state === 'running' || status.state === 'starting' || status.state === 'stopping',
+    ),
   );
 }
 

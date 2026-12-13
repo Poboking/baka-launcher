@@ -8,6 +8,7 @@ import { useState } from 'react';
 
 import { games, library as libraryApi, pick } from '../../api/client';
 import type { CandidateExecutable } from '../../api/types';
+import Modal from '../../components/Modal';
 import { copy } from '../../copy';
 import { eraDefinition, eraProfile, eraRequest } from '../../lib/era';
 import { lastSegment } from '../../lib/format';
@@ -80,7 +81,11 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
               onClick={() => void addGame()}
               disabled={busy !== null || migrating}
             >
-              {copy.actions.addGame}
+              {busy === 'probe'
+                ? copy.actions.probing
+                : busy === 'create'
+                  ? copy.actions.creating
+                  : copy.actions.addGame}
             </button>
             <button
               className="button primary"
@@ -104,7 +109,11 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
               onClick={() => void addGame()}
               disabled={busy !== null || migrating}
             >
-              {copy.actions.chooseFolder}
+              {busy === 'probe'
+                ? copy.actions.probing
+                : busy === 'create'
+                  ? copy.actions.creating
+                  : copy.actions.chooseFolder}
             </button>
           </>
         )}
@@ -113,27 +122,27 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
       {installing && <InstallDialog onClose={() => setInstalling(false)} />}
 
       {pending && (
-        <div className="overlay" role="dialog" aria-modal="true">
-          <div className="dialog">
-            <h2>{copy.dialog.chooseExecutable}</h2>
-            <div className="options">
-              {pending.candidates.map((candidate) => (
-                <button
-                  key={candidate.id}
-                  className="option"
-                  disabled={busy !== null || migrating}
-                  onClick={() => void create(pending.dir, candidate)}
-                >
-                  <span>{candidate.relativePath}</span>
-                  {candidate.recommended && <small>{copy.candidates.recommended}</small>}
-                </button>
-              ))}
-            </div>
-            <button className="button ghost" onClick={() => setPending(null)}>
-              {copy.actions.cancel}
-            </button>
+        <Modal label={copy.dialog.chooseExecutable} onClose={() => setPending(null)}>
+          <h2>{copy.dialog.chooseExecutable}</h2>
+          {/* 列出同一个目录里的多个入口时，先说清是哪个目录：玩家可能刚选错了一层。 */}
+          <p className="muted mono">{pending.dir}</p>
+          <div className="options">
+            {pending.candidates.map((candidate) => (
+              <button
+                key={candidate.id}
+                className="option"
+                disabled={busy !== null || migrating}
+                onClick={() => void create(pending.dir, candidate)}
+              >
+                <span>{candidate.relativePath}</span>
+                {candidate.recommended && <small>{copy.candidates.recommended}</small>}
+              </button>
+            ))}
           </div>
-        </div>
+          <button className="button ghost" onClick={() => setPending(null)}>
+            {copy.actions.cancel}
+          </button>
+        </Modal>
       )}
     </>
   );

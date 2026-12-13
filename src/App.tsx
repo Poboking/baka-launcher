@@ -203,7 +203,8 @@ export default function App() {
       if (!listen || !alive) return;
       unlisten = await listen<{ count: number }>('baka:launcher-close', async (event) => {
         const count = event.payload?.count ?? 0;
-        if (await askConfirm(f(copy.dialog.closeRunning, { count }))) {
+        // 关窗会连带结束游戏进程：这是不可逆的那一类，确认键该是实心红。
+        if (await askConfirm(f(copy.dialog.closeRunning, { count }), { danger: true })) {
           await processApi.close().catch(() => undefined);
         }
       });
@@ -475,6 +476,7 @@ export default function App() {
                 key={route.id}
                 instanceId={route.id}
                 onBack={() => navigate({ kind: 'library' })}
+                onOpen={(id) => navigate({ kind: 'instance', id })}
               />
             )}
             {route.kind === 'tasks' && <TasksView />}

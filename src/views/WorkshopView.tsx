@@ -19,7 +19,15 @@ import Pick from '../components/Pick';
 import { copy, f } from '../copy';
 import brand from '../assets/brand.png';
 import { formatBytes } from '../lib/format';
-import { refreshTasks, reportFrom, reportError, useLibrary } from '../store/launcher';
+import {
+  notify,
+  refreshTasks,
+  reportError,
+  reportFrom,
+  useLibrary,
+  useProcess,
+  useTasks,
+} from '../store/launcher';
 
 type Busy = 'add' | 'sync' | 'search' | 'install' | null;
 
@@ -35,7 +43,20 @@ function kindLabel(kind: string): string {
   return kind;
 }
 
-function SourceForm({ onDone }: { onDone: () => void }) {
+/**
+ * 加一个签名源。
+ *
+ * 提交键在信息不全时是灰的，但灰键不会说话：下面那行提示当场列出"还差什么"、
+ * 公钥形状不对就直接说形状——不让玩家对着一个按不动的按钮猜。
+ */
+function SourceForm({
+  onDone,
+  onCancel,
+}: {
+  /** 传回新源的 id：列表顺序由宿主决定，"最后一条"不一定是刚加的那条。 */
+  onDone: (sourceId: string) => void;
+  onCancel: () => void;
+}) {
   const [id, setId] = useState('');
   const [name, setName] = useState('');
   const [kind, setKind] = useState<WorkshopSource['kind']>('dir');
@@ -43,11 +64,26 @@ function SourceForm({ onDone }: { onDone: () => void }) {
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
 
+  const trimmed = { id: id.trim(), name: name.trim(), location: location.trim(), key: key.trim() };
+  const keyOk = /^[0-9a-f]{64}$/i.test(trimmed.key);
+  const missing: string[] = [];
+  if (!trimmed.id) missing.push(copy.workshop.fields.id);
+  if (!trimmed.location) missing.push(copy.workshop.fields.location);
+  if (!trimmed.key) missing.push(copy.workshop.fields.key);
+  const ready = missing.length === 0 && keyOk;
+
   const submit = async () => {
+    if (!ready) return;
     setBusy(true);
     try {
-      await shopApi.addSource({ id, name, kind, location, publicKey: key });
-      onDone();
+      const created = await shopApi.addSource({
+        id: trimmed.id,
+        name: trimmed.name || trimmed.id,
+        kind,
+        location: trimmed.location,
+        publicKey: trimmed.key,
+      });
+      onDone(created.id);
     } catch (raw) {
       reportFrom(raw);
     } finally {
@@ -55,14 +91,12 @@ function SourceForm({ onDone }: { onDone: () => void }) {
     }
   };
 
-  const ready = id.trim() && location.trim() && key.trim().length === 64;
-
   return (
     <form
       className="form-grid"
       onSubmit={(event) => {
         event.preventDefault();
-        if (ready) void submit();
+        void submit();
       }}
     >
       <label className="field">
@@ -73,23 +107,28 @@ function SourceForm({ onDone }: { onDone: () => void }) {
           onChange={(event) => setId(event.target.value)}
           placeholder="era-community"
           autoComplete="off"
+          spellCheck={false}
         />
       </label>
       <label className="field">
         <span>{copy.workshop.fields.name}</span>
         <input value={name} onChange={(event) => setName(event.target.value)} />
       </label>
-      <div className="segmented">
-        {SOURCE_KINDS.map((option) => (
-          <button
-            key={option}
-            type="button"
-            className={option === kind ? 'seg is-active' : 'seg'}
-            onClick={() => setKind(option)}
-          >
-            {kindLabel(option)}
-          </button>
-        ))}
+      <div className="field">
+        <span>{copy.workshop.fields.kind}</span>
+        <div className="segmented" role="group" aria-label={copy.workshop.fields.kind}>
+          {SOURCE_KINDS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              className={option === kind ? 'seg is-active' : 'seg'}
+              aria-pressed={option === kind}
+              onClick={() => setKind(option)}
+            >
+              {kindLabel(option)}
+            </button>
+          ))}
+        </div>
       </div>
       <label className="field">
         <span>{copy.workshop.fields.location}</span>
@@ -105,6 +144,7 @@ function SourceForm({ onDone }: { onDone: () => void }) {
                 : 'https://…/index.json'
           }
           autoComplete="off"
+          spellCheck={false}
         />
       </label>
       <label className="field">
@@ -113,13 +153,25 @@ function SourceForm({ onDone }: { onDone: () => void }) {
           className="mono"
           value={key}
           onChange={(event) => setKey(event.target.value)}
-          placeholder="64 位十六进制"
+          placeholder={copy.workshop.keyHint}
           autoComplete="off"
+          spellCheck={false}
+          aria-invalid={trimmed.key.length > 0 && !keyOk}
         />
       </label>
+      <p className={trimmed.key.length > 0 && !keyOk ? 'form-hint is-bad' : 'form-hint'}>
+        {trimmed.key.length > 0 && !keyOk
+          ? copy.workshop.keyBad
+          : missing.length > 0
+            ? f(copy.workshop.needFields, { list: missing.join('、') })
+            : copy.workshop.keyHint}
+      </p>
       <div className="view-actions">
         <button className="button primary" type="submit" disabled={!ready || busy}>
           {copy.workshop.addSource}
+        </button>
+        <button className="button ghost" type="button" onClick={onCancel} disabled={busy}>
+          {copy.actions.cancel}
         </button>
       </div>
     </form>
@@ -133,6 +185,7 @@ function PackageRow({
   canInstall,
   onInstall,
   onUninstall,
+  target,
   busy,
 }: {
   item: WorkshopPackage;
@@ -141,6 +194,8 @@ function PackageRow({
   canInstall: boolean;
   onInstall: () => void;
   onUninstall: () => void;
+  /** 装到哪个实例。写进安装键的提示里：装错实例是这类列表最容易犯的错。 */
+  target?: string;
   busy: boolean;
 }) {
   return (
@@ -217,13 +272,17 @@ function PackageRow({
             {copy.actions.uninstall}
           </button>
         )}
-        <button
-          className="button tiny"
-          onClick={onInstall}
-          disabled={busy || !canInstall || (installed !== undefined && update === undefined)}
-        >
-          {update ? copy.actions.apply : copy.actions.installPack}
-        </button>
+        {/* 已经是最新就不放一颗永远按不动的「安装」：那颗灰键只会制造疑问。 */}
+        {canInstall && !(installed && !update) && (
+          <button
+            className="button tiny"
+            onClick={onInstall}
+            disabled={busy}
+            data-tip={target ? f(copy.workshop.installToName, { name: target }) : undefined}
+          >
+            {update ? copy.actions.apply : copy.actions.installPack}
+          </button>
+        )}
       </div>
     </li>
   );
@@ -246,10 +305,30 @@ export default function WorkshopView() {
   const [visible, setVisible] = useState(VISIBLE_STEP);
   const ask = useAsk();
 
+  // 目标实例在跑的时候装包 = 往正被进程占用的目录里写文件。内容包页早就拦了，这里不能放行。
+  const targetProcess = useProcess(instanceId || null);
+  const targetLive =
+    targetProcess?.state === 'running' ||
+    targetProcess?.state === 'starting' ||
+    targetProcess?.state === 'stopping';
+
   const active = sources.find((source) => source.id === activeId) ?? sources[0];
   // 实例清单被改（装完包/卸完包）就是「已安装」该重取的信号；
   // 任务终态只刷库，不刷这里的药丸，切页才会变——那正是这条要治的病。
   const revision = instances.find((item) => item.id === instanceId)?.updatedAt ?? '';
+  const { all: tasks } = useTasks();
+  /**
+   * 第二路信号：内容任务的终态。实例的 `updatedAt` 不一定因为装包而变，
+   * 只认它就会出现"明明装好了，药丸还写着可安装，切一页才更新"。
+   */
+  const taskRevision = tasks
+    .filter(
+      (task) =>
+        task.instanceId === instanceId &&
+        (task.kind.startsWith('content-') || task.kind === 'workshop-install'),
+    )
+    .map((task) => `${task.id}:${task.state}`)
+    .join('|');
 
   /**
    * 远端源多久没同步成功了。宿主在装包前会按同一条 7 天口径拒绝，
@@ -270,20 +349,21 @@ export default function WorkshopView() {
   }, []);
 
   /** 加完源就地刷新并同步一次：玩家不该为了看见刚才那行去重开页面。 */
-  const afterSourceAdded = useCallback(async () => {
-    setAdding(false);
-    try {
-      const list = await loadSources();
-      const added = list[list.length - 1];
-      if (!added) return;
-      setActiveId(added.id);
-      await shopApi.sync(added.id);
-      setPackages(await shopApi.search(added.id, ''));
-      await loadSources();
-    } catch (raw) {
-      reportFrom(raw);
-    }
-  }, [loadSources]);
+  const afterSourceAdded = useCallback(
+    async (sourceId: string) => {
+      setAdding(false);
+      try {
+        await loadSources();
+        setActiveId(sourceId);
+        await shopApi.sync(sourceId);
+        setPackages(await shopApi.search(sourceId, ''));
+        await loadSources();
+      } catch (raw) {
+        reportFrom(raw);
+      }
+    },
+    [loadSources],
+  );
 
   useEffect(() => {
     void (async () => {
@@ -298,7 +378,15 @@ export default function WorkshopView() {
   }, []);
 
   useEffect(() => {
-    if (!instanceId && instances.length > 0) setInstanceId(instances[0].id);
+    // 选中的实例被删掉时，`instanceId` 会停在一个已经不存在的 id 上；下拉框却按
+    // `options[0]` 显示，看起来选着 A，实际把包装向一个死 id。跟着库一起纠正。
+    if (instances.length === 0) {
+      if (instanceId) setInstanceId('');
+      return;
+    }
+    if (!instances.some((item: InstanceDto) => item.id === instanceId)) {
+      setInstanceId(instances[0].id);
+    }
   }, [instances, instanceId]);
 
   const reloadInstalled = useCallback(async () => {
@@ -318,7 +406,7 @@ export default function WorkshopView() {
 
   useEffect(() => {
     void reloadInstalled();
-  }, [reloadInstalled, revision]);
+  }, [reloadInstalled, revision, taskRevision]);
 
   const runSearch = useCallback(
     async (sourceId: string, text: string) => {
@@ -377,7 +465,12 @@ export default function WorkshopView() {
 
   const removeSource = async () => {
     if (!active) return;
-    if (!(await ask.confirm(f(copy.workshop.removeSourceConfirm, { name: active.name })))) return;
+    if (
+      !(await ask.confirm(f(copy.workshop.removeSourceConfirm, { name: active.name }), {
+        danger: true,
+      }))
+    )
+      return;
     try {
       await shopApi.removeSource(active.id);
       const list = await shopApi.sources();
@@ -397,6 +490,7 @@ export default function WorkshopView() {
     setBusy('install');
     try {
       await shopApi.install(instanceId, active.id, [item.id]);
+      notify('info', copy.workshop.queued);
       await Promise.all([refreshTasks(), reloadInstalled()]);
     } catch (raw) {
       reportFrom(raw);
@@ -419,6 +513,7 @@ export default function WorkshopView() {
     setBusy('install');
     try {
       await shopApi.install(instanceId, active.id, updatableIds);
+      notify('info', copy.workshop.queued);
       await Promise.all([refreshTasks(), reloadInstalled()]);
     } catch (raw) {
       reportFrom(raw);
@@ -429,6 +524,13 @@ export default function WorkshopView() {
 
   const uninstall = async (item: WorkshopPackage) => {
     if (!instanceId) return;
+    // 卸载会还原它覆盖过的文件：和详情页的卸载同一个门槛，别让工坊这条捷径绕过确认。
+    if (
+      !(await ask.confirm(f(copy.workshop.uninstallConfirm, { name: item.name || item.id }), {
+        danger: true,
+      }))
+    )
+      return;
     setBusy('install');
     try {
       await shopApi.uninstall(instanceId, item.id);
@@ -459,13 +561,17 @@ export default function WorkshopView() {
           {f(copy.workshop.sourceCount, { count: sources.length })}
         </span>
         <div className="view-actions">
-          {instances.length > 0 && (
-            <Pick
-              value={instanceId}
-              label={copy.workshop.pickInstance}
-              options={instances.map((item: InstanceDto) => ({ value: item.id, label: item.name }))}
-              onChange={setInstanceId}
-            />
+          {/* 源都没装，选“装到哪个实例”没有任何意义；留着只会让人以为这是源选择器。 */}
+          {sources.length > 0 && instances.length > 0 && (
+            <>
+              <span className="muted">{copy.workshop.installTo}</span>
+              <Pick
+                value={instanceId}
+                label={copy.workshop.pickInstance}
+                options={instances.map((item: InstanceDto) => ({ value: item.id, label: item.name }))}
+                onChange={setInstanceId}
+              />
+            </>
           )}
           {active && (
             <button className="button ghost" onClick={() => void sync()} disabled={busy !== null}>
@@ -481,7 +587,7 @@ export default function WorkshopView() {
             <button
               className="button ghost"
               onClick={() => void updateAll()}
-              disabled={busy !== null}
+              disabled={busy !== null || targetLive}
             >
               {f(copy.workshop.updateAll, { count: updatableIds.length })}
             </button>
@@ -495,14 +601,21 @@ export default function WorkshopView() {
         </div>
       </header>
 
-      {adding && <SourceForm onDone={() => void afterSourceAdded()} />}
+      {adding && (
+        <SourceForm
+          onDone={(sourceId) => void afterSourceAdded(sourceId)}
+          onCancel={() => setAdding(false)}
+        />
+      )}
 
       {sources.length > 1 && (
-        <div className="segmented">
+        <div className="segmented" role="group" aria-label={copy.workshop.title}>
           {sources.map((source) => (
             <button
               key={source.id}
+              type="button"
               className={source.id === active?.id ? 'seg is-active' : 'seg'}
+              aria-pressed={source.id === active?.id}
               onClick={() => setActiveId(source.id)}
             >
               {source.name}
@@ -527,27 +640,70 @@ export default function WorkshopView() {
       {active && (
         <form
           className="workshop-search"
+          role="search"
           onSubmit={(event) => {
             event.preventDefault();
             void runSearch(active.id, query);
           }}
         >
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={copy.workshop.search}
-            aria-label={copy.workshop.search}
-          />
+          <div className="search-wrap">
+            <input
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && query) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setQuery('');
+                }
+              }}
+              placeholder={copy.workshop.search}
+              aria-label={copy.workshop.search}
+            />
+            {query && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label={copy.library.searchClear}
+                onClick={() => setQuery('')}
+              >
+                ×
+              </button>
+            )}
+          </div>
           <button className="button tiny" type="submit" disabled={busy !== null}>
             {copy.workshop.search}
           </button>
+          {/* 结果条数用 live 区播报：搜索是异步的，键盘/读屏玩家需要一个"结果变了"的信号。 */}
+          {packages !== null && (
+            <span className="found" aria-live="polite">
+              {f(copy.workshop.found, { count: packages.length })}
+            </span>
+          )}
         </form>
       )}
 
       {active && staleDays > 0 && (
-        <div className="empty-inline">
-          {f(copy.workshop.staleIndex, { days: staleDays })}
+        <div className="warn-line">
+          <span>{f(copy.workshop.staleIndex, { days: staleDays })}</span>
+          <button
+            className="button tiny ghost"
+            onClick={() => void sync()}
+            disabled={busy !== null}
+          >
+            {busy === 'sync' ? copy.workshop.syncing : copy.workshop.sync}
+          </button>
         </div>
+      )}
+
+      {active && targetLive && <div className="warn-line">{copy.workshop.stopFirst}</div>}
+
+      {active && packages === null && (
+        <div className="empty-inline">{copy.workshop.loading}</div>
+      )}
+
+      {active && packages !== null && instances.length === 0 && (
+        <div className="warn-line">{copy.workshop.noInstance}</div>
       )}
 
       {active && packages !== null && packages.length === 0 && (
@@ -556,10 +712,6 @@ export default function WorkshopView() {
             ? copy.workshop.noIndex
             : copy.workshop.noResults}
         </div>
-      )}
-
-      {active && packages !== null && packages.length > 0 && instances.length === 0 && (
-        <div className="empty-inline">{copy.workshop.noInstance}</div>
       )}
 
       {active && packages !== null && packages.length > 0 && (
@@ -571,7 +723,8 @@ export default function WorkshopView() {
               installed={installedById.get(item.id)}
               update={updatesById.get(item.id)}
               canInstall={Boolean(instanceId)}
-              busy={busy !== null}
+              target={instances.find((item: InstanceDto) => item.id === instanceId)?.name}
+              busy={busy !== null || targetLive}
               onInstall={() => void install(item)}
               onUninstall={() => void uninstall(item)}
             />

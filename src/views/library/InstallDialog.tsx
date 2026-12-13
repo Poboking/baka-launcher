@@ -8,15 +8,16 @@
  *
  * 关掉对话框不等于取消：任务照跑，「任务」图标上的红点会一直亮到它结束。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { catalog, tasks as taskApi } from '../../api/client';
 import type { CatalogEntry, CatalogPage, TaskDto } from '../../api/types';
-import { copy, f, taskLine } from '../../copy';
+import Modal from '../../components/Modal';
+import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
 import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../../lib/era';
 import { formatBytes } from '../../lib/format';
-import { refreshLibrary, refreshTasks, useTasks } from '../../store/launcher';
+import { refreshLibrary, refreshTasks, reportError, reportFrom, useTasks } from '../../store/launcher';
 
 /** 一条游戏 = 一个名字；它名下每个条目是一个可选版本。 */
 interface Group {
@@ -60,13 +61,15 @@ function variantLabel(entry: CatalogEntry): string {
 
 export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [page, setPage] = useState<CatalogPage | null>(null);
-  const [failed, setFailed] = useState(false);
+  /** 只表示「清单没取到」。以前装包失败也往这里塞，于是界面会说「清单取不到，检查网络」——
+   *  一次失败的下载被解释成了网络问题，玩家照着这句话去修网络，永远修不好。 */
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState<string | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const closed = useRef(false);
 
   const { all } = useTasks();
   const task = useMemo<TaskDto | null>(
@@ -74,20 +77,22 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     [all, taskId],
   );
 
-  useEffect(() => {
-    closed.current = false;
-    catalog
-      .touhou(false)
-      .then((value) => {
-        if (!closed.current) setPage(value);
-      })
-      .catch(() => {
-        if (!closed.current) setFailed(true);
-      });
-    return () => {
-      closed.current = true;
-    };
+  /** 清单可重取：一次 DNS 抖动不该让玩家重开整个对话框。 */
+  const load = useCallback(async () => {
+    setLoading(true);
+    setCatalogFailed(false);
+    try {
+      setPage(await catalog.touhou(false));
+    } catch {
+      setCatalogFailed(true);
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
 
   // 装成了就让库页对回来：对话框自己不给「启动」，那条路归实例卡。
   const settled = task?.state === 'succeeded';
@@ -130,7 +135,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
       const def = await eraDefinition();
       const candidate = recommendedCandidate(def);
       if (!candidate) {
-        setFailed(true);
+        reportError({ message: copy.install.noRuntime });
         return;
       }
       const task = await catalog.install(
@@ -140,8 +145,9 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
       );
       setTaskId(task.id);
       await refreshTasks();
-    } catch {
-      setFailed(true);
+    } catch (raw) {
+      // 清单还在，留在这一页：换个条目/重试比把玩家踢回一张空白清单更有用。
+      reportFrom(raw);
     } finally {
       setBusy(false);
     }
@@ -153,155 +159,215 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     try {
       await taskApi.cancel(taskId);
       await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
     } finally {
       setBusy(false);
     }
   };
 
   const active = task !== null && (task.state === 'queued' || task.state === 'running');
+  const failed = task?.state === 'failed' || task?.state === 'cancelled';
   const percent =
     task?.progress && task.progress.total > 0
       ? Math.min(100, Math.floor((task.progress.done / task.progress.total) * 100))
       : null;
 
   return (
-    <div className="overlay" role="dialog" aria-modal="true" aria-label={copy.install.title}>
-      <div className="dialog wide install-dialog">
-        <div className="install-head">
-          <h2>{copy.install.title}</h2>
-          <button className="button ghost tiny" onClick={onClose}>
-            {copy.actions.close}
-          </button>
-        </div>
+    <Modal wide label={copy.install.title} onClose={onClose} className="install-dialog">
+      <div className="install-head">
+        <h2>{copy.install.title}</h2>
+        <button className="button ghost tiny" onClick={onClose}>
+          {copy.actions.close}
+        </button>
+      </div>
 
-        {taskId === null && (
-          <>
+      {taskId === null && (
+        <>
+          <div className="search-wrap">
             <input
               className="install-search"
               value={query}
               placeholder={copy.install.search}
-              onChange={(event) => setQuery(event.target.value)}
+              aria-label={copy.install.search}
+              autoFocus
+              onChange={(event) => {
+                setQuery(event.target.value);
+                // 换了搜索词，之前那一条可能已经不在列表里了；不清掉就会"看着 B、装着 A"。
+                setPicked(null);
+                setOpenGroup(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && query) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setQuery('');
+                }
+              }}
             />
+            {query && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label={copy.library.searchClear}
+                onClick={() => setQuery('')}
+              >
+                ×
+              </button>
+            )}
+          </div>
 
-            {!page && !failed && <p className="install-note">{copy.install.loading}</p>}
-            {failed && <p className="install-note">{copy.install.failed}</p>}
-            {page && shown.length === 0 && <p className="install-note">{copy.install.empty}</p>}
+          {loading && <p className="install-note">{copy.install.loading}</p>}
+          {catalogFailed && (
+            <div className="warn-line">
+              <span>{copy.install.failed}</span>
+              <button className="button tiny ghost" onClick={() => void load()}>
+                {copy.actions.retry}
+              </button>
+            </div>
+          )}
+          {page && shown.length === 0 && <p className="install-note">{copy.install.empty}</p>}
+          {/* 一行名字长得像标题，不像选项：先说一句"选一个"，否则玩家只会盯着灰掉的开始键。 */}
+          {page && shown.length > 0 && !entry && (
+            <p className="install-note">{copy.install.pickHint}</p>
+          )}
 
-            <ul className="install-list">
-              {shown.map((item) => {
-                const chosen = item.entries.some((candidate) => candidate.id === picked);
-                const expanded = openGroup === item.name;
-                return (
-                  <li key={item.name}>
-                    <button
-                      className={[
-                        'install-row',
-                        // 单选组：这一行本身就是决定，涂黑。
-                        // 多版组：涂黑留给真正被挑中的那一片，这行只染淡底。
-                        chosen ? (item.entries.length === 1 ? 'is-chosen' : 'is-group') : '',
-                      ]
-                        .filter(Boolean)
-                        .join(' ')}
-                      onClick={() => choose(item)}
-                    >
-                      <span className="install-name">{item.name}</span>
-                      {item.entries.length > 1 && (
-                        <span className="install-badge">
-                          {f(copy.install.variants, { count: item.entries.length })}
-                        </span>
-                      )}
-                      <span className="install-meta">{meta(item.entries[0])}</span>
-                    </button>
-                    {expanded && (
-                      <div className="install-variants">
-                        {item.entries.map((candidate) => (
-                          <button
-                            key={candidate.id}
-                            className={
-                              candidate.id === picked
-                                ? 'install-variant is-chosen'
-                                : 'install-variant'
-                            }
-                            onClick={() => setPicked(candidate.id)}
-                          >
-                            <span>{variantLabel(candidate)}</span>
-                            <span className="install-meta">{meta(candidate)}</span>
-                          </button>
-                        ))}
-                      </div>
+          <ul className="install-list">
+            {shown.map((item) => {
+              const chosen = item.entries.some((candidate) => candidate.id === picked);
+              const expanded = openGroup === item.name;
+              return (
+                <li key={item.name}>
+                  <button
+                    className={[
+                      'install-row',
+                      // 单选组：这一行本身就是决定，涂黑。
+                      // 多版组：涂黑留给真正被挑中的那一片，这行只染淡底。
+                      chosen ? (item.entries.length === 1 ? 'is-chosen' : 'is-group') : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' ')}
+                    onClick={() => choose(item)}
+                  >
+                    <span className="install-name">{item.name}</span>
+                    {item.entries.length > 1 && (
+                      <span className="install-badge">
+                        {f(copy.install.variants, { count: item.entries.length })}
+                      </span>
                     )}
-                  </li>
-                );
-              })}
-            </ul>
+                    <span className="install-meta">{meta(item.entries[0])}</span>
+                  </button>
+                  {expanded && (
+                    <div className="install-variants">
+                      {item.entries.map((candidate) => (
+                        <button
+                          key={candidate.id}
+                          className={
+                            candidate.id === picked
+                              ? 'install-variant is-chosen'
+                              : 'install-variant'
+                          }
+                          onClick={() => setPicked(candidate.id)}
+                        >
+                          <span>{variantLabel(candidate)}</span>
+                          <span className="install-meta">{meta(candidate)}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
 
-            <div className="install-foot">
-              <span className="install-note">{copy.install.otherVersions}</span>
-              <div className="install-actions">
-                <button className="button ghost" onClick={onClose}>
-                  {copy.actions.cancel}
-                </button>
-                <button
-                  className="button primary"
-                  disabled={!entry || busy}
-                  onClick={() => void start()}
-                >
-                  {copy.install.start}
-                </button>
-              </div>
-            </div>
-          </>
-        )}
-
-        {taskId !== null && (
-          <div className="install-progress">
-            <span className="install-name">
-              {entry ? [entry.name, entry.version].filter(Boolean).join(' · ') : copy.install.title}
-            </span>
-            <span className="install-meta">
-              {settled
-                ? copy.install.done
-                : task?.state === 'failed'
-                  ? copy.install.doneFailed
-                  : task?.state === 'cancelled'
-                    ? copy.install.cancelled
-                    : task
-                      ? taskLine(task)
-                      : copy.install.starting}
-            </span>
-            {active && <Bar percent={percent} />}
-            <div className="install-readout">
-              {/* 服务端不给 Content-Length 时（gitgud/CF 归档都是 chunked），total 是 0：
-                  只报已下多少，别写成「12 MB / 0 B」。 */}
-              <span className="mono">
-                {task?.progress?.unit === 'bytes'
-                  ? task.progress.total > 0
-                    ? `${formatBytes(task.progress.done)} / ${formatBytes(task.progress.total)}`
-                    : formatBytes(task.progress.done)
-                  : ''}
-              </span>
-              {active && percent !== null && <span className="mono">{percent}%</span>}
-            </div>
+          <div className="install-foot">
+            <span className="install-note">{copy.install.otherVersions}</span>
             <div className="install-actions">
-              {active && task?.cancellable && (
-                <button className="button ghost" disabled={busy} onClick={() => void cancelTask()}>
-                  {copy.actions.cancel}
-                </button>
-              )}
-              {active && (
-                <button className="button ghost" onClick={onClose}>
-                  {copy.install.background}
-                </button>
-              )}
-              {!active && (
-                <button className="button primary" onClick={onClose}>
-                  {copy.actions.close}
-                </button>
-              )}
+              <button className="button ghost" onClick={onClose}>
+                {copy.actions.cancel}
+              </button>
+              <button
+                className="button primary"
+                disabled={!entry || busy}
+                onClick={() => void start()}
+              >
+                {copy.install.start}
+              </button>
             </div>
           </div>
-        )}
-      </div>
-    </div>
+        </>
+      )}
+
+      {taskId !== null && (
+        <div className="install-progress">
+          <span className="install-name">
+            {entry ? [entry.name, entry.version].filter(Boolean).join(' · ') : copy.install.title}
+          </span>
+          <span className="install-meta">
+            {settled
+              ? copy.install.done
+              : task?.state === 'failed'
+                ? copy.install.doneFailed
+                : task?.state === 'cancelled'
+                  ? copy.install.cancelled
+                  : task
+                    ? taskLine(task)
+                    : copy.install.starting}
+          </span>
+          {active && <Bar percent={percent} />}
+          <div className="install-readout">
+            {/* 服务端不给 Content-Length 时（gitgud/CF 归档都是 chunked），total 是 0：
+                只报已下多少，别写成「12 MB / 0 B」。 */}
+            <span className="mono">
+              {task?.progress?.unit === 'bytes'
+                ? task.progress.total > 0
+                  ? `${formatBytes(task.progress.done)} / ${formatBytes(task.progress.total)}`
+                  : formatBytes(task.progress.done)
+                : ''}
+            </span>
+            {active && percent !== null && <span className="mono">{percent}%</span>}
+          </div>
+          {/* 失败原因必须落在这张纸上：让玩家为了看一句 reason 再去任务页翻，是白跑一趟。 */}
+          {task?.state === 'failed' && task.error && (
+            <>
+              <p className="row-error">{errorHeadline(task.error)}</p>
+              <details className="detail">
+                <summary>{copy.misc.details}</summary>
+                <pre>{errorDetail(task.error)}</pre>
+              </details>
+            </>
+          )}
+          <div className="install-actions">
+            {active && task?.cancellable && (
+              <button className="button ghost" disabled={busy} onClick={() => void cancelTask()}>
+                {copy.actions.cancel}
+              </button>
+            )}
+            {active && (
+              <button className="button ghost" onClick={onClose}>
+                {copy.install.background}
+              </button>
+            )}
+            {failed && (
+              <button
+                className="button ghost"
+                onClick={() => {
+                  // 回到清单重挑：同一个条目的临时故障，重试一次往往就过了。
+                  setTaskId(null);
+                  void load();
+                }}
+              >
+                {copy.actions.retry}
+              </button>
+            )}
+            {!active && (
+              <button className="button primary" onClick={onClose}>
+                {copy.actions.close}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
   );
 }

@@ -1,5 +1,6 @@
 {
   "detail": {
+    "tabsLabel": "实例分区",
     "tabs": {
       "overview": "概览",
       "content": "内容包",
@@ -48,11 +49,22 @@
     "runtimeEmuera": "Emuera",
     "runtimeBundled": "随游戏自带",
     "unverified": "尚未校验",
+    "busyTask": "有任务正在进行，结束后再校验。",
+    "verifyDeepHint": "逐个文件比对哈希，比快速校验慢。",
+    "stopFirst": "先停止游戏。",
+    "trusted": "与登记一致",
+    "untrusted": "未登记",
+    "trustChanged": "游戏程序在创建后变过，启动会被拦下。",
+    "basesEmpty": "没有其他版本。",
+    "baseSwitching": "正在切换版本",
+    "duplicated": "已复制为「{name}」",
+    "exitCode": "退出码 {code}",
     "disk": "占用 {size}",
     "lastExit": "上次退出：{reason}",
     "verifyOk": "文件与清单一致",
     "verifyBad": "有 {count} 处与清单不一致",
     "verifying": "校验中…",
+    "verifyingSeconds": "校验中 {seconds} s",
     "finding": {
       "missing": "缺失",
       "size_changed": "大小变了",
@@ -68,8 +80,10 @@
   },
   "content": {
     "empty": "没有内容包",
+    "readFailed": "内容包读不出来。",
     "hint": "安装 ZIP 内容包，或去工坊挑一个。",
     "installedAt": "安装于 {date}",
+    "order": "顺序 {order}",
     "fromWorkshop": "工坊 · {source}",
     "files": "{count} 个文件",
     "planTitle": "安装「{name}」",
@@ -80,6 +94,7 @@
     "planMissing": "缺少依赖：{list}",
     "apply": "安装",
     "applyOverwrite": "覆盖冲突并安装",
+    "applySkip": "跳过冲突安装",
     "conflictAbort": "冲突项默认跳过安装",
     "diagnoseClean": "没有发现问题",
     "issues": "{count} 个问题",
@@ -87,6 +102,9 @@
   },
   "saves": {
     "empty": "没有存档",
+    "readFailed": "存档读不出来。",
+    "backupsFailed": "备份列表读不出来。",
+    "exported": "存档已导出到 {path}",
     "backups": "备份",
     "backupsSummary": "{count} 份 · {size}",
     "noBackups": "没有备份",
