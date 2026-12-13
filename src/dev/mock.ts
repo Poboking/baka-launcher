@@ -10,6 +10,40 @@
 
 const ISO = '2026-12-09T14:43:00.000Z';
 
+/**
+ * 场景：夹具只能证明"正常时长得对"，证明不了"出错时说得对"。
+ *
+ * 以前「运行中禁用装包」「存档读失败给重试」这些分支只能靠读代码，因为 mock 永远
+ * 成功、进程表永远空。所以这里给夹具加一条轨道：`?scene=running` 让宿主报一台正在
+ * 跑的游戏，`?scene=fail-reads` 让四个只读命令抛错，`?scene=offline` 让整个宿主离线。
+ * 调试工具用 `node tools/debug.mjs scene running` 切，不用手改 URL。
+ */
+const scene = new URLSearchParams(location.search).get('scene') ?? '';
+
+/** 页内可改的失败清单：先 fail 一条、点「重试」前再 ok 回来，能验完整回路。 */
+const failing = new Set<string>(
+  scene === 'fail-reads'
+    ? [
+        'launcher_save_list',
+        'launcher_content_list',
+        'launcher_log_sessions',
+        'launcher_workshop_index',
+      ]
+    : [],
+);
+
+const runningProcess = {
+  instanceId: '265d8a23',
+  state: 'running',
+  pid: 21547,
+  sessionId: 'sess-1',
+  startedAt: new Date(Date.now() - 9 * 60 * 1000).toISOString(),
+  elapsedMs: 9 * 60 * 1000,
+  exitCode: null,
+  exitReason: null,
+  lastError: null,
+};
+
 const instance = (
   id: string,
   name: string,
@@ -171,21 +205,26 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   }),
   launcher_storage_clean: () => ({ bytes: 0, files: 0, orphans: 0, snapshots: 0, staging: 0 }),
   launcher_storage_migrate: () => null,
-  launcher_process_list: () => [],
+  launcher_process_list: () => (scene === 'running' ? [runningProcess] : []),
   launcher_task_list: () => [
     ...(removeTask ? [removeTask] : []),
-    {
-      id: 'task-1',
-      kind: 'instance-overlay',
-      instanceId: '265d8a23',
-      state: 'running',
-      progress: { done: 8120, total: 16155, unit: 'files', message: '正在导入游戏文件', messageKey: 'overlayImporting' },
-      createdAt: ISO,
-      startedAt: ISO,
-      endedAt: null,
-      error: null,
-      cancellable: true,
-    },
+    // 游戏跑着时不会有导入任务压在同一实例上；两个同时出现是自相矛盾的画面。
+    ...(scene === 'running'
+      ? []
+      : [
+          {
+            id: 'task-1',
+            kind: 'instance-overlay',
+            instanceId: '265d8a23',
+            state: 'running',
+            progress: { done: 8120, total: 16155, unit: 'files', message: '正在导入游戏文件', messageKey: 'overlayImporting' },
+            createdAt: ISO,
+            startedAt: ISO,
+            endedAt: null,
+            error: null,
+            cancellable: true,
+          },
+        ]),
     {
       id: 'task-2',
       kind: 'workshop-install',
@@ -229,7 +268,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   launcher_snapshot: () => ({
     seq: 1,
     instances,
-    processes: [],
+    processes: scene === 'running' ? [runningProcess] : [],
     tasks: handlers.launcher_task_list({}),
   }),
   launcher_log_sessions: () => [session, { ...session, id: 'sess-0', exitCode: 0, startedAt: ISO }],
@@ -344,6 +383,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   launcher_task_cancel: () => null,
   /** 假宿主没有窗口可上色；列进来是为了不触发「未覆盖命令」告警。 */
   launcher_window_background: () => null,
+  /** 关于页读版本号：真宿主由 app 插件提供，假宿主给一个和 package.json 对得上的数。 */
+  'plugin:app|version': () => '0.1.4',
   /** 假宿主按「桌面 + 无进程内承载器」报：与当前唯一发行形态一致。 */
   launcher_platform_caps: () => ({
     processLaunch: true,
@@ -360,6 +401,14 @@ export function installMock() {
   const calls: string[] = [];
   const invoke = async (command: string, args: Record<string, unknown> = {}) => {
     calls.push(command);
+    // 整台宿主离线的样子：错误面、空库、按钮全灰都该能看，而不是只在真机上偶尔见到。
+    if (scene === 'offline' || failing.has(command)) {
+      throw {
+        code: scene === 'offline' ? 'LAUNCHER_HOST_UNAVAILABLE' : 'LAUNCHER_IO',
+        message: scene === 'offline' ? 'mock: 宿主不可用' : `mock: ${command} 读取失败`,
+        detail: `scene=${scene || 'default'} command=${command}`,
+      };
+    }
     const handler = handlers[command];
     if (!handler) {
       console.warn(`[mock] 未覆盖的命令：${command}`, args);
@@ -372,6 +421,14 @@ export function installMock() {
     transformCallback: () => 0,
     metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
   };
-  (window as unknown as Record<string, unknown>).__bakaMockCalls = calls;
-  console.info('[mock] 假宿主已装：界面数据全部来自夹具');
+  // 页内开关：`__bakaMock.fail('launcher_save_list')` → 点「重试」前 `ok(...)` 回来，
+  // 一条失败 → 重试 → 成功的回路不用重载页面就能走完。
+  (window as unknown as Record<string, unknown>).__bakaMock = {
+    scene,
+    calls,
+    fail: (command: string) => (failing.add(command), true),
+    ok: (command: string) => failing.delete(command),
+    list: () => [...failing],
+  };
+  console.info(`[mock] 假宿主已装：scene=${scene || 'default'}，数据全部来自夹具`);
 }

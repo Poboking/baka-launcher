@@ -6,23 +6,25 @@
  * 这里把 WebView2 的 DevTools 协议接出来，之后一切都在命令行：
  * HMR 保持不变，元素按选择器点，截图不依赖窗口前台，也不受别的窗口遮挡。
  *
- * 会话：`.baka-debug/session.json`（端口 / pid / 日志路径）。`BAKA_DEBUG_SESSION` 可指向别处。
+ * 会话：web 存 `.baka-debug/session-web.json`，真壳存 `session.json`（两份可同时活着）。
+ *       `BAKA_DEBUG_SESSION` 可强制指定一份。
  *
  * 子命令：
  *   run [--exe path] [--isolated] [--cdp-port N]  # 起**已构建的 exe**（默认 release）带 CDP，等页面就绪
  *   serve [--port N] [--cdp-port N] [--fresh]   # 起 `pnpm tauri dev` 带 CDP，等页面就绪后返回
- *   web                                         # Edge 无头 + ?mock=1，不编译 Rust
+ *   web [--mock scene] [--route r] [--theme t]  # Edge 无头 + ?mock=1，不编译 Rust
  *   status                                      # 会话 + 页面健康
  *   targets                                     # 列全部页面 target（多窗口：遮罩 / 弹窗）
  *   state                                       # 一屏读完：前端状态 + 宿主窗口状态（含闸/尺寸/最大化）
- *   stop                                        # 按 pid 收，端口兜底
+ *   stop [--only web|shell] [--keep-vite]       # 默认两条回路全收
  *   eval "<js>"                                 # 页内求值（自动 await + JSON）
  *   wait "<js>" [--timeout ms]                  # 每 150 ms 求值，truthy 即成功
  *   click <选择器> [--index N]                  # CDP 派发真鼠标事件（中心点，elementFromPoint 自证）
  *   film <目录> [--frames N] [--interval ms]    # 连拍；--click <选择器> 先按再拍（动效验收）
- *   type "<文本>"                               # 聚焦元素直插文本
+ *   type "<文本>" [--clear]                     # 聚焦元素直插文本；--clear 先全选
  *   key <enter|escape|tab|...> [ctrl|alt|shift]
- *   shot <out.png> [--full] [--selector <sel>]  # 页面/元素截图（不吃窗口遮挡）
+ *   shot <out.png> [--full] [--selector <sel>] [--delay ms] [--scale 1-8]
+ *                                      # [--scale] 上采样像素：24px 图标要看笔画糊不糊只能靠它
  *   trace [秒]                                  # 挂 Runtime/Log 收异常与 console，**不重载**
  *   console [秒]                                # 同上但先重载（排查白屏用）
  *   dom [--testid]                              # 关键节点清单 / testid 全表
@@ -31,7 +33,14 @@
  *   log [n]                                     # dev.log / run.log 尾部
  *   nav <url> | reload                          # 导航 / 重载
  *
- * 用法：node tools/debug.mjs run && node tools/debug.mjs state
+ * dev 现场（只在 web 会话）：
+ *   open --route=settings --theme=dracula --scene=running
+ *   scene running|fail-reads|offline|idle        # 切夹具场景，保留当前 route/theme
+ *   mock fail|ok|list <命令>                     # 页内注入读失败 / 恢复，验「重试」回路
+ *   sweep [--routes …] [--themes …] [--scenes …] [--after=选择器] [--tag=名]
+ *                                      # 页面 × 主题 × 场景，一屏一张到 .baka-debug/sweep
+ *
+ * 用法：node tools/debug.mjs web && node tools/debug.mjs sweep
  * 多窗口：`--target=遮罩标签` 让本条命令落到那个窗口上（targets 先看有哪些）。
  */
 import { spawn, spawnSync } from 'node:child_process';
@@ -44,7 +53,18 @@ import { fileURLToPath } from 'node:url';
 const SELF = fileURLToPath(import.meta.url);
 const REPO = path.resolve(path.dirname(SELF), '..');
 const STATE_DIR = path.join(REPO, '.baka-debug');
-const SESSION = process.env.BAKA_DEBUG_SESSION || path.join(STATE_DIR, 'session.json');
+/**
+ * web 与真壳各用一份会话文件。
+ *
+ * 以前共用 `session.json`：起一个 `run`（真 exe）就把正在验收的 web 会话顶掉，
+ * 之后每条命令都打到 `tauri.localhost` 上——改的是前端，看到的却是旧界面。
+ * 现在按模式分文件，`BAKA_DEBUG_SESSION` 仍可强制指定一份。
+ */
+const SESSION_FILES = {
+  shell: path.join(STATE_DIR, 'session.json'),
+  web: path.join(STATE_DIR, 'session-web.json'),
+};
+const SESSION_ENV = process.env.BAKA_DEBUG_SESSION || null;
 const DEV_LOG = path.join(STATE_DIR, 'dev.log');
 
 /** `--target=xxx`：本次调用的所有 CDP 操作落到哪个窗口上（多窗口时用）。 */
@@ -56,7 +76,12 @@ function argv() {
   for (let i = 0; i < raw.length; i += 1) {
     const token = raw[i];
     if (token.startsWith('--')) {
-      const [k, v] = token.slice(2).split('=');
+      // 只按**第一个** `=` 拆：`--after=text=存档` 的值里本来就带等号，
+      // 旧写法 split('=') 会把值截成 `text`，选择器一路"没找到"。
+      const body = token.slice(2);
+      const eq = body.indexOf('=');
+      const k = eq === -1 ? body : body.slice(0, eq);
+      const v = eq === -1 ? undefined : body.slice(eq + 1);
       // `--exe path` 和 `--exe=path` 都得能用：后面那个不以 -- 开头的 token 当值吃。
       if (v === undefined && raw[i + 1] && !raw[i + 1].startsWith('--')) {
         out.flags[k] = raw[i + 1];
@@ -73,17 +98,43 @@ function argv() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function readSession() {
-  try {
-    return JSON.parse(fs.readFileSync(SESSION, 'utf8'));
-  } catch {
-    return null;
+/**
+ * 读会话：`prefer` 是 'web' | 'shell'。
+ *
+ * 两份会话都可能存在（浏览器回路验前端、真壳验窗口行为，本来就该能同时活着）。
+ * 选择顺序 = 模式匹配 > 进程还活着 > 写入更近。都不活也照常返回，
+ * 让命令自己去报「CDP 不通」，而不是假装没有会话。
+ */
+function readSession(prefer) {
+  const files = SESSION_ENV ? [SESSION_ENV] : Object.values(SESSION_FILES);
+  const found = [];
+  for (const file of files) {
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const mode = data.mode === 'web' ? 'web' : 'shell';
+      found.push({ file, data, mode, alive: sessionAlive(data), mtime: fs.statSync(file).mtimeMs });
+    } catch {
+      /* 没有这份 */
+    }
   }
+  if (found.length === 0) return null;
+  const live = found.filter((item) => item.alive);
+  const pool = live.length > 0 ? live : found;
+  pool.sort((left, right) => {
+    const rank = (item) => (prefer ? (item.mode === prefer ? 1 : 0) : 0);
+    return rank(right) - rank(left) || right.mtime - left.mtime;
+  });
+  return { ...pool[0].data, _file: pool[0].file };
+}
+
+function sessionAlive(data) {
+  return [data.pid, data.edgePid, data.vitePid].some((pid) => pid && alivePid(pid));
 }
 
 function writeSession(value) {
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  fs.writeFileSync(SESSION, JSON.stringify(value, null, 2));
+  const file = SESSION_ENV || SESSION_FILES[value.mode === 'web' ? 'web' : 'shell'];
+  fs.writeFileSync(file, JSON.stringify(value, null, 2));
 }
 
 async function cdpTargets(port) {
@@ -376,8 +427,57 @@ function edgeExe() {
  * 假宿主（`src/dev/mock.ts`）顶上 invoke 之后，库/详情/日志/工坊全都能点。
  * 只有真 IPC、窗口行为、打包产物才需要回 `serve`（真壳）。
  */
+/**
+ * dev 参数 → 查询串。
+ *
+ * 这些参数本来就写在 URL 里（`?mock=1&theme=…&route=…`），以前只能手拼。
+ * `sweep` 逐页逐主题截图，靠的就是同一份构造。
+ */
+function devQuery(source) {
+  const query = new URLSearchParams({ mock: '1' });
+  if (typeof source.scene === 'string' && source.scene && source.scene !== 'default') query.set('scene', source.scene);
+  if (typeof source.theme === 'string' && source.theme) query.set('theme', source.theme);
+  if (typeof source.route === 'string' && source.route && source.route !== 'library') query.set('route', source.route);
+  return query.toString();
+}
+
 async function cmdWeb(flags) {
   const cdpPort = Number(flags['cdp-port'] || 9334);
+
+  /**
+   * 先复用再起：`web` 跑第二遍时，上一轮的 Edge + vite 往往还活着。
+   * 以前一律新起：新 vite 抢 1422、新 Edge 又抢同一个 CDP 端口——旧会话文件被覆盖，
+   * 两个窗口同时挂在 CDP 上，`shot` 落到哪个全看运气（实际截出过上一页的设置页）。
+   * `--fresh` 强制重来。
+   */
+  if (!flags.fresh) {
+    const existing = readSession('web');
+    if (
+      existing?.mode === 'web' &&
+      existing.cdpPort === cdpPort &&
+      existing.vitePort &&
+      (await httpReady(existing.vitePort)) &&
+      page_target_alive(await pageTarget(cdpPort))
+    ) {
+      const url = `http://localhost:${existing.vitePort}/?${devQuery(flags)}`;
+      await withPage(cdpPort, async (page) => {
+        await page.send('Page.enable');
+        await page.send('Page.navigate', { url });
+        const deadline = Date.now() + 20000;
+        while (Date.now() < deadline) {
+          const ready = await evaluate(
+            page,
+            `(document.getElementById('root')?.children.length ?? 0) > 0`,
+          ).catch(() => false);
+          if (ready) return;
+          await sleep(300);
+        }
+      });
+      console.log(`复用已有 web 会话（vite ${existing.vitePort}，CDP ${cdpPort}）：${url}`);
+      return 0;
+    }
+  }
+
   // 1420 常被别的项目占，1421 说不定还躺着上一轮的僵尸：能 bind 才算真空闲。
   let vitePort = Number(flags['vite-port'] || 0);
   if (!vitePort) {
@@ -419,7 +519,7 @@ async function cmdWeb(flags) {
     }
   }
 
-  const url = `http://localhost:${vitePort}/?mock=1`;
+  const url = `http://localhost:${vitePort}/?${devQuery(flags)}`;
   const profile = path.join(STATE_DIR, 'edge');
   const child = spawn(
     edge,
@@ -607,11 +707,11 @@ async function cmdRun(flags) {
   if (!fs.existsSync(exe)) return fail(`没有这个 exe：${exe}\n先 pnpm tauri build --no-bundle`);
   if (process.platform !== 'win32') return fail('run 只处理 Windows 构建');
 
-  const old = readSession();
+  const old = readSession('shell');
   if (old) {
     if (old.exe) killExe(old.exe);
     if (old.pid) killPid(old.pid);
-    fs.rmSync(SESSION, { force: true });
+    if (old._file) fs.rmSync(old._file, { force: true });
   }
   killExe(exe);
   // WebView2 的浏览器进程要退干净才放开画像锁，抢锁时页面会静默停在 about:blank。
@@ -708,7 +808,7 @@ async function cmdState() {
         const layer = document.querySelector('.baka-genie-layer');
         return {
           href: location.href,
-          route: location.hash || '',
+          route: document.documentElement.dataset.route || location.hash || '',
           nodes: document.querySelectorAll('*').length,
           theme: document.documentElement.dataset.theme || null,
           rootClass: root ? root.className : null,
@@ -859,51 +959,105 @@ async function cmdStatus() {
   return 0;
 }
 
-async function cmdStop(flags = {}) {
-  const session = readSession();
-  if (!session) {
-    console.log('没有会话');
-    return 0;
-  }
-  if (session.mode === 'exe') {
-    killPid(session.pid);
-    killExe(session.exe);
-    fs.rmSync(SESSION, { force: true });
-    console.log('已收 exe 会话');
-    return 0;
-  }
-  if (session.mode === 'web') {
-    killPid(session.edgePid);
-    // 默认连 vite 一起收。之前「留着免冷启」的结果是三个僵尸 vite 抢缓存互相锁死，
-    // 端口在听却不回包，所有自动化都白屏——冷启那 2 s 比这个便宜太多。
-    if (!flags['keep-vite']) {
-      if (session.vitePid) killPid(session.vitePid);
-      for (const pid of portOwners(session.vitePort)) killPid(pid);
+/**
+ * 会话文件之外的孤儿：上一轮会话文件被覆盖后就再也找不到它们了。
+ *
+ * 只收两类**能证明是本仓库的**进程：CDP 端口上命令行带 `baka-debug` 画像的浏览器；
+ * 1421–1424（本工具专用的非默认 vite 端口）上命令行带 `vite` 的 node。
+ * 1420 与系统浏览器一律不碰——那可能是玩家自己开着的 dev 或日常窗口。
+ */
+function sweepOrphans(ports) {
+  const swept = [];
+  for (const port of ports.cdp || []) {
+    for (const pid of portOwners(port)) {
+      const cmd = cmdlineOf(pid);
+      if (!cmd.includes('baka-debug')) continue;
+      killPid(pid);
+      swept.push(`CDP ${port} 的 ${pid}`);
     }
-    fs.rmSync(SESSION, { force: true });
-    console.log(flags['keep-vite'] ? '已收浏览器会话（vite 留着）' : '已收浏览器会话与 vite');
+  }
+  for (const port of ports.vite || []) {
+    for (const pid of portOwners(port)) {
+      const cmd = cmdlineOf(pid);
+      if (!/\bvite\b/i.test(cmd)) continue;
+      killPid(pid);
+      swept.push(`vite ${port} 的 ${pid}`);
+    }
+  }
+  return swept;
+}
+
+function cmdlineOf(pid) {
+  if (process.platform !== 'win32') {
+    return spawnSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' }).stdout || '';
+  }
+  const res = spawnSync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+    { encoding: 'utf8' },
+  );
+  return res.stdout || '';
+}
+
+/**
+ * 收会话。默认把 web 与真壳两条回路都收干净——留下半条比全收更贵：
+ * 僵尸 vite 会抢缓存，端口在听却不回包，下一轮所有自动化都白屏。
+ * `--only=web|shell` 只收一条，`--keep-vite` 留 vite（冷启那 2 s 有时不想付）。
+ */
+async function cmdStop(flags = {}) {
+  const only = typeof flags.only === 'string' ? flags.only : null;
+  const targets = [];
+  if (!only || only === 'web') {
+    const web = readSession('web');
+    if (web?.mode === 'web') targets.push(web);
+  }
+  if (!only || only === 'shell') {
+    const shell = readSession('shell');
+    if (shell && shell.mode !== 'web') targets.push(shell);
+  }
+  if (targets.length === 0) {
+    // 会话文件没了但端口还在听：先扫一遍孤儿，别让下一次 `web` 撞上白屏。
+    const swept = flags['keep-vite'] ? [] : sweepOrphans({ cdp: [9334, 9333], vite: [1421, 1422, 1423, 1424] });
+    console.log(swept.length > 0 ? `没有会话，清掉孤儿：${swept.join('、')}` : '没有会话');
     return 0;
   }
-  try {
-    process.kill(session.pid);
-  } catch {
-    /* 已经没了 */
+  for (const session of targets) {
+    if (session.mode === 'exe') {
+      killPid(session.pid);
+      killExe(session.exe);
+    } else if (session.mode === 'web') {
+      killPid(session.edgePid);
+      if (!flags['keep-vite']) {
+        if (session.vitePid) killPid(session.vitePid);
+        for (const pid of portOwners(session.vitePort)) killPid(pid);
+      }
+    } else {
+      try {
+        process.kill(session.pid);
+      } catch {
+        /* 已经没了 */
+      }
+      // pnpm 会转一手 shell，真正跑 cargo/vite 的是孙进程：按端口和 exe 兜底收。
+      if (process.platform === 'win32') {
+        await new Promise((r) => {
+          const p = spawn('taskkill', ['/PID', String(session.pid), '/T', '/F'], { stdio: 'ignore' });
+          p.on('exit', r);
+          p.on('error', r);
+        });
+        await new Promise((r) => {
+          const p = spawn('taskkill', ['/IM', 'baka-launcher.exe', '/F'], { stdio: 'ignore' });
+          p.on('exit', r);
+          p.on('error', r);
+        });
+      }
+    }
+    if (session._file) fs.rmSync(session._file, { force: true });
+    console.log(session.mode === 'web' ? '已收浏览器会话' + (flags['keep-vite'] ? '（vite 留着）' : '与 vite') : '已收真壳会话');
   }
-  // pnpm 会转一手 shell，真正跑 cargo/vite 的是孙进程：按端口和 exe 兜底收。
-  if (process.platform === 'win32') {
-    await new Promise((r) => {
-      const p = spawn('taskkill', ['/PID', String(session.pid), '/T', '/F'], { stdio: 'ignore' });
-      p.on('exit', r);
-      p.on('error', r);
-    });
-    await new Promise((r) => {
-      const p = spawn('taskkill', ['/IM', 'baka-launcher.exe', '/F'], { stdio: 'ignore' });
-      p.on('exit', r);
-      p.on('error', r);
-    });
+  if (!flags['keep-vite']) {
+    const swept = sweepOrphans({ cdp: [9334, 9333], vite: [1421, 1422, 1423, 1424] });
+    if (swept.length > 0) console.log(`顺带清掉孤儿：${swept.join('、')}`);
   }
-  fs.rmSync(SESSION, { force: true });
-  console.log('已收');
   return 0;
 }
 
@@ -963,8 +1117,12 @@ async function cmdClick(flags, selector) {
 async function cmdType(flags, text) {
   const session = requireSession();
   return withPage(session.cdpPort, async (page) => {
+    // 搜索框里追加字符和"换成另一个词"是两件事：--clear 先全选，插入即替换。
+    if (flags.clear) {
+      await evaluate(page, `(() => { const el = document.activeElement; if (el && el.select) { el.select(); return true } return false })()`);
+    }
     await page.send('Input.insertText', { text });
-    console.log(`已插入 ${text.length} 字符`);
+    console.log(`已插入 ${text.length} 字符${flags.clear ? '（替换原内容）' : ''}`);
     return 0;
   });
 }
@@ -1015,7 +1173,12 @@ async function cmdShot(flags, out) {
   const session = requireSession();
   const file = path.resolve(out);
   return withPage(session.cdpPort, async (page) => {
+    // 入场动画、揭示转场还没落地就抓图，会把"正在淡入"判成"没有内容"。
+    if (flags.delay) await sleep(Number(flags.delay));
     const params = { format: 'png' };
+    // `--scale=4`：把特写图上采样到 4 倍像素。24px 的图标在 1x 只有 24 个像素，
+    // 放大看笔画/斜叠是不是糊成一团，只能靠这个（CDP 的 clip.scale 就是干这个的）。
+    const scale = Math.min(8, Math.max(1, Number(flags.scale) || 1));
     if (flags.selector) {
       // 元素特写：clip 用视口坐标，正好是 getBoundingClientRect 的空间。
       const box = await boxOf(page, flags.selector, flags.index || 0);
@@ -1028,12 +1191,14 @@ async function cmdShot(flags, out) {
           return { x: r.left, y: r.top, width: r.width, height: r.height };
         })()`,
       );
-      params.clip = { ...rect, scale: 1 };
+      params.clip = { ...rect, scale };
     } else if (flags.full) {
       const metrics = await page.send('Page.getLayoutMetrics');
       const size = metrics.cssContentSize || metrics.contentSize;
       params.captureBeyondViewport = true;
-      params.clip = { x: 0, y: 0, width: size.width, height: size.height, scale: 1 };
+      params.clip = { x: 0, y: 0, width: size.width, height: size.height, scale };
+    } else if (scale > 1) {
+      params.clip = { x: 0, y: 0, width: 1280, height: 860, scale };
     }
     const { data } = await page.send('Page.captureScreenshot', params);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -1130,6 +1295,157 @@ async function cmdReload() {
   });
 }
 
+/* --------------------------- dev 参数 / 场景 --------------------------- */
+
+/** 导航到一个 dev 参数组合并等真挂载（`?mock=1&…`）。 */
+async function openDev(session, flags) {
+  const url = `http://localhost:${session.vitePort}/?${devQuery(flags)}`;
+  const settle = Number(flags.settle ?? 1200);
+  return withPage(session.cdpPort, async (page) => {
+    await page.send('Page.enable');
+    await page.send('Page.navigate', { url });
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline) {
+      const ready = await evaluate(
+        page,
+        `(document.getElementById('root')?.children.length ?? 0) > 0`,
+      ).catch(() => false);
+      if (ready) break;
+      await sleep(300);
+    }
+    await sleep(settle);
+    return url;
+  });
+}
+
+/** `open --route=settings --theme=dracula --scene=running`：一次把页面送到指定现场。 */
+async function cmdOpen(flags) {
+  const session = requireSession('web');
+  if (session.mode !== 'web') return fail('open 只在 web 会话上用（?mock=1）；真壳请用 nav');
+  const url = await openDev(session, flags);
+  console.log(`已打开 ${url}`);
+  return 0;
+}
+
+/**
+ * 切换夹具场景：`scene running` / `scene fail-reads` / `scene idle`。
+ *
+ * 保留当前 route 与 theme——验的是"运行中禁用装包"，不该顺带把玩家位置重置。
+ */
+async function cmdScene(flags, name) {
+  const session = requireSession('web');
+  if (session.mode !== 'web') return fail('scene 只在 web 会话上用（?mock=1）');
+  // 路由是 React 状态、不写 URL：从 URL 的 `?route=` 读只能拿到「进来时直开的那一页」，
+  // 点进实例详情再切场景会掉回库页。App 在 dev 把路由挂在 `documentElement.dataset.route`。
+  const current = await withPage(session.cdpPort, (page) =>
+    evaluate(
+      page,
+      `(() => {
+        const live = document.documentElement.dataset.route || '';
+        const fromUrl = new URL(location.href).searchParams.get('route') || '';
+        return { route: live.startsWith('instance:') ? live.slice(9) : live || fromUrl, theme: new URL(location.href).searchParams.get('theme') || '' };
+      })()`,
+    ),
+  ).catch(() => ({ route: '', theme: '' }));
+  const url = await openDev(session, {
+    ...flags,
+    scene: name,
+    route: flags.route ?? current.route,
+    theme: flags.theme ?? current.theme,
+  });
+  console.log(`场景 → ${name || 'idle'}：${url}`);
+  return 0;
+}
+
+/**
+ * 页内失败注入：`mock fail launcher_save_list` / `mock ok launcher_save_list` / `mock list`。
+ * 用来走完"读失败 → 重试 → 成功"这条回路，不必重载页面。
+ */
+async function cmdMock(flags, ...rest) {
+  const session = requireSession('web');
+  if (session.mode !== 'web') return fail('mock 只在 web 会话上用（?mock=1）');
+  const [action, command] = rest;
+  if (action !== 'fail' && action !== 'ok' && action !== 'list') {
+    return fail('用法：mock fail <命令> | mock ok <命令> | mock list');
+  }
+  return withPage(session.cdpPort, async (page) => {
+    const value = await evaluate(page, `(() => {
+      const mock = window.__bakaMock;
+      if (!mock) return { error: '页面上没有 __bakaMock：URL 里少了 ?mock=1' };
+      if (${JSON.stringify(action)} === 'list') return { failing: mock.list(), scene: mock.scene };
+      if (${JSON.stringify(action)} === 'fail') mock.fail(${JSON.stringify(command)});
+      else mock.ok(${JSON.stringify(command)});
+      return { failing: mock.list() };
+    })()`);
+    console.log(JSON.stringify(value));
+    return 0;
+  });
+}
+
+/**
+ * 全站扫图：既有的页面 × 主题 × 场景，一屏一张。
+ *
+ * 为什么值得一条命令：改主题 token 最怕"只看了自己改的那一页"。这里把库 / 详情 /
+ * 任务 / 工坊 / 设置 × 亮暗两套跑一遍，出的图放在 `.baka-debug/sweep/`，
+ * 不点、不猜、不靠窗口前台。
+ */
+async function cmdSweep(flags) {
+  const session = requireSession('web');
+  if (session.mode !== 'web') return fail('sweep 只在 web 会话上用（?mock=1）');
+  const dir = path.resolve(flags.out || path.join(STATE_DIR, 'sweep'));
+  fs.mkdirSync(dir, { recursive: true });
+
+  const instanceId = flags.instance || '265d8a23';
+  const routeList = String(flags.routes || 'library,instance,tasks,workshop,settings')
+    .split(',')
+    .map((route) => route.trim())
+    .filter(Boolean)
+    .map((route) => (route === 'instance' ? instanceId : route));
+  const themeList = String(flags.themes || 'ice,midnight').split(',').map((item) => item.trim()).filter(Boolean);
+  const sceneList = String(flags.scenes || '').split(',').map((item) => item.trim()).filter(Boolean);
+
+  const combos = [];
+  for (const scene of sceneList.length ? sceneList : ['']) {
+    for (const theme of themeList) {
+      for (const route of routeList) combos.push({ scene, theme, route });
+    }
+  }
+
+  const shots = [];
+  for (const combo of combos) {
+    const url = await openDev(session, { ...flags, scene: combo.scene, theme: combo.theme, route: combo.route });
+    // `--after='text=存档'` / `--after='[role=tab]…'`：截详情页的某个标签（概览之外的页只有点过才有）。
+    if (typeof flags.after === 'string' && flags.after) {
+      const spec = flags.after.startsWith('text=')
+        ? `[...document.querySelectorAll('button,[role=tab],a')].find((n) => n.textContent.trim() === ${JSON.stringify(flags.after.slice(5))})`
+        : `document.querySelector(${JSON.stringify(flags.after)})`;
+      const hit = await withPage(session.cdpPort, (page) =>
+        evaluate(
+          page,
+          `(() => {
+            const node = ${spec};
+            if (!node) return 'missing';
+            node.click();
+            return 'clicked';
+          })()`,
+        ),
+      );
+      if (hit !== 'clicked') console.log(`  ! --after 没找到：${flags.after}`);
+      await sleep(Number(flags.settle || 600));
+    }
+    const name = [combo.theme, combo.scene || 'idle', combo.route, flags.tag].filter(Boolean).join('-') + '.png';
+    const file = path.join(dir, name);
+    await withPage(session.cdpPort, async (page) => {
+      const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+      fs.writeFileSync(file, Buffer.from(data, 'base64'));
+    });
+    shots.push(file);
+    console.log(`✓ ${name}  ${url}`);
+  }
+  console.log(`\n${shots.length} 张 → ${dir}`);
+  return 0;
+}
+
 async function cmdDom(flags) {
   const session = requireSession();
   return withPage(session.cdpPort, async (page) => {
@@ -1195,10 +1511,10 @@ async function cmdLog(flags, count) {
   return 0;
 }
 
-function requireSession() {
-  const session = readSession();
+function requireSession(prefer) {
+  const session = readSession(prefer);
   if (!session) {
-    console.log('没有会话——先 `node tools/debug.mjs serve`');
+    console.log('没有会话——先 `node tools/debug.mjs web`（前端）或 `serve` / `run`（真壳）');
     process.exit(1);
   }
   return session;
@@ -1234,6 +1550,10 @@ const routes = {
   pause: () => cmdPause(flags, rest[0]),
   nav: () => cmdNav(flags, rest[0]),
   reload: () => cmdReload(),
+  open: () => cmdOpen(flags),
+  scene: () => cmdScene(flags, rest[0]),
+  mock: () => cmdMock(flags, ...rest),
+  sweep: () => cmdSweep(flags),
   dom: () => cmdDom(flags),
   invoke: () => cmdInvoke(flags, rest[0], rest[1]),
   log: () => cmdLog(flags, rest[0]),
