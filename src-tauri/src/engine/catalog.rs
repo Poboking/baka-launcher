@@ -54,7 +54,7 @@ const GITHUB_GAMES: &[(&str, &str, &str)] = &[
 
 /// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓；
 /// v4 = 三个世界观分页 + 语言标签。
-const CATALOG_REVISION: u32 = 4;
+const CATALOG_REVISION: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -368,11 +368,11 @@ async fn gitgud_tree(
 const SNAKE_NAME: &str = "eraTW 画蛇添足";
 const SNAKE_CODE: &str =
     "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/archive/main/eratw-sub-modding-main.zip";
-/// 官方 `resources.lock` 指向的全量素材（4482 文件 / 820 MB）：立绘、背景、差分都在里面。
+/// 官方 `resources.lock` 指向的全量素材（4482 文件 / 839 MB 归档）：立绘、背景、差分都在里面。
 /// 那个仓的顶层就是主仓 `resources/` 的整目录快照，所以落点是 `resources/`。
 const SNAKE_ASSETS_FULL: &str =
     "https://gitgud.io/dominare/eratw-resources/-/archive/resources-clean/eratw-resources-resources-clean.zip";
-/// 画蛇版自己的 BGI 素材库（210 MB）：`BGI.csv` + 角色编号目录 + 通用背景。
+/// 画蛇版自己的 BGI 素材库（220 MB 归档）：`BGI.csv` + 角色编号目录 + 通用背景。
 /// 它的顶层是 `BGI.csv`、`00`…`1x`、`通用` —— 也就是主仓 `resources/BGI/` 的内容，
 /// 差一级落点，游戏就找不到立绘表了。
 const SNAKE_ASSETS_LITE: &str =
@@ -417,23 +417,44 @@ fn snake_variant(id: &str, variant: &str, size: &str, assets: (&str, &str, &str)
 /// 两个变体共用同一个 `name`，前端按名字分组 → 一个卡片里两个「版本」。
 /// 只剩全量素材 / 轻量立绘两种：都带代码库，装完即可启动，不存在「仅代码」这种半成品。
 ///
-/// `size` 写的是「代码 + 素材」的总观感（归档不给 Content-Length，代码包量不出来，只用素材体积托底）：
-/// 这两个数字来自 `resources.lock` 的 4482 文件 / 820,070,548 字节 与 BGI 库的 214,835 KB。
+/// `size` 写的是「代码 + 素材」的实测量：2026-12-14 逐包下载对过，
+/// 代码包 98,459,775 B + 全量素材 839,486,076 B ≈ 938 MB；
+/// 代码包 + BGI 素材 220 MB ≈ 319 MB。写小了玩家会以为下错了东西。
 fn snake_entries() -> Vec<CatalogEntryDto> {
     vec![
         snake_variant(
             "eratw-snake-full",
             "蛇版 · 全量素材",
-            "代码 + 素材 820 MB",
+            "代码 + 素材 938 MB",
             (SNAKE_ASSETS_FULL, "全量素材", "resources"),
         ),
         snake_variant(
             "eratw-snake-lite",
             "蛇版 · 轻量立绘",
-            "代码 + 素材 210 MB",
+            "代码 + 素材 319 MB",
             (SNAKE_ASSETS_LITE, "BGI 立绘", "resources/BGI"),
         ),
     ]
+}
+
+/* ------------------------------ 实测不可玩 ------------------------------ */
+
+/// 2026-12-14 全清单逐包下载实测后剔除的条目：装了也开不起来，比不给还糟。
+///
+/// - `gg-era-maou-redux`：Electron 壳，仓库里没有任何 ERB/CSV。
+/// - 其余四条自带的是 .NET 8 自编译引擎，机器上没有对应运行时，
+///   启动只弹「You must install or update .NET to run this application」。
+///   换成通用 Emuera 能跑（已实测），但那要随包分发引擎，先按「宁可不出，也不给打不开的包」处理。
+const UNPLAYABLE_IDS: &[&str] = &[
+    "gg-era-maou-redux",
+    "gg-eraidle",
+    "gg-eramakaipasture",
+    "gg-erar2r",
+    "gg-era-dac",
+];
+
+fn drop_unplayable(entries: &mut Vec<CatalogEntryDto>) {
+    entries.retain(|entry| !UNPLAYABLE_IDS.contains(&entry.id.as_str()));
 }
 
 fn id_of(name: &str, file: Option<&str>, index: usize, series: &str) -> String {
@@ -626,6 +647,7 @@ pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<Catalo
     }
     unique.splice(0..0, snake);
     apply_lang(&mut unique);
+    drop_unplayable(&mut unique);
 
     let page = CatalogPageDto {
         source: SOURCE.to_string(),
@@ -923,6 +945,39 @@ mod tests {
             Some("resources/BGI"),
             "BGI 库的顶层就是 resources/BGI 的内容"
         );
+    }
+
+    // 风险：实测不可玩的条目（没有 ERB 的 Electron 壳、只认 .NET 8 的自编译引擎）
+    // 又漏回清单里，玩家下完只得到一句「You must install .NET」或一片空白。
+    #[test]
+    fn unplayable_entries_are_dropped_from_catalog() {
+        let mut entries = vec![
+            test_entry("gg-eraidle"),
+            test_entry("eratohot"),
+            test_entry("gg-era-maou-redux"),
+            test_entry("eratw-snake-full"),
+        ];
+        drop_unplayable(&mut entries);
+        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["eratohot", "eratw-snake-full"]);
+    }
+
+    fn test_entry(id: &str) -> CatalogEntryDto {
+        CatalogEntryDto {
+            id: id.to_string(),
+            name: id.to_string(),
+            version: None,
+            author: None,
+            description: String::new(),
+            file_name: None,
+            size: None,
+            updated_at: None,
+            download_url: Some("https://example.com/x.zip".to_string()),
+            sha1: None,
+            commit_url: None,
+            parts: Vec::new(),
+            lang: None,
+        }
     }
 
     // 风险：追加组里混着字体/口上/安装器仓，全部收下会让玩家点进去必然拿到
