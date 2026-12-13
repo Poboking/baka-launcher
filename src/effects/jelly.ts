@@ -10,10 +10,23 @@
  * 就是体积守恒的反向摆；第三条管"抬起 8px 再落下"。
  *
  * 系统要求减动效时整段不启动——一次都不写内联样式。
+ *
+ * 手感是量出来的：同样的 300 / 14（就是手写那版的 k / d，阻尼比 0.40）交给库，
+ * 起手那一压一模一样，收尾却拖到 1 s——最后那 0.7% 在原地抖，读起来像橡皮筋没停。
+ * 病根不在参数，在库的 `precision` 默认 0.01：**差 1% 就算到了**，那 1% 是肉眼能看见
+ * 的缝，而且离手时还有速度。收到 0.002 之后同一条曲线 366 ms 落地，过冲仍是 3.2%：
+ * 形和手写那版一致，尾巴短了。
  */
 import { SpringValue } from '@react-spring/web';
 
-const CONFIG = { tension: 300, friction: 14 };
+const CONFIG = { tension: 300, friction: 14, precision: 0.002 };
+/**
+ * `precision` 是**绝对值**：缩放上 0.002 是 0.2%；位移上 0.002 px 等于永远到不了。
+ * 所以抬起那一条单独放宽到 0.3 px——肉眼在这一层分辨不出 1 px 的差。
+ */
+const LIFT_CONFIG = { ...CONFIG, precision: 0.3 };
+/** 硬兜底：这时候残余不足 1 px，一律收场（正常路径 366 ms 自己就停了）。 */
+const HARD_LAND = 420;
 
 function calm(): boolean {
   try {
@@ -35,9 +48,11 @@ export function jelly(el: HTMLElement | null): () => void {
   };
 
   let stop = false;
+  let timer = 0;
   const cleanup = () => {
     if (stop) return;
     stop = true;
+    window.clearTimeout(timer);
     sx.stop();
     sy.stop();
     lift.stop();
@@ -52,7 +67,8 @@ export function jelly(el: HTMLElement | null): () => void {
   const props = { config: CONFIG, onChange: apply, onRest: done };
   sx.start({ to: 1, ...props });
   sy.start({ to: 1, ...props });
-  lift.start({ to: 0, ...props });
+  lift.start({ to: 0, ...props, config: LIFT_CONFIG });
+  timer = window.setTimeout(cleanup, HARD_LAND);
 
   return cleanup;
 }
