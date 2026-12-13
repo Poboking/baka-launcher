@@ -14,7 +14,15 @@
     "library": "库",
     "workshop": "工坊",
     "tasks": "任务",
+    "settings": "设置",
     "tasksWorking": "任务（{count} 个在跑）"
+  },
+  "settings": {
+    "appearance": "外观",
+    "appearanceHint": "纸与墨的颜色。",
+    "about": "关于",
+    "version": "版本 {version}",
+    "update": "检查更新"
   },
   "menu": {
     "cut": "剪切",
@@ -24,11 +32,18 @@
   },
   "theme": {
     "label": "外观",
-    "ice": "冰蓝",
-    "dark": "深墨",
-    "midnight": "午夜",
+    "ice": "白纸",
+    "midnight": "幽蓝",
+    "dark": "墨夜",
+    "dracula": "吸血鬼",
+    "sepia": "茶纸",
+    "celadon": "青瓷",
     "system": "跟随系统",
-    "switch": "切换外观（当前：{name}）"
+    "defaultTag": "默认",
+    "switch": "切换外观（当前：{name}）",
+    "menuHint": "选择后立即生效。",
+    "systemNow": "跟随系统（当前：{name}）",
+    "systemHint": "系统亮色用白纸，暗色用幽蓝。"
   },
   "actions": {
     "addGame": "添加游戏",

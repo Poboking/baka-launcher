@@ -1924,6 +1924,12 @@ body {
   min-height: 320px;
 }
 
+/* 会话列表读失败/为空时只剩日志正文这一格，网格会把它塞进 220px 的左栏：
+   正文变成一条窄长纸片，日文逐字换行。独占一行就铺满整幅。 */
+.log-layout > .log-body:only-child {
+  grid-column: 1 / -1;
+}
+
 .log-sessions {
   list-style: none;
   margin: 0;
@@ -2727,4 +2733,323 @@ body {
   flex: none;
   color: var(--color-text-secondary);
   font-variant-numeric: tabular-nums;
+}
+
+/* ============================ 外观：色块 / 菜单 / 设置页 ============================ */
+/* 色块的颜色全部来自嵌套的 `data-theme`：卡片里的 `var(--color-*)` 会自己解析成
+   那套主题的值。加一套配色，这里一行都不用改。 */
+
+.theme-swatch {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-xs);
+  background: var(--color-surface);
+  box-shadow: 0 var(--space-1) 0 var(--color-ink);
+  overflow: hidden;
+}
+
+/* 纸面：上面是卡片纸，下面压一条底色，读出"这是一张纸"。 */
+.theme-swatch-paper {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(165deg, var(--color-surface) 0 58%, var(--color-background) 58%);
+}
+
+/* 强调色：右下角一小块，像贴在纸角上的色票。 */
+.theme-swatch-accent {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  height: 7px;
+  border-top-left-radius: var(--radius-xs);
+  background: var(--color-accent);
+}
+
+/* 外观按钮：三张斜叠的色票（底色 / 纸面 / 强调色）。
+   它就是当前主题的配色本身，换主题时图标跟着换，不必再猜"这个月亮是哪套"。 */
+.theme-fan {
+  position: relative;
+  display: block;
+  width: 22px;
+  height: 22px;
+}
+
+/* 1px 的框用实色正文色，不用 `--color-ink`：深色主题的墨是 44% 白，
+   画在 22px 的小框上是一条糊的灰边，图标得先看得清再谈气质。 */
+.theme-fan .fan-card {
+  position: absolute;
+  display: block;
+  width: 13px;
+  height: 16px;
+  border: 1px solid var(--color-text-primary);
+  border-radius: 2px;
+  box-shadow: 0 1px 0 var(--color-text-primary);
+  transform-origin: 50% 100%;
+}
+
+/* 后画的盖住先画的：一张纸在左、一张同套的色在右，各旋一点。
+   墨线只用边框与硬投影表达——再摆一张墨色卡，22px 下三张各自只露一条边，糊成一坨。 */
+.theme-fan .is-paper {
+  left: 0;
+  top: 4px;
+  transform: rotate(-9deg);
+}
+
+.theme-fan .is-tab {
+  left: 7px;
+  top: 2px;
+  transform: rotate(9deg);
+}
+
+/* 填充单独一层：它才是预览主题的作用域，边框/投影留在外面那套的墨上。 */
+.theme-fan .fan-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 1px;
+  background: var(--color-surface);
+}
+
+.theme-fan .fan-fill.is-accent {
+  background: var(--color-accent);
+}
+
+/* 展开中的图标保留抬起的纸面：菜单从这一格长出来，得看得出是它。 */
+.rail-item[aria-expanded='true'] {
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+
+/* 外观菜单：和右键菜单同一套纸片语法（2px 墨线 + 硬投影），只比它宽一点。 */
+.theme-menu {
+  position: fixed;
+  z-index: 78;
+  width: 248px;
+  padding: var(--space-2);
+  border: var(--stroke-strong) solid var(--color-ink);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  box-shadow: 0 6px 0 var(--color-ink);
+  animation: baka-pop-in var(--dur-0) var(--ease-out) both;
+}
+
+.theme-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: 100%;
+  padding: var(--space-3) var(--space-3);
+  border: var(--stroke) solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-md);
+  text-align: left;
+  cursor: pointer;
+}
+
+.theme-row:hover {
+  background: var(--color-surface-hover);
+}
+
+.theme-row.is-active {
+  border-color: var(--color-ink);
+  background: var(--color-accent-soft);
+}
+
+.theme-row:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+.theme-row-swatches {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+
+.theme-row-label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  flex: 1;
+  min-width: 0;
+}
+
+/* 「默认」只标白纸与幽蓝：六套里这两套管白天和夜里，其余是口味。 */
+.theme-row-note {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-wide);
+}
+
+.theme-row-check {
+  width: 14px;
+  color: var(--color-accent);
+}
+
+.theme-menu-foot {
+  margin: var(--space-1) var(--space-3) var(--space-2);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+/* 设置页：两块纸，段落之间留白由 `.view` 的 gap 管。 */
+.settings {
+  gap: var(--space-9);
+}
+
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(148px, 1fr));
+  gap: var(--space-5);
+  padding-top: var(--space-2);
+}
+
+/* 卡片自己带 `data-theme`：界面里的纸、墨、强调色全部换成那套的值。
+   但**画框**（边框与硬投影）留在外层 `.theme-cell`——深色主题的 44% 白墨线
+   画在浅色页面上会变成一条发光的边，看着像贴纸而不是纸。 */
+.theme-cell {
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
+  transition:
+    transform var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-1) var(--ease-out);
+}
+
+.theme-cell:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-hard-hover);
+}
+
+/* 选中 = 在纸框内侧压一道 accent。画在卡片自己身上（它带 data-theme，用自己那套 accent），
+   放在外层会被不透明的卡片整块盖掉，套在框外又会被 3px 硬投影吃掉下半圈。 */
+.theme-cell.is-active .theme-card {
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+.theme-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-4);
+  border: 0;
+  border-radius: calc(var(--radius-card) - 2px);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.theme-card-preview {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-2);
+  height: 62px;
+  padding: 0 var(--space-5);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-sm);
+  background: var(--color-background);
+  overflow: hidden;
+}
+
+.theme-card-line {
+  height: 3px;
+  width: 72%;
+  border-radius: 2px;
+  background: var(--color-text-primary);
+  opacity: 0.35;
+}
+
+.theme-card-line.is-strong {
+  width: 46%;
+  height: 5px;
+  opacity: 0.9;
+}
+
+.theme-card-line.is-short {
+  width: 38%;
+}
+
+/* 一小块"按钮"，让人看出这套配色的强调色长什么样。 */
+.theme-card-accent {
+  position: absolute;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  width: 20px;
+  height: 11px;
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-xs);
+  background: var(--color-accent);
+  box-shadow: 0 1px 0 var(--color-ink);
+}
+
+.theme-card-preview.is-dual {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--space-3);
+  background: var(--color-surface-sunken);
+}
+
+.theme-card-auto {
+  display: grid;
+  place-items: center;
+  margin-left: auto;
+  color: var(--color-text-tertiary);
+}
+
+.theme-card-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 18px;
+}
+
+.theme-card-name {
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+}
+
+.theme-card-tag {
+  padding: 1px var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-full);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-2xs);
+  letter-spacing: var(--tracking-wide);
+}
+
+.theme-card-check {
+  margin-left: auto;
+  color: var(--color-accent);
+}
+
+.settings-note {
+  margin: var(--space-3) 0 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+/* 设置页的分组标题不许被说明文字挤成竖排（"外观"会被折成两行）。 */
+.settings .panel-title {
+  flex: none;
+  white-space: nowrap;
+}
+
+.about-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  padding-top: var(--space-1);
 }

@@ -26,11 +26,8 @@ import {
   IconBack,
   IconFullscreen,
   IconFullscreenExit,
+  IconGear,
   IconLibrary,
-  IconMonitor,
-  IconMoon,
-  IconMoonNight,
-  IconSnow,
   IconTasks,
   IconUpdate,
   IconWinClose,
@@ -39,6 +36,8 @@ import {
   IconWinRestore,
   IconWorkshop,
 } from './components/icons';
+import ThemeMenu from './components/ThemeMenu';
+import type { ThemeId } from './theme/themes';
 import { checkInBackground, SILENT_CHECK_DELAY_MS, updateSupported } from './lib/updater';
 import type { UpdateInfo } from './lib/updater';
 import { frameSupported, primeMinimize, useWindowState } from './lib/window';
@@ -48,6 +47,7 @@ const LibraryView = lazy(() => import('./views/LibraryView'));
 const InstanceView = lazy(() => import('./views/InstanceView'));
 const TasksView = lazy(() => import('./views/TasksView'));
 const WorkshopView = lazy(() => import('./views/WorkshopView'));
+const SettingsView = lazy(() => import('./views/SettingsView'));
 // 更新面板只在玩家点开时才加载：不点的人一个字节都不付。
 const UpdateDialog = lazy(() => import('./components/UpdateDialog'));
 
@@ -55,7 +55,8 @@ export type Route =
   | { kind: 'library' }
   | { kind: 'workshop' }
   | { kind: 'instance'; id: string }
-  | { kind: 'tasks' };
+  | { kind: 'tasks' }
+  | { kind: 'settings' };
 
 export function ErrorNotice() {
   const { error } = useLibrary();
@@ -79,12 +80,34 @@ export function ErrorNotice() {
   );
 }
 
-/** 外观按钮的图形跟着当前值走：按钮上只留图形，名字进 title/aria-label。 */
-function ThemeGlyph({ pref }: { pref: 'system' | 'ice' | 'dark' | 'midnight' }) {
-  if (pref === 'system') return <IconMonitor />;
-  if (pref === 'ice') return <IconSnow />;
-  if (pref === 'midnight') return <IconMoonNight />;
-  return <IconMoon />;
+/**
+ * 外观按钮的图形：两张斜叠的卡片——一张纸、一张这套配色的强调色。
+ *
+ * 以前画的是雪片/月亮/半月，和三套主题对不上（两套深色都是月亮，分不清）。
+ * 第一版做了三张票（墨/纸/强调），22px 下三张各自只露一条边，糊成一坨；
+ * 两张刚好：一眼是"纸 + 颜色"，墨由边框和硬投影承担。跟随系统时两张各自属于那套主题。
+ */
+function ThemeFan({ themes, accent = true }: { themes: ThemeId[]; accent?: boolean }) {
+  return (
+    <span className="theme-fan" aria-hidden="true">
+      <i className="fan-card is-paper">
+        <span className="fan-fill" data-theme={themes[0]} />
+      </i>
+      <i className="fan-card is-tab">
+        {/* 只有"填充"进预览主题的作用域：边框与硬投影必须留在当前主题的墨，
+            否则深色主题的 44% 白墨线画在浅色图标栏上就是一条看不见的边。 */}
+        <span
+          className={accent ? 'fan-fill is-accent' : 'fan-fill'}
+          data-theme={themes[themes.length - 1]}
+        />
+      </i>
+    </span>
+  );
+}
+
+function ThemeGlyph({ pref, theme }: { pref: 'system' | ThemeId; theme: ThemeId }) {
+  if (pref === 'system') return <ThemeFan themes={['ice', 'midnight']} accent={false} />;
+  return <ThemeFan themes={[theme]} />;
 }
 
 export default function App() {
@@ -92,13 +115,17 @@ export default function App() {
     // 开发期直开某个视图：改版时每一屏都要亲眼看一遍，别靠手点。
     if (!import.meta.env.DEV) return { kind: 'library' };
     const target = new URLSearchParams(location.search).get('route');
-    if (target === 'tasks' || target === 'workshop') return { kind: target };
+    if (target === 'tasks' || target === 'workshop' || target === 'settings') {
+      return { kind: target };
+    }
     if (target) return { kind: 'instance', id: target };
     return { kind: 'library' };
   });
   const { confirm: askConfirm, node: askNode } = useAsk();
   const [updateOpen, setUpdateOpen] = useState(false);
-  const { pref, cycle: cycleTheme } = useTheme();
+  const { pref, theme } = useTheme();
+  const [themeAnchor, setThemeAnchor] = useState<HTMLElement | null>(null);
+  const closeThemeMenu = useCallback(() => setThemeAnchor(null), []);
   const { items } = useLibrary();
   const { all: tasks } = useTasks();
   // 静默查到的版本：只用来点一颗红点，不预下载、不打断玩家。
@@ -118,6 +145,13 @@ export default function App() {
   const stageRef = useRef<HTMLElement | null>(null);
   const scrollMemory = useRef(new Map<string, number>());
   const routeKey = route.kind === 'instance' ? `instance:${route.id}` : route.kind;
+
+  // 开发期把当前路由挂到根元素上：路由是 React 状态、不写 URL，`tools/debug.mjs scene`
+  // 换场景时只能读 URL 的 `?route=`——点进详情后再切场景就会掉回库页。
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    document.documentElement.dataset.route = routeKey;
+  }, [routeKey]);
 
   const navigate = useCallback(
     (next: Route) => {
@@ -158,7 +192,10 @@ export default function App() {
   }, []);
 
   const prefName = copy.theme[pref];
-  const themeLabel = f(copy.theme.switch, { name: prefName });
+  const themeLabel =
+    pref === 'system'
+      ? f(copy.theme.systemNow, { name: copy.theme[theme] })
+      : f(copy.theme.switch, { name: prefName });
 
   useEffect(() => {
     // 窗口以 visible:false 起步：等到 React 首帧真的画到屏上才亮窗，而不是干等任务栏。
@@ -246,7 +283,9 @@ export default function App() {
         ? copy.nav.workshop
         : route.kind === 'tasks'
           ? copy.nav.tasks
-          : copy.nav.library;
+          : route.kind === 'settings'
+            ? copy.nav.settings
+            : copy.nav.library;
 
   // 顶栏只报"正在干活"的任务数：结束了的不值得占一行全局位置。
   const working = tasks.filter((task) => task.state === 'running' || task.state === 'queued').length;
@@ -362,9 +401,25 @@ export default function App() {
             data-tip={themeLabel}
             data-tip-pos="right"
             aria-label={themeLabel}
-            onClick={(event) => cycleTheme(event.currentTarget)}
+            aria-haspopup="menu"
+            aria-expanded={themeAnchor !== null}
+            onClick={(event) => {
+              const anchor = event.currentTarget;
+              setThemeAnchor((current) => (current ? null : anchor));
+            }}
           >
-            <ThemeGlyph pref={pref} />
+            <ThemeGlyph pref={pref} theme={theme} />
+          </button>
+          <button
+            type="button"
+            className={route.kind === 'settings' ? 'rail-item is-active' : 'rail-item'}
+            aria-current={route.kind === 'settings'}
+            aria-label={copy.nav.settings}
+            data-tip={copy.nav.settings}
+            data-tip-pos="right"
+            onClick={() => navigate({ kind: 'settings' })}
+          >
+            <IconGear />
           </button>
         </div>
       </nav>
@@ -481,6 +536,14 @@ export default function App() {
             )}
             {route.kind === 'tasks' && <TasksView />}
             {route.kind === 'workshop' && <WorkshopView />}
+            {route.kind === 'settings' && (
+              <SettingsView
+                onCheckUpdate={() => {
+                  setUpdateOpen(true);
+                  setUpdateDot(false);
+                }}
+              />
+            )}
           </Suspense>
         </main>
       </div>
@@ -488,6 +551,7 @@ export default function App() {
       <ErrorNotice />
       <Notices />
       {askNode}
+      {themeAnchor && <ThemeMenu anchor={themeAnchor} onClose={closeThemeMenu} />}
       {/* 两个系统组件的替身：浏览器自带的 title 气泡与 Windows 右键菜单。
           都挂在根上、都只有一个节点，靠 fixed 定位，不属于任何视图。 */}
       <TooltipLayer />

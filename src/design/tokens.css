@@ -4,8 +4,8 @@
  *   L1 Primitive   原语：色板、间距、字号、圆角、动效。只有数值，没有用途。
  *   L2 Semantic    契约：background / surface / text / border / accent / status。
  *                  组件只认这一层，永远不写具体颜色。
- *   L3 Theme       映射：ice（默认）/ dark / midnight 把同一份契约填满。
- *                  新增主题只补 L3，L4 一行不动。
+ *   L3 Theme       映射：ice（白纸，默认）/ midnight（幽蓝，默认）/ dark / dracula / sepia / celadon
+ *                  把同一份契约填满。新增主题只补 L3，L4 一行不动。
  *   L4 Component   组件：styles.css 里只有 var(--color-*) / var(--space-*)。
  *
  * 契约（每个主题必须补齐，共 24 个键）：
@@ -90,6 +90,50 @@
   --palette-jade-700: #0a7a5d;
   --palette-amber-700: #a86410;
   --palette-red-700: #d1334f;
+
+  /* 吸血鬼（Dracula）：VSCode 上那套紫灰底 + 紫罗兰强调。
+     底色 #282a36、选中行 #44475a、紫 #bd93f9 是这套配色的签名，别改。 */
+  --palette-drac-990: #21222c;
+  --palette-drac-960: #282a36;
+  --palette-drac-930: #313341;
+  --palette-drac-900: #3a3d4d;
+  --palette-drac-870: #44475a;
+  --palette-drac-100: #f8f8f2;
+  --palette-drac-300: #b8bdd6;
+  --palette-drac-350: #8a90b8;
+  --palette-drac-500: #bd93f9;
+  --palette-drac-400: #d6bcff;
+  --palette-drac-cyan: #8be9fd;
+  --palette-drac-pink: #ff79c6;
+  --palette-drac-green: #50fa7b;
+  --palette-drac-orange: #ffb86c;
+  --palette-drac-red: #ff5555;
+
+  /* 茶纸：旧书的暖白，压一层赭石。浅底主题，墨线用深褐而不是蓝黑
+     ——蓝黑压在暖白上会发灰，像印错了版。 */
+  --palette-paper-050: #fdfaf1;
+  --palette-paper-100: #f8efdd;
+  --palette-paper-150: #efe4ce;
+  --palette-paper-250: #e3d0ac;
+  --palette-paper-350: #d3bd94;
+  --palette-sepia-900: #3a2c1c;
+  --palette-sepia-700: #655134;
+  --palette-sepia-500: #7d6846;
+  --palette-sepia-600: #a6462a;
+  --palette-sepia-650: #8c3a20;
+
+  /* 青瓷：一层釉的冷绿。强调走偏蓝的青（#2e7286），给成功色留出绿的位置，
+     不然"强调"和"成功"在列表里是同一种绿，状态就读不出来了。 */
+  --palette-celadon-050: #fcfffd;
+  --palette-celadon-100: #eff7f2;
+  --palette-celadon-150: #e6f0ea;
+  --palette-celadon-250: #d5e4db;
+  --palette-celadon-350: #b9d0c6;
+  --palette-celadon-900: #122a22;
+  --palette-celadon-700: #45604f;
+  --palette-celadon-500: #6b8478;
+  --palette-celadon-600: #2e7286;
+  --palette-celadon-650: #1f5a6b;
 
   /* ---------- L1 间距：2px 网格 ---------- */
   --space-px: 1px;
@@ -362,4 +406,140 @@
   --fx-petal-deep: var(--palette-sakura-400);
 
   color-scheme: dark;
+}
+
+/* ============================================================================
+ * 追加配色（白纸 / 幽蓝 之外的口味）
+ *
+ * 三套都还是同一套光影语法：实体描墨线、纸片压硬投影、纸面有网点。
+ * 换的只是"纸是什么颜色、墨是什么颜色"，不动布局、不动字形、不动樱瓣。
+ * ========================================================================== */
+
+[data-theme='dracula'] {
+  --color-background: var(--palette-drac-960);
+  --color-surface: var(--palette-drac-930);
+  --color-surface-raised: var(--palette-drac-900);
+  --color-surface-hover: var(--palette-drac-870);
+  --color-surface-sunken: var(--palette-drac-990);
+
+  --color-text-primary: var(--palette-drac-100);
+  --color-text-secondary: var(--palette-drac-300);
+  --color-text-tertiary: var(--palette-drac-350);
+
+  --color-border: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
+  --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 6%, transparent);
+  --color-border-strong: color-mix(in srgb, var(--color-text-primary) 18%, transparent);
+  --color-ink: color-mix(in srgb, var(--palette-drac-100) 44%, transparent);
+
+  --paper-dot: color-mix(in srgb, var(--color-text-primary) 3.5%, transparent);
+  --paper-hatch: color-mix(in srgb, var(--color-text-primary) 5%, transparent);
+  --paper-edge: color-mix(in srgb, var(--palette-drac-990) 12%, transparent);
+  --paper-sky: color-mix(in srgb, var(--color-text-primary) 4%, transparent);
+
+  --color-accent: var(--palette-drac-500);
+  --color-accent-hover: var(--palette-drac-400);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  --color-on-accent: #1e1b2e;
+
+  --color-success: var(--palette-drac-green);
+  --color-success-soft: color-mix(in srgb, var(--color-success) 14%, transparent);
+  --color-warning: var(--palette-drac-orange);
+  --color-warning-soft: color-mix(in srgb, var(--color-warning) 14%, transparent);
+  --color-danger: var(--palette-drac-red);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 14%, transparent);
+
+  --color-focus-ring: color-mix(in srgb, var(--color-accent) 55%, transparent);
+  --color-scrim: color-mix(in srgb, var(--palette-drac-990) 82%, transparent);
+
+  /* 纸面：粉笔白，阴影翻成近黑；冲击针用 Dracula 的粉。 */
+  --fx-paper: var(--palette-drac-100);
+  --fx-shade: var(--palette-drac-cyan);
+  --fx-ink: var(--palette-drac-990);
+  --fx-accent: var(--palette-drac-pink);
+  --fx-petal: var(--palette-sakura-300);
+  --fx-petal-deep: var(--palette-sakura-400);
+
+  color-scheme: dark;
+}
+
+[data-theme='sepia'] {
+  --color-background: var(--palette-paper-150);
+  --color-surface: var(--palette-paper-050);
+  --color-surface-raised: var(--palette-paper-100);
+  --color-surface-hover: var(--palette-paper-250);
+  --color-surface-sunken: var(--palette-paper-350);
+
+  --color-text-primary: var(--palette-sepia-900);
+  --color-text-secondary: var(--palette-sepia-700);
+  --color-text-tertiary: var(--palette-sepia-500);
+
+  --color-border: color-mix(in srgb, var(--color-text-primary) 14%, transparent);
+  --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 9%, transparent);
+  --color-border-strong: color-mix(in srgb, var(--color-text-primary) 24%, transparent);
+  --color-ink: var(--palette-sepia-900);
+
+  --color-accent: var(--palette-sepia-600);
+  --color-accent-hover: var(--palette-sepia-650);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  --color-on-accent: #fff6e6;
+
+  --color-success: var(--palette-jade-700);
+  --color-success-soft: color-mix(in srgb, var(--color-success) 12%, transparent);
+  --color-warning: var(--palette-amber-700);
+  --color-warning-soft: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  --color-danger: var(--palette-red-700);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 12%, transparent);
+
+  --color-focus-ring: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  --color-scrim: color-mix(in srgb, var(--palette-sepia-900) 46%, transparent);
+
+  --fx-paper: var(--palette-paper-050);
+  --fx-shade: var(--palette-paper-350);
+  --fx-ink: var(--palette-sepia-900);
+  --fx-accent: #c0653f;
+  --fx-petal: var(--palette-sakura-300);
+  --fx-petal-deep: var(--palette-sakura-400);
+
+  color-scheme: light;
+}
+
+[data-theme='celadon'] {
+  --color-background: var(--palette-celadon-150);
+  --color-surface: var(--palette-celadon-050);
+  --color-surface-raised: var(--palette-celadon-100);
+  --color-surface-hover: var(--palette-celadon-250);
+  --color-surface-sunken: var(--palette-celadon-350);
+
+  --color-text-primary: var(--palette-celadon-900);
+  --color-text-secondary: var(--palette-celadon-700);
+  --color-text-tertiary: var(--palette-celadon-500);
+
+  --color-border: color-mix(in srgb, var(--color-text-primary) 13%, transparent);
+  --color-border-subtle: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  --color-border-strong: color-mix(in srgb, var(--color-text-primary) 22%, transparent);
+  --color-ink: var(--palette-celadon-900);
+
+  --color-accent: var(--palette-celadon-600);
+  --color-accent-hover: var(--palette-celadon-650);
+  --color-accent-soft: color-mix(in srgb, var(--color-accent) 12%, transparent);
+  --color-on-accent: #f4fffb;
+
+  --color-success: var(--palette-jade-700);
+  --color-success-soft: color-mix(in srgb, var(--color-success) 12%, transparent);
+  --color-warning: var(--palette-amber-700);
+  --color-warning-soft: color-mix(in srgb, var(--color-warning) 12%, transparent);
+  --color-danger: var(--palette-red-700);
+  --color-danger-soft: color-mix(in srgb, var(--color-danger) 12%, transparent);
+
+  --color-focus-ring: color-mix(in srgb, var(--color-accent) 45%, transparent);
+  --color-scrim: color-mix(in srgb, var(--palette-celadon-900) 44%, transparent);
+
+  --fx-paper: var(--palette-celadon-050);
+  --fx-shade: #a8cdd2;
+  --fx-ink: var(--palette-celadon-900);
+  --fx-accent: #c0705a;
+  --fx-petal: var(--palette-sakura-300);
+  --fx-petal-deep: var(--palette-sakura-400);
+
+  color-scheme: light;
 }
