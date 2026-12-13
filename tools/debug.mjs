@@ -211,11 +211,35 @@ async function connect(port, match) {
   return { send, events, close: () => ws.close(), target };
 }
 
+/**
+ * 每条命令都是新进程、新 CDP 会话，而 Emulation 的覆盖是**会话级**的：
+ * 在 `viewport` 那次调用里设了，下一次 `shot` 连上来就是干净的 756×488。
+ * 所以把它落盘，`withPage` 每次连上后重放一次。
+ */
+function viewportOverride() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(STATE_DIR, 'viewport.json'), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
 async function withPage(port, fn, match) {
   // `--target=xxx` 是全局的：遮罩那类第二个窗口只要在命令行上点名一次，
   // 后面 eval/shot/click/film 就全落到它身上，不必每个子命令各记一遍。
   const page = await connect(port, match ?? TARGET_FILTER);
   try {
+    const view = viewportOverride();
+    if (view?.width && view?.height) {
+      await page
+        .send('Emulation.setDeviceMetricsOverride', {
+          width: view.width,
+          height: view.height,
+          deviceScaleFactor: view.dpr || 1,
+          mobile: false,
+        })
+        .catch(() => undefined);
+    }
     return await fn(page);
   } finally {
     page.close();
@@ -437,6 +461,7 @@ function devQuery(source) {
   const query = new URLSearchParams({ mock: '1' });
   if (typeof source.scene === 'string' && source.scene && source.scene !== 'default') query.set('scene', source.scene);
   if (typeof source.theme === 'string' && source.theme) query.set('theme', source.theme);
+  if (typeof source.frame === 'string' && source.frame) query.set('frame', source.frame);
   if (typeof source.route === 'string' && source.route && source.route !== 'library') query.set('route', source.route);
   return query.toString();
 }
@@ -521,6 +546,8 @@ async function cmdWeb(flags) {
 
   const url = `http://localhost:${vitePort}/?${devQuery(flags)}`;
   const profile = path.join(STATE_DIR, 'edge');
+  // `--size=2560x1440`：真机全屏就是这个宽度，1280 的预览看不出"内容列居中、标题却贴左边"。
+  const size = /^[0-9]+x[0-9]+$/.test(String(flags.size || '')) ? String(flags.size) : '1280,860';
   const child = spawn(
     edge,
     [
@@ -531,7 +558,7 @@ async function cmdWeb(flags) {
       '--no-default-browser-check',
       '--disable-gpu',
       '--hide-scrollbars',
-      '--window-size=1280,860',
+      `--window-size=${size}`,
       url,
     ],
     { detached: true, windowsHide: true, stdio: 'ignore' },
@@ -1520,6 +1547,38 @@ function requireSession(prefer) {
   return session;
 }
 
+/**
+ * 视口尺寸：`viewport 2560x1440` / `viewport reset`。
+ *
+ * `--window-size` 在部分 Edge 构建上不生效（实际拿到 756×488），而"全屏布局对不对"
+ * 恰恰只能在 2560 宽下看。CDP 的 Emulation 是确定的：设一次，之后所有截图都是这个尺寸。
+ */
+async function cmdViewport(flags, size) {
+  const session = requireSession();
+  const file = path.join(STATE_DIR, 'viewport.json');
+  if (!size || size === 'reset') {
+    fs.rmSync(file, { force: true });
+    await withPage(session.cdpPort, (page) => page.send('Emulation.clearDeviceMetricsOverride').catch(() => undefined));
+    console.log('已还原视口（后续命令按窗口真实尺寸）');
+    return 0;
+  }
+  const matched = String(size).match(/^([0-9]+)x([0-9]+)$/);
+  if (!matched) return fail('用法：viewport 2560x1440 / viewport reset');
+  const view = { width: Number(matched[1]), height: Number(matched[2]), dpr: Number(flags.dpr || 1) };
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(view));
+  await withPage(session.cdpPort, (page) =>
+    page.send('Emulation.setDeviceMetricsOverride', {
+      width: view.width,
+      height: view.height,
+      deviceScaleFactor: view.dpr,
+      mobile: false,
+    }),
+  );
+  console.log(`视口 → ${view.width}×${view.height}（dpr ${view.dpr}，已落盘，后续命令沿用）`);
+  return 0;
+}
+
 function fail(message) {
   console.error(message);
   return 1;
@@ -1554,6 +1613,7 @@ const routes = {
   scene: () => cmdScene(flags, rest[0]),
   mock: () => cmdMock(flags, ...rest),
   sweep: () => cmdSweep(flags),
+  viewport: () => cmdViewport(flags, rest[0]),
   dom: () => cmdDom(flags),
   invoke: () => cmdInvoke(flags, rest[0], rest[1]),
   log: () => cmdLog(flags, rest[0]),

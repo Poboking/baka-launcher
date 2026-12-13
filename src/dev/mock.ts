@@ -20,6 +20,18 @@ const ISO = '2026-12-09T14:43:00.000Z';
  */
 const scene = new URLSearchParams(location.search).get('scene') ?? '';
 
+/**
+ * 窗口形态：`?frame=fullscreen|maximized` 让预览一开始就是那个形态。
+ *
+ * 没有它，全屏/最大化下的布局（顶栏标题要不要跟内容列对齐、窗口按钮还剩几个）
+ * 只能在真机上按 F11 看——而真机全屏是 2560 宽，预览是 1280，看到的根本不是一屏。
+ */
+const frameParam = new URLSearchParams(location.search).get('frame') ?? '';
+let frameState = {
+  maximized: frameParam === 'maximized' || frameParam === 'fullscreen',
+  fullscreen: frameParam === 'fullscreen',
+};
+
 /** 页内可改的失败清单：先 fail 一条、点「重试」前再 ok 回来，能验完整回路。 */
 const failing = new Set<string>(
   scene === 'fail-reads'
@@ -383,6 +395,15 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   launcher_task_cancel: () => null,
   /** 假宿主没有窗口可上色；列进来是为了不触发「未覆盖命令」告警。 */
   launcher_window_background: () => null,
+  /** 窗口形态：真宿主按 Win32 事实回，假宿主回自己那份可变状态。 */
+  launcher_window_state: () => frameState,
+  /** 动作回**目标**形态（与真宿主一致）：按下「全屏」立刻翻成全屏，再按回来。 */
+  launcher_window_action: (args) => {
+    const action = args.action as string | undefined;
+    if (action === 'toggle_fullscreen') frameState = { ...frameState, fullscreen: !frameState.fullscreen };
+    else if (action === 'toggle_maximize') frameState = { ...frameState, maximized: !frameState.maximized };
+    return frameState;
+  },
   /** 关于页读版本号：真宿主由 app 插件提供，假宿主给一个和 package.json 对得上的数。 */
   'plugin:app|version': () => '0.1.4',
   /** 假宿主按「桌面 + 无进程内承载器」报：与当前唯一发行形态一致。 */
@@ -426,6 +447,12 @@ export function installMock() {
   (window as unknown as Record<string, unknown>).__bakaMock = {
     scene,
     calls,
+    /** 页内改窗口形态；派一次 resize 让 `useWindowState` 立刻对一次快照。 */
+    frame: (next: Partial<typeof frameState>) => {
+      frameState = { ...frameState, ...next };
+      window.dispatchEvent(new Event('resize'));
+      return frameState;
+    },
     fail: (command: string) => (failing.add(command), true),
     ok: (command: string) => failing.delete(command),
     list: () => [...failing],
