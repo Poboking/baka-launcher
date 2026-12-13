@@ -24,6 +24,8 @@
     "project": "项目",
     "projectHint": "源码、问题与发布都在这。",
     "repoPath": "Poboking/baka-launcher",
+    "authorLabel": "作者",
+    "authorName": "Antaneta",
     "github": "GitHub",
     "githubTip": "在浏览器打开",
     "groupChip": "群 {no}",

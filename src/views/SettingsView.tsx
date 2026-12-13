@@ -179,7 +179,14 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
             </span>
 
             <span className="author-meta">
-              <span className="author-name">{copy.app.title}</span>
+              <span className="author-name-row">
+                <span className="author-name">{copy.app.title}</span>
+                {/* 作者标签只是标签：仓库、主页都在右边那两枚键上，这里再挂一次跳转是同一个去处说两遍。 */}
+                <span className="author-tag">
+                  <span className="author-tag-label">{copy.settings.authorLabel}</span>
+                  <span className="author-tag-name">{copy.settings.authorName}</span>
+                </span>
+              </span>
               <span className="author-path mono">{copy.settings.repoPath}</span>
             </span>
 
