@@ -3079,6 +3079,8 @@ body {
 .about-row {
   display: flex;
   align-items: center;
+  /* 版本在左、动作在右，和上面那张存储条同一套摆法：宽列里按钮不会孤零零吊在一行开头。 */
+  justify-content: space-between;
   gap: var(--space-5);
   padding-top: var(--space-1);
 }
