@@ -326,21 +326,25 @@ function visibleCenter(el: HTMLElement | null): { x: number; y: number; w: numbe
  *
  * 樱瓣从按钮**上沿**冒，不从按钮中心冒：中心起就是一团粉色糊在「启动」二字上，
  * 那一瞬正好是最该看清按下去了没有的瞬间。
+ *
+ * `petals: false` 只留字：一排按钮挨在一起时，樱瓣会飘到邻键上去，那片纸已经够花了。
  */
-export function launch(el: HTMLElement | null, text?: string): void {
+export function launch(el: HTMLElement | null, text?: string, { petals: bloom = true } = {}): void {
   if (!el || calm()) return;
   const at = visibleCenter(el);
   if (!at) return;
   pal = palette();
-  petals(at.x, at.y - at.h * 0.5, {
-    n: 5,
-    speed: 110,
-    size: 6.5,
-    life: 1.05,
-    pad: at.w * 0.3,
-    stagger: 18,
-    spread: 12,
-  });
+  if (bloom) {
+    petals(at.x, at.y - at.h * 0.5, {
+      n: 5,
+      speed: 110,
+      size: 6.5,
+      life: 1.05,
+      pad: at.w * 0.3,
+      stagger: 18,
+      spread: 12,
+    });
+  }
   if (text) {
     const size = clamp(at.h * 1.15, 38, 48);
     const wide = size * [...text].length * 1.02;

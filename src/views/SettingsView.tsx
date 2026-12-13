@@ -13,7 +13,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import avatar from '../assets/avatar-poboking.png';
-import { IconCat, IconCheck, IconMonitor, IconPenguin, IconUser } from '../components/icons';
+import { IconCat, IconCheck, IconMonitor, IconPenguin } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
 import { copy, f } from '../copy';
 import { launch } from '../effects/sakuga';
@@ -97,9 +97,10 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
       notify('fail', copy.settings.copyFailed);
       return;
     }
-    // 三样回声同时给：纸条说结果、樱瓣与拟声字说"这一拍按对了"、整组键亮一下。
+    // 回声只留三样：纸条说结果、拟声字说"这一拍按对了"、整组键亮一下。
+    // 不放樱瓣——两颗键挨着，花瓣会飘到邻键上，而亮键已经指清了是哪一颗。
     notify('ok', copy.settings.copied);
-    launch(linksRef.current, copy.fx.copied);
+    launch(linksRef.current, copy.fx.copied, { petals: false });
     setFlash(true);
     window.clearTimeout(flashTimer.current);
     flashTimer.current = window.setTimeout(() => setFlash(false), 1300);
@@ -186,6 +187,18 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
             <span className="author-meta">
               <span className="author-name">{copy.app.title}</span>
               <span className="author-path mono">{copy.settings.repoPath}</span>
+              {/* 作者是这行路径的一个属性，不是第二个去处：贴成标签，不占按钮的重量。 */}
+              <button
+                type="button"
+                className="author-tag"
+                data-tip={copy.settings.authorTip}
+                data-tip-pos="bottom"
+                aria-label={`${copy.settings.authorTip} ${copy.settings.authorName}`}
+                onClick={() => void openExternal(AUTHOR)}
+              >
+                <span className="author-tag-key">{copy.settings.authorKey}</span>
+                <span className="author-tag-name mono">{copy.settings.authorName}</span>
+              </button>
             </span>
 
             <span className="author-links" ref={linksRef}>
@@ -198,17 +211,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               >
                 <IconCat size={18} className="chip-icon" />
                 {copy.settings.github}
-              </button>
-              <button
-                type="button"
-                className="chip-link"
-                data-tip={copy.settings.authorTip}
-                data-tip-pos="bottom"
-                aria-label={`${copy.settings.authorTip} ${copy.settings.authorName}`}
-                onClick={() => void openExternal(AUTHOR)}
-              >
-                <IconUser size={18} className="chip-icon" />
-                {f(copy.settings.authorChip, { name: copy.settings.authorName })}
               </button>
               <button
                 type="button"

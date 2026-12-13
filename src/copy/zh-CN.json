@@ -24,7 +24,7 @@
     "about": "关于",
     "aboutHint": "作者、仓库与版本。",
     "repoPath": "Poboking/baka-launcher",
-    "authorChip": "作者 {name}",
+    "authorKey": "Auth",
     "authorName": "Antaneta",
     "authorTip": "打开作者主页",
     "github": "GitHub",
