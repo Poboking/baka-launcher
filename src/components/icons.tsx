@@ -170,6 +170,21 @@ export function IconCat(props: Props) {
 }
 
 /**
+ * 作者主页：一个人。
+ *
+ * 和猫头并排时，"哪颗键去项目、哪颗键去人"必须靠图形分开，不能只靠字——两枚都写着
+ * GitHub 的话，玩家只能猜。一个头加一道肩，20 px 上就够认。
+ */
+export function IconUser(props: Props) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="8.4" r="3.7" />
+      <path d="M5.4 19.4c.5-3.3 3.2-5.3 6.6-5.3s6.1 2 6.6 5.3" />
+    </Svg>
+  );
+}
+
+/**
  * QQ 群：一只企鹅。
  *
  * 圆身、两只鳍、一片白肚、缩成三角的喙——QQ 的那只就是这副样子，不需要写出 logo。

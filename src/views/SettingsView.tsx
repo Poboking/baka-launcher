@@ -1,16 +1,19 @@
 /**
- * 设置。三件事：外观、项目、版本。
+ * 设置。两件事：外观、关于。
  *
  * 外观不放在"关于"里，也不藏进某个下拉——玩家要换口味，第一反应是找"设置"。
  * 每张卡片的底色/墨线/强调色**就是那套主题本身**（嵌套 `data-theme`），选之前
  * 就看得见，不需要先切过去试错。
  *
- * 项目卡是唯一带"人"的一格：作者头像（打包进资源，不联网取）、仓库入口、群号。
+ * 关于卡是一张版权页：谁做的（贴纸头像、名字、作者）、代码在哪（仓库路径、入口）、
+ * 这是第几版（版本号、检查更新）。作者与项目是两个不同的去处，就必须是两个不同的控件，
+ * 且靠图形分开——两颗都写着 GitHub 的键等于让玩家猜。
+ *
  * 群号点一下就复制，并放一拍拟声字——那是玩家真的会反复要的东西（贴给别人）。
  */
 import { useEffect, useRef, useState } from 'react';
 import avatar from '../assets/avatar-poboking.png';
-import { IconCat, IconCheck, IconMonitor, IconPenguin } from '../components/icons';
+import { IconCat, IconCheck, IconMonitor, IconPenguin, IconUser } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
 import { copy, f } from '../copy';
 import { launch } from '../effects/sakuga';
@@ -19,8 +22,10 @@ import { isDefaultTheme, THEMES, type ThemeId } from '../theme/themes';
 import { useTheme } from '../theme/ThemeProvider';
 import { updateSupported } from '../lib/updater';
 
-/** 仓库入口。地址是玩家可见的链接目标，与文案表里的 `repoPath` 必须一致。 */
+/** 项目仓库。地址是玩家可见的链接目标，与文案表里的 `repoPath` 必须一致。 */
 const REPO = 'https://github.com/Poboking/baka-launcher';
+/** 作者主页。账号 Poboking，显示名 Antaneta——链接打账号，屏幕上写显示名。 */
+const AUTHOR = 'https://github.com/Poboking';
 
 export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => void }) {
   const { pref, select } = useTheme();
@@ -51,13 +56,13 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
 
   const pick = (id: ThemeId, origin: Element | null) => select(id, origin);
 
-  /** 浏览器打开仓库。插件不可用（浏览器回路、或能力被拒）时退到 window.open，不让按钮变死键。 */
-  const openRepo = async () => {
+  /** 浏览器打开。插件不可用（浏览器回路、或能力被拒）时退到 window.open，不让按钮变死键。 */
+  const openExternal = async (url: string) => {
     try {
       const { openUrl } = await import('@tauri-apps/plugin-opener');
-      await openUrl(REPO);
+      await openUrl(url);
     } catch {
-      window.open(REPO, '_blank', 'noopener,noreferrer');
+      window.open(url, '_blank', 'noopener,noreferrer');
     }
   };
 
@@ -167,8 +172,8 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
 
       <section className="panel">
         <div className="panel-head">
-          <h2 className="panel-title">{copy.settings.project}</h2>
-          <span className="panel-note">{copy.settings.projectHint}</span>
+          <h2 className="panel-title">{copy.settings.about}</h2>
+          <span className="panel-note">{copy.settings.aboutHint}</span>
         </div>
         <div className="panel-body">
           <div className="author">
@@ -179,14 +184,7 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
             </span>
 
             <span className="author-meta">
-              <span className="author-name-row">
-                <span className="author-name">{copy.app.title}</span>
-                {/* 作者标签只是标签：仓库、主页都在右边那两枚键上，这里再挂一次跳转是同一个去处说两遍。 */}
-                <span className="author-tag">
-                  <span className="author-tag-label">{copy.settings.authorLabel}</span>
-                  <span className="author-tag-name">{copy.settings.authorName}</span>
-                </span>
-              </span>
+              <span className="author-name">{copy.app.title}</span>
               <span className="author-path mono">{copy.settings.repoPath}</span>
             </span>
 
@@ -196,10 +194,21 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
                 className="chip-link"
                 data-tip={copy.settings.githubTip}
                 data-tip-pos="bottom"
-                onClick={() => void openRepo()}
+                onClick={() => void openExternal(REPO)}
               >
                 <IconCat size={18} className="chip-icon" />
                 {copy.settings.github}
+              </button>
+              <button
+                type="button"
+                className="chip-link"
+                data-tip={copy.settings.authorTip}
+                data-tip-pos="bottom"
+                aria-label={`${copy.settings.authorTip} ${copy.settings.authorName}`}
+                onClick={() => void openExternal(AUTHOR)}
+              >
+                <IconUser size={18} className="chip-icon" />
+                {f(copy.settings.authorChip, { name: copy.settings.authorName })}
               </button>
               <button
                 type="button"
@@ -214,18 +223,15 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               </button>
             </span>
           </div>
-        </div>
-      </section>
 
-      <section className="panel">
-        <div className="panel-head">
-          <h2 className="panel-title">{copy.settings.about}</h2>
-        </div>
-        <div className="panel-body">
-          <div className="about-row">
-            <span className="muted">
-              {version ? f(copy.settings.version, { version }) : copy.app.title}
-            </span>
+          {/* 版权页的下沿：一条细线把"这是谁的东西"和"这是第几版"分开。 */}
+          <div className="colophon-foot">
+            {version && (
+              <span className="colophon-version">
+                <span className="colophon-label">{copy.settings.version}</span>
+                <span className="colophon-number mono">{version}</span>
+              </span>
+            )}
             {updateSupported() && (
               <button type="button" className="button ghost" onClick={onCheckUpdate}>
                 {copy.settings.update}
