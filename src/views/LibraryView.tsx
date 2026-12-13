@@ -200,7 +200,9 @@ function InstanceRow({
         <button
           className={running ? 'button compact' : 'button compact primary launch'}
           onClick={(event) => void toggle(event.currentTarget)}
-          disabled={busy || locked || removing || item.state !== 'ready'}
+          // 有任务压在这一行上（装包、导入、复制、修复…）时不能启动：搬到一半的目录
+          // 起不来，宿主只会回一句「实例正在忙」。理由就在上面的进度行里，不用另说。
+          disabled={busy || locked || removing || task !== undefined || item.state !== 'ready'}
         >
           {/* 被数据目录迁移挡住时，按钮自己说清楚为什么按不动——灰键不给理由是死路。 */}
           {locked
