@@ -789,6 +789,13 @@ async function cmdRun(flags) {
   }
   const ready = await waitMount(cdpPort, 60000);
   console.log(`${ready ? '就绪' : '页面没挂起来'}：${target.url}`);
+  // 直出 `cargo build --release` 的 exe **没有** `custom-protocol` 特性，它会去加载
+  // `devUrl`（localhost:1420）而不是内嵌的 dist；1420 上没跑 vite 就是一片 about:blank。
+  // 这条提示在这里说，比让玩家对着一句"页面没挂起来"猜半天便宜。
+  if (!ready && target.url.startsWith('http://localhost:1420')) {
+    console.log('这个 exe 是 devUrl 版（`cargo build --release` 直出的不带 custom-protocol）。');
+    console.log('要么先 `pnpm dev` 起 1420 再 run，要么用 `pnpm tauri build --no-bundle` 打真正的生产版。');
+  }
   return ready ? 0 : 1;
 }
 
