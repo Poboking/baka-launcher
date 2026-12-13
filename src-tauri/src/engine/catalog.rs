@@ -22,8 +22,20 @@ const MAX_HTML_BYTES: u64 = 4 * 1024 * 1024;
 /// 组里还有 70 多个游戏仓（东方 / 同人 / 原创），每个都能直接取分支归档。
 const GITGUD_GROUP: u32 = 45718;
 const GITGUD_ROOT: &str = "https://gitgud.io";
-/// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体。
-const CATALOG_REVISION: u32 = 2;
+/// 主组之外还能直接跑的三个小组：era-games（英文开发/整合）、eraKR（韩文）、
+/// eracorrection（英文修正版）。这三组混着字体/口上仓，靠 `project_has_engine` 筛。
+const GITGUD_EXTRA_GROUPS: &[u32] = &[8167, 157913, 67163];
+
+/// GitHub 上能直接跑的整合仓（仓库根就有 emuera exe、ERB/CSV 齐全）。
+/// 归档走 codeload：和 gitgud 的 `/-/archive/` 一样是现成 zip，不用 API 鉴权。
+const GITHUB_GAMES: &[(&str, &str, &str)] = &[
+    ("syf097/ErArk", "main", "Era 明日方舟"),
+    ("fubuki11/era-Koumakan-protoNTR-Flow", "main", "era 红魔馆 protoNTR·Flow"),
+    ("DeusSeuca/eratohok", "main", "eratohoK 中文版"),
+];
+
+/// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓。
+const CATALOG_REVISION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,60 +137,201 @@ fn slug(raw: &str) -> String {
 /// 组里的 75 个项目按 `last_activity_at` 倒序；wiki 那 16 个是"打包好的发布版"，
 /// 这里的每个仓是"可以直接取分支归档"的开发树 —— 两边交叉，玩家能选到 wiki 里没有的
 /// 游戏（同人 / 原创）和更新的版本。
+/// 归档地址：`<根>/<项目路径>/-/archive/<分支>/<末段>-<分支>.zip`。
+///
+/// 分支名可能带 `/`（`game/eng-development`）或大写（`Reborn`），归档文件名必须与
+/// 分支逐字一致 —— GitLab 两种写法都实测 200。
 fn gitgud_archive(path: &str, branch: &str) -> Option<String> {
-    if path.is_empty() || branch.is_empty() || !path.starts_with("era-games-zh/") {
+    let path_ok = !path.is_empty()
+        && path.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')
+        })
+        && !path
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..");
+    let branch_ok = !branch.is_empty()
+        && !branch.trim().is_empty()
+        && !branch.contains(['?', '#', '%', '\\']);
+    if !path_ok || !branch_ok {
         return None;
     }
     let leaf = path.rsplit('/').next()?;
-    if leaf.is_empty() {
-        return None;
-    }
-    // 分支名可能带中文/大写（例如 `Reborn`），归档文件名必须与分支逐字一致。
+    // 空格在路径里必须转义，否则 curl/reqwest 把它当成请求行结束。
     let encoded_branch = branch.replace(' ', "%20");
     Some(format!(
         "{GITGUD_ROOT}/{path}/-/archive/{encoded_branch}/{leaf}-{encoded_branch}.zip"
     ))
 }
 
-/// 解析 GitLab `groups/:id/projects` 的响应。
+/// 一个 gitgud（GitLab）项目的最小投影。原始 JSON 只解析一遍，主组与追加组各按
+/// 自己的规则决定要不要、怎么出条目。
+struct GitgudProject {
+    id: u64,
+    path: String,
+    name: String,
+    branch: String,
+    web: String,
+    activity: String,
+}
+
+fn gitgud_projects(body: &str) -> Result<Vec<GitgudProject>, String> {
+    let root: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let list = root.as_array().ok_or("era 宇宙索引不是数组")?;
+    Ok(list
+        .iter()
+        .filter_map(|item| {
+            let text = |key: &str| item.get(key).and_then(|value| value.as_str()).unwrap_or("");
+            let (path, name, branch) = (
+                text("path_with_namespace"),
+                text("name"),
+                text("default_branch"),
+            );
+            if path.is_empty() || name.is_empty() || branch.is_empty() {
+                return None;
+            }
+            Some(GitgudProject {
+                id: item.get("id").and_then(|value| value.as_u64()).unwrap_or(0),
+                path: path.to_string(),
+                name: name.to_string(),
+                branch: branch.to_string(),
+                web: text("web_url").to_string(),
+                activity: text("last_activity_at").to_string(),
+            })
+        })
+        .collect())
+}
+
+impl GitgudProject {
+    fn leaf(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.name)
+    }
+
+    fn into_entry(&self, author: &str) -> Option<CatalogEntryDto> {
+        let download_url = gitgud_archive(&self.path, &self.branch)?;
+        Some(CatalogEntryDto {
+            id: format!("gg-{}", slug(self.leaf())),
+            name: self.name.trim().to_string(),
+            version: Some(self.branch.clone()),
+            author: Some(author.to_string()),
+            description: String::new(),
+            file_name: Some(format!("{}-{}.zip", self.leaf(), self.branch)),
+            size: None,
+            updated_at: self.activity.get(..10).map(str::to_string),
+            download_url: Some(download_url),
+            sha1: None,
+            commit_url: Some(self.web.clone()),
+            parts: Vec::new(),
+        })
+    }
+}
+
+/// 解析 GitLab `groups/:id/projects` 的响应（主组：中文 era 宇宙）。
 ///
 /// 字体仓（`meta` 组）不是游戏；`eratw-sub-modding` 走内置的三变体（它要拼素材包），
 /// 这两类在这里跳过，不做半成品条目。
 fn parse_gitgud(body: &str) -> Result<Vec<CatalogEntryDto>, String> {
-    let root: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
-    let list = root.as_array().ok_or("era 宇宙索引不是数组")?;
-    let mut out = Vec::new();
-    for item in list {
-        let text = |key: &str| item.get(key).and_then(|value| value.as_str()).unwrap_or("");
-        let path = text("path_with_namespace");
-        let name = text("name");
-        let branch = text("default_branch");
-        if path.is_empty() || name.is_empty() || branch.is_empty() {
-            continue;
-        }
-        if path.starts_with("era-games-zh/meta/") || path.ends_with("/eratw-sub-modding") {
-            continue;
-        }
-        let Some(download_url) = gitgud_archive(path, branch) else {
-            continue;
-        };
-        let leaf = path.rsplit('/').next().unwrap_or(name);
-        out.push(CatalogEntryDto {
-            id: format!("gg-{}", slug(leaf)),
-            name: name.to_string(),
-            version: Some(branch.to_string()),
-            author: Some("中文 era 宇宙".to_string()),
-            description: String::new(),
-            file_name: Some(format!("{leaf}-{branch}.zip")),
-            size: None,
-            updated_at: text("last_activity_at").get(..10).map(str::to_string),
-            download_url: Some(download_url),
-            sha1: None,
-            commit_url: Some(text("web_url").to_string()),
-            parts: Vec::new(),
-        });
+    let projects = gitgud_projects(body)?;
+    Ok(projects
+        .iter()
+        .filter(|project| {
+            !project.path.starts_with("era-games-zh/meta/")
+                && !project.path.ends_with("/eratw-sub-modding")
+        })
+        .filter_map(|project| project.into_entry("中文 era 宇宙"))
+        .collect())
+}
+
+/// 追加组里不是游戏的东西：元信息/字体仓、NAS 安装器、组 profile。
+fn is_extra_game(project: &GitgudProject) -> bool {
+    let path = project.path.as_str();
+    if path.contains("/meta/") || path.ends_with("/meta") {
+        return false;
     }
-    Ok(out)
+    if path.contains("gitlab-profile") || path.contains("InstallNAS") {
+        return false;
+    }
+    if path.ends_with("/eratw-sub-modding") {
+        return false;
+    }
+    gitgud_archive(path, &project.branch).is_some()
+}
+
+/// 引擎文件名口径与 `install::probe_executable` 一致：`emuera*.exe`。
+fn is_engine(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("emuera") && lower.ends_with(".exe")
+}
+
+/// 一层目录里同时有 emuera 引擎和 `ERB/` 才算能跑。
+///
+/// 只认引擎不够：eraMegaten 这类仓把 ERB 塞在 `Data/` 里，从仓库根启动 Emuera 找不到
+/// 脚本，装了也是一开就退。宁可不收，也不让玩家下载几百 MB 换一个打不开的游戏。
+fn has_engine_and_erb(items: &[(String, bool)]) -> bool {
+    let engine = items.iter().any(|(name, is_dir)| !*is_dir && is_engine(name));
+    let erb = items
+        .iter()
+        .any(|(name, is_dir)| *is_dir && name.eq_ignore_ascii_case("erb"));
+    engine && erb
+}
+
+/// 追加组里的仓能不能直接跑：根目录齐活，或者整棵树包在一个目录里（eratohok 这类）。
+async fn project_is_runnable(client: &reqwest::Client, project: &GitgudProject) -> bool {
+    let Some(top) = gitgud_tree(client, project, None).await else {
+        return false;
+    };
+    if has_engine_and_erb(&top) {
+        return true;
+    }
+    let dirs: Vec<&String> = top
+        .iter()
+        .filter(|(_, is_dir)| *is_dir)
+        .map(|(name, _)| name)
+        .collect();
+    if dirs.len() != 1 {
+        return false;
+    }
+    match gitgud_tree(client, project, Some(dirs[0])).await {
+        Some(children) => has_engine_and_erb(&children),
+        None => false,
+    }
+}
+
+async fn gitgud_tree(
+    client: &reqwest::Client,
+    project: &GitgudProject,
+    path: Option<&str>,
+) -> Option<Vec<(String, bool)>> {
+    // 手工拼 query：分支名里有 `/`（`game/eng-development`）、目录名里有空格，
+    // 交给 Url 的 query_pairs_mut 编码，别自己拼字符串。
+    let mut url = reqwest::Url::parse(&format!(
+        "{GITGUD_ROOT}/api/v4/projects/{}/repository/tree",
+        project.id
+    ))
+    .ok()?;
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("per_page", "100");
+        query.append_pair("ref", &project.branch);
+        if let Some(path) = path {
+            query.append_pair("path", path);
+        }
+    }
+    let response = client.get(url).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let list: serde_json::Value = response.json().await.ok()?;
+    let items = list.as_array()?;
+    Some(
+        items
+            .iter()
+            .filter_map(|item| {
+                let name = item.get("name")?.as_str()?.to_string();
+                let kind = item.get("type")?.as_str()?;
+                Some((name, kind == "tree"))
+            })
+            .collect(),
+    )
 }
 
 /* ------------------------------ 画蛇添足 ------------------------------ */
@@ -434,16 +587,53 @@ pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<Catalo
         Ok(mut more) => entries.append(&mut more),
         Err(message) => page.warnings.push(message),
     }
+    entries.append(&mut github_entries());
     page.entries = entries;
 
     write_cache(layout, &page)?;
     Ok(page)
 }
 
-/// `groups/:id/projects?include_subgroups=true`：一次拿全 75 个仓（组里不会更多）。
+/// `groups/:id/projects?include_subgroups=true`：主组一次拿全 75 个仓。
 async fn fetch_gitgud(client: &reqwest::Client) -> Result<Vec<CatalogEntryDto>, String> {
+    // 同一个项目可能被几个组共享（eraAS 就同时挂在两个组里），按 id 去重，
+    // 先到的（主组）赢。
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<CatalogEntryDto> = Vec::new();
+    let mut push = |entry: CatalogEntryDto| {
+        if seen.insert(entry.id.clone()) {
+            out.push(entry);
+        }
+    };
+    for entry in parse_gitgud(&gitgud_group_body(client, GITGUD_GROUP).await?)? {
+        push(entry);
+    }
+    for group in GITGUD_EXTRA_GROUPS {
+        // 追加组各自软失败：一组挂了不影响主组和别的组。
+        let Ok(body) = gitgud_group_body(client, *group).await else {
+            continue;
+        };
+        let Ok(projects) = gitgud_projects(&body) else {
+            continue;
+        };
+        for project in projects.iter().filter(|item| is_extra_game(item)) {
+            if !project_is_runnable(client, project).await {
+                continue;
+            }
+            if let Some(entry) = project.into_entry("era 社区") {
+                push(entry);
+            }
+        }
+    }
+    Ok(out)
+}
+
+async fn gitgud_group_body(
+    client: &reqwest::Client,
+    group: u32,
+) -> Result<String, String> {
     let url = format!(
-        "{GITGUD_ROOT}/api/v4/groups/{GITGUD_GROUP}/projects?include_subgroups=true&per_page=100&order_by=last_activity_at"
+        "{GITGUD_ROOT}/api/v4/groups/{group}/projects?include_subgroups=true&per_page=100&order_by=last_activity_at"
     );
     let response = client
         .get(url)
@@ -460,7 +650,32 @@ async fn fetch_gitgud(client: &reqwest::Client) -> Result<Vec<CatalogEntryDto>, 
     if body.len() as u64 > MAX_HTML_BYTES {
         return Err("era 宇宙索引超过 4 MB，拒绝解析".to_string());
     }
-    parse_gitgud(&body)
+    Ok(body)
+}
+
+fn github_entries() -> Vec<CatalogEntryDto> {
+    GITHUB_GAMES
+        .iter()
+        .filter_map(|(repo, branch, name)| {
+            let (owner, leaf) = repo.split_once('/')?;
+            Some(CatalogEntryDto {
+                id: format!("gh-{}", slug(leaf)),
+                name: name.to_string(),
+                version: Some(branch.to_string()),
+                author: Some(owner.to_string()),
+                description: String::new(),
+                file_name: Some(format!("{leaf}-{branch}.zip")),
+                size: None,
+                updated_at: None,
+                download_url: Some(format!(
+                    "https://codeload.github.com/{repo}/zip/refs/heads/{branch}"
+                )),
+                sha1: None,
+                commit_url: Some(format!("https://github.com/{repo}")),
+                parts: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 pub fn ensure_root(layout: &LauncherLayout) -> LauncherResult<()> {
@@ -566,6 +781,46 @@ mod tests {
         assert_eq!(code_only.parts.len(), 1);
     }
 
+    // 风险：追加组里混着字体/口上/安装器仓，全部收下会让玩家点进去必然拿到
+    // "安装包里没有游戏程序"。
+    #[test]
+    fn extra_groups_drop_non_game_projects() {
+        let body = r#"[
+          {"id":1,"name":"eramegaten_p","path_with_namespace":"eraKR/eramegaten_p","default_branch":"master","web_url":"w","last_activity_at":"2026-11-30T10:00:00.000Z"},
+          {"id":2,"name":"InstallNAS","path_with_namespace":"eracorrection/meta/InstallNAS","default_branch":"master","web_url":"w","last_activity_at":"2026-11-29T10:00:00.000Z"},
+          {"id":3,"name":"gitlab-profile","path_with_namespace":"eracorrection/gitlab-profile","default_branch":"main","web_url":"w","last_activity_at":"2026-11-28T10:00:00.000Z"},
+          {"id":4,"name":"eraAS","path_with_namespace":"era-games/eraAS","default_branch":"game/eng-development","web_url":"w","last_activity_at":"2026-11-27T10:00:00.000Z"}
+        ]"#;
+        let projects = gitgud_projects(body).unwrap();
+        let kept: Vec<&str> = projects
+            .iter()
+            .filter(|project| is_extra_game(project))
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(kept, vec!["eramegaten_p", "eraAS"]);
+        let as_entry = projects[3].into_entry("era 社区").unwrap();
+        assert_eq!(
+            as_entry.download_url.as_deref(),
+            Some("https://gitgud.io/era-games/eraAS/-/archive/game/eng-development/eraAS-game/eng-development.zip"),
+            "带斜杠的分支名必须原样进归档路径"
+        );
+    }
+
+    // 风险：GitHub 整合仓的 codeload 地址拼错，条目点下去 404。
+    #[test]
+    fn github_entries_use_codeload_archives() {
+        let entries = github_entries();
+        assert_eq!(entries.len(), GITHUB_GAMES.len());
+        let ark = entries.iter().find(|e| e.name.contains("明日方舟")).unwrap();
+        assert_eq!(ark.id, "gh-erark");
+        assert_eq!(
+            ark.download_url.as_deref(),
+            Some("https://codeload.github.com/syf097/ErArk/zip/refs/heads/main")
+        );
+        assert_eq!(ark.author.as_deref(), Some("syf097"));
+        assert!(entries.iter().all(|e| e.parts.is_empty()));
+    }
+
     // 风险：旧的 catalog 缓存没有 `parts` 字段，反序列化失败会让清单整页打不开。
     #[test]
     fn old_cache_without_parts_still_deserializes() {
@@ -588,19 +843,30 @@ mod tests {
         ensure_root(&layout).unwrap();
 
         let first = tauri::async_runtime::block_on(page(&layout, true)).expect("抓取 wiki");
-        // wiki 16 条 + 画蛇添足 3 变体 + 群组其余仓（≥60）。
-        assert!(first.entries.len() > 50, "合并后条目数 {}", first.entries.len());
+        // wiki 16 条 + 画蛇添足 3 变体 + 群组其余仓（≥60）+ 追加组 + GitHub 整合仓。
+        assert!(first.entries.len() > 95, "合并后条目数 {}", first.entries.len());
         assert!(first.entries.iter().any(|entry| entry.name == "eraThe World"));
         assert!(first.entries.iter().any(|entry| entry.id == "eratw-snake-full"));
         assert!(first
             .entries
             .iter()
             .any(|entry| entry.id.starts_with("gg-")));
+        assert!(first
+            .entries
+            .iter()
+            .any(|entry| entry.id.starts_with("gh-")));
         eprintln!(
             "条目 {}，警告 {:?}",
             first.entries.len(),
             first.warnings
         );
+        for entry in first
+            .entries
+            .iter()
+            .filter(|entry| entry.id.starts_with("gg-") || entry.id.starts_with("gh-"))
+        {
+            eprintln!("  {} {}", entry.id, entry.name);
+        }
 
         let cached = tauri::async_runtime::block_on(page(&layout, false)).expect("读缓存");
         assert_eq!(cached.entries.len(), first.entries.len());
