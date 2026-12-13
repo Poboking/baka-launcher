@@ -84,47 +84,68 @@ fn run_install(
     let result: LauncherResult<(String, String)> = (|| {
         std::fs::create_dir_all(&staging)
             .map_err(|err| crate::core::error::io_failure("创建安装暂存目录", &staging, &err))?;
-        let url = entry
-            .download_url
-            .clone()
-            .ok_or_else(|| internal("该条目缺少下载地址"))?;
-        let archive = staging.join("package.zip");
-        let reusable = match (&entry.sha1, archive.exists()) {
-            (Some(expected), true) => download::sha1_file(&archive)
-                .map(|actual| actual.eq_ignore_ascii_case(expected))
-                .unwrap_or(false),
-            _ => false,
+        // 一个条目可以是"代码 + 素材"多个包：按 `into` 分别落位，代码包（`into` 为空）必须在前。
+        let mut parts: Vec<crate::engine::catalog::CatalogPartDto> = if entry.parts.is_empty() {
+            vec![crate::engine::catalog::CatalogPartDto {
+                url: entry
+                    .download_url
+                    .clone()
+                    .ok_or_else(|| internal("该条目缺少下载地址"))?,
+                sha1: entry.sha1.clone(),
+                into: None,
+                label: None,
+            }]
+        } else {
+            entry.parts.clone()
         };
-        if !reusable && archive.exists() {
-            let _ = std::fs::remove_file(&archive);
+        if !parts.iter().any(|part| part.into.is_none()) {
+            return Err(internal("该条目缺少游戏本体包"));
         }
+        parts.sort_by_key(|part| part.into.is_some());
+
         let client = install::client()?;
-        if !reusable {
-            let progress_task = Arc::new(Mutex::new(dto.clone()));
-            let progress_last = Mutex::new(std::time::Instant::now());
-            let progress_host = host.clone();
-            let progress = |done: u64, total: u64| {
-                report_bounded_progress(
-                    &progress_host,
-                    &progress_task,
-                    &progress_last,
-                    done,
-                    total,
-                    "installDownloading",
-                    "正在下载安装包",
-                );
+        // 多包时进度是累计的：第 2 个包的 300 MB 不会让进度条从 100% 倒回 0。
+        let mut base_bytes = 0u64;
+        for (index, part) in parts.iter().enumerate() {
+            let archive = staging.join(format!("part-{index}.zip"));
+            let reusable = match (&part.sha1, archive.exists()) {
+                (Some(expected), true) => download::sha1_file(&archive)
+                    .map(|actual| actual.eq_ignore_ascii_case(expected))
+                    .unwrap_or(false),
+                _ => false,
             };
-            tauri::async_runtime::block_on(download::download(
-                &client,
-                &url,
-                &archive,
-                entry.sha1.as_deref(),
-                &cancel,
-                &progress,
-            ))?;
-        }
-        if cancel.load(Ordering::SeqCst) {
-            return Err(cancelled());
+            if !reusable {
+                if archive.exists() {
+                    let _ = std::fs::remove_file(&archive);
+                }
+                let progress_task = Arc::new(Mutex::new(dto.clone()));
+                let progress_last = Mutex::new(std::time::Instant::now());
+                let progress_host = host.clone();
+                let offset = base_bytes;
+                let progress = |done: u64, total: u64| {
+                    report_bounded_progress(
+                        &progress_host,
+                        &progress_task,
+                        &progress_last,
+                        offset + done,
+                        if total == 0 { 0 } else { offset + total },
+                        "installDownloading",
+                        "正在下载安装包",
+                    );
+                };
+                tauri::async_runtime::block_on(download::download(
+                    &client,
+                    &part.url,
+                    &archive,
+                    part.sha1.as_deref(),
+                    &cancel,
+                    &progress,
+                ))?;
+            }
+            base_bytes += std::fs::metadata(&archive).map(|meta| meta.len()).unwrap_or(0);
+            if cancel.load(Ordering::SeqCst) {
+                return Err(cancelled());
+            }
         }
 
         dto.progress = Some(TaskProgressDto {
@@ -136,10 +157,31 @@ fn run_install(
         });
         emit_task(&host, &dto);
 
-        let extracted = install::extract(&staging, Some(&cancel))?;
-        if cancel.load(Ordering::SeqCst) {
-            return Err(cancelled());
+        // 先铺代码包拿到游戏根，再把每个素材包并进它指定的子目录。
+        let mut root: Option<PathBuf> = None;
+        for (index, part) in parts.iter().enumerate() {
+            let archive = staging.join(format!("part-{index}.zip"));
+            let unpacked = staging.join(format!("part-{index}"));
+            let _ = std::fs::remove_dir_all(&unpacked);
+            install::extract_into(&archive, &unpacked, Some(&cancel))?;
+            let inner = install::strip_single_wrapper(&unpacked)?;
+            if cancel.load(Ordering::SeqCst) {
+                return Err(cancelled());
+            }
+            match (part.into.as_deref(), root.as_ref()) {
+                (None, None) => root = Some(inner),
+                (into, Some(root_path)) => {
+                    let target = match into {
+                        Some(name) => root_path.join(name),
+                        None => root_path.clone(),
+                    };
+                    install::merge_tree(&inner, &target)?;
+                }
+                (Some(_), None) => return Err(internal("素材包排在了游戏本体之前")),
+            }
         }
+        let root = root.ok_or_else(|| internal("安装包中没有游戏文件"))?;
+
         dto.progress = Some(TaskProgressDto {
             done: 0,
             total: 0,
@@ -149,7 +191,6 @@ fn run_install(
         });
         emit_task(&host, &dto);
 
-        let root = install::strip_single_wrapper(&extracted)?;
         let relative = profile.executable.relative_path.trim().to_string();
         let target_ok = crate::engine::paths::resolve_relative(&root, &relative)
             .map(|path| path.is_file())

@@ -2805,6 +2805,38 @@ fn serve_zip(listener: std::net::TcpListener, bytes: Vec<u8>) {
     socket.write_all(&bytes).unwrap();
 }
 
+/// 按顺序服务多个包：多部件安装会排着队来取。
+fn serve_zips(listener: std::net::TcpListener, payloads: Vec<Vec<u8>>) {
+    use std::io::{Read, Write};
+    for bytes in payloads {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut buffer = [0u8; 4096];
+        let _ = socket.read(&mut buffer);
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        socket.write_all(header.as_bytes()).unwrap();
+        socket.write_all(&bytes).unwrap();
+    }
+}
+
+fn zip_with_assets() -> Vec<u8> {
+    use std::io::Write;
+    let mut cursor = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("BGI.csv", options).unwrap();
+        zip.write_all(b"name,path").unwrap();
+        zip.start_file("00/bg.webp", options).unwrap();
+        zip.write_all(b"webp").unwrap();
+        zip.finish().unwrap();
+    }
+    cursor.into_inner()
+}
+
 #[test]
 fn catalog_install_downloads_and_creates_ready_instance() {
     use sha1::{Digest, Sha1};
@@ -2836,6 +2868,7 @@ fn catalog_install_downloads_and_creates_ready_instance() {
         download_url: Some(format!("http://{addr}/eraTheWorld.zip")),
         sha1: Some(sha1),
         commit_url: None,
+        parts: Vec::new(),
     };
     let request = crate::engine::request::CreateInstanceRequest {
         name: String::new(),
@@ -2906,6 +2939,116 @@ fn catalog_install_downloads_and_creates_ready_instance() {
     );
 
     // overlay 成功后安装暂存必须消失，不能把 88 MB 包留在 launcher/install 下。
+    let settled = wait_until(
+        || {
+            std::fs::read_dir(host.layout.install_root())
+                .unwrap()
+                .next()
+                .is_none()
+        },
+        Duration::from_secs(5),
+    );
+    assert!(settled, "安装暂存没有被清理");
+}
+
+// 风险：画蛇添足是"代码 + 素材"两个包，部件顺序或落点错了会装出能启动但没立绘的实例，
+// 而任务照样报成功。
+#[test]
+fn multi_part_install_merges_assets_into_resources() {
+    let dir = TestDir::new("catalog-install-parts");
+    let app_data = dir.join("appdata");
+    std::fs::create_dir_all(&app_data).unwrap();
+    let (host, _events) = test_host(&app_data);
+    host.layout.ensure_root().unwrap();
+
+    let code_zip = zip_with_game();
+    let assets_zip = zip_with_assets();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || serve_zips(listener, vec![code_zip, assets_zip]));
+
+    let entry = super::catalog::CatalogEntryDto {
+        id: "eratw-snake-lite".to_string(),
+        name: "eraTW 画蛇添足".to_string(),
+        version: Some("蛇版 · 轻量立绘".to_string()),
+        author: None,
+        description: String::new(),
+        file_name: None,
+        size: Some("2 个包".to_string()),
+        updated_at: None,
+        download_url: None,
+        sha1: None,
+        commit_url: None,
+        parts: vec![
+            super::catalog::CatalogPartDto {
+                url: format!("http://{addr}/code.zip"),
+                sha1: None,
+                into: None,
+                label: Some("代码".to_string()),
+            },
+            super::catalog::CatalogPartDto {
+                url: format!("http://{addr}/assets.zip"),
+                sha1: None,
+                into: Some("resources".to_string()),
+                label: Some("BGI 立绘".to_string()),
+            },
+        ],
+    };
+    let request = crate::engine::request::CreateInstanceRequest {
+        name: String::new(),
+        source_root: String::new(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: "eratw".to_string(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::engine::request::LaunchProfileDto {
+        candidate_id: "eratw".to_string(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: "Emuera_LazyLoadingV3.0_x64.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: Vec::new(),
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    super::tasks::enqueue_install(&host, entry, request, profile);
+
+    let ready = wait_until(
+        || {
+            let registry = store::load_registry(&host.layout).unwrap_or_default();
+            registry
+                .instances
+                .first()
+                .map(|entry| entry.state == "ready")
+                .unwrap_or(false)
+        },
+        Duration::from_secs(20),
+    );
+    server.join().unwrap();
+    assert!(ready, "多部件安装没有把实例推进到 ready");
+
+    let registry = store::load_registry(&host.layout).unwrap();
+    let instance = store::load_instance(&host.layout, &registry.instances[0].id).unwrap();
+    let root = instance.game_root(&host.layout).unwrap();
+    assert!(root.join("Emuera_LazyLoadingV3.0_x64.exe").is_file());
+    // 素材必须落在 `resources/` 下，且不能再套一层资源库名。
+    assert!(root.join("resources").join("BGI.csv").is_file());
+    assert!(root.join("resources").join("00").join("bg.webp").is_file());
+    assert!(!root.join("assets").exists());
+
     let settled = wait_until(
         || {
             std::fs::read_dir(host.layout.install_root())

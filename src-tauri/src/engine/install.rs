@@ -8,8 +8,8 @@ use std::sync::atomic::AtomicBool;
 use super::paths::{self, LauncherLayout};
 use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 
+#[cfg(test)]
 const ARCHIVE_NAME: &str = "package.zip";
-const EXTRACT_DIR: &str = "source";
 /// 游戏发行包比插件包大：eraTW 包内已有 5679 条目。仍设硬上限，避免解压炸弹。
 const MAX_GAME_ENTRIES: usize = 100_000;
 const MAX_GAME_DEPTH: usize = 64;
@@ -26,7 +26,7 @@ pub fn client() -> LauncherResult<reqwest::Client> {
         .map_err(|err| internal("创建 HTTP 客户端失败").detail(err.to_string()))
 }
 
-/// 解压到 `staging/source/`，返回解压目录。
+/// 把任意一个 zip 解到指定目录。多部件安装（代码 + 素材）每个部件各解一处。
 ///
 /// 不复用 `archive_guard`：内容包契约明确拒绝目录条目，而游戏发行包普遍带
 /// `dir/` 条目。这里用 `zip::ZipArchive::enclosed_name` 做逃逸闸，再按契约表
@@ -34,21 +34,82 @@ pub fn client() -> LauncherResult<reqwest::Client> {
 ///
 /// `cancel` 每 64 个条目查一次：eraTW 有 5679 条目，全量解压是秒级，取消若只在
 /// 解压前后各看一眼，玩家按下取消后要盯着"正在取消"等到整棵树落地。
-pub fn extract(staging: &Path, cancel: Option<&AtomicBool>) -> LauncherResult<PathBuf> {
-    let archive_path = staging.join(ARCHIVE_NAME);
-    let target = staging.join(EXTRACT_DIR);
+pub fn extract_into(
+    archive_path: &Path,
+    target: &Path,
+    cancel: Option<&AtomicBool>,
+) -> LauncherResult<()> {
     let result = extract_archive(
-        &archive_path,
-        &target,
+        archive_path,
+        target,
         MAX_GAME_ENTRIES,
         MAX_GAME_DEPTH,
         MAX_GAME_UNPACKED_BYTES,
         cancel,
     );
     if result.is_err() {
-        let _ = std::fs::remove_dir_all(&target);
+        let _ = std::fs::remove_dir_all(target);
     }
-    result.map(|()| target)
+    result
+}
+
+/// 把 `from` 整棵树并进 `to`，返回落盘文件数。
+///
+/// 多部件安装只在这里合并：代码包先铺出游戏根，素材包再并进 `resources/`。
+/// 同名文件以 `from` 为准（素材库是权威），目录递归合并。
+///
+/// `from` 不存在或一个文件都没有 = 上游包结构变了，直接报错 —— 静默放过会装出一个
+/// 没有立绘的游戏，而玩家要到进游戏才发现。
+pub fn merge_tree(from: &Path, to: &Path) -> LauncherResult<usize> {
+    if !from.is_dir() {
+        return Err(LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "素材包解出来是空的")
+            .detail(from.display().to_string()));
+    }
+    let created = !to.exists();
+    let mut moved = 0;
+    let result = merge_into(from, to, &mut moved);
+    if result.is_ok() && moved == 0 {
+        if created {
+            let _ = std::fs::remove_dir_all(to);
+        }
+        return Err(LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "素材包里没有文件")
+            .detail(from.display().to_string()));
+    }
+    result?;
+    Ok(moved)
+}
+
+fn merge_into(from: &Path, to: &Path, moved: &mut usize) -> LauncherResult<()> {
+    std::fs::create_dir_all(to)
+        .map_err(|err| crate::core::error::io_failure("创建素材目录", to, &err))?;
+    let entries = std::fs::read_dir(from)
+        .map_err(|err| crate::core::error::io_failure("读取素材目录", from, &err))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| crate::core::error::io_failure("读取素材目录", from, &err))?;
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        let kind = entry
+            .file_type()
+            .map_err(|err| crate::core::error::io_failure("读取素材目录", &source, &err))?;
+        if kind.is_dir() {
+            merge_into(&source, &target, moved)?;
+            continue;
+        }
+        if !kind.is_file() {
+            continue;
+        }
+        if target.exists() {
+            let _ = std::fs::remove_file(&target);
+        }
+        if std::fs::rename(&source, &target).is_err() {
+            // 跨卷（暂存和游戏目录不在同一个盘）时 rename 会失败，退回复制。
+            std::fs::copy(&source, &target)
+                .map_err(|err| crate::core::error::io_failure("写入素材文件", &target, &err))?;
+            let _ = std::fs::remove_file(&source);
+        }
+        *moved += 1;
+    }
+    Ok(())
 }
 
 fn extract_archive(
@@ -278,8 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_path_escape_and_leaves_no_target() {
-        use std::io::Write;
+    fn rejects_path_escape_and_leaves_no_target() {        use std::io::Write;
         let staging = temp_dir("slip");
         let archive = staging.join(ARCHIVE_NAME);
         let file = std::fs::File::create(&archive).unwrap();
@@ -290,15 +350,52 @@ mod tests {
         zip.write_all(b"x").unwrap();
         zip.finish().unwrap();
 
-        let err = extract(&staging, None).unwrap_err();
+        let target = staging.join("source");
+        let err = extract_into(&archive, &target, None).unwrap_err();
         assert_eq!(err.code, "LAUNCHER_ARCHIVE_INVALID");
-        assert!(!staging.join(EXTRACT_DIR).exists());
+        assert!(!target.exists());
         assert!(!staging.parent().unwrap().join("evil.txt").exists());
         let _ = std::fs::remove_dir_all(&staging);
     }
 
-    /// 真实 wiki 包冒烟：88 MB 下载 → SHA-1 → 解包 → 剥包装 → 找到 exe。
-    /// 默认套件零网络；改动下载/解压后手动跑。
+    // 风险：素材包并进了错误的层级（多套一层 `resources/resources`），装出来的游戏
+    // 能启动、但没有一张立绘，而且全程不报错 —— 玩家进了游戏才发现。
+    #[test]
+    fn merges_asset_tree_flat_into_subdir() {
+        let base = temp_dir("merge");
+        let game = base.join("game");
+        let assets = base.join("assets");
+        std::fs::create_dir_all(game.join("ERB")).unwrap();
+        std::fs::create_dir_all(assets.join("universal")).unwrap();
+        std::fs::write(assets.join("BGI.csv"), b"a").unwrap();
+        std::fs::write(assets.join("universal").join("bg.webp"), b"b").unwrap();
+
+        let moved = merge_tree(&assets, &game.join("resources")).unwrap();
+
+        assert_eq!(moved, 2);
+        assert!(game.join("resources").join("BGI.csv").is_file());
+        assert!(game.join("resources").join("universal").join("bg.webp").is_file());
+        assert!(!game.join("resources").join("assets").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 风险：素材包解出空树（上游改了包结构），静默合并会装出一个空 resources/。
+    #[test]
+    fn rejects_empty_asset_tree() {
+        let base = temp_dir("merge-empty");
+        let game = base.join("game");
+        let assets = base.join("assets");
+        std::fs::create_dir_all(game.join("ERB")).unwrap();
+        std::fs::create_dir_all(&assets).unwrap();
+
+        let err = merge_tree(&assets, &game.join("resources")).unwrap_err();
+
+        assert_eq!(err.code, "LAUNCHER_ARCHIVE_INVALID");
+        assert!(!game.join("resources").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 真实 wiki 包冒烟：88 MB 下载 → SHA-1 → 解包 → 剥包装 → 找到 exe。    /// 默认套件零网络；改动下载/解压后手动跑。
     #[test]
     #[ignore]
     fn smoke_real_eratw_archive() {
@@ -315,7 +412,8 @@ mod tests {
         ))
         .expect("真实安装包下载失败");
         eprintln!("下载：{} 字节", report.bytes);
-        let source = extract(&staging, None).expect("真实安装包解压失败");
+        let source = staging.join("source");
+        extract_into(&archive, &source, None).expect("真实安装包解压失败");
         let root = strip_single_wrapper(&source).expect("剥包装失败");
         let exe = probe_executable(&root).expect("没有找到 Emuera exe");
         eprintln!("游戏根：{}，程序：{exe}", root.display());

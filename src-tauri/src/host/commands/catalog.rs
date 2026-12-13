@@ -37,7 +37,8 @@ pub async fn launcher_catalog_install(
             LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "清单中没有这个游戏")
                 .with_retryable(true)
         })?;
-    if entry.download_url.is_none() {
+    // 单包条目看 `downloadUrl`，多部件条目（代码 + 素材）看 `parts`。
+    if entry.download_url.is_none() && entry.parts.is_empty() {
         return Err(
             LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "该条目缺少下载地址")
                 .with_retryable(true),

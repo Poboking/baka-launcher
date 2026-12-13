@@ -255,7 +255,9 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
 
         {taskId !== null && (
           <div className="install-progress">
-            <span className="install-name">{entry?.name ?? copy.install.title}</span>
+            <span className="install-name">
+              {entry ? [entry.name, entry.version].filter(Boolean).join(' · ') : copy.install.title}
+            </span>
             <span className="install-meta">
               {settled
                 ? copy.install.done
@@ -269,9 +271,13 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             </span>
             {active && <Bar percent={percent} />}
             <div className="install-readout">
+              {/* 服务端不给 Content-Length 时（gitgud/CF 归档都是 chunked），total 是 0：
+                  只报已下多少，别写成「12 MB / 0 B」。 */}
               <span className="mono">
                 {task?.progress?.unit === 'bytes'
-                  ? `${formatBytes(task.progress.done)} / ${formatBytes(task.progress.total)}`
+                  ? task.progress.total > 0
+                    ? `${formatBytes(task.progress.done)} / ${formatBytes(task.progress.total)}`
+                    : formatBytes(task.progress.done)
                   : ''}
               </span>
               {active && percent !== null && <span className="mono">{percent}%</span>}

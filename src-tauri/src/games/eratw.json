@@ -18,6 +18,12 @@
         "file": "Emuera_LazyLoadingV3.0_x86.exe",
         "arch": "x86",
         "recommended": false
+      },
+      {
+        "id": "eratw-skia-x64",
+        "file": "Emuera_skiaV18.0_x64.exe",
+        "arch": "x64",
+        "recommended": false
       }
     ]
   },

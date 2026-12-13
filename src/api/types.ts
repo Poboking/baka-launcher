@@ -136,6 +136,16 @@ export interface CatalogEntry {
   downloadUrl: string | null;
   sha1: string | null;
   commitUrl: string | null;
+  /** 多部件条目（代码 + 素材分仓）：空或缺省 = 只有 `downloadUrl` 一个包。 */
+  parts?: CatalogPart[];
+}
+
+export interface CatalogPart {
+  url: string;
+  sha1: string | null;
+  /** 解到游戏根的哪个子目录；`null` = 游戏根（代码包）。 */
+  into: string | null;
+  label: string | null;
 }
 
 export interface CatalogPage {
@@ -145,6 +155,8 @@ export interface CatalogPage {
   etag: string | null;
   entries: CatalogEntry[];
   warnings: string[];
+  /** 清单来源版本，用来让旧缓存失效。 */
+  revision: number;
 }
 
 export interface BaseVersion {
