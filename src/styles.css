@@ -8,6 +8,19 @@
   box-sizing: border-box;
 }
 
+/**
+ * 正文列在宽窗口里可以长一点。
+ *
+ * 960 是 1080 窗口（可用宽正好 960）的尺寸，全屏 2560 上原样搬过去就是中间一条窄带，
+ * 两边各空 800。1600 起收到 1180：一行能放下更多实例，又不至于把行拉成电话簿。
+ * 顶栏标题跟着同一条 `--page-max` 走，所以放宽之后依然对齐。
+ */
+@media (min-width: 1600px) {
+  :root {
+    --page-max: 1180px;
+  }
+}
+
 html,
 body,
 #root {
@@ -369,7 +382,10 @@ body {
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  padding: 0 0 0 var(--space-14);
+  /* 标题的左边缘 = 舞台内容列的左边缘。舞台是「两侧 28 的 padding + 960 居中」，
+     两侧等宽 ⇒ 内容左边缘就是 (窗口宽 - 960)/2；顶栏没有左右 padding，直接用同一条算式。
+     窗口不够宽时它退化成 28，与舞台的 gutter 一致，所以窄屏也对齐。 */
+  padding: 0 0 0 max(var(--space-14), calc((100% - var(--page-max)) / 2));
   border-bottom: 1px solid var(--color-border);
   /* 静息态透明：窗口那圈 1px 内描边（.shell 的 inset shadow）要能透到顶栏这一行。
      滚动时才给底色——内容正从底下穿过，透出去就花了。 */
@@ -394,7 +410,9 @@ body {
   place-items: center;
   width: 26px;
   height: 26px;
-  margin-left: calc(var(--space-4) * -1);
+  /* 返回键整颗挂在标题左侧的留白里：它占了 26 + 16 的宽度，若照常参与排版，
+     会把标题推离内容列的竖线——那正是宽屏下"标题和内容对不齐"的第二半。 */
+  margin-left: calc((26px + var(--space-4)) * -1);
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -481,6 +499,13 @@ body {
   background: var(--color-accent-soft);
 }
 
+/* 全屏下"最小化"和"还原"是死键：窗口已经铺满屏幕，还原等于没还原。
+   留着它们只是让 4 颗按钮里的 2 颗点下去毫无反应——不如不画。 */
+.shell.is-fullscreen .win-btn.is-min,
+.shell.is-fullscreen .win-btn.is-max {
+  display: none;
+}
+
 .topbar-chip {
   display: inline-flex;
   align-items: center;
@@ -541,7 +566,7 @@ body {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-  max-width: 960px;
+  max-width: var(--page-max);
   /* 宽屏（尤其全屏 2560 宽）时内容居中，而不是贴左边留一大片空。
      默认 1080 窗口的可用宽正好 960，这条在那里等于不生效。 */
   margin-inline: auto;
@@ -1284,7 +1309,11 @@ body {
 
 .task-track {
   position: relative;
-  flex: 0 0 132px;
+  /* 行内进度条：吃掉这一行的空余宽度，最多 320——宽屏 1180 的列里，132 的固定条
+     只是"50%"旁边的一小截，看不出还剩多少；但也不能让它横穿整行，那太吵。 */
+  flex: 1 1 auto;
+  min-width: 132px;
+  max-width: 320px;
   height: 10px;
   border: var(--stroke) solid var(--color-ink);
   border-radius: var(--radius-xs);

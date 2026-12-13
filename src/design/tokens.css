@@ -234,9 +234,12 @@
   --shadow-hard-hover: 0 var(--lift-hover) 0 var(--color-ink);
   --shadow-hard-pressed: 0 var(--lift-pressed) 0 var(--color-ink);
 
-  /* 布局骨架：图标栏与顶栏的固定尺寸，只在 styles.css 里被引用一次。 */
+  /* 布局骨架：图标栏、顶栏与内容列的固定尺寸。
+     --page-max 是"纸片的正文列宽"：舞台里的视图和顶栏标题必须落在同一条竖线上，
+     否则 2560 宽的全屏里，标题贴在左边缘、内容却在中间飘着。 */
   --rail-width: 64px;
   --topbar-height: 52px;
+  --page-max: 960px;
 
   /* ---------- 纸面：背景的三层质地 ----------
    * 底色是一张纸，不是一块色板。三样全静态、全 CSS 渐变（无图、无 canvas、

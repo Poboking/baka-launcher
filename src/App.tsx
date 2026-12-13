@@ -477,7 +477,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  className="win-btn"
+                  className="win-btn is-min"
                   data-tip={copy.window.minimize}
                   data-tip-pos="bottom"
                   aria-label={copy.window.minimize}
@@ -488,7 +488,7 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  className="win-btn"
+                  className="win-btn is-max"
                   data-tip={frameState.maximized ? copy.window.restore : copy.window.maximize}
                   data-tip-pos="bottom"
                   aria-label={frameState.maximized ? copy.window.restore : copy.window.maximize}
