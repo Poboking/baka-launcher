@@ -139,6 +139,9 @@ fn run_install(
                     "正在准备游戏程序",
                 );
             };
+            // 安装本来就要下引擎：先按 6h TTL 顺手刷新远端清单。无信任锚 / 网络失败 /
+            // 验签失败都只在内部 blog! 一行，继续用本地清单 ensure，绝不阻断安装。
+            let _ = crate::engine::runtime_pack::refresh_if_due(&host.layout, &cancel, false);
             crate::engine::runtime_pack::ensure(&host.layout, &cancel, &progress)?;
         }
 

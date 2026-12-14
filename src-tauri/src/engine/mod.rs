@@ -269,6 +269,15 @@ impl LauncherHost {
         }) {
             eprintln!("[launcher] 启动 GC 未受理：{}", err.message);
         }
+        // 运行时清单远端刷新挂同一条后台空闲通道（紧随 GC）：TTL 内零网络，失败只记日志。
+        // 这里只 submit 入阻塞池队列，真正联网不在 setup 首帧线程上（bootstrap 到可交互之间不联网）。
+        let runtime_layout = self.layout.clone();
+        if let Err(err) = sched::submit(sched::Lane::Io, sched::Priority::Background, move || {
+            let cancel = AtomicBool::new(false);
+            let _ = crate::engine::runtime_pack::refresh_if_due(&runtime_layout, &cancel, false);
+        }) {
+            eprintln!("[launcher] 运行时清单后台刷新未受理：{}", err.message);
+        }
         Ok(())
     }
 

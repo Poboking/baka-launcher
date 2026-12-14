@@ -13,8 +13,9 @@
 //!
 //! 清单来源：编译期常量（[`default_manifest`]）只是离线/首装兜底；数据根下的
 //! `runtime-pack.json`（带 `schemaVersion`）可覆盖引擎目录名与全部文件清单。
-//! 启动路径**只读本地清单、绝不联网**；将来远端刷新 = 拉字节 → [`parse_manifest`]
-//! → [`save_manifest`]，再走同一条 `ensure`。
+//! 启动首帧路径**只读本地清单、绝不联网**；远端刷新由安装前 / 启动后台经
+//! [`refresh_if_due`] 节流触发：拉字节 → [`parse_manifest`] → [`save_manifest`]，
+//! 下次 [`ensure`] 按新清单分桶重下。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -35,12 +36,22 @@ pub const SCHEMA_VERSION: u32 = 1;
 const MANIFEST_FILE: &str = "runtime-pack.json";
 
 /// 远端清单签名后缀：与工坊 https 源 `<url>` + `<url>.sig` 同一口径。
-#[allow(dead_code)] // 远端刷新入口待安装/后台通道接线，当前由测试覆盖
 const MANIFEST_SIGNATURE_SUFFIX: &str = ".sig";
 
 /// 远端清单字节上限：清单只含文件 URL/哈希，1 MiB 是明显畸形的分界。
-#[allow(dead_code)] // 同上
 const MAX_REMOTE_MANIFEST_BYTES: usize = 1024 * 1024;
+
+/// 远端清单的稳定默认来源：与内置引擎/字体文件同仓同口径（gitgud raw main），
+/// 签名取 `<url>.sig`（见 [`refresh_manifest`]）。发布侧在该路径放 `runtime-pack.json`
+/// 与 `runtime-pack.json.sig`；数据根 `runtime-pack.json` 里的可选 `sourceUrl` 可覆盖。
+const DEFAULT_REMOTE_MANIFEST_URL: &str =
+    "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/raw/main/runtime-pack.json";
+
+/// 刷新节流状态文件（数据根）：只记上次成功刷新时间，带 `schemaVersion`。
+const REFRESH_STATE_FILE: &str = "runtime-pack-refresh.json";
+const REFRESH_STATE_SCHEMA_VERSION: u32 = 1;
+/// 刷新节流 TTL：与 catalog / 工坊更新缓存同量级（6h）；`force` 才绕过。
+const REFRESH_TTL_MS: u64 = 6 * 60 * 60 * 1000;
 
 /// 字体在引擎桶内的固定子目录（`runtime/<engineDir>/fonts/`）。
 const FONTS_DIR: &str = "fonts";
@@ -266,8 +277,7 @@ pub fn load_manifest(layout: &LauncherLayout) -> RuntimePackManifest {
     }
 }
 
-/// 原子落盘清单（带 `schemaVersion`）。远端刷新（[`refresh_manifest`]）与测试使用；启动路径不写。
-#[allow(dead_code)] // 触发接线在安装/后台通道（跨文件 lane），当前由测试覆盖
+/// 原子落盘清单（带 `schemaVersion`）。远端刷新（[`refresh_manifest`]）与测试使用；启动首帧路径不写。
 pub fn save_manifest(
     layout: &LauncherLayout,
     manifest: &RuntimePackManifest,
@@ -282,7 +292,6 @@ pub fn save_manifest(
 /// `keys` 由调用方从运行时公钥表或源信任表提供，本函数不内置信任锚。
 ///
 /// 启动冷路径不调用本函数（冷启动零网络）；它属于安装前刷新或后台空闲通道。
-#[allow(dead_code)] // 触发接线在安装/后台通道（跨文件 lane），当前由测试覆盖
 pub fn refresh_manifest(
     layout: &LauncherLayout,
     url: &str,
@@ -318,7 +327,6 @@ pub fn refresh_manifest(
     Ok(manifest)
 }
 
-#[allow(dead_code)] // 仅 refresh_manifest 使用，随入口接线后移除
 async fn fetch_manifest_bytes(client: &reqwest::Client, url: &str) -> LauncherResult<Vec<u8>> {
     let response = client
         .get(url)
@@ -341,6 +349,202 @@ async fn fetch_manifest_bytes(client: &reqwest::Client, url: &str) -> LauncherRe
             .detail(format!("{url}：{err}"))
     })?;
     Ok(bytes.to_vec())
+}
+
+/* --------------------- 节流状态 / 来源 / 触发编排 --------------------- */
+
+/// 刷新节流状态文件：只记上次成功刷新时间。失败不推进 `lastRefreshAt`，TTL 不被失败重置。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct RefreshState {
+    schema_version: u32,
+    /// Unix 毫秒；0 = 从未成功刷新。
+    #[serde(default)]
+    last_refresh_at: u64,
+}
+
+impl Default for RefreshState {
+    fn default() -> Self {
+        Self {
+            schema_version: REFRESH_STATE_SCHEMA_VERSION,
+            last_refresh_at: 0,
+        }
+    }
+}
+
+fn refresh_state_path(layout: &LauncherLayout) -> PathBuf {
+    layout.root().join(REFRESH_STATE_FILE)
+}
+
+/// 读节流状态：文件缺失 = 首次（空态）；版本不符 / 损坏只记日志并按空态处理，
+/// 不阻断刷新（节流状态不是信任锚，最坏后果只是多打一次网络）。
+fn read_refresh_state(layout: &LauncherLayout) -> RefreshState {
+    match crate::engine::store::read_json::<RefreshState>(
+        &refresh_state_path(layout),
+        "运行时清单刷新状态",
+    ) {
+        Ok(Some(state)) if state.schema_version == REFRESH_STATE_SCHEMA_VERSION => state,
+        Ok(Some(state)) => {
+            crate::blog!(
+                "[runtime-pack] 刷新状态版本 {} 不受支持，按空状态处理",
+                state.schema_version
+            );
+            RefreshState::default()
+        }
+        Ok(None) => RefreshState::default(),
+        Err(err) => {
+            crate::blog!("[runtime-pack] 刷新状态读取失败，按空状态处理：{}", err.message);
+            RefreshState::default()
+        }
+    }
+}
+
+fn write_refresh_state(layout: &LauncherLayout, now_ms: u64) -> LauncherResult<()> {
+    crate::engine::store::write_json(
+        &refresh_state_path(layout),
+        &RefreshState {
+            schema_version: REFRESH_STATE_SCHEMA_VERSION,
+            last_refresh_at: now_ms,
+        },
+    )
+}
+
+/// TTL 判定（纯函数，时钟由调用方注入）：`force` 绕过；从未成功或满 TTL 才刷新。
+fn refresh_due(last_refresh_at: u64, now_ms: u128, force: bool) -> bool {
+    if force || last_refresh_at == 0 {
+        return true;
+    }
+    now_ms.saturating_sub(u128::from(last_refresh_at)) >= u128::from(REFRESH_TTL_MS)
+}
+
+/// 本地覆盖源：数据根 `runtime-pack.json` 里可选的 `sourceUrl`。该文件本身就是受信的
+/// 本地清单覆盖（[`load_manifest`] 不验签），这里只宽松取一个字符串；缺失 / 空串 /
+/// 解析失败都回退写死的稳定默认地址。
+fn local_source_override(layout: &LauncherLayout) -> Option<String> {
+    let bytes = std::fs::read(layout.root().join(MANIFEST_FILE)).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    value
+        .get("sourceUrl")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+        .map(str::to_string)
+}
+
+fn is_http_source(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+/// 刷新来源解析：本地 `sourceUrl` 覆盖优先（必须 http/https），否则用稳定默认地址。
+fn resolve_refresh_url(layout: &LauncherLayout) -> LauncherResult<String> {
+    match local_source_override(layout) {
+        Some(url) if is_http_source(&url) => Ok(url),
+        Some(url) => Err(LauncherErrorDto::new(
+            ErrorCode::ArchiveInvalid,
+            "运行时清单来源地址非法",
+        )
+        .detail(format!("sourceUrl={url}（只接受 http/https）"))),
+        None => Ok(DEFAULT_REMOTE_MANIFEST_URL.to_string()),
+    }
+}
+
+/// 节流刷新的收口结果。调用方（安装 worker / 启动后台）只关心是否阻断；
+/// 所有失败都已在内部 `blog!`，调用方一律 `let _ =` 即可。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshOutcome {
+    /// 拉取、验签、落盘成功，刷新状态已推进。
+    Refreshed,
+    /// TTL 内跳过，未联网。
+    Throttled,
+    /// 未配置可用信任锚，fail-closed 跳过，未联网、未写盘。
+    NoTrustAnchor,
+}
+
+/// 安装前 / 启动后台空闲通道共用的节流刷新入口。
+///
+/// 顺序即安全闸：取消 → 信任锚（空表 fail-closed，不联网）→ TTL → 来源地址 →
+/// [`refresh_manifest`]。刷新失败只 `blog!` 一行（带稳定错误码）并返回 `Err`，
+/// 调用方继续用本地清单走 [`ensure`]，绝不阻断安装 / 启动。
+pub fn refresh_if_due(
+    layout: &LauncherLayout,
+    cancel: &AtomicBool,
+    force: bool,
+) -> LauncherResult<RefreshOutcome> {
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::RuntimeMissing,
+            "运行时清单刷新已取消",
+        ));
+    }
+
+    // 信任锚只从运行时包公钥表取，不内置任何公钥；空表 / 全是非法钥 = 没有可验签的
+    // 发布者，直接跳过（fail-closed），绝不在联网之后才在验签阶段失败。
+    let trusted_dtos = match crate::engine::runtime::package::trusted_keys(layout) {
+        Ok(keys) => keys,
+        Err(err) => {
+            crate::blog!(
+                "[runtime-pack] 跳过远端清单刷新（信任表读取失败 {}）：{}",
+                err.code,
+                err.message
+            );
+            return Err(err);
+        }
+    };
+    let trusted: Vec<TrustedKey> = trusted_dtos
+        .iter()
+        .filter_map(|key| TrustedKey::from_hex(&key.id, &key.public_key))
+        .collect();
+    if trusted.is_empty() {
+        crate::blog!(
+            "[runtime-pack] 跳过远端清单刷新：未配置运行时公钥信任锚（fail-closed，不联网）"
+        );
+        return Ok(RefreshOutcome::NoTrustAnchor);
+    }
+
+    let state = read_refresh_state(layout);
+    let now_ms = crate::engine::unix_ms();
+    if !refresh_due(state.last_refresh_at, now_ms, force) {
+        return Ok(RefreshOutcome::Throttled);
+    }
+
+    let url = match resolve_refresh_url(layout) {
+        Ok(url) => url,
+        Err(err) => {
+            crate::blog!(
+                "[runtime-pack] 远端清单刷新未开始（{}）：{}",
+                err.code,
+                err.message
+            );
+            return Err(err);
+        }
+    };
+
+    match refresh_manifest(layout, &url, &trusted, cancel) {
+        Ok(manifest) => {
+            if let Err(err) = write_refresh_state(layout, now_ms as u64) {
+                crate::blog!(
+                    "[runtime-pack] 刷新状态写入失败（{}）：{}",
+                    err.code,
+                    err.message
+                );
+            }
+            crate::blog!(
+                "[runtime-pack] 远端清单已刷新：engineDir={}，引擎文件 {} 个、字体文件 {} 个",
+                manifest.engine_dir,
+                manifest.engine_files.len(),
+                manifest.font_files.len()
+            );
+            Ok(RefreshOutcome::Refreshed)
+        }
+        Err(err) => {
+            crate::blog!(
+                "[runtime-pack] 远端清单刷新失败（{}）：{}",
+                err.code,
+                err.message
+            );
+            Err(err)
+        }
+    }
 }
 
 fn fail(message: &str) -> LauncherErrorDto {
@@ -1060,6 +1264,50 @@ mod tests {
         assert!(!bucket1.exists(), "旧桶在新桶完好后必须回收");
         rx2.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         server2.join().unwrap();
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 风险：信任锚表为空时仍先联网拉清单/签名、到验签阶段才失败（既浪费流量又把
+    /// “没信任”当成可刷新），或跳过前就写状态/覆盖本地清单。必须在联网前 fail-closed：
+    /// 不发任何请求、不写刷新状态、不覆盖本地清单。
+    #[test]
+    fn refresh_without_trust_anchor_skips_before_network_and_writes_nothing() {
+        let base = temp_dir("no-trust");
+        let layout = LauncherLayout::new(&base);
+        layout.ensure_root().unwrap();
+
+        // loopback 哨兵：本地清单把刷新源指过来，一旦越过信任闸就会真的连入。
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let override_json = serde_json::json!({
+            "schemaVersion": SCHEMA_VERSION,
+            "sourceUrl": format!("http://{addr}/runtime-pack.json"),
+        });
+        let manifest_path = layout.root().join(MANIFEST_FILE);
+        std::fs::write(&manifest_path, serde_json::to_vec(&override_json).unwrap()).unwrap();
+        let before = std::fs::read(&manifest_path).unwrap();
+
+        let outcome = refresh_if_due(&layout, &AtomicBool::new(false), false)
+            .expect("空信任表是显式跳过（Ok），不是错误");
+        assert_eq!(outcome, RefreshOutcome::NoTrustAnchor);
+
+        // 零网络：loopback 没有任何连接进来。
+        assert!(
+            listener.accept().is_err(),
+            "无信任锚必须在联网前跳过，不能发起请求"
+        );
+        // 不写节流状态，也不覆盖已有的本地清单。
+        assert!(
+            !layout.root().join(REFRESH_STATE_FILE).exists(),
+            "跳过不得写刷新状态"
+        );
+        assert_eq!(
+            std::fs::read(&manifest_path).unwrap(),
+            before,
+            "跳过不得改写本地清单"
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }
