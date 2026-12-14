@@ -95,6 +95,19 @@ export default function TasksView() {
     }
   };
 
+  /** 单行关闭：摘掉一条终态任务；运行中的任务后端会拒绝，错误进根 notice。 */
+  const dismiss = async (taskId: string) => {
+    setBusy(taskId);
+    try {
+      await taskApi.dismiss(taskId);
+      await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   // 实例删了就别拿 UUID 当名字糊在界面上。
   const nameOf = (instanceId: string) =>
     items.find((item) => item.id === instanceId)?.name ?? copy.tasks.goneInstance;
@@ -229,9 +242,10 @@ export default function TasksView() {
                       {busy === task.id ? copy.tasks.cancelling : copy.tasks.cancel}
                     </button>
                   )}
-                  {/* 只有带意图的任务能重来，且同一个条目已经在排队时不再给按钮：
+                  {/* 只有失败/取消且带意图的任务能重来，且同一个条目已经在排队时不再给按钮：
                       再点一次只会多下载一遍，玩家等的是那一条，不是两条。 */}
                   {!running &&
+                    (task.state === 'failed' || task.state === 'cancelled') &&
                     task.intent &&
                     !pending.has(task.intent.entryId) && (
                       <button
@@ -242,6 +256,16 @@ export default function TasksView() {
                         {busy === task.id ? copy.tasks.retrying : copy.actions.retry}
                       </button>
                     )}
+                  {/* 终态行至少有一个真能点的动作：没有重试意图的失败/取消/成功行用关闭摘掉。 */}
+                  {!running && (
+                    <button
+                      className="button tiny"
+                      onClick={() => void dismiss(task.id)}
+                      disabled={busy === task.id}
+                    >
+                      {copy.actions.close}
+                    </button>
+                  )}
                 </div>
               </li>
             );

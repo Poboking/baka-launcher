@@ -195,6 +195,37 @@ pub fn clear_finished(host: &LauncherHost) -> usize {
     removed
 }
 
+/// 摘掉一条终态任务：任务中心与盘上账本同时移除。
+///
+/// 与「清空已结束」不同，这是单行关闭，给没有重试意图的失败/取消行一个真动作。
+/// 正在跑的任务拒绝（TaskBusy），避免把仍在执行的槽位从表里抹掉；
+/// 找不到（已被清空或重启后未加载）按幂等成功处理，玩家连点关闭不会报错。
+pub fn dismiss(host: &LauncherHost, task_id: &str) -> LauncherResult<()> {
+    let mut tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = tasks.get(task_id) else {
+        return Ok(());
+    };
+    if !matches!(
+        slot.dto.state.as_str(),
+        "succeeded" | "failed" | "cancelled"
+    ) {
+        return Err(LauncherErrorDto::new(
+            crate::core::error::ErrorCode::TaskBusy,
+            "这条任务还在进行，不能关闭",
+        )
+        .detail(format!("taskId={task_id} state={}", slot.dto.state)));
+    }
+    tasks.remove(task_id);
+    let remaining: Vec<TaskDto> = tasks.values().map(|slot| slot.dto.clone()).collect();
+    drop(tasks);
+    let path = history_path(&host.layout);
+    // 写盘失败只丢这一次移除，不把玩家挡在界面上，与 clear_finished 同口径。
+    if let Err(err) = super::store::write_json(&path, &remaining) {
+        eprintln!("[launcher] 任务历史移除失败：{}", err.message);
+    }
+    Ok(())
+}
+
 pub fn list(host: &LauncherHost) -> Vec<TaskDto> {
     let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
     let mut out: Vec<TaskDto> = tasks.values().map(|slot| slot.dto.clone()).collect();

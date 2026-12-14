@@ -170,6 +170,8 @@ export const tasks = {
   /** 失败/取消的安装按**当时**的意图原样重来，返回新任务（旧的那条留在历史里）。 */
   retry: (taskId: string) => call<TaskDto>('launcher_task_retry', { taskId }),
   clearFinished: () => call<void>('launcher_task_clear_finished'),
+  /** 摘掉一条终态任务（单行关闭）；运行中的任务后端拒绝。 */
+  dismiss: (taskId: string) => call<void>('launcher_task_dismiss', { taskId }),
 };
 
 /* -------------------------------- 内容包 -------------------------------- */

@@ -879,6 +879,41 @@ fn install_intent_survives_history_and_replays_verbatim() {
     );
 }
 
+#[test]
+fn task_dismiss_removes_terminal_persists_and_rejects_running() {
+    // 风险：单行关闭只删内存不删历史，重启后失败行被 load_history 接回；
+    // 或把仍在执行的槽位从表里抹掉，执行体收尾时找不到任务。
+    let app = TestDir::new("task-dismiss");
+    let (host, _) = test_host(app.path());
+    let done = crate::engine::tasks::begin(&host, None, "instance-copy");
+    crate::engine::tasks::succeed(&host, done.dto, Value::Null, "done");
+    let running = crate::engine::tasks::enqueue(&host, None, "install");
+
+    let done_id = crate::engine::tasks::list(&host)
+        .into_iter()
+        .find(|task| task.state == "succeeded")
+        .unwrap()
+        .id;
+    crate::engine::tasks::dismiss(&host, &done_id).unwrap();
+    assert!(
+        crate::engine::tasks::list(&host).iter().all(|task| task.id != done_id),
+        "终态任务必须从任务表摘除"
+    );
+
+    let (host2, _) = test_host(app.path());
+    crate::engine::tasks::load_history(&host2);
+    assert!(
+        crate::engine::tasks::list(&host2).iter().all(|task| task.id != done_id),
+        "关闭必须落盘，重启后不该复活"
+    );
+
+    assert!(
+        crate::engine::tasks::dismiss(&host, &running.0.id).is_err(),
+        "运行中的任务不能关闭"
+    );
+    crate::engine::tasks::dismiss(&host, "task-missing").unwrap();
+}
+
 fn sample_install_intent() -> super::tasks::TaskIntentDto {
     super::tasks::TaskIntentDto {
         kind: "catalogInstall".to_string(),

@@ -182,3 +182,9 @@ pub async fn launcher_task_clear_finished(state: HostState<'_>) -> LauncherResul
     let host = state.inner().clone();
     Ok(tasks::clear_finished(&host))
 }
+
+#[tauri::command]
+pub async fn launcher_task_dismiss(state: HostState<'_>, task_id: String) -> LauncherResult<()> {
+    let host = state.inner().clone();
+    tasks::dismiss(&host, &task_id)
+}
