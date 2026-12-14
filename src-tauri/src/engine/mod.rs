@@ -15,6 +15,7 @@ pub mod base;
 pub mod catalog;
 pub mod content;
 pub mod download;
+pub mod font_fallback;
 pub mod gc;
 pub mod install;
 pub mod instance;

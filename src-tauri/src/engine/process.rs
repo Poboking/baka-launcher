@@ -272,6 +272,14 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
                 working.id
             );
         }
+        // 字体兜底：配置指了一个本机没装的字体时，Emuera 不报错，只静默退回比例字体 ——
+        // 表现是制表错位、字符画糊掉。换成本机确实装着的等宽字体，玩家什么都不用做。
+        if let Some(family) = super::font_fallback::ensure(&root) {
+            eprintln!(
+                "[launcher] 配置字体本机缺失，已改用 {}（instance={}）",
+                family, working.id
+            );
+        }
     }
     let instance = &working;
     let game_root = instance.game_root(&host.layout)?;
