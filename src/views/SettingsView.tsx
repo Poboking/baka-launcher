@@ -12,8 +12,8 @@
  * 群号点一下直接开会话（qq.com 的群邀请页），不复制——玩家点它是要进群，不是要背号码。
  */
 import { useEffect, useRef, useState } from 'react';
-import { runtimePack as runtimePackApi } from '../api/client';
-import type { RuntimePackState } from '../api/types';
+import { assets as assetsApi, runtimePack as runtimePackApi } from '../api/client';
+import type { AssetsState, RuntimePackState } from '../api/types';
 import { foldHeight } from '../effects/fold';
 import { knobAt, useKnobSpring } from '../effects/toggle';
 import avatar from '../assets/avatar-poboking.png';
@@ -138,6 +138,28 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
       setPackBusy(false);
     }
   };
+
+  /** 界面资源热更状态：后台启动时已自动检查，设置页只读，不做手动刷新。 */
+  const [assetsState, setAssetsState] = useState<AssetsState | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void assetsApi
+      .state()
+      .then((value) => {
+        if (alive) setAssetsState(value);
+      })
+      .catch(() => {
+        // 读取失败对玩家无感：保持空态，面板回落「未检查」，不弹错误。
+        if (alive) setAssetsState(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const pendingAssetsVersion = assetsState?.pendingVersion ?? null;
+  const currentAssetsVersion = assetsState?.currentVersion ?? null;
 
   const pick = (id: ThemeId, origin: Element | null) => select(id, origin);
 
@@ -311,6 +333,25 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               </details>
             </>
           )}
+        </div>
+      </section>
+
+      {/* 界面资源：后台热更成功后下次启动才生效；这里只给一行版本与重启提示，不做操作。 */}
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">{copy.assetsPack.title}</h2>
+          <span className="panel-note">{copy.assetsPack.note}</span>
+        </div>
+        <div className="panel-body">
+          <div className="fact-line">
+            {pendingAssetsVersion ? (
+              <span className="ok">{f(copy.assetsPack.pending, { version: pendingAssetsVersion })}</span>
+            ) : currentAssetsVersion ? (
+              <span>{f(copy.assetsPack.current, { version: currentAssetsVersion })}</span>
+            ) : (
+              <span className="muted">{copy.assetsPack.unchecked}</span>
+            )}
+          </div>
         </div>
       </section>
 

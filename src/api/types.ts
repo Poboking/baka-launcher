@@ -698,3 +698,19 @@ export interface RuntimePackState {
   /** 是否配置了可用信任锚；false 时界面显示「未配置更新源」。 */
   hasTrustAnchor: boolean;
 }
+
+/** `launcher_assets_state` 回执：前端资源（热更包）的本地状态投影。 */
+export interface AssetsState {
+  /** `embedded`（内嵌 dist）或 `hot`（数据根热更版本）。 */
+  source: string;
+  /** 本次启动实际加载的版本；内嵌模式为 null。 */
+  activeVersion: string | null;
+  /** 指针当前指向的版本（下次启动生效）。 */
+  currentVersion: string | null;
+  /** 上一版（回滚用）。 */
+  previousVersion: string | null;
+  rollbackAvailable: boolean;
+  assetsDir: string;
+  /** 已下载待重启生效的版本；null 表示没有待重启更新。 */
+  pendingVersion: string | null;
+}

@@ -1,6 +1,7 @@
 /** 命令面客户端：一处声明参数名，组件里不再手写 `invoke` 字符串。 */
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AssetsState,
   BaseVersion,
   CatalogPage,
   ContentPlan,
@@ -115,6 +116,13 @@ export const runtimePack = {
   /** 手动刷新清单：默认绕过 TTL 强制拉取验签，返回刷新后的状态。 */
   refresh: (force = true) =>
     call<RuntimePackState>('launcher_runtime_pack_refresh', { force }),
+};
+
+/* --------------------------- 前端资源热更（界面包） --------------------------- */
+
+export const assets = {
+  /** 本地只读状态：当前版本与「已下载待重启生效」版本。不联网、不触发写。 */
+  state: () => call<AssetsState>('launcher_assets_state'),
 };
 
 /* -------------------------------- 进程 -------------------------------- */
