@@ -39,6 +39,12 @@ pub fn create_instance(
         }
     }
 
+    // 启动形状落盘前统一过闸：argv / env / windowMode 非法直接拒绝，
+    // 不让坏设置写进 instance.json 再拖到启动才暴露（windowMode 此前启动链无人校验）。
+    process::validate_argv(&profile.executable.args)?;
+    process::build_env(&profile.executable.env)?;
+    process::validate_window_mode(&profile.executable.window_mode)?;
+
     let source = PathBuf::from(&request.source_root);
     if !source.is_absolute() || is_unc(&source) {
         return Err(LauncherErrorDto::new(
@@ -225,6 +231,10 @@ pub fn update_instance(
         // 形状闸与启动时同一份（别让坏 key 拖到启动才炸）
         process::build_env(&env)?;
         instance.executable.env = env;
+    }
+    if let Some(mode) = patch.window_mode.as_deref() {
+        process::validate_window_mode(mode)?;
+        instance.executable.window_mode = mode.to_string();
     }
     if let Some(locale) = patch.locale {
         instance.locale = Some(locale);

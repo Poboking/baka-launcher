@@ -186,6 +186,19 @@ pub fn validate_argv(args: &[String]) -> LauncherResult<()> {
     Ok(())
 }
 
+/// 窗口模式只认 `auto` / `hidden`。平台侧只对 `hidden` 加 `CREATE_NO_WINDOW`，
+/// 其余值在生产路径上等价于 `auto`；拼写错误或空值若不拦，会静默按普通窗口启动。
+pub fn validate_window_mode(mode: &str) -> LauncherResult<()> {
+    match mode {
+        "auto" | "hidden" => Ok(()),
+        other => Err(LauncherErrorDto::new(
+            ErrorCode::ExecutableInvalid,
+            "启动窗口模式无效",
+        )
+        .detail(format!("windowMode={other}（只支持 auto / hidden）"))),
+    }
+}
+
 /// 只认 `.exe`：`.bat` / `.cmd` / `.ps1` / `.lnk` 一律拒（它们要么过 shell，要么是转发器）。
 pub const ALLOWED_EXE_EXTENSION: &str = "exe";
 
@@ -259,6 +272,9 @@ fn prepare_and_spawn(
     // 要么是 CreateProcess 之后游戏自己初始化。分开计时，别再靠猜。
     let clock = Instant::now();
     let mut working = instance.clone();
+    // 持久化的窗口模式非法时，在任何 overlay 写操作（补字体 / 改窗口尺寸 / 补运行时）之前拦下，
+    // 避免先改了配置再报错；平台侧只认 hidden，其余值会静默退化成普通窗口。
+    validate_window_mode(&working.executable.window_mode)?;
     // 记录里的启动程序不见了（被清理工具删掉、或旧版本装成了作者自带的壳）：
     // 用内置引擎补位再启动，玩家只看到「启动」成功，不用去学什么叫运行时。
     // 只写 overlay 这个写域，只读基座一个字都不动；换引擎后旧参数一并作废。
@@ -1145,4 +1161,21 @@ pub fn registered_exe_paths(host: &LauncherHost) -> Vec<PathBuf> {
         }
     }
     exe_paths.into_iter().collect()
+}
+
+#[cfg(test)]
+mod window_mode_tests {
+    use super::validate_window_mode;
+
+    // 风险：非法 windowMode（拼写错误 / 空值 / 大小写不符）被静默当成普通窗口启动，
+    // 玩家以为选了隐藏却照常弹窗；契约要求在进平台前以 LAUNCHER_EXECUTABLE_INVALID 拒绝。
+    #[test]
+    fn rejects_unknown_window_mode_instead_of_silent_default() {
+        assert!(validate_window_mode("auto").is_ok());
+        assert!(validate_window_mode("hidden").is_ok());
+        for bad in ["", "bogus", "minimized", "HIDDEN"] {
+            let err = validate_window_mode(bad).expect_err("非法窗口模式必须报错");
+            assert_eq!(err.code, "LAUNCHER_EXECUTABLE_INVALID");
+        }
+    }
 }

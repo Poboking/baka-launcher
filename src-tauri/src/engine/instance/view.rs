@@ -86,6 +86,8 @@ pub struct InstancePatch {
     pub name: Option<String>,
     pub args: Option<Vec<String>>,
     pub env: Option<BTreeMap<String, String>>,
+    /// 缺席 = 不动；只接受 `auto` / `hidden`，非法值在服务层拒绝。
+    pub window_mode: Option<String>,
     pub locale: Option<Value>,
     pub encoding: Option<Value>,
     pub executable_relative_path: Option<String>,
