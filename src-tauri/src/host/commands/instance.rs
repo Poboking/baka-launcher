@@ -9,7 +9,11 @@ use crate::engine::instance::{
     create_instance, duplicate_instance_task, instance_dto, update_instance, verify_instance,
     verify_instance_deep, CreationDto, InstanceDto, InstancePatch, VerifyDto,
 };
-use crate::engine::tasks::{enqueue_remove, TaskDto};
+use crate::engine::origin::{self, OriginDto};
+use crate::engine::tasks::{self, enqueue_remove, TaskDto};
+use serde_json::json;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 /* ------------------------------- 实例 ------------------------------- */
 
@@ -426,4 +430,97 @@ pub async fn launcher_instance_open_folder(
             .map_err(|e| internal("无法打开系统资源管理器").detail(e.to_string()))
     })
     .await
+}
+
+/* --------------------- 本体来源回填与批量检查（缺陷 ⑭） --------------------- */
+
+/// 手动指定实例本体来源（清单条目 id 或 http(s) 链接），写入 `confidence = manual`。
+/// 手动来源优先级最高，后续推断与批量检查都不会覆盖它。
+#[tauri::command]
+pub async fn launcher_instance_set_origin(
+    state: HostState<'_>,
+    instance_id: String,
+    source: String,
+) -> LauncherResult<OriginDto> {
+    let host = state.inner().clone();
+    block("launcher_instance_set_origin", move || {
+        origin::set_manual(&host, &instance_id, &source)
+    })
+    .await
+}
+
+/// 后台批量检查全部实例的本体版本：受控并发、逐实例事件、可取消、单实例失败隔离。
+/// 结果经 `baka:launcher-instance-updates` 事件推送，带结果缓存 TTL。
+#[tauri::command]
+pub async fn launcher_instance_check_all(
+    state: HostState<'_>,
+    force: Option<bool>,
+) -> LauncherResult<TaskDto> {
+    let host = state.inner().clone();
+    block("launcher_instance_check_all", move || {
+        let (dto, cancel) = tasks::enqueue(&host, None, "instanceCheckAll");
+        let host_worker = host.clone();
+        let task_id = dto.id.clone();
+        let spawned = tasks::launch(&host, dto.clone(), move || {
+            run_instance_check_all_worker(host_worker, task_id, force.unwrap_or(false), cancel);
+        });
+        Ok(spawned)
+    })
+    .await
+}
+
+fn run_instance_check_all_worker(
+    host: Arc<LauncherHost>,
+    task_id: String,
+    force: bool,
+    cancel: Arc<AtomicBool>,
+) {
+    let mut dto = match host
+        .tasks
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&task_id)
+        .map(|slot| slot.dto.clone())
+    {
+        Some(dto) => dto,
+        None => return,
+    };
+    if dto.state == "cancelled" || cancel.load(Ordering::SeqCst) {
+        return;
+    }
+    dto.state = "running".to_string();
+    dto.started_at = Some(iso_now());
+
+    let progress_task = Arc::new(Mutex::new(dto.clone()));
+    let progress_last = Mutex::new(std::time::Instant::now());
+    let progress_host = host.clone();
+    let progress = Arc::new(move |done: u64, total: u64| {
+        tasks::report_bounded_progress(
+            &progress_host,
+            &progress_task,
+            &progress_last,
+            done,
+            total,
+            "instanceCheckAll",
+            "正在检查本体更新",
+        );
+    });
+
+    match origin::check_all(&host, force, &cancel, &*progress) {
+        Ok(outcome) => {
+            if outcome.cancelled {
+                tasks::cancel_task(&host, dto, "已取消");
+            } else {
+                tasks::succeed(
+                    &host,
+                    dto,
+                    json!({ "results": outcome.results, "fromCache": outcome.from_cache }),
+                    "检查完成",
+                );
+            }
+        }
+        Err(err) => {
+            tasks::fail(&host, dto, err);
+        }
+    }
 }

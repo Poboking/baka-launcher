@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::engine::catalog;
+use crate::engine::origin;
 
 /* ------------------------------- 目录清单 ------------------------------- */
 
@@ -49,8 +50,8 @@ pub async fn launcher_catalog_install(
 
 /// `launcher_instance_check_update` 的结论。
 ///
-/// `state` 只有四个词：`latest` / `outdated` / `unknown` / `gone`，前端按词查文案，
-/// 不拿它推断任何东西。
+/// `state` 为 `latest` / `update_available` / `unknown`；`unknown` 必带
+/// `reason` 与可执行 `action`。`confidence` 区分 `recorded` / `inferred` / `manual`。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheckDto {
@@ -59,68 +60,56 @@ pub struct UpdateCheckDto {
     pub entry_name: Option<String>,
     pub installed_at: Option<String>,
     pub latest_updated_at: Option<String>,
+    #[serde(default)]
+    pub confidence: Option<String>,
+    #[serde(default)]
+    pub inferred: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub evidence: Vec<String>,
 }
 
-impl UpdateCheckDto {
-    fn bare(state: &str) -> Self {
+impl From<origin::InstanceUpdateDto> for UpdateCheckDto {
+    fn from(dto: origin::InstanceUpdateDto) -> Self {
         Self {
-            state: state.to_string(),
-            entry_id: None,
-            entry_name: None,
-            installed_at: None,
-            latest_updated_at: None,
+            state: dto.state,
+            entry_id: dto.entry_id,
+            entry_name: dto.entry_name,
+            installed_at: dto.installed_at,
+            latest_updated_at: dto.latest_updated_at,
+            confidence: dto.confidence,
+            inferred: dto.inferred,
+            reason: dto.reason,
+            action: dto.action,
+            evidence: dto.evidence,
         }
     }
 }
 
 /// `launcher_instance_check_update`：这个实例相对清单是不是新的。
 ///
-/// 只认 `instanceId`：条目 id 从实例目录的 `origin.json` 读，前端拼不出"更新到哪一条"。
-/// `force` 才联网；默认用缓存清单 —— 检查更新不该为了一个比对去下载一整张表。
+/// 只认 `instanceId`：老实例缺 `origin.json` 时由引擎推断回填，推断结果带
+/// `confidence = inferred`；玩家手动指定的来源优先。`force` 才联网，默认用缓存清单。
 #[tauri::command]
 pub async fn launcher_instance_check_update(
     state: HostState<'_>,
     instance_id: String,
     force: Option<bool>,
 ) -> LauncherResult<UpdateCheckDto> {
-    use crate::engine::origin;
-
     let host = state.inner().clone();
     let layout = host.layout.clone();
-    let origin = {
-        let layout = layout.clone();
-        let instance_id = instance_id.clone();
-        block("launcher_instance_check_update 读取来源", move || {
-            // 实例真的存在吗：不先确认的话，"实例没了"会被读成"没有来源记录"。
-            let _ = store::load_instance(&layout, &instance_id)?;
-            let dir = layout.instance_root(&instance_id)?;
-            Ok(origin::read(&dir))
-        })
-        .await?
-    };
-    let Some(origin) = origin else {
-        return Ok(UpdateCheckDto::bare(origin::UNKNOWN));
-    };
-
     catalog::ensure_root(&layout)?;
     let page = catalog::page(&layout, force.unwrap_or(false)).await?;
-    let Some(entry) = page.entries.iter().find(|entry| entry.id == origin.entry_id) else {
-        // 清单里没有这条了（改名 / 作者撤包）：这不是"无法检查"，是"来源已消失"。
-        return Ok(UpdateCheckDto {
-            state: origin::GONE.to_string(),
-            entry_id: Some(origin.entry_id.clone()),
-            entry_name: Some(origin.entry_name.clone()),
-            installed_at: Some(origin.installed_at.clone()),
-            latest_updated_at: None,
-        });
-    };
-    Ok(UpdateCheckDto {
-        state: origin::verdict(&origin, entry).to_string(),
-        entry_id: Some(origin.entry_id.clone()),
-        entry_name: Some(entry.name.clone()),
-        installed_at: Some(origin.installed_at.clone()),
-        latest_updated_at: entry.updated_at.clone(),
+    let host_worker = host.clone();
+    let instance_id_worker = instance_id.clone();
+    let dto = block("launcher_instance_check_update", move || {
+        origin::evaluate_instance_by_id(&host_worker, &instance_id_worker, &page)
     })
+    .await?;
+    Ok(UpdateCheckDto::from(dto))
 }
 
 /// `launcher_task_retry`：按**当时的意图**重放一条失败的安装。
