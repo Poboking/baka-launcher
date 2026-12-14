@@ -26,6 +26,7 @@ import {
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
 import Notices from './components/Notices';
+import { checkWorkshopUpdates } from './store/workshopUpdates';
 import TooltipLayer from './components/Tooltip';
 import ContextMenuLayer from './components/ContextMenu';
 import { useTheme } from './theme/ThemeProvider';
@@ -368,6 +369,12 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [frameAct, frameState.fullscreen, navigate, route.kind]);
 
+  // 进入工坊视图才触发更新检查：宿主 TTL 内零网络，冷启动不发起（AGENTS §3）。
+  useEffect(() => {
+    if (route.kind !== 'workshop') return;
+    void checkWorkshopUpdates(false);
+  }, [route.kind]);
+
   const onLibrary = route.kind === 'library' || route.kind === 'instance';
   const title =
     route.kind === 'instance'
@@ -642,7 +649,7 @@ export default function App() {
       </div>
 
       <ErrorNotice />
-      <Notices />
+      <Notices onOpenWorkshop={() => navigate({ kind: 'workshop' })} />
       {askNode}
       {themeAnchor && <ThemeMenu anchor={themeAnchor} onClose={closeThemeMenu} />}
       {/* 两个系统组件的替身：浏览器自带的 title 气泡与 Windows 右键菜单。

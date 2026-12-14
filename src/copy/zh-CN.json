@@ -183,7 +183,8 @@
     "done": "{kind}完成",
     "failed": "{kind}失败",
     "cancelled": "{kind}已取消",
-    "restored": "存档已恢复"
+    "restored": "存档已恢复",
+    "workshopUpdates": "工坊有 {count} 个包可更新"
   },
   "update": {
     "title": "更新",

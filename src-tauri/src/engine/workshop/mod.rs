@@ -16,6 +16,7 @@ pub(crate) mod install;
 pub(crate) mod resolve;
 pub(crate) mod search;
 pub(crate) mod source;
+pub(crate) mod updates_check;
 pub(crate) mod verify;
 
 #[cfg(test)]

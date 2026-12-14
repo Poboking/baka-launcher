@@ -70,6 +70,9 @@ pub const EVENT_INSTANCE: &str = "baka:launcher-instance";
 /// 清单后台刷新完成/失败通知（stale-while-revalidate）。payload 带 `fetchedAt`/`stale`/`entryCount`，
 /// 失败时带 `errorCode`/`error`/`detail`；前端下次拉取自然读到新缓存。
 pub const EVENT_CATALOG: &str = "baka:catalog";
+/// 工坊包更新检查完成/失败通知。payload 带 `count`（可更新包数）/`checkedAt`/`stale`；
+/// 前端据此刷新通知计数，不做轮询。
+pub const EVENT_WORKSHOP_UPDATES: &str = "baka:workshop-updates";
 
 /// 事件发射器：生产环境由宿主适配层包 `AppHandle::emit`，测试里换成记录器。
 ///

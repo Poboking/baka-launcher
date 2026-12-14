@@ -14,6 +14,7 @@ use crate::engine::workshop::install::{self, WorkshopInstallReportDto, WorkshopU
 use crate::engine::workshop::resolve::{self, ContentLockDto};
 use crate::engine::workshop::search;
 use crate::engine::workshop::source::{self, WorkshopSourceDto};
+use crate::engine::workshop::updates_check;
 use crate::engine::{content, install as net, tasks::TaskDto, LauncherHost};
 
 use super::block;
@@ -235,6 +236,35 @@ pub async fn launcher_workshop_lock(
     block("launcher_workshop_lock", move || {
         crate::engine::store::load_instance(&host.layout, &instance_id)?;
         resolve::read_lock(&host.layout, &instance_id)
+    })
+    .await
+}
+
+/// 工坊包更新检查：跨实例汇总已装包与源索引最高版，结论落盘并带 TTL。
+///
+/// 默认 TTL 内零网络回持久化结论；`force` 跳过 TTL 重新刷新源索引。
+/// 检查完成（含失败保留旧结论）后发 `baka:workshop-updates` 事件。
+#[tauri::command]
+pub async fn launcher_workshop_update_check(
+    state: HostState<'_>,
+    force: Option<bool>,
+) -> LauncherResult<updates_check::WorkshopUpdatesStateDto> {
+    let host = state.inner().clone();
+    let host_emit = host.clone();
+    let emit: crate::engine::EmitFn = std::sync::Arc::new(move |event, payload| {
+        host_emit.emit_event(event, payload);
+    });
+    updates_check::check_all(&host.layout, force.unwrap_or(false), Some(emit)).await
+}
+
+/// 已持久化的工坊更新结论：启动零网络回显，不触发任何检查或联网。
+#[tauri::command]
+pub async fn launcher_workshop_update_state(
+    state: HostState<'_>,
+) -> LauncherResult<Option<updates_check::WorkshopUpdatesStateDto>> {
+    let host = state.inner().clone();
+    block("launcher_workshop_update_state", move || {
+        updates_check::state(&host.layout)
     })
     .await
 }

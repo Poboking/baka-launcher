@@ -64,6 +64,8 @@ pub fn run() {
             host::commands::launcher_workshop_uninstall,
             host::commands::launcher_workshop_updates,
             host::commands::launcher_workshop_lock,
+            host::commands::launcher_workshop_update_check,
+            host::commands::launcher_workshop_update_state,
             host::commands::launcher_pick_source_root,
             host::commands::launcher_catalog_touhou,
             host::commands::launcher_catalog_install,
