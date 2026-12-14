@@ -10,6 +10,9 @@ export default defineConfig({
         manualChunks(id: string) {
           if (!id.includes('node_modules')) return undefined;
           if (id.includes('@tauri-apps')) return 'vendor-tauri';
+          // 弹簧库只服务换页/折叠/旋钮等交互，首屏库页不碰：不并入静态 vendor-react，
+          // 交给动态 import 拆成按需加载的异步块。
+          if (id.includes('@react-spring')) return undefined;
           if (id.includes('react')) return 'vendor-react';
           return 'vendor';
         },

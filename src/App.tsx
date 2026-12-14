@@ -35,7 +35,6 @@ import {
 import TooltipLayer from './components/Tooltip';
 import ContextMenuLayer from './components/ContextMenu';
 import { useTheme } from './theme/ThemeProvider';
-import { jelly } from './effects/jelly';
 import {
   IconBack,
   IconFullscreen,
@@ -248,6 +247,7 @@ export default function App() {
     let last: HTMLElement | null = null;
     let seen: HTMLElement | null = null;
     let stable = 0;
+    let cancelled = false;
     const deadline = performance.now() + 1600;
 
     const poll = () => {
@@ -258,7 +258,14 @@ export default function App() {
       if (view && stable >= 1 && view !== last && view !== prevView.current) {
         last = view;
         jellyStop.current?.();
-        jellyStop.current = jelly(view);
+        // 弹簧库只在非库页换页时才用：动态加载，不占首屏解析；加载失败也不影响换页。
+        void import('./effects/jelly')
+          .then(({ jelly }) => {
+            if (cancelled) return;
+            jellyStop.current?.();
+            jellyStop.current = jelly(view);
+          })
+          .catch(() => undefined);
         return;
       }
       if (performance.now() < deadline) frame = requestAnimationFrame(poll);
@@ -266,6 +273,7 @@ export default function App() {
     frame = requestAnimationFrame(poll);
 
     return () => {
+      cancelled = true;
       cancelAnimationFrame(frame);
       jellyStop.current?.();
       jellyStop.current = null;
