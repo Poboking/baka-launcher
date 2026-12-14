@@ -48,7 +48,7 @@ mod save_tests;
 mod tests;
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{json, Value};
@@ -66,6 +66,9 @@ pub const EVENT_PROCESS: &str = "baka:launcher-process";
 pub const EVENT_LOG: &str = "baka:launcher-log";
 pub const EVENT_TASK: &str = "baka:launcher-task";
 pub const EVENT_INSTANCE: &str = "baka:launcher-instance";
+/// 清单后台刷新完成/失败通知（stale-while-revalidate）。payload 带 `fetchedAt`/`stale`/`entryCount`，
+/// 失败时带 `errorCode`/`error`/`detail`；前端下次拉取自然读到新缓存。
+pub const EVENT_CATALOG: &str = "baka:catalog";
 
 /// 事件发射器：生产环境由宿主适配层包 `AppHandle::emit`，测试里换成记录器。
 ///
@@ -169,6 +172,8 @@ pub struct LauncherHost {
     pub(crate) tasks: Mutex<BTreeMap<String, TaskSlot>>,
     /// 清单读-改-写的串行闸：启动次数、退出记录会从不同线程写同一份 `instance.json`。
     pub(crate) manifest_io: Mutex<()>,
+    /// 清单后台刷新并发闸：过期缓存的 stale-while-refresh 同一时刻只放一个后台任务。
+    pub(crate) catalog_refresh: Arc<AtomicBool>,
     /// 游戏定义注册表：Host 只按 id 取定义，不认识具体游戏。
     pub games: Arc<dyn GameCatalog>,
     /// 进程容器工厂：Engine 只认端口，不知道 Job Object。
@@ -206,6 +211,7 @@ impl LauncherHost {
             last: Mutex::new(HashMap::new()),
             tasks: Mutex::new(BTreeMap::new()),
             manifest_io: Mutex::new(()),
+            catalog_refresh: Arc::new(AtomicBool::new(false)),
             games,
             containment,
         })

@@ -5,7 +5,10 @@ use crate::engine::catalog;
 
 /* ------------------------------- 目录清单 ------------------------------- */
 
-/// `launcher_catalog_touhou`：东方向 wiki 清单（有缓存先用缓存，`force` 才联网）。
+/// `launcher_catalog_touhou`：东方向 wiki 清单。
+///
+/// TTL + stale-while-revalidate：缓存新鲜零网络立即返回；过期先返回旧列表并后台静默刷新；
+/// `force` 跳过 TTL 走前台刷新。后台刷新成功/失败经 `baka:catalog` 事件通知前端。
 #[tauri::command]
 pub async fn launcher_catalog_touhou(
     state: HostState<'_>,
@@ -13,7 +16,18 @@ pub async fn launcher_catalog_touhou(
 ) -> LauncherResult<CatalogPageDto> {
     let host = state.inner().clone();
     catalog::ensure_root(&host.layout)?;
-    catalog::page(&host.layout, force.unwrap_or(false)).await
+    // 走 emit_event 注入 seq，与进程/任务/实例事件同一套去重序号。
+    let host_emit = host.clone();
+    let emit: crate::engine::EmitFn = std::sync::Arc::new(move |event, payload| {
+        host_emit.emit_event(event, payload);
+    });
+    catalog::load_for_ui(
+        &host.layout,
+        force.unwrap_or(false),
+        Some(emit),
+        host.catalog_refresh.clone(),
+    )
+    .await
 }
 
 /// `launcher_catalog_install`：把清单条目变成在线安装任务。

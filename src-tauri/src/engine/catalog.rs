@@ -8,11 +8,15 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 
 use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use super::paths::LauncherLayout;
+use super::EmitFn;
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 
 const SOURCE: &str = "https://erag.eu.org";
@@ -20,6 +24,12 @@ const SOURCE: &str = "https://erag.eu.org";
 const SERIES: &[&str] = &["touhou", "doujin", "original"];
 const MAX_HTML_BYTES: u64 = 4 * 1024 * 1024;
 const CACHE_NAME: &str = "zh";
+/// 清单缓存有效期：过期后先把旧列表返回给玩家，后台静默刷新（stale-while-revalidate）。
+/// 6 小时：官方索引变动不频繁，既不让玩家长期看旧表，也避免每次打开都长时间联网等待。
+const CACHE_TTL_MS: u64 = 6 * 60 * 60 * 1000;
+/// 缓存文件信封版本（与清单内容 revision `CATALOG_REVISION` 正交）：持久化结构升级时 +1。
+/// 旧裸 JSON 无此字段，按 legacy 迁移为「过期但可用」，绝不一升级就清空。
+const CACHE_SCHEMA_VERSION: u32 = 1;
 
 /// 打印文本的语言分类。`zh*` 三档是「汉化进度」，其余是原语种。
 ///
@@ -119,20 +129,106 @@ fn cache_path(layout: &LauncherLayout) -> PathBuf {
     layout.root().join("catalog").join(format!("{CACHE_NAME}.json"))
 }
 
-fn read_cache(layout: &LauncherLayout) -> Option<CatalogPageDto> {
+/// 落盘缓存信封：把「写入时间 + 持久化版本」和清单正文包在一起。
+///
+/// 旧版本缓存直接是 `CatalogPageDto`（裸对象，没有 `schemaVersion`/`cachedAt`），
+/// 读取时按 [`CacheFile::Legacy`] 迁移：`cachedAt=0` 视为已过期，但正文原样保留、绝不清空。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogCacheFile {
+    schema_version: u32,
+    cached_at: u64,
+    page: CatalogPageDto,
+}
+
+#[derive(Debug, Clone)]
+struct CachedCatalog {
+    page: CatalogPageDto,
+    /// Unix 毫秒；旧缓存迁移为 0（必然过期）。
+    cached_at: u64,
+}
+
+/// 兼容两种落盘形状：新信封 / 旧裸清单。untagged 按字段有无区分，旧文件无需迁移写回。
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum CacheFile {
+    Current(CatalogCacheFile),
+    Legacy(CatalogPageDto),
+}
+
+fn read_cache(layout: &LauncherLayout) -> Option<CachedCatalog> {
     let raw = std::fs::read(cache_path(layout)).ok()?;
-    let page: CatalogPageDto = serde_json::from_slice(&raw).ok()?;
-    // 老缓存（revision 缺省 = 0）当没有：新来源必须当场出现一次。
-    (page.revision >= CATALOG_REVISION).then_some(page)
+    let file: CacheFile = serde_json::from_slice(&raw).ok()?;
+    let cached = match file {
+        CacheFile::Current(envelope) => CachedCatalog {
+            page: envelope.page,
+            cached_at: envelope.cached_at,
+        },
+        // 旧缓存无版本号/写入时间：按迁移规则视为时间 0（过期但可用），不丢弃正文。
+        CacheFile::Legacy(page) => CachedCatalog {
+            page,
+            cached_at: 0,
+        },
+    };
+    // 清单内容来源 revision 太旧（加了新来源）仍按无缓存处理，强制当场更新一次；
+    // 这与持久化信封版本是两回事，不影响旧缓存正文的迁移保留。
+    (cached.page.revision >= CATALOG_REVISION).then_some(cached)
 }
 
 fn write_cache(layout: &LauncherLayout, page: &CatalogPageDto) -> LauncherResult<()> {
     let path = cache_path(layout);
     let dir = path.parent().ok_or_else(|| fail("catalog 缓存路径无效"))?;
     std::fs::create_dir_all(dir).map_err(|e| fail(format!("创建 catalog 目录失败：{e}")))?;
-    let bytes = serde_json::to_vec_pretty(page).map_err(|e| fail(format!("序列化 catalog 失败：{e}")))?;
-    std::fs::write(&path, &bytes).map_err(|e| fail(format!("写入 catalog 缓存失败：{e}")))?;
+    let envelope = CatalogCacheFile {
+        schema_version: CACHE_SCHEMA_VERSION,
+        cached_at: super::unix_ms() as u64,
+        page: page.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&envelope).map_err(|e| fail(format!("序列化 catalog 失败：{e}")))?;
+    // 同目录临时文件写完再原子替换：并发刷新或写盘失败都不会把旧缓存截成半截（AGENTS §7）。
+    static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("catalog");
+    let tmp = dir.join(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        WRITE_SEQ.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::write(&tmp, &bytes).map_err(|e| fail(format!("写入 catalog 缓存失败：{e}")))?;
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(fail(format!("替换 catalog 缓存失败：{err}")));
+    }
     Ok(())
+}
+
+/// 缓存是否仍在 TTL 内。`now_ms` 由调用方注入，判定不依赖真实时钟（测试可钉边界）。
+fn cache_is_fresh(cached_at: u64, now_ms: u128) -> bool {
+    let age = now_ms.saturating_sub(u128::from(cached_at));
+    age < u128::from(CACHE_TTL_MS)
+}
+
+/// UI 打开清单时的调度决策（纯函数，不碰网络/时钟）。
+enum LoadPlan {
+    /// 缓存新鲜：直接返回，零网络。
+    Fresh,
+    /// 缓存过期但可用：先返回旧列表，后台静默刷新。
+    Stale,
+    /// 无可用缓存，或显式 force：前台刷新（force 跳过 TTL）。
+    Foreground,
+}
+
+fn plan_for(cached: Option<&CachedCatalog>, force: bool, now_ms: u128) -> LoadPlan {
+    if force {
+        return LoadPlan::Foreground;
+    }
+    match cached {
+        Some(cached) if cache_is_fresh(cached.cached_at, now_ms) => LoadPlan::Fresh,
+        Some(_) => LoadPlan::Stale,
+        None => LoadPlan::Foreground,
+    }
 }
 
 fn text_of(node: scraper::ElementRef<'_>, selector: &Selector) -> Option<String> {
@@ -756,14 +852,64 @@ fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
     })
 }
 
+/// 操作面（安装 / 重试 / 更新检查）用的清单读取：
+/// - `force`：跳过缓存前台联网刷新；
+/// - 否则有任何可用缓存就直接返回（**不**做 TTL 后台刷新——安装解析不该被后台网络打断）；
+/// - 无缓存才前台抓取（首次冷启动必须有清单才能安装）。
 pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<CatalogPageDto> {
     let cached = read_cache(layout);
     if !force {
-        if let Some(page) = cached.as_ref() {
-            return Ok(page.clone());
+        if let Some(cached) = cached {
+            return Ok(cached.page);
         }
     }
+    foreground_refresh(layout).await
+}
 
+/// 前台抓取并落盘：force 跳过 TTL、首次无缓存、UI 冷启动 miss 都走这里。
+async fn foreground_refresh(layout: &LauncherLayout) -> LauncherResult<CatalogPageDto> {
+    let page = fetch_remote().await?;
+    write_cache(layout, &page)?;
+    Ok(page)
+}
+
+/// 玩家打开清单界面的入口：TTL + stale-while-revalidate。
+///
+/// - 缓存新鲜：立即返回，零网络；
+/// - 缓存过期：立即返回旧数据，同时后台并发刷新，成功后静默替换缓存并发 `baka:catalog`；
+/// - 无缓存或 `force`：前台刷新（force 跳过 TTL，玩家明确要最新）。
+///
+/// `in_flight` 去重：同一时刻只允许一个后台刷新，避免反复打开界面并发打远端。
+pub async fn load_for_ui(
+    layout: &LauncherLayout,
+    force: bool,
+    emit: Option<EmitFn>,
+    in_flight: Arc<AtomicBool>,
+) -> LauncherResult<CatalogPageDto> {
+    let cached = read_cache(layout);
+    let now_ms = super::unix_ms();
+    match plan_for(cached.as_ref(), force, now_ms) {
+        LoadPlan::Fresh => {
+            // 决策与缓存读取一致：Fresh 必有缓存；理论不可达，兜底走前台而不是 panic。
+            let Some(cached) = cached else {
+                return foreground_refresh(layout).await;
+            };
+            Ok(cached.page)
+        }
+        LoadPlan::Stale => {
+            let Some(cached) = cached else {
+                return foreground_refresh(layout).await;
+            };
+            let stale = cached.page.clone();
+            spawn_background_refresh(layout.clone(), emit, in_flight);
+            Ok(stale)
+        }
+        LoadPlan::Foreground => foreground_refresh(layout).await,
+    }
+}
+
+/// 实际联网抓取并合并清单（不读缓存、不写缓存）；落盘由调用方负责。
+async fn fetch_remote() -> LauncherResult<CatalogPageDto> {
     // `reqwest` 的 rustls 后端不带默认 provider，进程内只安一次。
     #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代。
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -817,7 +963,7 @@ pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<Catalo
     apply_lang(&mut unique);
     drop_unplayable(&mut unique);
 
-    let page = CatalogPageDto {
+    Ok(CatalogPageDto {
         source: SOURCE.to_string(),
         series: "zh".to_string(),
         fetched_at: super::iso_now(),
@@ -825,9 +971,74 @@ pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<Catalo
         entries: unique,
         warnings,
         revision: CATALOG_REVISION,
+    })
+}
+
+/// 后台刷新并发闸复位：任务结束（含 panic）后放行下一次。
+struct RefreshGuard {
+    in_flight: Arc<AtomicBool>,
+}
+
+impl Drop for RefreshGuard {
+    fn drop(&mut self) {
+        self.in_flight.store(false, Ordering::Release);
+    }
+}
+
+/// 过期缓存的后台静默刷新：同一时刻只放一个；成功/失败都经 [`settle_background`] 落地。
+fn spawn_background_refresh(
+    layout: LauncherLayout,
+    emit: Option<EmitFn>,
+    in_flight: Arc<AtomicBool>,
+) {
+    if in_flight
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    tokio::spawn(async move {
+        let _guard = RefreshGuard { in_flight };
+        let result = fetch_remote().await;
+        settle_background(&layout, &result, emit.as_ref());
+    });
+}
+
+/// 后台刷新结果落地：成功才替换缓存并发 `baka:catalog`；失败保留旧缓存，只发 stale 事件。
+///
+/// 抓取失败时不调用 `write_cache`，旧文件原样保留，界面继续显示旧列表；
+/// 原始错误码/消息/详情进事件 payload，供前端折叠的技术详情展示。
+fn settle_background(
+    layout: &LauncherLayout,
+    result: &LauncherResult<CatalogPageDto>,
+    emit: Option<&EmitFn>,
+) {
+    // 抓取失败走 Err 分支、不写盘；写盘失败也落到错误分支，旧缓存不被清空。
+    let outcome: LauncherResult<(String, usize)> = match result {
+        Ok(page) => write_cache(layout, page).map(|_| (page.fetched_at.clone(), page.entries.len())),
+        Err(err) => Err(err.clone()),
     };
-    write_cache(layout, &page)?;
-    Ok(page)
+    let Some(emit) = emit else { return; };
+    match outcome {
+        Ok((fetched_at, count)) => emit(
+            super::EVENT_CATALOG,
+            json!({
+                "fetchedAt": fetched_at,
+                "stale": false,
+                "entryCount": count,
+            }),
+        ),
+        Err(err) => emit(
+            super::EVENT_CATALOG,
+            json!({
+                "stale": true,
+                "ok": false,
+                "errorCode": err.code,
+                "error": err.message,
+                "detail": err.detail,
+            }),
+        ),
+    }
 }
 
 /// 取一个世界观分页并解析。响应体积设上限：出错的页面可能是几百 MB 的迷宫页。
@@ -1391,5 +1602,127 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    static TTL_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    fn temp_layout(tag: &str) -> LauncherLayout {
+        let n = TTL_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("baka-catalog-ttl-{}-{tag}-{n}", std::process::id()));
+        LauncherLayout::new(&dir)
+    }
+
+    fn test_cached(cached_at: u64) -> CachedCatalog {
+        CachedCatalog {
+            page: CatalogPageDto {
+                source: SOURCE.to_string(),
+                series: "zh".to_string(),
+                fetched_at: "2026-12-14T00:00:00Z".to_string(),
+                etag: None,
+                entries: vec![test_entry("gg-x")],
+                warnings: Vec::new(),
+                revision: CATALOG_REVISION,
+            },
+            cached_at,
+        }
+    }
+
+    // 风险：TTL 单位/边界判错，会让新鲜缓存被反复联网（违背零网络红线），或过期缓存永不刷新。
+    #[test]
+    fn cache_freshness_uses_ttl_and_injected_clock() {
+        let ttl = u128::from(CACHE_TTL_MS);
+        assert!(cache_is_fresh(1_000_000, 1_000_000 + ttl - 1));
+        assert!(!cache_is_fresh(1_000_000, 1_000_000 + ttl), "满 TTL 即过期");
+        assert!(cache_is_fresh(1_000_000, 1_000_000), "刚写入必新鲜");
+        // 时钟回拨（cached_at 在未来）按新鲜处理，saturating_sub 不产生负 age。
+        assert!(cache_is_fresh(2_000_000, 1_000_000));
+    }
+
+    // 风险：过期缓存若走前台 await 刷新，玩家打开清单会被长时间联网阻塞；必须先返回旧数据。
+    #[test]
+    fn load_plan_returns_stale_without_waiting_for_refresh() {
+        let fresh = test_cached(1_000);
+        let stale = test_cached(1);
+        assert!(matches!(
+            plan_for(Some(&fresh), false, 1_000 + u128::from(CACHE_TTL_MS) - 1),
+            LoadPlan::Fresh
+        ));
+        assert!(matches!(
+            plan_for(Some(&stale), false, 1_000 + u128::from(CACHE_TTL_MS)),
+            LoadPlan::Stale
+        ));
+        assert!(matches!(plan_for(Some(&fresh), true, 1_000), LoadPlan::Foreground), "force 跳过 TTL 走前台");
+        assert!(matches!(plan_for(None, false, 1_000), LoadPlan::Foreground), "无缓存必须前台抓取");
+    }
+
+    // 风险：后台刷新失败若清空/覆盖缓存，玩家会看到空列表或报错弹窗；失败必须保留旧文件并标 stale。
+    #[test]
+    fn background_refresh_failure_keeps_old_cache_and_emits_stale() {
+        let layout = temp_layout("fail");
+        ensure_root(&layout).unwrap();
+        let old = test_cached(0).page;
+        write_cache(&layout, &old).unwrap();
+        let written = read_cache(&layout).expect("写入后必须能读回");
+        assert!(written.cached_at > 0);
+        // 落盘必须是带 schemaVersion/cachedAt 的信封，正文嵌在 page 里。
+        let envelope: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(cache_path(&layout)).unwrap()).unwrap();
+        assert_eq!(envelope["schemaVersion"], serde_json::json!(CACHE_SCHEMA_VERSION));
+        assert!(envelope["cachedAt"].as_u64().unwrap() > 0);
+        assert!(envelope["page"]["entries"].is_array());
+        let before = std::fs::read(cache_path(&layout)).unwrap();
+
+        let events: Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let emit: crate::engine::EmitFn =
+            Arc::new(move |event, payload| sink.lock().unwrap().push((event.to_string(), payload)));
+
+        let err = LauncherErrorDto::new(ErrorCode::Internal, "模拟抓取失败");
+        settle_background(&layout, &Err(err), Some(&emit));
+
+        let after = std::fs::read(cache_path(&layout)).unwrap();
+        assert_eq!(before, after, "刷新失败不得改写/清空缓存文件");
+        let kept = read_cache(&layout).expect("旧缓存必须仍可读");
+        assert_eq!(kept.page.entries.len(), old.entries.len());
+
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].0, crate::engine::EVENT_CATALOG);
+        assert_eq!(recorded[0].1["stale"], serde_json::json!(true));
+        assert_eq!(recorded[0].1["ok"], serde_json::json!(false));
+        assert_eq!(recorded[0].1["errorCode"], serde_json::json!("LAUNCHER_INTERNAL"));
+        assert_eq!(recorded[0].1["error"], serde_json::json!("模拟抓取失败"));
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    // 风险：旧版缓存是裸 CatalogPageDto（无 schemaVersion/cachedAt），升级后若反序列化失败被清空，
+    // 老玩家的清单要重新联网全量抓取；迁移必须视为「过期但可用」，正文原样保留。
+    #[test]
+    fn legacy_cache_without_schema_version_stays_usable() {
+        let layout = temp_layout("legacy");
+        ensure_root(&layout).unwrap();
+        std::fs::create_dir_all(cache_path(&layout).parent().unwrap()).unwrap();
+        let legacy_json = serde_json::json!({
+            "source": SOURCE, "series": "zh", "fetchedAt": "2026-12-10T00:00:00Z",
+            "etag": null, "warnings": [], "revision": CATALOG_REVISION,
+            "entries": [{
+                "id": "eratheworld", "name": "eraThe World", "version": null, "author": null,
+                "description": "", "fileName": null, "size": null, "updatedAt": null,
+                "downloadUrl": "https://cdn.example/x.zip", "sha1": null, "commitUrl": null,
+                "parts": [], "lang": null
+            }]
+        });
+        std::fs::write(cache_path(&layout), serde_json::to_vec_pretty(&legacy_json).unwrap()).unwrap();
+
+        let cached = read_cache(&layout).expect("旧缓存必须仍能读出，不能清空");
+        assert_eq!(cached.cached_at, 0, "无写入时间按 0 处理 → 必然过期");
+        assert_eq!(cached.page.entries.len(), 1);
+        assert_eq!(cached.page.entries[0].id, "eratheworld");
+        assert!(!cache_is_fresh(cached.cached_at, crate::engine::unix_ms()), "旧缓存视为过期");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
 }
 
