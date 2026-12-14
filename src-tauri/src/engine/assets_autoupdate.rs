@@ -357,26 +357,28 @@ pub async fn run_check(
 async fn fetch_pointer(client: &reqwest::Client, pointer_url: &str) -> LauncherResult<WebAssetsPointer> {
     let mut last_error = String::new();
     for url in candidate_urls(pointer_url) {
-        match client.get(&url).timeout(POINTER_TIMEOUT).send().await {
-            Ok(response) if response.status().is_success() => {
-                let bytes = response.bytes().await.map_err(|err| {
-                    LauncherErrorDto::new(ErrorCode::Internal, "读取资源指针失败")
-                        .detail(err.to_string())
-                })?;
-                if bytes.len() as u64 > MAX_POINTER_BYTES {
-                    return Err(LauncherErrorDto::new(
-                        ErrorCode::ArchiveLimit,
-                        "资源指针过大",
-                    ));
-                }
+        // 指针只含版本/包地址/哈希，流式累计 64 KiB 即中止，不先整包缓冲。
+        match crate::engine::download::read_bounded_bytes(
+            client,
+            &url,
+            MAX_POINTER_BYTES as usize,
+            Some(POINTER_TIMEOUT),
+        )
+        .await
+        {
+            Ok(bytes) => {
                 let pointer: WebAssetsPointer = serde_json::from_slice(&bytes).map_err(|err| {
                     LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源指针无法解析")
                         .detail(err.to_string())
                 })?;
                 return Ok(pointer);
             }
-            Ok(response) => {
-                last_error = format!("HTTP {}", response.status());
+            Err(crate::engine::download::BoundedReadError::Limit { .. }) => {
+                // 超限是响应体本身畸形，与旧行为一致立即失败，不换镜像重试。
+                return Err(LauncherErrorDto::new(
+                    ErrorCode::ArchiveLimit,
+                    "资源指针过大",
+                ));
             }
             Err(err) => {
                 last_error = err.to_string();

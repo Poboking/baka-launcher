@@ -87,6 +87,80 @@ fn status_error(url: &str, status: reqwest::StatusCode) -> LauncherErrorDto {
     internal("下载失败").detail(format!("{url} 返回 HTTP {status}"))
 }
 
+/// 内存读取的流式累计错误：与落盘的 [`download`] 区分，这里响应体只进内存。
+#[derive(Debug)]
+pub(crate) enum BoundedReadError {
+    /// 建连 / 发送失败。
+    Connect(reqwest::Error),
+    /// 非 2xx 状态。
+    Status(reqwest::StatusCode),
+    /// 读流中断。
+    Read(reqwest::Error),
+    /// 累计字节超过上限；`declared` 为 Content-Length 预检命中，`received` 为流式累计命中。
+    Limit {
+        declared: Option<u64>,
+        received: u64,
+    },
+}
+
+impl std::fmt::Display for BoundedReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BoundedReadError::Connect(err) | BoundedReadError::Read(err) => write!(f, "{err}"),
+            BoundedReadError::Status(status) => write!(f, "HTTP {status}"),
+            BoundedReadError::Limit {
+                declared: Some(length),
+                ..
+            } => write!(f, "声明长度 {length} 字节超过上限"),
+            BoundedReadError::Limit { received, .. } => {
+                write!(f, "累计接收 {received} 字节超过上限")
+            }
+        }
+    }
+}
+
+/// 流式读取响应体到内存，累计超过 `limit` 立即返回 [`BoundedReadError::Limit`]，
+/// 不先把整个 body 缓冲进内存。Content-Length 声明超限在收 body 前直接拒绝；
+/// 无声明长度（chunked 等）时逐块累计，越界块不追加。
+pub(crate) async fn read_bounded_bytes(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+    timeout: Option<std::time::Duration>,
+) -> Result<Vec<u8>, BoundedReadError> {
+    let mut request = client.get(url);
+    if let Some(duration) = timeout {
+        request = request.timeout(duration);
+    }
+    let response = request.send().await.map_err(BoundedReadError::Connect)?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(BoundedReadError::Status(status));
+    }
+    if let Some(length) = response.content_length() {
+        if length as usize > limit {
+            return Err(BoundedReadError::Limit {
+                declared: Some(length),
+                received: 0,
+            });
+        }
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(BoundedReadError::Read)?;
+        let next_len = body.len().saturating_add(chunk.len());
+        if next_len > limit {
+            return Err(BoundedReadError::Limit {
+                declared: None,
+                received: next_len as u64,
+            });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 /// 单次尝试的失败：**能不能重试由这里决定**，不靠错误码反推。
 ///
 /// 分界线只划在"换一次请求可能就过了"的错误上：连接/超时/读流中断、429、5xx、
@@ -698,5 +772,79 @@ mod tests {
             .contains(&format!("range: bytes={}-", report.resumed_from)));
         assert_eq!(std::fs::read(&dest).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：服务器声明超大 Content-Length 时，旧写法要先把 body 读完才判上限；
+    /// 流式闸必须在收 body 前按声明长度直接中止，一个字节 body 都不读。
+    #[tokio::test]
+    async fn bounded_read_rejects_declared_length_before_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf);
+            // 声明 8 MiB 但不发 body：客户端必须在声明预检阶段就报错返回。
+            let head = b"HTTP/1.1 200 OK\r\nContent-Length: 8388608\r\nConnection: close\r\n\r\n";
+            let _ = socket.write_all(head);
+            let _ = socket.flush();
+        });
+
+        let err = read_bounded_bytes(&client(), &format!("http://{addr}/big"), 64 * 1024, None)
+            .await
+            .expect_err("声明超长必须拒绝");
+        assert!(
+            matches!(
+                err,
+                BoundedReadError::Limit {
+                    declared: Some(8388608),
+                    received: 0
+                }
+            ),
+            "应为声明长度预检命中，实际：{err:?}"
+        );
+
+        server.join().unwrap();
+    }
+
+    /// 风险：无 Content-Length（chunked / 截断）时 `response.bytes()` 会把超大 body
+    /// 完整缓冲进内存；流式累计必须在越过上限的那块立即中止，累计值只比上限多一块，
+    /// 而不是把整个响应体读完。
+    #[tokio::test]
+    async fn bounded_read_aborts_mid_stream_before_full_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf);
+            let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            let _ = socket.write_all(head);
+            let chunk = vec![b'a'; 4096];
+            // 有限 200 KiB body：服务端写完即退出，不依赖客户端断开检测。
+            for _ in 0..50 {
+                let _ = socket.write_all(format!("{:x}\r\n", chunk.len()).as_bytes());
+                let _ = socket.write_all(&chunk);
+                let _ = socket.write_all(b"\r\n");
+            }
+            let _ = socket.flush();
+        });
+
+        let err = read_bounded_bytes(&client(), &format!("http://{addr}/stream"), 64 * 1024, None)
+            .await
+            .expect_err("累计超限时必须中止");
+        let received = match err {
+            BoundedReadError::Limit {
+                declared: None,
+                received,
+            } => received,
+            other => panic!("应为流式累计命中，实际：{other:?}"),
+        };
+        assert!(
+            received > 64 * 1024 && received < 128 * 1024,
+            "必须在越过 64 KiB 上限的当块中止，累计 {received} 字节，不能读完整个响应"
+        );
+
+        server.join().unwrap();
     }
 }

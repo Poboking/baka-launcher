@@ -307,37 +307,31 @@ async fn http_text(
     url: &str,
     limit: usize,
 ) -> LauncherResult<Vec<u8>> {
-    let response = client
-        .get(url)
-        .timeout(std::time::Duration::from_secs(60))
-        .send()
-        .await
-        .map_err(|err| internal("取工坊索引失败").detail(format!("{url}：{err}")))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(
-            internal("取工坊索引失败").detail(format!("{url} 返回 HTTP {status}"))
-        );
-    }
-    if let Some(length) = response.content_length() {
-        if length as usize > limit {
-            return Err(
-                LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
-                    .detail(format!("{url}：{length} 字节")),
-            );
+    // 流式累计上限：Content-Length 预检 + 逐块累计，超限在接收过程中中止，不先整包缓冲。
+    match crate::engine::download::read_bounded_bytes(
+        client,
+        url,
+        limit,
+        Some(std::time::Duration::from_secs(60)),
+    )
+    .await
+    {
+        Ok(bytes) => Ok(bytes),
+        Err(crate::engine::download::BoundedReadError::Limit { declared, received }) => {
+            let length = declared.unwrap_or(received);
+            Err(LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
+                .detail(format!("{url}：{length} 字节")))
+        }
+        Err(crate::engine::download::BoundedReadError::Status(status)) => Err(
+            internal("取工坊索引失败").detail(format!("{url} 返回 HTTP {status}")),
+        ),
+        Err(crate::engine::download::BoundedReadError::Connect(err)) => {
+            Err(internal("取工坊索引失败").detail(format!("{url}：{err}")))
+        }
+        Err(crate::engine::download::BoundedReadError::Read(err)) => {
+            Err(internal("读工坊索引失败").detail(format!("{url}：{err}")))
         }
     }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| internal("读工坊索引失败").detail(format!("{url}：{err}")))?;
-    if bytes.len() > limit {
-        return Err(
-            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
-                .detail(format!("{url}：{} 字节", bytes.len())),
-        );
-    }
-    Ok(bytes.to_vec())
 }
 
 #[cfg(test)]

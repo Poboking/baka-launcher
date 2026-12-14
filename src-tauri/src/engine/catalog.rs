@@ -18,6 +18,7 @@ use serde_json::json;
 use super::paths::LauncherLayout;
 use super::EmitFn;
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::engine::download::{read_bounded_bytes, BoundedReadError};
 
 const SOURCE: &str = "https://erag.eu.org";
 /// 站上三个世界观分页各挂一批游戏，同一个 `div.era-game-box` 结构，全都要。
@@ -442,11 +443,11 @@ async fn gitgud_tree(
             query.append_pair("path", path);
         }
     }
-    let response = client.get(url).send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let list: serde_json::Value = response.json().await.ok()?;
+    // 目录树 JSON 只含文件名/类型，流式累计 4 MiB 封顶，避免被巨型响应整包缓冲。
+    let bytes = read_bounded_bytes(client, url.as_str(), MAX_HTML_BYTES as usize, None)
+        .await
+        .ok()?;
+    let list: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     let items = list.as_array()?;
     Some(
         items
@@ -653,14 +654,11 @@ fn head_from(sha: &str, stamp: &str) -> Option<SnakeHead> {
 }
 
 async fn get_text(client: &reqwest::Client, url: &str) -> Option<String> {
-    let response = client.get(url).send().await.ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    if response.content_length().unwrap_or(0) > MAX_HTML_BYTES {
-        return None;
-    }
-    response.text().await.ok()
+    // atom feed 只取首个 entry；流式累计 4 MiB，声明长度预检与无长度累计都在接收中收口。
+    let bytes = read_bounded_bytes(client, url, MAX_HTML_BYTES as usize, None)
+        .await
+        .ok()?;
+    String::from_utf8(bytes).ok()
 }
 
 /* ------------------------------ 实测不可玩 ------------------------------ */
@@ -1047,21 +1045,15 @@ async fn fetch_series(
     url: &str,
     series: &str,
 ) -> Result<CatalogPageDto, String> {
-    let response = client
-        .get(url)
-        .send()
+    let bytes = read_bounded_bytes(client, url, MAX_HTML_BYTES as usize, None)
         .await
-        .map_err(|e| format!("抓取失败：{e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP {}", response.status()));
-    }
-    if response.content_length().unwrap_or(0) > MAX_HTML_BYTES {
-        return Err("页面超过 4 MB，拒绝解析".to_string());
-    }
-    let body = response
-        .text()
-        .await
-        .map_err(|e| format!("读取响应失败：{e}"))?;
+        .map_err(|err| match err {
+            BoundedReadError::Limit { .. } => "页面超过 4 MB，拒绝解析".to_string(),
+            BoundedReadError::Status(status) => format!("HTTP {status}"),
+            BoundedReadError::Read(err) => format!("读取响应失败：{err}"),
+            BoundedReadError::Connect(err) => format!("抓取失败：{err}"),
+        })?;
+    let body = String::from_utf8(bytes).map_err(|err| format!("读取响应失败：{err}"))?;
     parse_series(&body, series)
 }
 
@@ -1106,22 +1098,15 @@ async fn gitgud_group_body(
     let url = format!(
         "{GITGUD_ROOT}/api/v4/groups/{group}/projects?include_subgroups=true&per_page=100&order_by=last_activity_at"
     );
-    let response = client
-        .get(url)
-        .send()
+    let bytes = read_bounded_bytes(client, &url, MAX_HTML_BYTES as usize, None)
         .await
-        .map_err(|e| format!("取 era 宇宙索引失败：{e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("取 era 宇宙索引失败：HTTP {}", response.status()));
-    }
-    let body = response
-        .text()
-        .await
-        .map_err(|e| format!("读取 era 宇宙索引失败：{e}"))?;
-    if body.len() as u64 > MAX_HTML_BYTES {
-        return Err("era 宇宙索引超过 4 MB，拒绝解析".to_string());
-    }
-    Ok(body)
+        .map_err(|err| match err {
+            BoundedReadError::Limit { .. } => "era 宇宙索引超过 4 MB，拒绝解析".to_string(),
+            BoundedReadError::Status(status) => format!("取 era 宇宙索引失败：HTTP {status}"),
+            BoundedReadError::Read(err) => format!("读取 era 宇宙索引失败：{err}"),
+            BoundedReadError::Connect(err) => format!("取 era 宇宙索引失败：{err}"),
+        })?;
+    String::from_utf8(bytes).map_err(|err| format!("读取 era 宇宙索引失败：{err}"))
 }
 
 fn github_entries() -> Vec<CatalogEntryDto> {

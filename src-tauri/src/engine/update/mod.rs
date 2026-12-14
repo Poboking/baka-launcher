@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::core::error::{internal, LauncherErrorDto, LauncherResult};
+use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::download;
 use crate::engine::paths::LauncherLayout;
 use crate::engine::process::{self, ProcessStatusDto};
@@ -44,6 +44,8 @@ const MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/
 /// 单源请求超时；多源竞速总预算。
 const SOURCE_TIMEOUT: Duration = Duration::from_secs(5);
 const RACE_BUDGET: Duration = Duration::from_secs(10);
+/// 更新清单（latest.json）内存上限：只含版本/平台/签名 URL，1 MiB 是明显畸形的分界。
+const MAX_UPDATE_MANIFEST_BYTES: usize = 1024 * 1024;
 /// 下载进度事件节流（约 10 Hz）。
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -1037,19 +1039,29 @@ async fn fetch_manifest(
     client: &reqwest::Client,
     url: &str,
 ) -> LauncherResult<(UpdateManifest, String)> {
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|err| internal("更新清单拉取失败").detail(format!("{url}：{err}")))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(internal("更新清单拉取失败").detail(format!("{url} 返回 HTTP {status}")));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|err| internal("更新清单读取失败").detail(err.to_string()))?;
+    // 流式累计上限：恶意/被劫持端点返回巨大清单时，在接收过程中即中止，不先整包缓冲。
+    let bytes = match download::read_bounded_bytes(
+        client,
+        url,
+        MAX_UPDATE_MANIFEST_BYTES,
+        None,
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(download::BoundedReadError::Limit { .. }) => {
+            return Err(LauncherErrorDto::new(ErrorCode::ArchiveLimit, "更新清单过大"));
+        }
+        Err(download::BoundedReadError::Status(status)) => {
+            return Err(internal("更新清单拉取失败").detail(format!("{url} 返回 HTTP {status}")));
+        }
+        Err(download::BoundedReadError::Connect(err)) => {
+            return Err(internal("更新清单拉取失败").detail(format!("{url}：{err}")));
+        }
+        Err(download::BoundedReadError::Read(err)) => {
+            return Err(internal("更新清单读取失败").detail(format!("{url}：{err}")));
+        }
+    };
     let manifest: UpdateManifest = serde_json::from_slice(&bytes)
         .map_err(|err| internal("更新清单解析失败").detail(format!("{url}：{err}")))?;
     if manifest.version.is_empty() || manifest.windows_platform().is_none() {

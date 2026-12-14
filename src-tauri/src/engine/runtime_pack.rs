@@ -41,6 +41,9 @@ const MANIFEST_SIGNATURE_SUFFIX: &str = ".sig";
 /// 远端清单字节上限：清单只含文件 URL/哈希，1 MiB 是明显畸形的分界。
 const MAX_REMOTE_MANIFEST_BYTES: usize = 1024 * 1024;
 
+/// 远端清单签名（Ed25519 十六进制，约 128 字符）字节上限；与工坊索引签名同口径。
+const MAX_REMOTE_SIGNATURE_BYTES: usize = 4096;
+
 /// 远端清单的稳定默认来源：与内置引擎/字体文件同仓同口径（gitgud raw main），
 /// 签名取 `<url>.sig`（见 [`refresh_manifest`]）。发布侧在该路径放 `runtime-pack.json`
 /// 与 `runtime-pack.json.sig`；数据根 `runtime-pack.json` 里的可选 `sourceUrl` 可覆盖。
@@ -305,17 +308,18 @@ pub fn refresh_manifest(
         ));
     }
     let client = crate::engine::install::client()?;
-    let manifest_bytes = tauri::async_runtime::block_on(fetch_manifest_bytes(&client, url))?;
-    if manifest_bytes.len() > MAX_REMOTE_MANIFEST_BYTES {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::ArchiveLimit,
-            "运行时清单过大",
-        )
-        .detail(format!("{} 字节", manifest_bytes.len())));
-    }
-    let signature_bytes = tauri::async_runtime::block_on(fetch_manifest_bytes(
+    // 流式累计上限在接收过程中生效：超限立即中止，不先把整个响应体缓冲进内存。
+    let manifest_bytes = tauri::async_runtime::block_on(fetch_remote_bytes(
+        &client,
+        url,
+        MAX_REMOTE_MANIFEST_BYTES,
+        "运行时清单",
+    ))?;
+    let signature_bytes = tauri::async_runtime::block_on(fetch_remote_bytes(
         &client,
         &format!("{url}{MANIFEST_SIGNATURE_SUFFIX}"),
+        MAX_REMOTE_SIGNATURE_BYTES,
+        "运行时清单签名",
     ))?;
     let signature_text = std::str::from_utf8(&signature_bytes).map_err(|_| {
         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时清单签名不是文本")
@@ -327,28 +331,38 @@ pub fn refresh_manifest(
     Ok(manifest)
 }
 
-async fn fetch_manifest_bytes(client: &reqwest::Client, url: &str) -> LauncherResult<Vec<u8>> {
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|err| {
-            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "拉取运行时清单失败")
-                .detail(format!("{url}：{err}"))
-        })?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(LauncherErrorDto::new(
+/// 拉取远端清单或签名：流式累计到 `limit` 即中止，超限沿用既有 [`ErrorCode::ArchiveLimit`]。
+/// `what` 只用于玩家可见文案（清单 / 清单签名），不参与信任判定。
+async fn fetch_remote_bytes(
+    client: &reqwest::Client,
+    url: &str,
+    limit: usize,
+    what: &str,
+) -> LauncherResult<Vec<u8>> {
+    use crate::engine::download::BoundedReadError;
+    // install client 自带 600s 总超时，这里不另设 per-request 超时。
+    match crate::engine::download::read_bounded_bytes(client, url, limit, None).await {
+        Ok(bytes) => Ok(bytes),
+        Err(BoundedReadError::Limit { .. }) => Err(LauncherErrorDto::new(
+            ErrorCode::ArchiveLimit,
+            format!("{what}过大"),
+        )),
+        Err(BoundedReadError::Status(status)) => Err(LauncherErrorDto::new(
             ErrorCode::RuntimeMissing,
-            "拉取运行时清单失败",
+            format!("拉取{what}失败"),
         )
-        .detail(format!("{url} 返回 HTTP {status}")));
+        .detail(format!("{url} 返回 HTTP {status}"))),
+        Err(BoundedReadError::Connect(err)) => Err(LauncherErrorDto::new(
+            ErrorCode::RuntimeMissing,
+            format!("拉取{what}失败"),
+        )
+        .detail(format!("{url}：{err}"))),
+        Err(BoundedReadError::Read(err)) => Err(LauncherErrorDto::new(
+            ErrorCode::RuntimeMissing,
+            format!("读取{what}失败"),
+        )
+        .detail(format!("{url}：{err}"))),
     }
-    let bytes = response.bytes().await.map_err(|err| {
-        LauncherErrorDto::new(ErrorCode::RuntimeMissing, "读取运行时清单失败")
-            .detail(format!("{url}：{err}"))
-    })?;
-    Ok(bytes.to_vec())
 }
 
 /* --------------------- 节流状态 / 来源 / 触发编排 --------------------- */
@@ -1429,6 +1443,70 @@ mod tests {
             "跳过不得改写本地清单"
         );
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 风险：清单旧写法先 `resp.bytes()` 整包缓冲、之后才判 1 MiB，恶意端点返回巨大
+    /// body 时进程在判大小前先吃内存。流式闸必须在接收中/接收前中止并返回既有
+    /// ArchiveLimit，且清单失败后绝不再请求 `.sig`（签名校验顺序与信任锚语义不变）。
+    #[test]
+    fn oversized_manifest_aborts_before_signature_fetch() {
+        let base = temp_dir("oversize-manifest");
+        let layout = LauncherLayout::new(&base);
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = mpsc::channel();
+        let server = std::thread::spawn(move || {
+            let mut connections = 0usize;
+            if let Ok((mut socket, _)) = listener.accept() {
+                connections += 1;
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf);
+                // 声明 2 MiB 但不发 body：客户端预检即断，不进入流式累计。
+                let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\nConnection: close\r\n\r\n";
+                let _ = socket.write_all(head);
+                let _ = socket.flush();
+                let _ = socket.read(&mut buf); // 等客户端断开
+            }
+            // 给可能的 `.sig` 请求一个短窗口；清单阶段失败后不应有第二次连接。
+            listener.set_nonblocking(true).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+            while std::time::Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        connections += 1;
+                        let mut buf = [0u8; 4096];
+                        let _ = socket.read(&mut buf);
+                        let _ = socket.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 128\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                }
+            }
+            let _ = tx.send(connections);
+        });
+
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+        let keys = vec![crate::engine::signed::TrustedKey::from_hex(
+            "publisher",
+            &hex::encode(signing_key.verifying_key().to_bytes()),
+        )
+        .unwrap()];
+
+        let err = refresh_manifest(
+            &layout,
+            &format!("http://{addr}/runtime-pack.json"),
+            &keys,
+            &AtomicBool::new(false),
+        )
+        .expect_err("超限清单必须失败");
+        assert_eq!(err.code, "LAUNCHER_ARCHIVE_LIMIT");
+
+        let connections = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        assert_eq!(connections, 1, "清单超限后不得继续请求 .sig");
+        server.join().unwrap();
         let _ = std::fs::remove_dir_all(&base);
     }
 }
