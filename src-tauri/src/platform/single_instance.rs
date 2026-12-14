@@ -52,8 +52,34 @@ mod imp {
         value.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
+    /// 判重作用域后缀：同机需要跑多份彼此独立的数据根（并行验收、排障、自动化）时，
+    /// 各自持有一份判重对象，互不驱逐。未设置时不改默认行为——玩家侧仍是全局单实例。
+    /// 只保留 ASCII 字母数字与 `-`/`_`：内核对象名直接拼进名字，不能让任意字符进来。
+    fn scope_suffix() -> String {
+        match std::env::var("BAKA_SINGLE_INSTANCE_SCOPE") {
+            Ok(value) => {
+                let cleaned: String = value
+                    .trim()
+                    .chars()
+                    .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                    .take(32)
+                    .collect();
+                if cleaned.is_empty() {
+                    String::new()
+                } else {
+                    format!(".{cleaned}")
+                }
+            }
+            Err(_) => String::new(),
+        }
+    }
+
     pub fn acquire() -> Decision {
-        acquire_named(MUTEX_NAME, ACTIVATE_EVENT_NAME)
+        let suffix = scope_suffix();
+        acquire_named(
+            &format!("{MUTEX_NAME}{suffix}"),
+            &format!("{ACTIVATE_EVENT_NAME}{suffix}"),
+        )
     }
 
     /// 可注入名字的核心实现，供同进程测试锁定判重与唤醒契约。
