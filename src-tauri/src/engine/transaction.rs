@@ -719,6 +719,36 @@ pub fn restore_points(
     Ok(out)
 }
 
+/// 用户主动“恢复上次正常状态”前的整根快照完整性预检。
+///
+/// `restore_roots` 里“快照缺失但 live 存在则跳过”是给中断恢复/失败回滚做幂等重试的；
+/// 用户主动恢复一个已提交恢复点时若也走这条跳过，会只回写操作前清单、不换回游戏根，
+/// 却返回成功，造成实例清单的 baseId 与 overlay 实际基座分裂。故公开恢复路径先拦一道。
+/// `existed=false` 的根在恢复时直接删除 live，本就没有快照，不参与校验。
+fn ensure_full_snapshots_present(dir: &Path, journal: &Journal) -> LauncherResult<()> {
+    for root in &journal.roots {
+        if !root.existed {
+            continue;
+        }
+        let snapshot = dir
+            .join(paths::TRANSACTION_SNAPSHOT_SUBDIR)
+            .join(&root.name);
+        if !snapshot.is_dir() {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::Internal,
+                "这个恢复点的快照已缺失，无法恢复",
+            )
+            .detail(format!(
+                "txn={} root={} snapshot={}",
+                journal.id,
+                root.name,
+                snapshot.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// 恢复最近一次已提交事务的操作前状态。恢复后把该事务标成 `restored`，下次再点会退到
 /// 更早一个恢复点——这是一条可重复回退的栈，不是“只能点一次”的按钮。
 pub fn restore_last(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<StoredInstance> {
@@ -732,6 +762,7 @@ pub fn restore_last(layout: &LauncherLayout, instance_id: &str) -> LauncherResul
         );
     };
     let dir = layout.transaction_dir(instance_id, &journal.id)?;
+    ensure_full_snapshots_present(&dir, &journal)?;
     journal.state = "restoring".to_string();
     journal.updated_at = iso_now();
     write_journal(&dir, &journal)?;
@@ -1092,5 +1123,55 @@ mod tests {
         assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"one");
         restore_last(&layout, "inst-1").unwrap();
         assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"base");
+    }
+
+    #[test]
+    fn restore_last_rejects_committed_point_with_missing_snapshot() {
+        // 风险：已提交恢复点的快照被外部清理/损坏时，restore_roots 的幂等跳过会只回写
+        // 操作前清单、不换回游戏根，restore_last 仍报成功，导致 baseId 与 overlay 分裂。
+        let app = TestDir::new("p4-txn-restore-missing-snapshot");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let instance = instance(&layout, "inst-1");
+        let host = host(&app);
+        let mut txn = Transaction::begin(&host, &instance, "base-switch", "test")
+            .unwrap()
+            .unwrap();
+        let overlay = layout.overlay_dir("inst-1").unwrap();
+        store::atomic_write(&overlay.join("a.txt"), b"switched").unwrap();
+        txn.commit(&layout).unwrap();
+        let txn_id = txn.journal.id.clone();
+
+        // 模拟快照目录被删，但台账仍是 committed。
+        std::fs::remove_dir_all(
+            txn
+                .dir
+                .join(paths::TRANSACTION_SNAPSHOT_SUBDIR)
+                .join("overlay"),
+        )
+        .unwrap();
+
+        let err = restore_last(&layout, "inst-1")
+            .expect_err("快照缺失必须报错，不能静默成功");
+        assert!(
+            err.message.contains("快照"),
+            "玩家面错误应说明快照缺失：{}",
+            err.message
+        );
+
+        // 预检在状态翻转之前：台账仍为 committed，可被再次尝试/展示。
+        let journal = read_journal(&layout.transaction_dir("inst-1", &txn_id).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(journal.state, "committed");
+        // live 游戏根与实例清单都不得被这次失败的恢复改动。
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"switched");
+        assert_eq!(
+            store::load_instance(&layout, "inst-1")
+                .unwrap()
+                .base_id
+                .as_deref(),
+            Some("base-1")
+        );
     }
 }
