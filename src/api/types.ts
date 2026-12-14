@@ -682,3 +682,19 @@ export interface OriginDto {
   inferredAt: string | null;
   manualAt: string | null;
 }
+
+/** `launcher_runtime_pack_state` 回执：内置引擎/字体运行时包的本地状态投影。 */
+export interface RuntimePackState {
+  /** 当前生效引擎标识（清单 engineDir，版本编码在桶目录名里）。 */
+  engineVersion: string;
+  /** 当前生效字体标识（清单字体文件名，逗号连接；无字体为空串）。 */
+  fontVersion: string;
+  /** 有已落盘的远端/覆盖清单且目标引擎桶未就位时为 true。 */
+  updateAvailable: boolean;
+  /** 可更新到的引擎标识；无更新为 null。 */
+  latestEngineVersion: string | null;
+  /** 上次成功刷新时间（Unix 毫秒）；0 = 从未。 */
+  lastCheckedAt: number;
+  /** 是否配置了可用信任锚；false 时界面显示「未配置更新源」。 */
+  hasTrustAnchor: boolean;
+}

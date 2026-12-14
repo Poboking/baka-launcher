@@ -41,6 +41,17 @@
     "motionSakuga": "拟声字与樱瓣",
     "motionChase": "进度追数"
   },
+  "runtimePack": {
+    "title": "运行环境",
+    "note": "通用引擎与字符画字体。",
+    "current": "引擎 {version}",
+    "updateTo": "引擎可更新到 {version}",
+    "noSource": "未配置更新源",
+    "font": "字体 {version}",
+    "refresh": "刷新",
+    "refreshing": "刷新中",
+    "lastChecked": "上次检查 {time}"
+  },
   "menu": {
     "cut": "剪切",
     "copy": "复制",

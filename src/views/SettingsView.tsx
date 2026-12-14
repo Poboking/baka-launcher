@@ -12,14 +12,17 @@
  * 群号点一下直接开会话（qq.com 的群邀请页），不复制——玩家点它是要进群，不是要背号码。
  */
 import { useEffect, useRef, useState } from 'react';
+import { runtimePack as runtimePackApi } from '../api/client';
+import type { RuntimePackState } from '../api/types';
 import { foldHeight } from '../effects/fold';
 import { knobAt, useKnobSpring } from '../effects/toggle';
 import avatar from '../assets/avatar-poboking.png';
 import { IconCat, IconCheck, IconChevron, IconMonitor, IconPenguin } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
-import { copy, f } from '../copy';
+import { copy, errorDetail, errorHeadline, f } from '../copy';
 import { isDefaultTheme, THEMES, type ThemeId } from '../theme/themes';
 import { useTheme } from '../theme/ThemeProvider';
+import { formatDate } from '../lib/format';
 import { setMotion, useMotionPrefs, type MotionKey } from '../lib/motion';
 import { updateSupported } from '../lib/updater';
 
@@ -29,6 +32,18 @@ const REPO = 'https://github.com/Poboking/baka-launcher';
 const AUTHOR = 'https://github.com/Poboking';
 /** QQ 群邀请页。与文案里的 `groupNo` 是同一个群，换群时两处一起改。 */
 const GROUP = 'https://qm.qq.com/q/O0K9qn4k8K';
+
+/** IPC reject 可能是 DTO 对象，也可能是字符串；统一成错误面接受的形状。 */
+function normalizePackError(raw: unknown): {
+  code?: string;
+  message?: string;
+  detail?: string | null;
+} {
+  if (raw && typeof raw === 'object') {
+    return raw as { code?: string; message?: string; detail?: string | null };
+  }
+  return { message: String(raw) };
+}
 
 /** 开关顺序 = 玩家感觉得到的顺序：先是最费的那一下，再是常驻的那些。 */
 const MOTION_ROWS: { key: MotionKey; label: string }[] = [
@@ -87,6 +102,42 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
       alive = false;
     };
   }, []);
+
+  /** 内置引擎/字体运行时包是机器级共享缓存，不属单个实例，状态面放在设置页。 */
+  const [pack, setPack] = useState<RuntimePackState | null>(null);
+  const [packBusy, setPackBusy] = useState(false);
+  const [packError, setPackError] = useState<{
+    code?: string;
+    message?: string;
+    detail?: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void runtimePackApi
+      .state()
+      .then((value) => {
+        if (alive) setPack(value);
+      })
+      .catch((raw: unknown) => {
+        if (alive) setPackError(normalizePackError(raw));
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const refreshPack = async () => {
+    setPackBusy(true);
+    setPackError(null);
+    try {
+      setPack(await runtimePackApi.refresh(true));
+    } catch (raw) {
+      setPackError(normalizePackError(raw));
+    } finally {
+      setPackBusy(false);
+    }
+  };
 
   const pick = (id: ThemeId, origin: Element | null) => select(id, origin);
 
@@ -203,6 +254,63 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               />
             ))}
           </div>
+        </div>
+      </section>
+
+      {/* 运行环境：机器级共享的通用引擎与字符画字体。状态只读，刷新只拉清单；
+          引擎桶的实际下载仍走安装/启动的既有 ensure 路径。 */}
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">{copy.runtimePack.title}</h2>
+          <span className="panel-note">{copy.runtimePack.note}</span>
+          <div className="panel-actions">
+            <button
+              type="button"
+              className="button compact ghost"
+              onClick={() => void refreshPack()}
+              disabled={packBusy}
+            >
+              {packBusy ? copy.runtimePack.refreshing : copy.runtimePack.refresh}
+            </button>
+          </div>
+        </div>
+        <div className="panel-body">
+          <div className="fact-line">
+            {pack ? (
+              pack.hasTrustAnchor ? (
+                pack.updateAvailable ? (
+                  <span className="bad">
+                    {f(copy.runtimePack.updateTo, {
+                      version: pack.latestEngineVersion ?? pack.engineVersion,
+                    })}
+                  </span>
+                ) : (
+                  <span>{f(copy.runtimePack.current, { version: pack.engineVersion })}</span>
+                )
+              ) : (
+                <span className="muted">{copy.runtimePack.noSource}</span>
+              )
+            ) : (
+              !packError && <span className="muted">—</span>
+            )}
+            {pack?.fontVersion && (
+              <span className="muted">{f(copy.runtimePack.font, { version: pack.fontVersion })}</span>
+            )}
+            {pack && pack.lastCheckedAt > 0 && (
+              <span className="muted">
+                {f(copy.runtimePack.lastChecked, { time: formatDate(pack.lastCheckedAt) })}
+              </span>
+            )}
+          </div>
+          {packError && (
+            <>
+              <p className="update-line bad">{errorHeadline(packError)}</p>
+              <details className="detail">
+                <summary>{copy.misc.details}</summary>
+                <pre>{errorDetail(packError)}</pre>
+              </details>
+            </>
+          )}
         </div>
       </section>
 

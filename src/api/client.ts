@@ -42,6 +42,7 @@ import type {
   WindowState,
   GenieMeta,
   GenieOutcome,
+  RuntimePackState,
 } from './types';
 
 const call = invoke;
@@ -104,6 +105,16 @@ export const library = {
 export const runtime = {
   /** 打开下载页。只认白名单 id，不接受任意 URL。 */
   download: (which: 'dotnet-desktop') => call<void>('launcher_runtime_download', { which }),
+};
+
+/* --------------------------- 内置运行时包（引擎/字体） --------------------------- */
+
+export const runtimePack = {
+  /** 本地只读状态：当前版本、可更新判定、上次检查、信任锚。不联网。 */
+  state: () => call<RuntimePackState>('launcher_runtime_pack_state'),
+  /** 手动刷新清单：默认绕过 TTL 强制拉取验签，返回刷新后的状态。 */
+  refresh: (force = true) =>
+    call<RuntimePackState>('launcher_runtime_pack_refresh', { force }),
 };
 
 /* -------------------------------- 进程 -------------------------------- */
