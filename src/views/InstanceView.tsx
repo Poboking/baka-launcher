@@ -49,6 +49,19 @@ const TABS: Tab[] = ['overview', 'content', 'saves', 'logs'];
 /** 字符画字体的文件名：玩家要在 `font/` 里认出它，所以显示的是文件名本身（非文案）。 */
 const AA_FONT_NAME = 'Saitamaar.ttf';
 
+/**
+ * 删除任务收尾与库清单刷新是两条事件，存在竞态：任务先结束时，`revision` 会触发最后一次
+ * `instance_get`，而后端已删实例。此时 NOT_FOUND 是预期终态，退回库由 `gone` 副作用接管，
+ * 不能再弹全局错误面——玩家刚看到「已移除」，不该再被一句「实例不存在」拦住。
+ */
+function isInstanceNotFound(raw: unknown): boolean {
+  return (
+    typeof raw === 'object' &&
+    raw !== null &&
+    (raw as { code?: string }).code === 'LAUNCHER_INSTANCE_NOT_FOUND'
+  );
+}
+
 export default function InstanceView({
   instanceId,
   onBack,
@@ -146,6 +159,8 @@ export default function InstanceView({
     try {
       setInspection(await libraryApi.get(instanceId));
     } catch (raw) {
+      // 竞态下实例已被删除：不弹错误面，`gone` 副作用会把详情页退回库。
+      if (isInstanceNotFound(raw)) return;
       reportFrom(raw);
     }
   }, [instanceId, gone]);
