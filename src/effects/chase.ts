@@ -41,10 +41,18 @@ export function useProgressChase(percent: number | null) {
   const value = useRef(goal.current);
   /** 上一次真正写进 DOM 的值：只在变化够大时才碰样式，避免每帧都触发样式重算。 */
   const painted = useRef(-1);
+  /** `painted` 记的是**哪一根**条上的值：条被条件渲染摘掉再挂回来时是一个新节点。 */
+  const paintedOn = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
     const bar = barRef.current;
     if (!bar) return;
+    if (paintedOn.current !== bar) {
+      // 新节点从 CSS 默认宽度开始，旧值还在 ref 里；不复位就会"同值跳过写入"，
+      // 屏幕上是一根空条，直到百分比再动一格才出现。
+      paintedOn.current = bar;
+      painted.current = -1;
+    }
 
     const next = percent === null ? null : clamp01(percent / 100);
     if (next === null) return;

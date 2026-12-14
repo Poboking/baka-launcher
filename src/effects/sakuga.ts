@@ -105,11 +105,19 @@ let running = false;
 function ensureCanvas(): CanvasRenderingContext2D | null {
   if (ctx) return ctx;
   if (!document.body) return null;
-  canvas = document.createElement('canvas');
-  canvas.className = 'sakuga-layer';
-  canvas.setAttribute('aria-hidden', 'true');
-  document.body.append(canvas);
-  ctx = canvas.getContext('2d');
+  const next = document.createElement('canvas');
+  next.className = 'sakuga-layer';
+  next.setAttribute('aria-hidden', 'true');
+  document.body.append(next);
+  const context = next.getContext('2d');
+  if (!context) {
+    // 拿不到 2D 上下文（无 GPU 的极端环境）：把刚挂上的空画布摘掉再认输。
+    // 不摘就会每叫一次特效多挂一张永远不画东西的画布。
+    next.remove();
+    return null;
+  }
+  canvas = next;
+  ctx = context;
   sizeCanvas();
   return ctx;
 }

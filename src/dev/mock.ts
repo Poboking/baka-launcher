@@ -215,7 +215,16 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       { id: 'other', bytes: 108003328, files: 113 },
     ],
   }),
-  launcher_storage_clean: () => ({ bytes: 0, files: 0, orphans: 0, snapshots: 0, staging: 0 }),
+  // `entries` 必须有：界面按 `entries.length` 决定说「没有可清理的」还是报数字，
+  // 缺了这一格就是一次 `undefined.length` 崩溃（会被错误面接住，但那不是要验的东西）。
+  launcher_storage_clean: () => ({
+    bytes: 0,
+    files: 0,
+    orphans: 0,
+    snapshots: 0,
+    staging: 0,
+    entries: [],
+  }),
   launcher_storage_migrate: () => null,
   launcher_process_list: () => (scene === 'running' ? [runningProcess] : []),
   launcher_task_list: () => [

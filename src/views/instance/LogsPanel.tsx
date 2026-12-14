@@ -80,6 +80,9 @@ export default function LogsPanel({
       setPage(null);
       return;
     }
+    // 换了会话先把上一份文本放下：不然新会话选中后到新页回来之前，屏幕上还是
+    // 上一次的正文（标题写着 B、内容是 A），实时块也会继续往那份旧文本上叠。
+    setPage((current) => (current && current.session.id === selected ? current : null));
     let cancelled = false;
     void (async () => {
       try {
@@ -251,7 +254,12 @@ export default function LogsPanel({
             </>
           )}
           {!text && !gameLog && selected && (
-            <div className="empty-inline">{copy.logs.sessionEmpty}</div>
+            page ? (
+              <div className="empty-inline">{copy.logs.sessionEmpty}</div>
+            ) : (
+              // 还没读到这一份：别先宣布「这次运行没有输出」，那是在猜。
+              <Loading />
+            )
           )}
           {text.length > 0 && (
             <pre

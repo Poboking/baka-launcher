@@ -7,7 +7,7 @@
  * 不用 CSS 曲线的原因：`cubic-bezier(.34,1.4,.64,1)` 是定长的，快慢由曲线决定；
  * 弹簧则是"被推了一把"，中途被反向点击时能带着当前速度拐回去——连点两下最容易看出差别。
  */
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 import { SpringValue } from '@react-spring/web';
 import { JELLY_CONFIG } from './jelly';
@@ -43,7 +43,9 @@ export function useKnobSpring(on: boolean): RefObject<HTMLSpanElement | null> {
   const node = useRef<HTMLSpanElement | null>(null);
   const spring = useRef<SpringValue<number> | null>(null);
 
-  useEffect(() => {
+  // 必须 layout 阶段：JSX 上的内联 transform 在提交阶段就被写成了**终点**，
+  // useEffect 要等这一帧画完才跑——中间会露出一帧"旋钮已经到站、又跳回起点重新弹"。
+  useLayoutEffect(() => {
     const el = node.current;
     if (!el) return;
     if (!spring.current) spring.current = new SpringValue(on ? 1 : 0);

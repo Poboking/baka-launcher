@@ -79,6 +79,25 @@ function ensureStyle(): void {
   document.head.appendChild(style);
 }
 
+/**
+ * 等一帧，但**不等死**。
+ *
+ * 只靠 `requestAnimationFrame` 是有风险的：窗口被完全遮挡 / 正在被系统收走时，回调
+ * 可能一直不来。这里它后面紧跟着的是一次真正的窗口最小化——rAF 卡住就等于"替身动画
+ * 播完了，窗口还留在屏幕上"，玩家只看到一张缩没了的纸，最小化按钮等于失灵。
+ * 类已经同步挂上了，CSS 过渡会在下一次提交里自己跑，兜底定时器到点就往下走。
+ */
+const FRAME_WAIT_MS = 60;
+
 function nextFrame(): Promise<void> {
-  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    requestAnimationFrame(finish);
+    window.setTimeout(finish, FRAME_WAIT_MS);
+  });
 }

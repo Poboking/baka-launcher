@@ -411,13 +411,15 @@ export default function WorkshopView() {
   const runSearch = useCallback(
     async (sourceId: string, text: string) => {
       if (!sourceId) return;
-      setBusy('search');
+      // 搜索不抢别人手里的锁：安装/同步还在这时候按一下搜索，一收工就把 `busy`
+      // 清成 null，安装键又亮起来——同一包能被排两次。
+      setBusy((current) => (current === null ? 'search' : current));
       try {
         setPackages(await shopApi.search(sourceId, text));
       } catch (raw) {
         reportFrom(raw);
       } finally {
-        setBusy(null);
+        setBusy((current) => (current === 'search' ? null : current));
       }
     },
     [],
