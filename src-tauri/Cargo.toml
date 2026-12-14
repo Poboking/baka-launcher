@@ -5,6 +5,9 @@ description = "Baka Launcher host"
 authors = ["Poboking"]
 edition = "2021"
 rust-version = "1.77"
+# 两个 bin（baka-launcher / pack-assets）并存时 tauri-cli 无法自行判断主二进制，
+# 缺 default-run 会让 `pnpm tauri build` 在编译前直接失败。
+default-run = "baka-launcher"
 
 [lib]
 name = "baka_launcher_lib"
