@@ -23,6 +23,7 @@ pub mod instance;
 pub mod lease;
 pub mod logs;
 pub mod overlay;
+pub mod origin;
 pub mod paths;
 pub mod process;
 pub mod request;

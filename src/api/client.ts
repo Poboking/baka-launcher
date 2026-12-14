@@ -30,6 +30,7 @@ import type {
   StorageState,
   TaskDto,
   DiskUsage,
+  UpdateCheckDto,
   VerifyResult,
   WorkshopIndex,
   WorkshopLock,
@@ -210,6 +211,9 @@ export const catalog = {
   touhou: (force = false) => call<CatalogPage>('launcher_catalog_touhou', { force }),
   install: (entryId: string, request: CreateInstanceRequest, profile: LaunchProfile) =>
     call<TaskDto>('launcher_catalog_install', { entryId, request, profile }),
+  /** 这个实例相对清单是不是最新。默认用缓存清单，`force` 才联网。 */
+  checkUpdate: (instanceId: string, force = false) =>
+    call<UpdateCheckDto>('launcher_instance_check_update', { instanceId, force }),
 };
 
 /* -------------------------------- 数据目录 ------------------------------- */

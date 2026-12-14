@@ -611,3 +611,21 @@ export interface DisplayFixDto {
   display: DisplayDto;
   fixed: string[];
 }
+
+/* ------------------------------ 检查更新 ------------------------------ */
+
+/**
+ * 实例相对清单的版本结论。
+ *
+ * - `latest`   与清单同一版；
+ * - `outdated` 清单上的包变了（commit 或 sha1）；
+ * - `unknown`  这个实例没有安装来源记录（早期装的老实例）；
+ * - `gone`     清单里已经没有这条条目。
+ */
+export interface UpdateCheckDto {
+  state: 'latest' | 'outdated' | 'unknown' | 'gone';
+  entryId: string | null;
+  entryName: string | null;
+  installedAt: string | null;
+  latestUpdatedAt: string | null;
+}

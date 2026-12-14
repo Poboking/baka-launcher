@@ -301,6 +301,11 @@ fn run_install(
 
     match result {
         Ok((instance_id, overlay_task_id)) => {
+            // 记下这一版从哪条清单条目、哪几个包来：没有它，「检查更新」只能猜。
+            // 写不进也照样算安装成功（见 `origin::write` 的注）。
+            if let Ok(instance_dir) = host.layout.instance_root(&instance_id) {
+                let _ = crate::engine::origin::record(&instance_dir, &entry);
+            }
             dto.state = "succeeded".to_string();
             dto.ended_at = Some(iso_now());
             dto.progress = Some(TaskProgressDto {

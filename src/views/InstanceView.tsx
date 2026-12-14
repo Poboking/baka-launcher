@@ -5,8 +5,15 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
-import type { BaseVersion, DiskUsage, DisplayDto, Inspection, VerifyResult } from '../api/types';
+import { library as libraryApi, catalog as catalogApi, process as processApi, tasks as taskApi } from '../api/client';
+import type {
+  BaseVersion,
+  DiskUsage,
+  DisplayDto,
+  Inspection,
+  UpdateCheckDto,
+  VerifyResult,
+} from '../api/types';
 import { useAsk } from '../components/Ask';
 import Loading from '../components/Loading';
 import Modal from '../components/Modal';
@@ -79,6 +86,9 @@ export default function InstanceView({
   const [displayFixing, setDisplayFixing] = useState(false);
   /** 上一次修复动了哪几样：空数组 = 修了但没有可改的项。 */
   const [displayFixed, setDisplayFixed] = useState<string[] | null>(null);
+  /** 检查更新的结论：`null` = 还没查过。 */
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckDto | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
   const [busy, setBusy] = useState(false);
   /** 哪个长操作在跑：按钮上要写清楚，别让界面看起来像卡死。 */
   const [pending, setPending] = useState<'restore' | 'duplicate' | null>(null);
@@ -213,6 +223,18 @@ export default function InstanceView({
     } finally {
       setBusy(false);
       setVerifyBusy(null);
+    }
+  };
+
+  const checkUpdate = async () => {
+    setUpdateChecking(true);
+    try {
+      // 显式入口就该联网那一侧：玩家点「检查更新」是要真结论，不是再读一遍本地缓存。
+      setUpdateCheck(await catalogApi.checkUpdate(instanceId, true));
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setUpdateChecking(false);
     }
   };
 
@@ -760,6 +782,58 @@ export default function InstanceView({
               </div>
             </section>
 
+            {/* 来源：只在玩家点「检查更新」时联网 —— 后台静默拉清单是另一种轮询。 */}
+            <section className="panel">
+              <div className="panel-head">
+                <h2 className="panel-title">{detailCopy.origin.title}</h2>
+                <div className="panel-actions">
+                  <button
+                    className="button compact ghost"
+                    onClick={() => void checkUpdate()}
+                    disabled={updateChecking}
+                  >
+                    {updateChecking ? detailCopy.origin.checking : detailCopy.origin.check}
+                  </button>
+                </div>
+              </div>
+              <div className="panel-body">
+                {updateCheck ? (
+                  <>
+                    {updateCheck.entryName && (
+                      <div className="fact-line">
+                        <span className="muted">{detailCopy.origin.entry}</span>
+                        <span>{updateCheck.entryName}</span>
+                        {updateCheck.installedAt && (
+                          <span className="muted">
+                            {f(detailCopy.origin.installedAt, {
+                              date: formatDate(updateCheck.installedAt),
+                            })}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <div className="row">
+                      {updateCheck.state === 'latest' && (
+                        <span className="ok">{detailCopy.origin.latest}</span>
+                      )}
+                      {updateCheck.state === 'outdated' && (
+                        <span className="bad">{detailCopy.origin.outdated}</span>
+                      )}
+                      {updateCheck.state === 'unknown' && (
+                        <span className="muted">{detailCopy.origin.unknown}</span>
+                      )}
+                      {updateCheck.state === 'gone' && (
+                        <span className="muted">{detailCopy.origin.gone}</span>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <div className="row">
+                    <span className="muted">{detailCopy.origin.hint}</span>
+                  </div>
+                )}
+              </div>
+            </section>
 
             {/* 维护：会动实例内容或版本的动作挪到一起，删除留在最后一位。 */}
             <section className="panel">

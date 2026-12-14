@@ -33,6 +33,82 @@ pub async fn launcher_catalog_install(
     Ok(tasks::enqueue_install(&host, entry, request, profile))
 }
 
+/// `launcher_instance_check_update` 的结论。
+///
+/// `state` 只有四个词：`latest` / `outdated` / `unknown` / `gone`，前端按词查文案，
+/// 不拿它推断任何东西。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckDto {
+    pub state: String,
+    pub entry_id: Option<String>,
+    pub entry_name: Option<String>,
+    pub installed_at: Option<String>,
+    pub latest_updated_at: Option<String>,
+}
+
+impl UpdateCheckDto {
+    fn bare(state: &str) -> Self {
+        Self {
+            state: state.to_string(),
+            entry_id: None,
+            entry_name: None,
+            installed_at: None,
+            latest_updated_at: None,
+        }
+    }
+}
+
+/// `launcher_instance_check_update`：这个实例相对清单是不是新的。
+///
+/// 只认 `instanceId`：条目 id 从实例目录的 `origin.json` 读，前端拼不出"更新到哪一条"。
+/// `force` 才联网；默认用缓存清单 —— 检查更新不该为了一个比对去下载一整张表。
+#[tauri::command]
+pub async fn launcher_instance_check_update(
+    state: HostState<'_>,
+    instance_id: String,
+    force: Option<bool>,
+) -> LauncherResult<UpdateCheckDto> {
+    use crate::engine::origin;
+
+    let host = state.inner().clone();
+    let layout = host.layout.clone();
+    let origin = {
+        let layout = layout.clone();
+        let instance_id = instance_id.clone();
+        block("launcher_instance_check_update 读取来源", move || {
+            // 实例真的存在吗：不先确认的话，"实例没了"会被读成"没有来源记录"。
+            let _ = store::load_instance(&layout, &instance_id)?;
+            let dir = layout.instance_root(&instance_id)?;
+            Ok(origin::read(&dir))
+        })
+        .await?
+    };
+    let Some(origin) = origin else {
+        return Ok(UpdateCheckDto::bare(origin::UNKNOWN));
+    };
+
+    catalog::ensure_root(&layout)?;
+    let page = catalog::page(&layout, force.unwrap_or(false)).await?;
+    let Some(entry) = page.entries.iter().find(|entry| entry.id == origin.entry_id) else {
+        // 清单里没有这条了（改名 / 作者撤包）：这不是"无法检查"，是"来源已消失"。
+        return Ok(UpdateCheckDto {
+            state: origin::GONE.to_string(),
+            entry_id: Some(origin.entry_id.clone()),
+            entry_name: Some(origin.entry_name.clone()),
+            installed_at: Some(origin.installed_at.clone()),
+            latest_updated_at: None,
+        });
+    };
+    Ok(UpdateCheckDto {
+        state: origin::verdict(&origin, entry).to_string(),
+        entry_id: Some(origin.entry_id.clone()),
+        entry_name: Some(entry.name.clone()),
+        installed_at: Some(origin.installed_at.clone()),
+        latest_updated_at: entry.updated_at.clone(),
+    })
+}
+
 /// `launcher_task_retry`：按**当时的意图**重放一条失败的安装。
 ///
 /// 意图里只有条目 id 与 adapter 编好的 `request`/`profile`，没有下载地址：
