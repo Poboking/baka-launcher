@@ -136,6 +136,35 @@ pub(crate) fn decode_text(bytes: &[u8], hint: Option<&str>) -> String {
     }
 }
 
+/// 尾部页解码：切点由 `len - max_bytes` 决定，可能落在多字节字符中间。
+///
+/// 无显式编码时先严格 UTF-8；若只是**页首**残缺了 1–3 个 UTF-8 续字节，跳过残片后
+/// 剩余部分仍是合法 UTF-8——不能因为页首半个字符就把整页回退 GB18030（那样整页乱码）。
+/// 真非法字节（混合编码 / 坏字节）仍走 GB18030 回退，坏字节替换符，不抛错、不吞行。
+pub(crate) fn decode_tail(bytes: &[u8], hint: Option<&str>) -> String {
+    if let Some(encoding) = encoding_of(hint) {
+        let (text, _, _) = encoding.decode(bytes);
+        return text.into_owned();
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => {
+            for skip in 1..=3 {
+                if skip >= bytes.len() {
+                    break;
+                }
+                if let Ok(text) = std::str::from_utf8(&bytes[skip..]) {
+                    let mut out = String::from("\u{FFFD}");
+                    out.push_str(text);
+                    return out;
+                }
+            }
+            let (text, _, _) = encoding_rs::GB18030.decode(bytes);
+            text.into_owned()
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LogPageDto {
@@ -217,13 +246,16 @@ pub fn game_log(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<O
         return Ok(None);
     };
     let (raw, truncated) = read_tail(&path, GAME_LOG_MAX_BYTES)?;
+    // 游戏日志与会话日志走同一套单源解码（实例声明 → 严格 UTF-8 → GB18030），
+    // 否则 eratw 的 GBK/SJIS 战报在面板里全是替换符。
+    let hint = encoding_hint_of(&instance);
     Ok(Some(GameLogDto {
         name: path
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default(),
         bytes,
-        text: String::from_utf8_lossy(&raw).to_string(),
+        text: decode_tail(&raw, hint.as_deref()),
         truncated,
     }))
 }
@@ -407,7 +439,7 @@ fn page_of(
         chunks.push(LogChunkDto {
             stream: stream.to_string(),
             ts: file_ts_ms(&path),
-            text: decode_text(&bytes, encoding),
+            text: decode_tail(&bytes, encoding),
             truncated: cut,
         });
     }

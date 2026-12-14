@@ -459,7 +459,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 - **不做同键下载合并（single_flight）**：进程内两个下载点（目录安装、工坊安装）都在安装闸里，上限 1，结构上不可能并发；再加一层"按 url 合并"只会在唯一一条路径上多一个共享状态。真正残余的并发是"同一台机开了两个启动器"，那是单实例守卫的活，不是下载层的活。
 - 高优先级先过闸：低优先级只在没有更急的人排队时才进。
 - 进度 10 Hz 合并（`update_progress` 里做，检查点再密也只发 100 ms 一次）；取消在块边界生效。
-- IPC 单次 ≤256 KB；实例列表只回摘要；日志页默认 64 KB/流、硬上限 88 KB/流（两流 base64 合计仍在 256 KB 内，`log_page_stays_within_ipc_budget` 守住）。Rust 侧解码（UTF-8 优先，GBK 回退）仍是目标口径，现状是原字节 + TS 解码（**待裁定，见 X-7**）。
+- IPC 单次 ≤256 KB；实例列表只回摘要；日志页 64 KB/流（`MAX_PAGE_BYTES`，查询值 clamp 到该上限；两流按 GBK→UTF-8 最坏 1.5 倍合计 192 KB，`log_page_stays_within_ipc_budget` 守住）。Rust 侧单源解码：实例声明编码 → 严格 UTF-8 → GB18030 回退；尾部页切点对齐多字节字符边界（页首残片替换占位，不整页回退），坏字节替换符，不做 base64 放大。
 - 事件驱动，不做 1.5 s 全局轮询；窗口聚焦时 reconcile 一次。
 - React 三个外部 store：library/process/task；selector 订阅；进度只重渲染任务条与对应卡片。
 - 实例 >60 才虚拟列表；卡片固定尺寸 + `content-visibility: auto`；封面懒加载。

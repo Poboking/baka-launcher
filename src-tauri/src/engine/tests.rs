@@ -1464,6 +1464,33 @@ fn log_page_stays_within_ipc_budget() {
 }
 
 #[test]
+fn log_tail_aligns_utf8_boundary_instead_of_falling_back_to_gbk() {
+    // 风险：尾部切点落在 UTF-8 多字节字符中间时，strict UTF-8 失败后整段回退 GB18030，
+    // 中文日志整页乱码；页首残缺字节只应替换占位，不能拖垮整页解码。
+    let app = TestDir::new("log-utf8-cut");
+    let host = test_host(app.path()).0;
+    host.layout.ensure_instance_dirs("id-log-utf8").unwrap();
+    super::logs::begin_session(&host.layout, "id-log-utf8", "sess-u", "2026-01-01T00:00:00Z").unwrap();
+    let path = host.layout.logs_dir("id-log-utf8").unwrap().join("sess-u.stdout.log");
+    let mut content = b"abc".to_vec();
+    content.extend("中文".repeat(100).as_bytes());
+    std::fs::write(&path, &content).unwrap();
+
+    let page = super::logs::tail(
+        &host.layout,
+        "id-log-utf8",
+        &super::logs::LogQuery {
+            max_bytes: Some(10),
+            stream: Some("stdout".to_string()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(page.chunks[0].truncated);
+    assert_eq!(page.chunks[0].text, "\u{FFFD}文中文");
+}
+
+#[test]
 fn log_export_bytes_carry_streams_and_hide_absolute_paths() {
     let app = TestDir::new("export");
     let host = test_host(app.path()).0;
