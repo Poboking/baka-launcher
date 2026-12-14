@@ -4,6 +4,7 @@
 //! `engine::instance::service`。
 
 use super::*;
+use crate::engine::display::{self, DisplayDto, DisplayFixDto, WindowSize};
 use crate::engine::instance::{
     create_instance, duplicate_instance_task, instance_dto, update_instance, verify_instance,
     verify_instance_deep, CreationDto, InstanceDto, InstancePatch, VerifyDto,
@@ -315,6 +316,82 @@ pub async fn launcher_restore_last(
         instance_dto(&host.layout, &instance)
     })
     .await
+}
+
+/// 显示面读数：字体、字号、行高、窗口尺寸，以及「本机能不能满足」。
+///
+/// 这些值全在 `emuera.config` 里，玩家改坏了也只会表现成"字乱、窗口出屏"，不会报错。
+/// 所以详情页要能直接看到读数与缺失状态，而不是让玩家去猜。
+#[tauri::command]
+pub async fn launcher_instance_display(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<DisplayDto> {
+    let host = state.inner().clone();
+    block("launcher_instance_display", move || {
+        let layout = host.layout.clone();
+        let instance = store::load_instance(&layout, &instance_id)?;
+        let root = instance.game_root(&layout)?;
+        Ok(read_display(&root))
+    })
+    .await
+}
+
+/// 一键修复：缺字体换成可用的、缺字符画字体从共享缓存补、窗口出屏就夹回工作区。
+///
+/// 只写可写域（overlay / copy）；外部游戏目录一个字都不动 —— 那是玩家的原目录。
+#[tauri::command]
+pub async fn launcher_instance_display_fix(
+    state: HostState<'_>,
+    instance_id: String,
+) -> LauncherResult<DisplayFixDto> {
+    let host = state.inner().clone();
+    block("launcher_instance_display_fix", move || {
+        let layout = host.layout.clone();
+        let instance = store::load_instance(&layout, &instance_id)?;
+        let root = instance.game_root(&layout)?;
+        if !matches!(instance.isolation.as_str(), "overlay" | "copy") {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::SourceNotApproved,
+                "这个实例指向外部游戏目录，改动会被拒绝",
+            )
+            .detail(format!("isolation={}", instance.isolation)));
+        }
+        let mut fixed: Vec<String> = Vec::new();
+        if crate::engine::font_fallback::ensure(&root).is_some() {
+            fixed.push("font".to_string());
+        }
+        match crate::engine::runtime_pack::inject_fonts_silent(&layout, &root) {
+            Ok(filled) if !filled.is_empty() => fixed.push("aaFont".to_string()),
+            Ok(_) => {}
+            // 字体下载失败不该让「修复」整条失败：字体名与窗口可能已经修好了，
+            // 报一个总失败等于把它们也白做。
+            Err(err) => eprintln!("[launcher] 字符画字体补齐失败：{}", err.message),
+        }
+        if display::fit_root(&root).is_some() {
+            fixed.push("window".to_string());
+        }
+        Ok(DisplayFixDto {
+            display: read_display(&root),
+            fixed,
+        })
+    })
+    .await
+}
+
+/// 读一次显示面读数。字体表只在本机取，拿不到就让 `fontInstalled` 为 null（放弃判定）。
+fn read_display(root: &Path) -> DisplayDto {
+    let installed = crate::platform::fonts::families();
+    let work = crate::platform::screen::work_area().map(|rect| WindowSize {
+        width: rect.width,
+        height: rect.height,
+    });
+    display::report(
+        root,
+        &installed,
+        work,
+        crate::platform::screen::system_scale(),
+    )
 }
 
 #[tauri::command]

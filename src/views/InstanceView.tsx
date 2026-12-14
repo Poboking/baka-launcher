@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { library as libraryApi, process as processApi, tasks as taskApi } from '../api/client';
-import type { BaseVersion, DiskUsage, Inspection, VerifyResult } from '../api/types';
+import type { BaseVersion, DiskUsage, DisplayDto, Inspection, VerifyResult } from '../api/types';
 import { useAsk } from '../components/Ask';
 import Loading from '../components/Loading';
 import Modal from '../components/Modal';
@@ -38,6 +38,9 @@ type Tab = 'overview' | 'content' | 'saves' | 'logs';
 
 const TABS: Tab[] = ['overview', 'content', 'saves', 'logs'];
 
+/** 字符画字体的文件名：玩家要在 `font/` 里认出它，所以显示的是文件名本身（非文案）。 */
+const AA_FONT_NAME = 'Saitamaar.ttf';
+
 export default function InstanceView({
   instanceId,
   onBack,
@@ -68,6 +71,14 @@ export default function InstanceView({
   const [verifyTick, setVerifyTick] = useState(0);
   const [bases, setBases] = useState<BaseVersion[] | null>(null);
   const [usage, setUsage] = useState<DiskUsage | null>(null);
+  /**
+   * 显示设置：这些键改坏了不报错，只表现为字全是方块、或窗口开到屏幕外。
+   * 所以概览区直接给读数，别让玩家自己去翻 `emuera.config`。
+   */
+  const [display, setDisplay] = useState<DisplayDto | null>(null);
+  const [displayFixing, setDisplayFixing] = useState(false);
+  /** 上一次修复动了哪几样：空数组 = 修了但没有可改的项。 */
+  const [displayFixed, setDisplayFixed] = useState<string[] | null>(null);
   const [busy, setBusy] = useState(false);
   /** 哪个长操作在跑：按钮上要写清楚，别让界面看起来像卡死。 */
   const [pending, setPending] = useState<'restore' | 'duplicate' | null>(null);
@@ -133,6 +144,28 @@ export default function InstanceView({
     };
   }, [instanceId, revision, gone]);
 
+  // 显示设置跟着实例与任务走：修复、装包、换版本都会改 `emuera.config`。
+  useEffect(() => {
+    if (gone) return;
+    let alive = true;
+    void libraryApi
+      .display(instanceId)
+      .then((value) => {
+        if (alive) setDisplay(value);
+      })
+      .catch(() => {
+        // 读不到就不亮面板：显示设置不是必须项，不能因此把概览页变成错误面。
+        if (alive) setDisplay(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [instanceId, revision, gone]);
+
+  useEffect(() => {
+    setDisplayFixed(null);
+  }, [instanceId]);
+
   // 换实例就把上一台的校验结论摘掉：那是别人的文件。
   useEffect(() => {
     setVerify(null);
@@ -180,6 +213,21 @@ export default function InstanceView({
     } finally {
       setBusy(false);
       setVerifyBusy(null);
+    }
+  };
+
+  const fixDisplay = async () => {
+    setDisplayFixing(true);
+    setDisplayFixed(null);
+    try {
+      const result = await libraryApi.displayFix(instanceId);
+      setDisplay(result.display);
+      // 播报只认 `fixed`：点了修复却什么都没变时说"已修复"，等于骗人。
+      setDisplayFixed(result.fixed);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setDisplayFixing(false);
     }
   };
 
@@ -480,6 +528,107 @@ export default function InstanceView({
               </div>
             </div>
 
+            {/* 显示：字体/字号/行高与窗口读数是"看着不对但不会报错"的一类故障，
+                所以把判定结论摆在面板里，修复也是一个按钮。 */}
+            {display && (
+              <section className="panel">
+                <div className="panel-head">
+                  <h2 className="panel-title">{detailCopy.display.title}</h2>
+                  <div className="panel-actions">
+                    {/* 没有配置文件就没有可修的东西：与其摆一颗灰按钮，不如不摆。 */}
+                    {display.configPresent && (
+                      <button
+                        className="button compact"
+                        onClick={() => void fixDisplay()}
+                        disabled={busy || running || displayFixing}
+                      >
+                        {displayFixing ? detailCopy.display.fixing : detailCopy.display.fix}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="panel-body">
+                  {/* 跑着的时候不能改：游戏退出会把它内存里的设置写回文件，我们的改动白做。 */}
+                  {running && display.configPresent && (
+                    <div className="row">
+                      <span className="muted">{detailCopy.stopFirst}</span>
+                    </div>
+                  )}
+                  {!display.configPresent ? (
+                    <span className="muted">{detailCopy.display.noConfig}</span>
+                  ) : (
+                    <>
+                      <div className="fact-line">
+                        <span className="muted">{detailCopy.display.font}</span>
+                        <span className={display.fontInstalled === false ? 'bad' : undefined}>
+                          {display.font ?? '—'}
+                        </span>
+                        {display.fontInstalled === false && (
+                          <span className="muted">
+                            {display.fontFallback
+                              ? f(detailCopy.display.fontMissing, {
+                                  fallback: display.fontFallback,
+                                })
+                              : detailCopy.display.fontMissingNoFallback}
+                          </span>
+                        )}
+                      </div>
+                      <div className="fact-line">
+                        <span className="muted">{detailCopy.display.size}</span>
+                        <span>{display.fontSize ?? '—'}</span>
+                        <span className="muted">{detailCopy.display.lineHeight}</span>
+                        <span>{display.lineHeight ?? '—'}</span>
+                      </div>
+                      <div className="fact-line">
+                        <span className="muted">{detailCopy.display.aaFont}</span>
+                        {display.aaFont ? (
+                          <span className="mono">{AA_FONT_NAME}</span>
+                        ) : (
+                          <span className="bad">{detailCopy.display.aaMissing}</span>
+                        )}
+                      </div>
+                      <div className="fact-line">
+                        <span className="muted">{detailCopy.display.window}</span>
+                        <span>
+                          {display.window
+                            ? `${display.window.width} × ${display.window.height}`
+                            : '—'}
+                        </span>
+                        {display.fittedWindow && (
+                          <span className="bad">
+                            {f(detailCopy.display.windowOverflow, {
+                              width: display.fittedWindow.width,
+                              height: display.fittedWindow.height,
+                            })}
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  )}
+                  {displayFixed && (
+                    <div className="row">
+                      {displayFixed.length === 0 ? (
+                        <span className="muted">{detailCopy.display.fixedNothing}</span>
+                      ) : (
+                        <span className="ok">
+                          {f(detailCopy.display.fixed, {
+                            items: displayFixed
+                              .map(
+                                (kind) =>
+                                  detailCopy.display.fixedItem[
+                                    kind as keyof typeof detailCopy.display.fixedItem
+                                  ] ?? kind,
+                              )
+                              .join('、'),
+                          })}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
+
             {/* 校验：结论、问题清单、两个入口放同一块，别让结论和按钮隔半屏。 */}
             <section className="panel">
               <div className="panel-head">
@@ -610,6 +759,7 @@ export default function InstanceView({
                 </div>
               </div>
             </section>
+
 
             {/* 维护：会动实例内容或版本的动作挪到一起，删除留在最后一位。 */}
             <section className="panel">

@@ -14,8 +14,15 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import type { UIEvent as ReactUIEvent } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { copy, errorHeadline, f } from './copy';
-import { process as processApi } from './api/client';
-import { bootstrap, reportError, useErrorNotice, useLibrary, useTasks } from './store/launcher';
+import { process as processApi, runtime as runtimeApi } from './api/client';
+import {
+  bootstrap,
+  reportError,
+  reportFrom,
+  useErrorNotice,
+  useLibrary,
+  useTasks,
+} from './store/launcher';
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
 import Notices from './components/Notices';
@@ -63,11 +70,24 @@ export type Route =
 export function ErrorNotice() {
   const error = useErrorNotice();
   if (!error) return null;
+  // 缺 .NET 是玩家自己能解决的一件事：给一句能照做的话，再给一个能点的动作。
+  // 其余错误码不挂动作——我们并不知道该让他干什么，挂一个"重试"只是安慰。
+  const dotnet = error.code === 'LAUNCHER_DOTNET_MISSING';
   return (
     <div className="notice" role="alert">
       <div className="notice-line">
         {/* 主行只认错误码对应的本地文案；宿主 message 是原始排障串，只能进技术详情。 */}
         <span className="notice-text">{errorHeadline(error)}</span>
+        {dotnet && (
+          <button
+            className="ghost tiny"
+            onClick={() => {
+              void runtimeApi.download('dotnet-desktop').catch((raw) => reportFrom(raw));
+            }}
+          >
+            {copy.actions.installDotnet}
+          </button>
+        )}
         <button className="ghost tiny" onClick={() => reportError(null)}>
           {copy.actions.close}
         </button>

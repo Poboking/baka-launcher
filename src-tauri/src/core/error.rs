@@ -24,6 +24,12 @@ pub enum ErrorCode {
     TrustChanged,
     ExecutableInvalid,
     RuntimeMissing,
+    /// 本机没有 .NET 运行时：era 系的启动程序是框架依赖型 .NET 程序，
+    /// 缺它时 apphost 自己弹框退出，启动器看到的只是"窗口没了"。
+    ///
+    /// 和 `RuntimeMissing` 分开是因为玩家要做的事不同：这一档他能自己去装，
+    /// 所以错误面上要挂一个下载入口；运行时包缺失只能走工坊/安装流程。
+    DotnetMissing,
     SourceNotApproved,
     PathEscape,
     ArchiveInvalid,
@@ -61,6 +67,7 @@ impl ErrorCode {
             Self::TrustChanged => "LAUNCHER_TRUST_CHANGED",
             Self::ExecutableInvalid => "LAUNCHER_EXECUTABLE_INVALID",
             Self::RuntimeMissing => "LAUNCHER_RUNTIME_MISSING",
+            Self::DotnetMissing => "LAUNCHER_DOTNET_MISSING",
             Self::SourceNotApproved => "LAUNCHER_SOURCE_NOT_APPROVED",
             Self::PathEscape => "LAUNCHER_PATH_ESCAPE",
             Self::ArchiveInvalid => "LAUNCHER_ARCHIVE_INVALID",
@@ -94,6 +101,7 @@ impl ErrorCode {
                 | Self::TrustChanged
                 | Self::SourceNotApproved
                 | Self::RuntimeMissing
+                | Self::DotnetMissing
                 | Self::ContentConflict
                 | Self::ArchiveLimit
                 | Self::PluginDependency

@@ -64,6 +64,7 @@
   },
   "actions": {
     "addGame": "添加游戏",
+    "installDotnet": "安装 .NET",
     "probing": "正在检查",
     "creating": "正在创建",
     "installOnline": "在线安装",
@@ -386,6 +387,7 @@
     "LAUNCHER_TRUST_REQUIRED": "游戏程序校验未通过。",
     "LAUNCHER_TRUST_CHANGED": "游戏程序已变更。",
     "LAUNCHER_RUNTIME_MISSING": "缺少运行环境。",
+    "LAUNCHER_DOTNET_MISSING": "缺少 .NET 桌面运行时。",
     "LAUNCHER_PATH_ESCAPE": "路径不合法。",
     "LAUNCHER_CONTENT_CONFLICT": "内容包有冲突。",
     "LAUNCHER_CONTENT_BROKEN": "内容包已损坏。",

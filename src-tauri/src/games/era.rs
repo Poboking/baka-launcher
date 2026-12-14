@@ -197,7 +197,7 @@ impl RuntimeDriver for EmueraDriver {
         if emuera_exe && !crate::platform::dotnet::present() {
             return Err(PrepareError::new("缺少 .NET 运行时")
                 .detail("未找到 dotnet/shared 下的 Microsoft.WindowsDesktop.App 或 Microsoft.NETCore.App")
-                .code(ErrorCode::RuntimeMissing));
+                .code(ErrorCode::DotnetMissing));
         }
         let program =
             resolve_executable_in(&ctx.game_root, &ctx.executable_relative_path).map_err(|err| {

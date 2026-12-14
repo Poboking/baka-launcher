@@ -29,6 +29,27 @@ struct EngineFile {
     bytes: u64,
 }
 
+/// 字符画（AA）字体。era 系的口上大量用 AA 排版，缺了它不是"字难看"，
+/// 是一屏错位的方块 —— 而 Emuera 不会报错，只会画成别的字形。
+///
+/// 与引擎同源（蛇版仓的 `font/`），也落在同一份共享缓存里：全机一份 2 MB，
+/// 按需下载，装完硬链接进游戏根。**不覆盖**玩家自己换过的字体（见 `place_fonts`）。
+struct FontFile {
+    name: &'static str,
+    url: &'static str,
+    sha1: &'static str,
+    bytes: u64,
+}
+
+const FONT_DIR: &str = "fonts";
+
+const FONTS: &[FontFile] = &[FontFile {
+    name: "Saitamaar.ttf",
+    url: "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/raw/main/font/Saitamaar.ttf",
+    sha1: "80ce04fc72a476d54fc6c7d02afdbdd72f256464",
+    bytes: 2_015_340,
+}];
+
 /// 24 MB 两份文件，来自 era 中文宇宙公开仓库的单文件 raw（HEAD 常被 CF 挡，下载走 GET）。
 const FILES: &[EngineFile] = &[
     EngineFile {
@@ -161,6 +182,98 @@ fn place(cache: &Path, root: &Path) -> LauncherResult<()> {
     Ok(())
 }
 
+/// 字符画字体的共享缓存目录（与引擎同一份 `runtime/` 下）。
+pub fn font_cache_dir(layout: &LauncherLayout) -> PathBuf {
+    cache_dir(layout).join(FONT_DIR)
+}
+
+fn fonts_intact(dir: &Path) -> bool {
+    FONTS.iter().all(|font| {
+        std::fs::metadata(dir.join(font.name))
+            .map(|meta| meta.len() == font.bytes)
+            .unwrap_or(false)
+    })
+}
+
+/// 确保缓存里有字符画字体，返回缓存目录。已完整时零网络。
+fn ensure_fonts(layout: &LauncherLayout) -> LauncherResult<PathBuf> {
+    let dir = font_cache_dir(layout);
+    if fonts_intact(&dir) {
+        return Ok(dir);
+    }
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| crate::core::error::io_failure("创建字体缓存", &dir, &err))?;
+    let client = crate::engine::install::client()?;
+    let cancel = AtomicBool::new(false);
+    for font in FONTS {
+        let dest = dir.join(font.name);
+        if std::fs::metadata(&dest).map(|meta| meta.len() == font.bytes).unwrap_or(false) {
+            continue;
+        }
+        let _ = std::fs::remove_file(&dest);
+        tauri::async_runtime::block_on(crate::engine::download::download(
+            &client,
+            font.url,
+            &dest,
+            Some(font.sha1),
+            &cancel,
+            &|_: u64, _: u64| {},
+        ))
+        .map_err(|err| {
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "字符画字体下载失败")
+                .detail(err.message)
+        })?;
+    }
+    if !fonts_intact(&dir) {
+        return Err(fail("字符画字体不完整").detail(dir.display().to_string()));
+    }
+    Ok(dir)
+}
+
+/// 把缺的字符画字体补进游戏根，返回补了哪几个。
+///
+/// 只补缺失的：玩家自己换过一个同名但内容不同的字体（自定义 AA 字形很常见），
+/// 那是他的选择，不能因为"文件长度不对"就覆盖掉。
+pub fn inject_fonts_silent(
+    layout: &LauncherLayout,
+    root: &Path,
+) -> LauncherResult<Vec<&'static str>> {
+    let missing = fonts_absent_in(root);
+    if missing.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cache = ensure_fonts(layout)?;
+    place_fonts(&cache, root, &missing)
+}
+
+/// 游戏根 `font/` 下**文件不存在**的那几份。存在即视为玩家已满足（不论内容）。
+fn fonts_absent_in(root: &Path) -> Vec<&'static str> {
+    FONTS
+        .iter()
+        .filter(|font| !root.join("font").join(font.name).exists())
+        .map(|font| font.name)
+        .collect()
+}
+
+fn place_fonts(
+    cache: &Path,
+    root: &Path,
+    names: &[&'static str],
+) -> LauncherResult<Vec<&'static str>> {
+    let dir = root.join("font");
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| crate::core::error::io_failure("创建字体目录", &dir, &err))?;
+    for name in names {
+        let source = cache.join(name);
+        let dest = dir.join(name);
+        if std::fs::hard_link(&source, &dest).is_err() {
+            std::fs::copy(&source, &dest)
+                .map_err(|err| crate::core::error::io_failure("写入字符画字体", &dest, &err))?;
+        }
+    }
+    Ok(names.to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +312,51 @@ mod tests {
         let cached = std::fs::read(cache.join(ENGINE_EXE)).unwrap();
         assert_eq!(cached, b"new", "缓存不能被写成旧壳的内容");
         assert!(root.join("SoundTouch_x64.dll").is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 风险：字符画字体"补齐"时把玩家自己换过的同名文件覆盖掉 —— 那可能是他为了
+    // 某个 mod 特意改的字形，一次启动就被静默还原成官方那份。
+    #[test]
+    fn inject_fonts_keeps_an_existing_file() {
+        let base = temp_dir("fonts");
+        let root = base.join("game");
+        std::fs::create_dir_all(root.join("font")).unwrap();
+        let mine = root.join("font").join("Saitamaar.ttf");
+        std::fs::write(&mine, b"player-custom-aa").unwrap();
+
+        // 缓存里没有字体时也一文件都不该动：已存在即跳过，连下载都不触发。
+        let cache = base.join("cache");
+        let missing = fonts_absent_in(&root);
+        assert!(missing.is_empty(), "已存在就不补");
+        let filled = place_fonts(&cache, &root, &missing).unwrap();
+        assert!(filled.is_empty());
+        assert_eq!(std::fs::read(&mine).unwrap(), b"player-custom-aa");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 风险：只判「文件在不在」会漏掉 0 字节的残尸，游戏照样画不出 AA；
+    // 而按长度判又会覆盖玩家自定义字形 —— 两种判据的边界写在这里。
+    #[test]
+    fn only_absent_fonts_are_copied_in() {
+        let base = temp_dir("fonts-absent");
+        let root = base.join("game");
+        let cache = base.join("cache");
+        std::fs::create_dir_all(&cache).unwrap();
+        for font in FONTS {
+            std::fs::write(cache.join(font.name), b"official-aa").unwrap();
+        }
+        let missing = fonts_absent_in(&root);
+        assert_eq!(missing.len(), FONTS.len(), "一个都没有时要全部补");
+        let filled = place_fonts(&cache, &root, &missing).unwrap();
+        assert_eq!(filled, missing);
+        for font in FONTS {
+            assert_eq!(
+                std::fs::read(root.join("font").join(font.name)).unwrap(),
+                b"official-aa"
+            );
+        }
+        assert!(fonts_absent_in(&root).is_empty(), "补完就不该再报缺");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

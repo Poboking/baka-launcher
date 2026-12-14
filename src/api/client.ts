@@ -6,6 +6,8 @@ import type {
   ContentPlan,
   CreateInstanceRequest,
   Diagnosis,
+  DisplayDto,
+  DisplayFixDto,
   CandidateExecutable,
   FileRef,
   GameDefinition,
@@ -87,6 +89,19 @@ export const library = {
   restorePoints: (instanceId: string) =>
     call<RestorePoint[]>('launcher_restore_points', { instanceId }),
   restoreLast: (instanceId: string) => call<InstanceDto>('launcher_restore_last', { instanceId }),
+  /** 当前生效的字体/字号/行高/窗口，与缺失判定。 */
+  display: (instanceId: string) =>
+    call<DisplayDto>('launcher_instance_display', { instanceId }),
+  /** 一键修复：缺字体换掉、字符画字体补齐、窗口夹回工作区。 */
+  displayFix: (instanceId: string) =>
+    call<DisplayFixDto>('launcher_instance_display_fix', { instanceId }),
+};
+
+/* ----------------------- 系统运行时（.NET 等） ----------------------- */
+
+export const runtime = {
+  /** 打开下载页。只认白名单 id，不接受任意 URL。 */
+  download: (which: 'dotnet-desktop') => call<void>('launcher_runtime_download', { which }),
 };
 
 /* -------------------------------- 进程 -------------------------------- */

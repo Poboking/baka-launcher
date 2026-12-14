@@ -73,8 +73,9 @@ fn font_name(text: &str) -> Option<String> {
 
 /// 配置里的字体没装 → 该换成哪一个；装了或者一个都挑不出来 → `None`。
 ///
-/// 纯函数：字体表由调用方给，测试不碰注册表。
-fn pick_font(configured: &str, installed: &[String]) -> Option<String> {
+/// 纯函数：字体表由调用方给，测试不碰注册表。`engine::display` 也用它算
+/// 「缺字体会被换成什么」，两处不许各算一套。
+pub(super) fn pick_font(configured: &str, installed: &[String]) -> Option<String> {
     if available(configured, installed) {
         return None;
     }
@@ -85,7 +86,7 @@ fn pick_font(configured: &str, installed: &[String]) -> Option<String> {
 }
 
 /// 这个名字在不在字体表里 —— 连同族的别名一起认。
-fn available(name: &str, installed: &[String]) -> bool {
+pub(super) fn available(name: &str, installed: &[String]) -> bool {
     let want = normalize(name);
     installed.iter().any(|family| {
         let have = normalize(family);

@@ -33,6 +33,37 @@ fn archive_argument(raw: &str) -> LauncherResult<PathBuf> {
     Ok(path)
 }
 
+/// 玩家在本机缺系统运行时（.NET）时，唯一能自己去补的地方。
+///
+/// 命令面只认白名单 id，**不接受任意 URL**：一个能打开任意地址的命令，等于把
+/// 「让玩家在我们的窗口里点开一个没审过的站点」这条面装进启动器（§1.5 的同一条道理）。
+const RUNTIME_DOWNLOADS: &[(&str, &str)] = &[(
+    "dotnet-desktop",
+    "https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0",
+)];
+
+#[tauri::command]
+pub async fn launcher_runtime_download(
+    app: tauri::AppHandle,
+    which: String,
+) -> LauncherResult<()> {
+    let url = RUNTIME_DOWNLOADS
+        .iter()
+        .find(|(id, _)| *id == which)
+        .map(|(_, url)| *url)
+        .ok_or_else(|| {
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "没有这个运行时的下载页")
+                .detail(format!("which={which}"))
+        })?;
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|err| {
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "打不开浏览器")
+                .detail(err.to_string())
+        })
+}
+
 #[tauri::command]
 pub async fn launcher_runtime_list(state: HostState<'_>) -> LauncherResult<Vec<InstalledRuntimeDto>> {
     let host = state.inner().clone();

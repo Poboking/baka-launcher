@@ -575,3 +575,39 @@ export interface GenieMeta {
  * - `skipped` 没接管，调用方必须补一次普通最小化。
  */
 export type GenieOutcome = 'played' | 'handled' | 'skipped';
+
+/* ------------------------------ 显示设置 ------------------------------ */
+
+export interface WindowSize {
+  width: number;
+  height: number;
+}
+
+/**
+ * 一个实例当前生效的显示设置（读自游戏根的 `emuera.config`）。
+ *
+ * 这些键改坏了不报错，只表现为"字全是方块"或"窗口开到屏幕外"，
+ * 所以前端必须拿到读数与判定结果，而不是让玩家自己去找配置文件。
+ */
+export interface DisplayDto {
+  /** 配置文件在不在。不在时下面全是 null。 */
+  configPresent: boolean;
+  font: string | null;
+  fontSize: number | null;
+  lineHeight: number | null;
+  window: WindowSize | null;
+  /** 配置里的字体本机在不在；null = 拿不到字体表，不判定。 */
+  fontInstalled: boolean | null;
+  /** 缺字体时会被换成的那个。 */
+  fontFallback: string | null;
+  /** `font/Saitamaar.ttf` 在不在。 */
+  aaFont: boolean;
+  /** 窗口超出工作区时会被夹到的尺寸；不越界就是 null。 */
+  fittedWindow: WindowSize | null;
+}
+
+/** 一键修复动了哪几样（`font` / `aaFont` / `window`）。 */
+export interface DisplayFixDto {
+  display: DisplayDto;
+  fixed: string[];
+}

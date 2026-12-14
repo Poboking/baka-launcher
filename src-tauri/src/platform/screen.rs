@@ -62,6 +62,59 @@ mod imp {
         })
     }
 
+    /// 主显示器的工作区（物理像素，已扣掉任务栏与吸附的工具栏）。
+    ///
+    /// 游戏窗口默认尺寸按**逻辑**像素写在 `emuera.config` 里，玩家换到小块屏或
+    /// 高缩放比之后窗口会有一部分落在屏幕外，底部操作条永远看不见。夹窗口要用这一块。
+    pub fn work_area() -> Option<PhysRect> {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SPI_GETWORKAREA,
+        };
+        let mut rect = RECT::default();
+        // SAFETY: rect 是本栈上的可写结构；SPI_GETWORKAREA 只写这一个出参。
+        let ok = unsafe {
+            SystemParametersInfoW(SPI_GETWORKAREA, 0, (&mut rect as *mut RECT).cast(), 0)
+        };
+        if ok == 0 {
+            return None;
+        }
+        let width = (rect.right - rect.left).max(0) as u32;
+        let height = (rect.bottom - rect.top).max(0) as u32;
+        if width == 0 || height == 0 {
+            return None;
+        }
+        Some(PhysRect {
+            x: rect.left,
+            y: rect.top,
+            width,
+            height,
+        })
+    }
+
+    /// 主屏缩放比（100% = 1.0）。`emuera.config` 里的宽高是逻辑像素，
+    /// 夹窗口之前必须把它折成物理像素，否则 150% 缩放下会夹得过狠。
+    pub fn system_scale() -> f32 {
+        use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetDesktopWindow;
+        // 优先问桌面窗口的 DPI：`GetDpiForSystem` 拿的是"系统 DPI"，
+        // 每显示器缩放（PerMonitorV2）下它不等于玩家眼前那块屏。
+        // SAFETY: 两个调用都只读，句柄由系统给。
+        let dpi = unsafe {
+            let dpi = GetDpiForWindow(GetDesktopWindow());
+            if dpi == 0 {
+                GetDpiForSystem()
+            } else {
+                dpi
+            }
+        };
+        if dpi == 0 {
+            1.0
+        } else {
+            dpi as f32 / 96.0
+        }
+    }
+
     /// 主任务栏矩形。自动隐藏 / 第二任务栏都拿不到时返回 `None`，调用方回落到屏幕底边。
     pub fn taskbar_rect() -> Option<PhysRect> {
         let class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
@@ -294,6 +347,14 @@ mod imp {
         None
     }
 
+    pub fn work_area() -> Option<PhysRect> {
+        None
+    }
+
+    pub fn system_scale() -> f32 {
+        1.0
+    }
+
     pub fn monitor_rect(_hwnd: isize) -> Option<PhysRect> {
         None
     }
@@ -303,4 +364,4 @@ mod imp {
     }
 }
 
-pub use imp::{capture, monitor_rect, taskbar_rect, window_rect};
+pub use imp::{capture, monitor_rect, system_scale, taskbar_rect, window_rect, work_area};

@@ -280,6 +280,28 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
                 family, working.id
             );
         }
+        // 字符画字体：蛇版口上大量靠它排版，缺了是一屏错位方块。只补缺失，不动玩家换过的。
+        // 拉不到就不拦启动 —— AA 显示不好看，和"游戏起不来"不是一个量级。
+        match super::runtime_pack::inject_fonts_silent(&host.layout, &root) {
+            Ok(filled) if !filled.is_empty() => eprintln!(
+                "[launcher] 已补齐字符画字体：{}（instance={}）",
+                filled.join("、"),
+                working.id
+            ),
+            Ok(_) => {}
+            Err(err) => eprintln!(
+                "[launcher] 字符画字体补齐失败（不拦启动）：{}（instance={}）",
+                err.message, working.id
+            ),
+        }
+        // 窗口尺寸：配置里写死的大窗口在小屏或高缩放下会有一部分落在屏幕外，
+        // 底部状态栏永远点不到。夹到工作区内，只写 overlay。
+        if let Some(fitted) = super::display::fit_root(&root) {
+            eprintln!(
+                "[launcher] 窗口超出工作区，已改为 {}×{}（instance={}）",
+                fitted.width, fitted.height, working.id
+            );
+        }
     }
     let instance = &working;
     let game_root = instance.game_root(&host.layout)?;
