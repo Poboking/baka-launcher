@@ -50,6 +50,12 @@ fn install_crypto_provider() {
 /// 纯组装入口：setup 在 `bootstrap`，命令面在 `host`，这里只把它们接起来。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 单实例判定必须早于一切 Tauri 装配：第二进程只通知首实例激活后立即退出，
+    // 不建窗口、不解析数据根、不跑 setup，因此不会写台账、不会起进程监控与任务队列。
+    let activation = match crate::platform::single_instance::acquire() {
+        crate::platform::single_instance::Decision::Secondary => return,
+        crate::platform::single_instance::Decision::Primary(channel) => channel,
+    };
     // reqwest 用的是 `rustls-no-provider`：进程里没人先装 provider 时，第一次建 client
     // 会 panic（真机冷启动 90s 后台查更新就撞上过）。这里装一次，比在每个调用点都记着
     // 装一遍可靠——漏一处就是一个只在特定启动顺序下才炸的崩溃。
@@ -61,7 +67,10 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         // 前端资源热更协议：数据根签名包优先，异常时窗口回退内嵌 dist（见 bootstrap）。
         .register_uri_scheme_protocol("baka", host::assets::handle_protocol)
-        .setup(|app| bootstrap::setup(app))
+        .setup(move |app| {
+            spawn_activation_listener(app, activation);
+            bootstrap::setup(app)
+        })
         .invoke_handler(tauri::generate_handler![
             host::commands::launcher_platform_caps,
             host::commands::launcher_game_probe,
@@ -167,4 +176,33 @@ host::commands::launcher_update_check,
         ])
         .run(tauri::generate_context!())
         .expect("Baka Launcher 启动失败");
+}
+
+/// 首实例收到第二进程的激活事件后，把主窗口还原并提到前台。
+///
+/// 监听线程在 setup 内、主窗口创建前后都可能挂：回调里窗口还不存在或尚未显示
+/// （首帧握手前 `visible:false`）时直接跳过——窗口随后会自己 show，提前 show
+/// 只会闪一个空窗。
+fn spawn_activation_listener(
+    app: &tauri::App,
+    channel: crate::platform::single_instance::ActivationChannel,
+) {
+    let handle = app.handle().clone();
+    channel.wait_for_activation(move || {
+        use tauri::Manager;
+        let Some(window) = handle.get_webview_window("main") else {
+            return;
+        };
+        if !window.is_visible().unwrap_or(false) {
+            return;
+        }
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        // Windows 前台锁可能让 set_focus 静默失败：platform 层用 AttachThreadInput 兜底。
+        #[cfg(windows)]
+        if let Ok(hwnd) = window.hwnd() {
+            crate::platform::window::bring_to_foreground(hwnd.0 as isize);
+        }
+    });
 }
