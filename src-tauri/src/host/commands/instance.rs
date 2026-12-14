@@ -273,7 +273,8 @@ pub async fn launcher_base_switch(
     .await
 }
 
-/// 重新准备一个 `incomplete` 实例（上次创建/复制被打断后的唯一出路）。
+/// 修复实例文件：`incomplete` 的 overlay 实例走整实例重建；`ready` 的 overlay 实例走
+/// 定向漂移恢复（只动 overlay，不碰只读基座）。其余形态不支持自动修复。
 #[tauri::command]
 pub async fn launcher_instance_repair(
     state: HostState<'_>,
@@ -282,10 +283,14 @@ pub async fn launcher_instance_repair(
     let host = state.inner().clone();
     block("launcher_instance_repair", move || {
         let instance = store::load_instance(&host.layout, &instance_id)?;
-        if instance.state != "incomplete" || instance.isolation != "overlay" {
+        let supported = matches!(
+            (instance.state.as_str(), instance.isolation.as_str()),
+            ("incomplete", "overlay") | ("ready", "overlay")
+        );
+        if !supported {
             return Err(LauncherErrorDto::new(
                 ErrorCode::InstanceNotReady,
-                "这个实例没有待修复的准备过程",
+                "当前实例不支持自动修复，请重新导入游戏或重建实例",
             )
             .detail(format!(
                 "state={} isolation={}",

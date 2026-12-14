@@ -14,7 +14,8 @@ use serde::Serialize;
 use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredInstance};
 use super::{base, content, overlay, process, transaction, trust, LauncherHost};
-use crate::core::error::{io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::manifest::Manifest;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, Serialize)]
@@ -499,6 +500,144 @@ pub fn repair_incomplete(
     Ok(instance)
 }
 
+/// 修复 ready 的 overlay 实例里被篡改/损坏的清单文件。
+///
+/// 与 `repair_incomplete` 的区别：实例已就绪、overlay 完整，只做**定向恢复**——按基座
+/// 清单找出 overlay 中缺失/尺寸/哈希不符的条目，先 unlink overlay 入口（断硬链，基座
+/// 不动），再从基座硬链接/复制回来。绝不删除 overlay 内清单外文件（存档、日志、编译
+/// 产物、Mod、分离配置），也绝不写只读基座。基座自身损坏时 fail-closed：不写基座，
+/// 给一条确定指引。修完必须重验，仍有漂移就报错，不静默报 ok。
+pub fn repair_overlay_drift(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+) -> LauncherResult<StoredInstance> {
+    let layout = host.layout.clone();
+    let mut instance = store::load_instance(&layout, instance_id)?;
+    if instance.state != "ready" {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::InstanceNotReady,
+            "这个实例当前不能修复文件",
+        )
+        .detail(format!("state={}", instance.state)));
+    }
+    if instance.isolation != "overlay" {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::PlatformUnsupported,
+            "只有隔离实例支持修复",
+        )
+        .detail(format!("isolation={}", instance.isolation)));
+    }
+    content::ensure_stopped(host, instance_id)?;
+
+    let base_id = instance.base_id.clone().ok_or_else(|| {
+        LauncherErrorDto::new(ErrorCode::InstanceNotReady, "实例没有可用的基座")
+            .detail(format!("instance={instance_id}"))
+    })?;
+    let base = store::load_base(&layout, &instance.game_id, &base_id)?;
+    let base_files = layout.base_files_dir(&base.game_id, &base.id)?;
+    let manifest_path = layout.base_manifest_file(&base.game_id, &base.id)?;
+    let manifest_bytes = std::fs::read(&manifest_path).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::InstanceNotReady, "基座清单缺失")
+            .detail(format!("{}：{err}", manifest_path.display()))
+    })?;
+    let manifest = Manifest::decode(&manifest_bytes).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::InstanceNotReady, "基座清单不可读")
+            .detail(err.to_string())
+    })?;
+
+    // 基座只读且是恢复来源：它自己坏了就不能修，fail-closed，绝不写基座。
+    let base_findings = manifest.verify(&base_files).map_err(|err| {
+        internal("校验基座失败").detail(err.to_string())
+    })?;
+    if !base_findings.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::InstanceNotReady,
+            "基座文件已损坏，无法自动修复。请重新导入游戏或重建实例。",
+        )
+        .detail(format!("base findings={}", base_findings.len())));
+    }
+
+    let overlay_root = layout.overlay_dir(instance_id)?;
+    if !overlay_root.is_dir() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::InstanceNotReady,
+            "实例运行目录缺失，无法修复",
+        )
+        .detail(overlay_root.display().to_string()));
+    }
+
+    // 只取清单内漂移条目；overlay 的存档/日志/Mod 等额外文件不参与恢复。
+    let drift = manifest.verify_expected(&overlay_root).map_err(|err| {
+        internal("校验实例运行目录失败").detail(err.to_string())
+    })?;
+    if drift.is_empty() {
+        // 没有漂移：不做任何写盘，也不谎报已修。
+        return Ok(instance);
+    }
+
+    for finding in &drift {
+        let rel = std::path::Path::new(&finding.path);
+        let source = base_files.join(rel);
+        let target = overlay_root.join(rel);
+        if !source.is_file() {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::InstanceNotReady,
+                "基座缺少恢复所需文件，无法修复",
+            )
+            .detail(format!("{}", source.display())));
+        }
+        // 覆盖前必须先 unlink：目标若是硬链接，原地写会改坏共享基座。
+        if target.exists() || target.is_symlink() {
+            std::fs::remove_file(&target)
+                .map_err(|err| io_failure("断开实例文件链接", &target, &err))?;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| io_failure("创建实例目录", parent, &err))?;
+        }
+        match std::fs::hard_link(&source, &target) {
+            Ok(()) => {}
+            Err(_) => {
+                std::fs::copy(&source, &target)
+                    .map_err(|err| io_failure("恢复实例文件", &target, &err))?;
+            }
+        }
+    }
+
+    // 修复后必须重验：仍有漂移就报错，绝不静默报 ok。
+    let remaining = manifest.verify_expected(&overlay_root).map_err(|err| {
+        internal("修复后校验失败").detail(err.to_string())
+    })?;
+    if !remaining.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::InstanceNotReady,
+            "部分文件修复后仍不一致，请重新导入游戏或重建实例。",
+        )
+        .detail(format!("remaining={}", remaining.len())));
+    }
+
+    // 启动程序可能在漂移清单里被恢复：重算信任，与 repair_incomplete 一致。
+    let root = layout.overlay_dir(instance_id)?;
+    if let Ok(exe) = process::resolve_executable(&instance, &root) {
+        if exe.is_file() {
+            let digest = trust::sha256_file(&exe)?;
+            instance.executable.sha256 = Some(digest.sha256.clone());
+            instance.executable_trust =
+                Some(trust::make_auto_trust(&digest, &super::iso_now()));
+        }
+    }
+    instance.updated_at = super::iso_now();
+    host.with_manifest(|layout| {
+        store::save_instance(layout, &instance)?;
+        let mut registry = store::load_registry(layout)?;
+        registry.upsert(instance.registry_entry());
+        store::save_registry(layout, &mut registry)?;
+        Ok(())
+    })?;
+    host.emit_instance_change("updated", instance_id);
+    Ok(instance)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,5 +825,123 @@ mod tests {
                 .as_deref(),
             Some("base_old")
         );
+    }
+
+    fn build_base_with_manifest(layout: &LauncherLayout, game_id: &str, id: &str, marker: &str) {
+        base_fixture(layout, game_id, id, marker);
+        let files = layout.base_files_dir(game_id, id).unwrap();
+        let manifest = Manifest::build(&files).unwrap();
+        let path = layout.base_manifest_file(game_id, id).unwrap();
+        std::fs::write(&path, manifest.encode().unwrap()).unwrap();
+    }
+
+    fn ready_overlay_instance(layout: &LauncherLayout, id: &str, base_id: &str) -> StoredInstance {
+        let instance = StoredInstance {
+            schema_version: store::INSTANCE_SCHEMA_VERSION,
+            id: id.to_string(),
+            name: "test".to_string(),
+            adapter_id: "eratw".to_string(),
+            game_id: "eratw".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            source_root: None,
+            isolation: "overlay".to_string(),
+            state: "ready".to_string(),
+            base_id: Some(base_id.to_string()),
+            overlay_mode: "hardlink".to_string(),
+            save_policy: "overlay".to_string(),
+            executable: store::StoredExecutable {
+                relative_path: "game.exe".to_string(),
+                ..Default::default()
+            },
+            runtime: None,
+            content: Default::default(),
+            locale: None,
+            encoding: None,
+            save_roots: vec![serde_json::json!({"id":"saves","relativePath":"sav"})],
+            content_roots: vec![],
+            executable_trust: None,
+            launch_count: 0,
+            last_launched_at: None,
+            last_exit: None,
+            notes: None,
+            tags: None,
+        };
+        layout.ensure_instance_dirs(id).unwrap();
+        store::save_instance(layout, &instance).unwrap();
+        let mut registry = store::load_registry(layout).unwrap();
+        registry.upsert(instance.registry_entry());
+        store::save_registry(layout, &mut registry).unwrap();
+        instance
+    }
+
+    fn test_host(app: &std::path::Path) -> Arc<crate::engine::LauncherHost> {
+        crate::engine::LauncherHost::new(
+            app,
+            Arc::new(|_, _| {}),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        )
+    }
+
+    #[test]
+    fn ready_overlay_drift_repairs_only_overlay_and_keeps_extras() {
+        // 风险：ready 实例被篡改后 repair 被通用文案拒掉或静默成功；或修复写穿只读基座、删掉玩家存档。
+        let app = TestDir::new("w52-drift-repair");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        build_base_with_manifest(&layout, "eratw", "base_old", "old");
+        let instance = ready_overlay_instance(&layout, "inst-1", "base_old");
+        let base_files = layout.base_files_dir("eratw", "base_old").unwrap();
+        overlay::materialize(&layout, &instance.id, &base_files).unwrap();
+
+        let overlay = layout.overlay_dir(&instance.id).unwrap();
+        // 替换式篡改：先删 overlay 硬链入口再写独立文件，基座 inode 不变。
+        let target = overlay.join("ERB").join("main.ERB");
+        std::fs::remove_file(&target).unwrap();
+        std::fs::write(&target, b"tampered-longer-bytes").unwrap();
+        // 清单外的玩家存档必须在定向修复后保留。
+        std::fs::create_dir_all(overlay.join("sav")).unwrap();
+        std::fs::write(overlay.join("sav").join("save.dat"), b"player-save").unwrap();
+        let base_before = std::fs::read(base_files.join("ERB").join("main.ERB")).unwrap();
+
+        let repaired = repair_overlay_drift(&test_host(app.path()), "inst-1").unwrap();
+        assert_eq!(repaired.state, "ready");
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"old", "overlay 漂移文件应恢复为基座内容");
+        assert_eq!(
+            std::fs::read(base_files.join("ERB").join("main.ERB")).unwrap(),
+            base_before,
+            "修复不得写只读基座"
+        );
+        assert_eq!(
+            std::fs::read(overlay.join("sav").join("save.dat")).unwrap(),
+            b"player-save",
+            "清单外存档不得被修复删除"
+        );
+        let manifest = Manifest::decode(
+            &std::fs::read(layout.base_manifest_file("eratw", "base_old").unwrap()).unwrap(),
+        )
+        .unwrap();
+        assert!(manifest.verify_expected(&overlay).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ready_overlay_drift_fails_closed_when_base_corrupt() {
+        // 风险：基座自身损坏时修复仍报 ok 或反向写基座；必须 fail-closed 且不碰 overlay。
+        let app = TestDir::new("w52-drift-base-bad");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        build_base_with_manifest(&layout, "eratw", "base_old", "old");
+        let instance = ready_overlay_instance(&layout, "inst-1", "base_old");
+        let base_files = layout.base_files_dir("eratw", "base_old").unwrap();
+        overlay::materialize(&layout, &instance.id, &base_files).unwrap();
+        let overlay = layout.overlay_dir(&instance.id).unwrap();
+
+        // 删掉基座里的 game.exe（overlay 硬链入口仍在，inode 存活）。
+        std::fs::remove_file(base_files.join("game.exe")).unwrap();
+
+        assert!(repair_overlay_drift(&test_host(app.path()), "inst-1").is_err());
+        assert!(overlay.join("game.exe").is_file(), "基座损坏时不得动 overlay");
     }
 }

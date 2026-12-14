@@ -82,15 +82,29 @@ fn run_repair(host: Arc<LauncherHost>, task_id: String, instance_id: String) {
         store_task(&progress_host, snapshot);
     };
 
-    match crate::engine::rollback::repair_incomplete(&host, &instance_id, Some(&progress)) {
-        Ok(instance) => {
+    // ready 的 overlay 实例走定向漂移恢复；incomplete（或其它历史形态）走整实例重建。
+    // 命令面已先拦一道，这里再按真实状态分派，避免 ready 被重建路径以“没有待修复的准备过程”拒掉。
+    let kind = crate::engine::store::load_instance(&host.layout, &instance_id)
+        .map(|i| (i.state, i.isolation))
+        .ok();
+    let outcome = match kind.as_ref().map(|(state, isolation)| (state.as_str(), isolation.as_str()))
+    {
+        Some(("ready", "overlay")) => {
+            crate::engine::rollback::repair_overlay_drift(&host, &instance_id).map(|i| (i, true))
+        }
+        _ => crate::engine::rollback::repair_incomplete(&host, &instance_id, Some(&progress))
+            .map(|i| (i, false)),
+    };
+
+    match outcome {
+        Ok((instance, _drift)) => {
             dto.state = "succeeded".to_string();
             dto.ended_at = Some(iso_now());
             dto.progress = Some(TaskProgressDto {
                 done: 1,
                 total: 1,
                 unit: "files".to_string(),
-                message: "实例已重新准备好".to_string(),
+                message: "实例已修复完成".to_string(),
                 message_key: "repairDone".to_string(),
             });
             dto.result = Some(json!({ "instanceId": instance.id, "state": instance.state }));
