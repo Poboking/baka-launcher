@@ -778,6 +778,12 @@ impl UpdateManager {
         if !path.is_file() {
             return Err(internal("安装包文件缺失").detail(path.display().to_string()));
         }
+        // 拉起安装器前复验：台账 verified 只代表下载时验过，归档后文件被替换 / 损坏
+        // 也不能执行（与 prepare_rollback 同一口径）。
+        let bytes = std::fs::read(&path)
+            .map_err(|err| crate::core::error::io_failure("读取安装包", &path, &err))?;
+        self.keyring
+            .verify(&bytes, pkg.signature.as_deref().unwrap_or(""))?;
         Ok(path)
     }
 
@@ -1397,6 +1403,150 @@ mod tests {
         only_pending.archived.remove("0.1.5");
         assert!(select_rollback_candidate(&layout, &only_pending, "0.1.6").is_none());
         assert!(!compute_can_rollback(&layout, &only_pending, "0.1.6"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：下载验签完成后重启，内存 ready 态丢失，玩家被要求重新下载已落盘的包；
+    /// 已验签归档且版本高于当前时，启动写入当前版本后必须恢复 ready 待装态。
+    #[test]
+    fn restores_verified_pending_archive_as_ready_on_startup() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-ready-restore-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+
+        let mut store = UpdateStoreData::fresh();
+        store.manifest = Some(manifest_for_test("0.2.0", Some(100)));
+        let pending_dir = layout.update_version_dir("0.2.0").unwrap();
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        std::fs::write(pending_dir.join("setup-0.2.0.exe"), b"pending-bytes").unwrap();
+        store.archived.insert(
+            "0.2.0".to_string(),
+            ArchivedPackage {
+                file: "setup-0.2.0.exe".to_string(),
+                signature: Some("sig".to_string()),
+                verified: true,
+                size: 13,
+                downloaded_at: 1,
+            },
+        );
+        store::save(&layout, &store).unwrap();
+
+        let manager = UpdateManager::new(layout.clone(), noop_emit());
+        manager.set_current_version("0.1.6");
+        let snap = manager.snapshot();
+        assert_eq!(snap.phase, "ready");
+        assert_eq!(snap.version.as_deref(), Some("0.2.0"));
+        assert_eq!(snap.percent, Some(100));
+        assert_eq!(snap.total, Some(13));
+        assert_eq!(snap.received, 13);
+        // 待装包是本次升级目标，不得同时被当成回滚候选。
+        assert!(!snap.can_rollback);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：ready 指向的归档文件被删 / 已安装后，状态机仍卡在 ready，
+    /// 玩家点安装必败；重新对齐时必须回 idle，不残留 ready+失效版本。
+    #[test]
+    fn reconcile_drops_stale_ready_when_archive_gone() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-ready-stale-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+
+        let mut store = UpdateStoreData::fresh();
+        store.manifest = Some(manifest_for_test("0.2.0", Some(100)));
+        let pending_dir = layout.update_version_dir("0.2.0").unwrap();
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        let file = pending_dir.join("setup-0.2.0.exe");
+        std::fs::write(&file, b"pending-bytes").unwrap();
+        store.archived.insert(
+            "0.2.0".to_string(),
+            ArchivedPackage {
+                file: "setup-0.2.0.exe".to_string(),
+                signature: Some("sig".to_string()),
+                verified: true,
+                size: 13,
+                downloaded_at: 1,
+            },
+        );
+        store::save(&layout, &store).unwrap();
+
+        let manager = UpdateManager::new(layout.clone(), noop_emit());
+        manager.set_current_version("0.1.6");
+        assert_eq!(manager.snapshot().phase, "ready");
+
+        // 归档文件在盘外被删（玩家清理 / 杀软），再次对齐必须退出 ready。
+        std::fs::remove_file(&file).unwrap();
+        manager.set_current_version("0.1.6");
+        let snap = manager.snapshot();
+        assert_eq!(snap.phase, "idle");
+        assert!(snap.error.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：台账 verified 只代表下载时验过；归档后文件被替换成伪造包，
+    /// install 若不再复验就会拉起未签名 / 被篡改的安装器（与 rollback 口径不一致）。
+    #[test]
+    fn prepare_install_rejects_tampered_archive_after_verified_ledger() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-install-verify-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+
+        let mut store = UpdateStoreData::fresh();
+        store.manifest = Some(manifest_for_test("0.2.0", Some(100)));
+        let pending_dir = layout.update_version_dir("0.2.0").unwrap();
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        std::fs::write(pending_dir.join("setup.exe"), b"tampered-installer-bytes").unwrap();
+        store.archived.insert(
+            "0.2.0".to_string(),
+            ArchivedPackage {
+                file: "setup.exe".to_string(),
+                // 合法 64 字节 hex 签名但不是内置公钥签的：复验必须 fail-closed。
+                signature: Some("00".repeat(64)),
+                verified: true,
+                size: 24,
+                downloaded_at: 1,
+            },
+        );
+        store::save(&layout, &store).unwrap();
+
+        let manager = UpdateManager::new(layout.clone(), noop_emit());
+        manager.set_current_version("0.1.6");
+        assert_eq!(manager.snapshot().phase, "ready");
+
+        let host = LauncherHost::with_layout(
+            layout.clone(),
+            noop_emit(),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        );
+        let err = manager
+            .prepare_install(&host)
+            .expect_err("台账 verified 但文件签名不符时必须拒绝安装");
+        assert_eq!(err.code, ErrorCode::TrustRequired.as_str());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
