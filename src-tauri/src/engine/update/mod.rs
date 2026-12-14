@@ -584,6 +584,11 @@ impl UpdateManager {
                 let signature = signature.unwrap_or_default();
                 match self.keyring.verify(&bytes, &signature) {
                     Ok(signer) => {
+                        // 校验窗口内玩家点了取消：不写归档、不进 ready，收敛回 idle。
+                        if self.cancel.load(Ordering::SeqCst) {
+                            self.finish_verify_cancelled(&version);
+                            return;
+                        }
                         let size = bytes.len() as u64;
                         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                         inner.store.archived.insert(
@@ -622,8 +627,13 @@ impl UpdateManager {
                         );
                     }
                     Err(err) => {
-                        // 验签失败：文件留在盘上供排查，但 verified=false，安装闸门必拒。
-                        self.fail_download(&version, err);
+                        // 取消优先于验签失败：玩家已主动取消，不把签名错误当终态弹失败面。
+                        if self.cancel.load(Ordering::SeqCst) {
+                            self.finish_verify_cancelled(&version);
+                        } else {
+                            // 验签失败：文件留在盘上供排查，但 verified=false，安装闸门必拒。
+                            self.fail_download(&version, err);
+                        }
                     }
                 }
                 let _ = report;
@@ -659,6 +669,27 @@ impl UpdateManager {
         }
         drop(inner);
         self.emit_state();
+    }
+
+    /// 校验阶段被取消：下载任务已结束但验签窗口内玩家点了取消。
+    /// 收敛回 idle、清活动标记，不写归档台账、不进 ready；已落盘文件留给
+    /// 下次下载的残留检测（未验签最终文件会被删除重下）或启动孤儿回收清理。
+    fn finish_verify_cancelled(&self, version: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.downloading = false;
+        inner.state.phase = "idle".to_string();
+        inner.state.version = None;
+        inner.state.received = 0;
+        inner.state.total = None;
+        inner.state.percent = None;
+        inner.state.error = None;
+        store::clear_progress(&mut inner.store);
+        if let Err(err) = store::save(&self.layout, &inner.store) {
+            eprintln!("[launcher] 校验阶段取消落盘失败：{}", err.message);
+        }
+        drop(inner);
+        self.emit_state();
+        eprintln!("[launcher] 更新包校验阶段被取消：version={version}");
     }
 
     fn set_phase(
