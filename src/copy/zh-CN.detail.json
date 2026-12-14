@@ -63,6 +63,9 @@
     "lastExit": "上次退出：{reason}",
     "verifyOk": "文件与清单一致",
     "verifyBad": "有 {count} 处与清单不一致",
+    "verifyRepair": "修复",
+    "verifyTechnical": "技术详情（{count}）",
+    "verifyRepairConfirm": "「{name}」将把异常文件恢复为原始版本，你改过的对应文件会被覆盖。继续？",
     "verifying": "校验中…",
     "verifyingSeconds": "校验中 {seconds} s",
     "finding": {

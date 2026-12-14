@@ -430,6 +430,23 @@ export default function InstanceView({
     }
   };
 
+  // 校验异常面板里的主动作：ready 的隔离实例走定向恢复（只动实例目录），
+  // 与 hero 里 incomplete 的整实例重建共用同一个 repair 命令，后端按状态分派。
+  const repairFromVerify = async () => {
+    if (!item) return;
+    if (!(await ask.confirm(f(detailCopy.verifyRepairConfirm, { name: item.name })))) return;
+    setBusy(true);
+    try {
+      await libraryApi.repair(instanceId);
+      await refreshTasks();
+      await refreshLibrary();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const remove = async () => {
     if (!item) return;
     if (!(await ask.confirm(f(detailCopy.removeConfirm, { name: item.name }), { danger: true })))
@@ -772,29 +789,54 @@ export default function InstanceView({
                   )}
                   {verify && <span className="muted">{formatDate(verify.checkedAt)}</span>}
                 </div>
+                {verify && !verify.ok && !running && !fileBusy && (
+                  <div className="row verify-actions">
+                    {item.isolation === 'overlay' && item.state === 'ready' ? (
+                      <button
+                        className="button compact primary"
+                        onClick={() => void repairFromVerify()}
+                        disabled={busy}
+                      >
+                        {busy ? detailCopy.repairing : detailCopy.verifyRepair}
+                      </button>
+                    ) : (
+                      <button
+                        className="button compact ghost"
+                        onClick={() => void openFolder('game')}
+                      >
+                        {detailCopy.section.openFolder}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
 
               {verify && verify.findings.length > 0 && (
-                <ul className="findings">
-                  {verify.findings.slice(0, 20).map((finding) => (
-                    <li key={`${finding.kind}:${finding.path}`}>
-                      <span className="mono">{finding.path}</span>
-                      <span className="muted">
-                        {' · '}
-                        {detailCopy.finding[finding.kind as keyof typeof detailCopy.finding] ??
-                          finding.kind}
-                      </span>
-                    </li>
-                  ))}
-                  {verify.findings.length > 20 && (
-                    <li className="muted">
-                      {f(detailCopy.findingsMore, {
-                        shown: 20,
-                        total: verify.findings.length,
-                      })}
-                    </li>
-                  )}
-                </ul>
+                <details className="findings-details">
+                  <summary className="muted">
+                    {f(detailCopy.verifyTechnical, { count: verify.findings.length })}
+                  </summary>
+                  <ul className="findings">
+                    {verify.findings.slice(0, 20).map((finding) => (
+                      <li key={`${finding.kind}:${finding.path}`}>
+                        <span className="mono">{finding.path}</span>
+                        <span className="muted">
+                          {' · '}
+                          {detailCopy.finding[finding.kind as keyof typeof detailCopy.finding] ??
+                            finding.kind}
+                        </span>
+                      </li>
+                    ))}
+                    {verify.findings.length > 20 && (
+                      <li className="muted">
+                        {f(detailCopy.findingsMore, {
+                          shown: 20,
+                          total: verify.findings.length,
+                        })}
+                      </li>
+                    )}
+                  </ul>
+                </details>
               )}
             </section>
 

@@ -1186,6 +1186,25 @@ body {
   background: none;
 }
 
+/* 技术清单默认折叠：玩家只看一句结论 + 一个动作，明细收进 summary。 */
+.findings-details {
+  margin: 0 var(--space-6) var(--space-5);
+}
+.findings-details > summary {
+  cursor: pointer;
+  user-select: none;
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--color-border-subtle);
+}
+.findings-details .findings {
+  margin: var(--space-2) 0 0;
+  padding: var(--space-2) 0 0;
+  border-top: 0;
+}
+.verify-actions {
+  padding-top: var(--space-1);
+}
+
 /* ------------------------------- 实例列表 ------------------------------- */
 /* 一行一个实例：色标 + 名称/元信息 + 右侧动作。
    启动器一天要开十几次，等距密集列表比大留白卡片更好扫——一屏能看完全部实例。 */
