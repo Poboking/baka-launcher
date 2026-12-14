@@ -347,7 +347,7 @@
     "live": "实时",
     "jumpLatest": "回到最新",
     "exported": "日志已导出到 {path}",
-    "pages": "{count} 页",
+    "pages": "输出 {count} 路",
     "exitCode": "退出码 {code}",
     "export": "导出日志"
   },

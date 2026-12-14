@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { logs as logApi } from '../../api/client';
 import type { GameLog, LogPage, LogSession } from '../../api/types';
 import Loading from '../../components/Loading';
-import { copy, f } from '../../copy';
+import { copy, errorDetail, errorHeadline, f } from '../../copy';
 import { formatBytes, formatDate } from '../../lib/format';
 import { notify, reportFrom } from '../../store/launcher';
 
@@ -33,6 +33,13 @@ export default function LogsPanel({
   const [sessionsFailed, setSessionsFailed] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [page, setPage] = useState<LogPage | null>(null);
+  /** 会话正文读取失败（文件被独占、日志目录异常）：原地错误卡，不卡在无限 Loading。 */
+  const [pageError, setPageError] = useState<{
+    code?: string;
+    message?: string;
+    detail?: string | null;
+  } | null>(null);
+  const [pageRetry, setPageRetry] = useState(0);
   const [gameLog, setGameLog] = useState<GameLog | null>(null);
   const [stream, setStream] = useState<'stdout' | 'stderr'>('stdout');
   const bodyRef = useRef<HTMLPreElement | null>(null);
@@ -78,24 +85,29 @@ export default function LogsPanel({
   useEffect(() => {
     if (!selected) {
       setPage(null);
+      setPageError(null);
       return;
     }
     // 换了会话先把上一份文本放下：不然新会话选中后到新页回来之前，屏幕上还是
     // 上一次的正文（标题写着 B、内容是 A），实时块也会继续往那份旧文本上叠。
     setPage((current) => (current && current.session.id === selected ? current : null));
+    setPageError(null);
     let cancelled = false;
     void (async () => {
       try {
         const next = await logApi.read(selected);
         if (!cancelled) setPage(next);
       } catch (raw) {
-        if (!cancelled) reportFrom(raw);
+        if (!cancelled) {
+          // 原处错误卡 + 折叠技术详情；不再弹全局通知，避免同一件事报两遍。
+          setPageError(raw as { code?: string; message?: string; detail?: string | null });
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [selected, revision]);
+  }, [selected, revision, pageRetry]);
 
   const exportLog = async () => {
     try {
@@ -113,8 +125,12 @@ export default function LogsPanel({
     if (node) node.scrollTop = node.scrollHeight;
   };
 
+  const retryPage = () => setPageRetry((n) => n + 1);
+
   const chunk = page?.chunks.find((item) => item.stream === stream) ?? null;
   const snapshot = chunk?.text ?? '';
+  // 零会话且没有游戏日志时不渲染空的两栏盒子：空态由上方「还没有运行记录」承担。
+  const showLayout = (sessions?.length ?? 0) > 0 || gameLog !== null;
 
   // 选中流的变化以快照为基线：先看历史，再往上叠实时块。
   useEffect(() => {
@@ -210,6 +226,7 @@ export default function LogsPanel({
         <div className="empty-inline">{copy.logs.empty}</div>
       )}
 
+      {showLayout && (
       <div className="log-layout">
         {sessions !== null && sessions.length > 0 && (
           <ul className="log-sessions">
@@ -241,6 +258,18 @@ export default function LogsPanel({
         )}
 
         <div className="log-body">
+          {pageError && (
+            <div className="empty-inline log-error" role="alert">
+              <div>{errorHeadline(pageError)}</div>
+              <details className="detail">
+                <summary>{copy.misc.details}</summary>
+                <pre>{errorDetail(pageError)}</pre>
+              </details>
+              <button type="button" className="button ghost tiny" onClick={retryPage}>
+                {copy.actions.retry}
+              </button>
+            </div>
+          )}
           {page?.truncated && <div className="log-hint">{copy.logs.truncated}</div>}
           {/* Emuera 这类 GUI 运行时 stdout 恒空：别摆一个空盒子，直接把游戏自己的日志铺在这里。 */}
           {!text && gameLog && (
@@ -253,7 +282,7 @@ export default function LogsPanel({
               </pre>
             </>
           )}
-          {!text && !gameLog && selected && (
+          {!pageError && !text && !gameLog && selected && (
             page ? (
               <div className="empty-inline">{copy.logs.sessionEmpty}</div>
             ) : (
@@ -288,6 +317,7 @@ export default function LogsPanel({
           )}
         </div>
       </div>
+      )}
 
       {gameLog && text.length > 0 && (
         <div className="stack">
