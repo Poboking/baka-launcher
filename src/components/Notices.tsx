@@ -8,9 +8,10 @@
  * 但一个是"刚才那件事的结果"（会自己走），一个是"现在这台机器有毛病"（要玩家关）。
  *
  * 工坊更新提醒是唯一的常驻纸条：它不进自动消失的 `notice` store，计数来自
- * `store/workshopUpdates`；点击只跳到工坊视图，不造模态流程。
+ * `store/workshopUpdates`；点主体跳到工坊视图，右侧关闭钮只在本次会话抑制同一条
+ * （按 checkedAt 区分），不造模态流程。
  */
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { dismissNotice, holdNotice, releaseNotice, useNotices } from '../store/notice';
 import {
   initWorkshopUpdates,
@@ -23,25 +24,41 @@ export default function Notices({ onOpenWorkshop }: { onOpenWorkshop?: () => voi
   const { items } = useNotices();
   const workshop = useWorkshopUpdates();
   const workshopCount = workshopUpdateCount(workshop);
+  // 关闭只在本次会话抑制同一条结论（按 checkedAt 区分）；新检查拿到更新的 checkedAt 后可再出现。
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
 
   // 启动只读宿主落盘结论并挂完成事件；不主动发起检查（冷启动零网络）。
   useEffect(() => {
     initWorkshopUpdates();
   }, []);
 
-  if (items.length === 0 && workshopCount === 0) return null;
+  const workshopCheckedAt = workshop?.checkedAt ?? null;
+  const workshopVisible =
+    workshopCount > 0 && workshopCheckedAt !== null && dismissedAt !== workshopCheckedAt;
+
+  if (items.length === 0 && !workshopVisible) return null;
 
   return (
     <div className="toasts" role="status" aria-live="polite">
-      {workshopCount > 0 && onOpenWorkshop && (
-        <button
-          type="button"
-          className="toast is-info"
-          onClick={onOpenWorkshop}
-          aria-label={f(copy.notice.workshopUpdates, { count: workshopCount })}
-        >
-          {f(copy.notice.workshopUpdates, { count: workshopCount })}
-        </button>
+      {workshopVisible && onOpenWorkshop && workshop && (
+        <div className="toast is-info toast-workshop">
+          <button
+            type="button"
+            className="toast-main"
+            onClick={onOpenWorkshop}
+            aria-label={f(copy.notice.workshopUpdates, { count: workshopCount })}
+          >
+            {f(copy.notice.workshopUpdates, { count: workshopCount })}
+          </button>
+          <button
+            type="button"
+            className="toast-close"
+            aria-label={copy.actions.close}
+            onClick={() => setDismissedAt(workshop.checkedAt)}
+          >
+            ×
+          </button>
+        </div>
       )}
       {items.map((notice) => (
         <button

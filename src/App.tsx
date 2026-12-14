@@ -26,7 +26,12 @@ import {
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
 import Notices from './components/Notices';
-import { checkWorkshopUpdates } from './store/workshopUpdates';
+import {
+  checkWorkshopUpdates,
+  useWorkshopUpdateDot,
+  useWorkshopUpdates,
+  workshopUpdateCount,
+} from './store/workshopUpdates';
 import TooltipLayer from './components/Tooltip';
 import ContextMenuLayer from './components/ContextMenu';
 import { useTheme } from './theme/ThemeProvider';
@@ -163,6 +168,10 @@ export default function App() {
   const updateStore = useUpdateStore();
   const updateDot = selectUpdateDot(updateStore);
   const updateVersion = selectUpdateVersion(updateStore);
+  // 工坊 rail 红点：订阅全局更新结论，已读状态在 store 内持久化（进工坊不自动灭）。
+  const workshopState = useWorkshopUpdates();
+  const workshopCount = workshopUpdateCount(workshopState);
+  const workshopDot = useWorkshopUpdateDot();
   const { state: frameState, act: frameAct } = useWindowState();
 
   /**
@@ -447,10 +456,20 @@ export default function App() {
           <IconLibrary />
         </button>
         <button
-          className={route.kind === 'workshop' ? 'rail-item is-active' : 'rail-item'}
+          className={[
+            'rail-item',
+            route.kind === 'workshop' ? 'is-active' : '',
+            workshopDot ? 'has-dot is-update' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
           aria-current={route.kind === 'workshop'}
-          aria-label={copy.nav.workshop}
-          data-tip={copy.nav.workshop}
+          aria-label={
+            workshopDot ? f(copy.notice.workshopUpdates, { count: workshopCount }) : copy.nav.workshop
+          }
+          data-tip={
+            workshopDot ? f(copy.notice.workshopUpdates, { count: workshopCount }) : copy.nav.workshop
+          }
           data-tip-pos="right"
           onClick={() => navigate({ kind: 'workshop' })}
         >

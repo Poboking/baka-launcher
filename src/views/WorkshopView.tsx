@@ -28,6 +28,12 @@ import {
   useProcess,
   useTasks,
 } from '../store/launcher';
+import {
+  markWorkshopUpdatesSeen,
+  useWorkshopUpdateDot,
+  useWorkshopUpdates,
+  type WorkshopPackageUpdate,
+} from '../store/workshopUpdates';
 
 type Busy = 'add' | 'sync' | 'search' | 'install' | null;
 
@@ -182,6 +188,7 @@ function PackageRow({
   item,
   installed,
   update,
+  globalUpdate,
   canInstall,
   onInstall,
   onUninstall,
@@ -191,6 +198,8 @@ function PackageRow({
   item: WorkshopPackage;
   installed?: InstalledContent;
   update?: WorkshopUpdate;
+  /** 跨实例全局检查结论：命中当前行时给琥珀点标记，与库页 is-update 同一套语言。 */
+  globalUpdate?: WorkshopPackageUpdate;
   canInstall: boolean;
   onInstall: () => void;
   onUninstall: () => void;
@@ -213,6 +222,11 @@ function PackageRow({
           {update && (
             <span className="pill state-running">
               {f(copy.workshop.update, { version: update.availableVersion })}
+            </span>
+          )}
+          {globalUpdate && (
+            <span className="inst-state is-update" data-tip={copy.library.updateAvailableTip}>
+              {copy.library.updateAvailable}
             </span>
           )}
         </div>
@@ -306,6 +320,14 @@ export default function WorkshopView() {
   // 索引里可能上千个包：先画 60 行，玩家要更多再给他。200 行一次铺满只在拖慢首帧。
   const [visible, setVisible] = useState(VISIBLE_STEP);
   const ask = useAsk();
+
+  // 跨实例全局更新结论（宿主落盘 + 事件）：工坊页据此列出具体可更新包，不做轮询。
+  const workshopState = useWorkshopUpdates();
+  const workshopDot = useWorkshopUpdateDot();
+  const globalUpdates = useMemo(
+    () => (workshopState?.updates ?? []).filter((update) => update.status === 'update_available'),
+    [workshopState],
+  );
 
   // 目标实例在跑的时候装包 = 往正被进程占用的目录里写文件。内容包页早就拦了，这里不能放行。
   const targetProcess = useProcess(instanceId || null);
@@ -577,6 +599,33 @@ export default function WorkshopView() {
     return map;
   }, [updates]);
 
+  const globalById = useMemo(() => {
+    const map = new Map<string, WorkshopPackageUpdate>();
+    for (const update of globalUpdates) map.set(update.packageId, update);
+    return map;
+  }, [globalUpdates]);
+
+  /**
+   * 全局结论里的包，只有在当前「实例 + 源 + 搜索结果 + 单实例更新结论」都对得上时
+   * 才给一键更新；对不上就只给明确下一步，不造一颗按不动的按钮。
+   */
+  const actionableGlobal = useCallback(
+    (packageId: string): WorkshopPackage | undefined => {
+      if (!instanceId || !active) return undefined;
+      const pkg = packages?.find((item) => item.id === packageId);
+      if (!pkg || !updatesById.has(packageId)) return undefined;
+      return pkg;
+    },
+    [instanceId, active, packages, updatesById],
+  );
+
+  /** 全局结论跨实例、不带源/实例归属；当前上下文接不上时给玩家一句能照做的下一步。 */
+  const globalNextStep = useCallback((): string => {
+    if (!instanceId) return copy.workshop.globalPickInstance;
+    if (!active) return copy.workshop.globalPickSource;
+    return copy.workshop.globalSwitchContext;
+  }, [instanceId, active]);
+
   return (
     <div className="view">
       <header className="view-head">
@@ -629,6 +678,57 @@ export default function WorkshopView() {
           onDone={(sourceId) => void afterSourceAdded(sourceId)}
           onCancel={() => setAdding(false)}
         />
+      )}
+
+      {globalUpdates.length > 0 && (
+        <section
+          className="workshop-updates"
+          aria-label={f(copy.workshop.globalUpdatesTitle, { count: globalUpdates.length })}
+        >
+          <div className="workshop-updates-head">
+            <span className="inst-state is-update">
+              {f(copy.workshop.globalUpdatesTitle, { count: globalUpdates.length })}
+            </span>
+            {workshopDot && (
+              <button
+                type="button"
+                className="button ghost tiny"
+                onClick={() => markWorkshopUpdatesSeen()}
+              >
+                {copy.workshop.ackKnown}
+              </button>
+            )}
+          </div>
+          <ul className="workshop-updates-list">
+            {globalUpdates.map((update) => {
+              const matched = actionableGlobal(update.packageId);
+              return (
+                <li key={update.packageId} className="workshop-update-row">
+                  <span className="inst-state is-update" aria-hidden="true" />
+                  <span className="mono workshop-update-id">{update.packageId}</span>
+                  <span className="muted">
+                    {update.installedVersion}
+                    {update.latestVersion ? ` → ${update.latestVersion}` : ''}
+                  </span>
+                  <span className="workshop-update-action">
+                    {matched ? (
+                      <button
+                        type="button"
+                        className="button tiny"
+                        disabled={busy !== null || targetLive}
+                        onClick={() => void install(matched)}
+                      >
+                        {copy.actions.apply}
+                      </button>
+                    ) : (
+                      <span className="muted">{globalNextStep()}</span>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       )}
 
       {sources.length > 1 && (
@@ -747,6 +847,7 @@ export default function WorkshopView() {
               item={item}
               installed={installedById.get(item.id)}
               update={updatesById.get(item.id)}
+              globalUpdate={globalById.get(item.id)}
               canInstall={Boolean(instanceId)}
               target={instances.find((item: InstanceDto) => item.id === instanceId)?.name}
               busy={busy !== null || targetLive}
