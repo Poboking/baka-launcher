@@ -458,9 +458,10 @@ fn snake_variant(
 /// 两个变体共用同一个 `name`，前端按名字分组 → 一个卡片里两个「版本」。
 /// 只剩全量素材 / 轻量立绘两种：都带代码库，装完即可启动，不存在「仅代码」这种半成品。
 ///
-/// `size` 写的是「代码 + 素材」的实测量：2026-12-14 逐包下载对过，
+/// `size` 只写素材与代码合起来的实测量：2026-12-14 逐包下载对过，
 /// 代码包 98,459,775 B + 全量素材 839,486,076 B ≈ 938 MB；
 /// 代码包 + BGI 素材 220 MB ≈ 319 MB。写小了玩家会以为下错了东西。
+/// 「代码 + 素材」这种构成由 `parts` 的 label 说，不在这里重复一遍。
 fn snake_entries(heads: &SnakeHeads) -> Vec<CatalogEntryDto> {
     // 素材包同样按 commit 钉：没钉到就用分支地址，那一支这次不承诺内容固定。
     let full_assets = heads
@@ -478,7 +479,7 @@ fn snake_entries(heads: &SnakeHeads) -> Vec<CatalogEntryDto> {
             "eratw-snake-full",
             "蛇版 · 全量素材",
             "全量素材：立绘、差分、背景与音效一次装齐。",
-            "代码 + 素材 938 MB",
+            "938 MB",
             (full_assets, "全量素材", "resources"),
             heads,
         ),
@@ -486,7 +487,7 @@ fn snake_entries(heads: &SnakeHeads) -> Vec<CatalogEntryDto> {
             "eratw-snake-lite",
             "蛇版 · 轻量立绘",
             "只带 BGI 立绘与通用背景，体积约为全量版的三分之一。",
-            "代码 + 素材 319 MB",
+            "319 MB",
             (lite_assets, "BGI 立绘", "resources/BGI"),
             heads,
         ),
@@ -522,17 +523,25 @@ async fn gitgud_head(
     head_from(first.get("id")?.as_str()?, first.get("committed_date")?.as_str()?)
 }
 
+/// GitHub 取 HEAD 走 atom 而不是 REST API：api.github.com 有 60 次/小时的匿名限额，
+/// 一小时内反复刷新清单就会撞 403（实测就是这么丢的 lite 的 commit）。atom 无需鉴权、
+/// 国内也到得了，只要解析第一个 `<entry>`。
 async fn github_head(client: &reqwest::Client, repo: &str, branch: &str) -> Option<SnakeHead> {
-    let url = format!("https://api.github.com/repos/{repo}/commits?sha={branch}&per_page=1");
+    let url = format!("https://github.com/{repo}/commits/{branch}.atom");
     let body = get_text(client, &url).await?;
-    let root: serde_json::Value = serde_json::from_str(&body).ok()?;
-    let first = root.as_array()?.first()?;
-    let stamp = first
-        .get("commit")?
-        .get("committer")?
-        .get("date")?
-        .as_str()?;
-    head_from(first.get("sha")?.as_str()?, stamp)
+    atom_head(&body)
+}
+
+/// 从 atom feed 里取第一条提交的 sha 与时间。
+fn atom_head(body: &str) -> Option<SnakeHead> {
+    let entry = body.split("<entry>").nth(1)?;
+    let marker = entry.find("Grit::Commit/")? + "Grit::Commit/".len();
+    let sha: String = entry[marker..]
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
+    let stamp = entry.split("<updated>").nth(1)?.split("</updated>").next()?;
+    head_from(&sha, stamp.trim())
 }
 
 /// 只要 40 位 sha + 可解析日期；别的形状一律当没取到 —— 半个 sha 拼出来的地址是 404。
@@ -1135,6 +1144,11 @@ mod tests {
             "一支 HEAD 都没取到时不编造更新时间"
         );
         assert!(head_from("abc", "2026-12-01T00:00:00Z").is_none(), "短 sha 不能拼地址");
+        // 走 atom 而不是 REST：api.github.com 的匿名限额会把 lite 那一支的 pin 静默丢掉。
+        let feed = r#"<feed><entry><id>tag:github.com,2008:Grit::Commit/9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293</id><updated>2026-11-17T07:12:00Z</updated></entry><entry><id>tag:github.com,2008:Grit::Commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</id><updated>2026-11-10T00:00:00Z</updated></entry></feed>"#;
+        let head = atom_head(feed).expect("第一条 entry 要能解出来");
+        assert_eq!(head.sha, "9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293");
+        assert_eq!(head.day, "2026-11-17");
     }
 
     // 风险：实测不可玩的条目（没有 ERB 的 Electron 壳）又漏回清单里，玩家下完只得到
