@@ -14,8 +14,14 @@ use super::*;
 pub async fn launcher_window_ready(
     app: tauri::AppHandle,
     background: Option<String>,
+    perf: Option<crate::perf::FrontendPerfPayload>,
     state: State<'_, Arc<LauncherHost>>,
 ) -> LauncherResult<()> {
+    // 前端首帧分段随握手一次性附带；BAKA_PERF 关闭时 perf 模块直接忽略，不产生日志。
+    if let Some(payload) = perf.as_ref() {
+        crate::perf::log_frontend(payload);
+    }
+    crate::perf::mark("frontend_ready");
     // 首帧已提交、窗口即将显示：后台 Io 通道跑一次前端资源自更新检查。
     // 只更新 current.json 指针（下次启动生效），不阻塞 show、不 reload、不退出。
     crate::engine::assets_autoupdate::spawn_background_check(

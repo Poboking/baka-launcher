@@ -26,6 +26,7 @@ import type {
   TaskDto,
 } from '../api/types';
 import { copy, f, kindText } from '../copy';
+import { markStartup } from '../lib/startup-perf';
 import { notify } from './notice';
 
 /** 各面板（日志/存档/工坊）都要发同一种提示，统一从 store 出去，别各自 import notice。 */
@@ -374,6 +375,7 @@ export async function bootstrap() {
 
   try {
     applySnapshot(await snapshotApi.get());
+    markStartup('bootstrap_snapshot');
   } catch {
     // 老宿主或浏览器夹具没有快照命令：退回逐项拉取，语义仍然一致。
     await Promise.all([refreshLibrary(), refreshProcesses(), refreshTasks()]);

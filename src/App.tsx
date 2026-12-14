@@ -63,6 +63,7 @@ import {
 } from './lib/updater';
 import { frameSupported, primeMinimize, useWindowState } from './lib/window';
 import { motionOn } from './lib/motion';
+import { markStartup } from './lib/startup-perf';
 import brand from './assets/brand.png';
 
 const LibraryView = lazy(() => import('./views/LibraryView'));
@@ -302,12 +303,14 @@ export default function App() {
       : f(copy.theme.switch, { name: prefName });
 
   useEffect(() => {
+    markStartup('app_mount');
     // 窗口以 visible:false 起步：等到 React 首帧真的画到屏上才亮窗，而不是干等任务栏。
     // 不等数据——库页有骨架/占位，先看见界面比先看见数据重要；宿主那 1 秒兜底只管前端崩掉的情况。
     let shown = false;
     const show = () => {
       if (shown) return;
       shown = true;
+      markStartup('app_show_invoke');
       void processApi.ready().catch(() => undefined);
     };
     const frame = requestAnimationFrame(() => requestAnimationFrame(show));

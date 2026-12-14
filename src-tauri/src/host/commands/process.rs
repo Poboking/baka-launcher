@@ -61,6 +61,7 @@ pub fn launcher_app_close(app: tauri::AppHandle) {
 /// 正常路径走这里，别让玩家对着任务栏白等那一秒。
 #[tauri::command]
 pub fn launcher_app_show(app: tauri::AppHandle) {
+    crate::perf::mark("app_show");
     if let Some(window) = tauri::Manager::get_webview_window(&app, "main") {
         let _ = window.show();
     }

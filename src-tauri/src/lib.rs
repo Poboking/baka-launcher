@@ -3,6 +3,7 @@ mod core;
 mod engine;
 mod games;
 mod host;
+mod perf;
 mod platform;
 
 // 构建期资源包工具（src/bin/pack-assets.rs）共用 engine::assets 的校验/哈希纯函数。
@@ -50,16 +51,20 @@ fn install_crypto_provider() {
 /// 纯组装入口：setup 在 `bootstrap`，命令面在 `host`，这里只把它们接起来。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 启动分段零点：BAKA_PERF 开启时在此打印 anchor；关闭时仅一次原子读。
+    crate::perf::mark("rust_entry");
     // 单实例判定必须早于一切 Tauri 装配：第二进程只通知首实例激活后立即退出，
     // 不建窗口、不解析数据根、不跑 setup，因此不会写台账、不会起进程监控与任务队列。
     let activation = match crate::platform::single_instance::acquire() {
         crate::platform::single_instance::Decision::Secondary => return,
         crate::platform::single_instance::Decision::Primary(channel) => channel,
     };
+    crate::perf::mark("single_instance_done");
     // reqwest 用的是 `rustls-no-provider`：进程里没人先装 provider 时，第一次建 client
     // 会 panic（真机冷启动 90s 后台查更新就撞上过）。这里装一次，比在每个调用点都记着
     // 装一遍可靠——漏一处就是一个只在特定启动顺序下才炸的崩溃。
     install_crypto_provider();
+    crate::perf::mark("crypto_provider_done");
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         // 自更新检查/下载/验签/安装全部在本进程的 engine::update 内完成（唯一信任根是

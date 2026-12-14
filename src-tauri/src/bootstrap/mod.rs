@@ -15,6 +15,7 @@ use crate::platform;
 
 /// `tauri::Builder::setup` 的全部内容。
 pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    crate::perf::mark("setup_enter");
     let app_dir = app
         .path()
         .app_data_dir()
@@ -64,6 +65,9 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if !app.manage(std::sync::Arc::new(host::genie::GenieState::default())) {
         crate::blog!("[setup] 最小化动画状态重复登记");
     }
+    // 宿主装配完成（数据根解析、Host 构建、恢复、运行时登记、热更资源解析、manage）；
+    // 下一段就是 WebView2 原生初始化（窗口 build），实测独占墙钟大头。
+    crate::perf::mark("bootstrap_done");
 
     create_main_window(app, &webview_cache, &active_assets)?;
 
@@ -71,6 +75,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     attach_geometry_memory(app);
     spawn_show_fallback(app);
     drop_legacy_webview_cache(app);
+    crate::perf::mark("setup_done");
     Ok(())
 }
 
@@ -91,9 +96,12 @@ fn create_main_window(
         .cloned()
         .ok_or("窗口配置缺失：tauri.conf.json 里没有 main 窗口")?;
     std::fs::create_dir_all(webview_cache)?;
+    crate::perf::mark("window_build_start");
     let window = tauri::WebviewWindowBuilder::from_config(app, &config)?
         .data_directory(webview_cache.to_path_buf())
         .build()?;
+    // WebView2 控制器/原生窗口初始化完成；这一段在真机上独占 1.5–1.8 s 墙钟。
+    crate::perf::mark("window_build_done");
 
     if active_assets.source == "hot" {
         // 平台入口形态由 platform 统一给出（Windows 为 http://baka.localhost）。
@@ -107,6 +115,7 @@ fn create_main_window(
             Err(err) => crate::blog!("[setup] 热更资源 URL 非法，保留内嵌 dist：{err}"),
         }
     }
+    crate::perf::mark("window_navigate_done");
     Ok(())
 }
 
