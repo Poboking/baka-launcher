@@ -36,6 +36,7 @@ use crate::engine::transaction;
 use crate::engine::trust;
 use crate::engine::{iso_now, LauncherHost};
 
+mod assets;
 mod catalog;
 mod content;
 mod games;
@@ -51,6 +52,7 @@ mod update;
 mod window;
 mod workshop;
 
+pub use assets::*;
 pub use catalog::*;
 pub use content::*;
 pub use games::*;

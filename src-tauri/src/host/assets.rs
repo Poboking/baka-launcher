@@ -5,10 +5,9 @@
 
 use std::sync::Arc;
 
-use tauri::{Manager, State, UriSchemeContext};
+use tauri::{Manager, UriSchemeContext};
 
-use crate::core::error::{internal, LauncherResult};
-use crate::engine::assets::{self, AssetsState, InstallReport};
+use crate::engine::assets;
 use crate::engine::LauncherHost;
 
 /// 注册 `baka://` 协议。Windows 下自定义协议实际源为 `http://baka.localhost`
@@ -60,39 +59,3 @@ fn protocol_error(status: u16, message: &str) -> tauri::http::Response<Vec<u8>> 
         .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
 }
 
-#[tauri::command]
-pub async fn launcher_assets_state(
-    state: State<'_, Arc<LauncherHost>>,
-) -> LauncherResult<AssetsState> {
-    let root = state.inner().layout.root().to_path_buf();
-    let result = tauri::async_runtime::spawn_blocking(move || Ok(assets::state(&root)))
-        .await
-        .map_err(|e| internal("读取前端资源状态失败").detail(e.to_string()))?;
-    result
-}
-
-#[tauri::command]
-pub async fn launcher_assets_apply(
-    state: State<'_, Arc<LauncherHost>>,
-    package_path: String,
-) -> LauncherResult<InstallReport> {
-    let root = state.inner().layout.root().to_path_buf();
-    let result = tauri::async_runtime::spawn_blocking(move || {
-        let keys = assets::load_trusted_keys(&root)?;
-        assets::install_package(&root, std::path::Path::new(&package_path), &keys)
-    })
-    .await
-    .map_err(|e| internal("安装前端资源失败").detail(e.to_string()))?;
-    result
-}
-
-#[tauri::command]
-pub async fn launcher_assets_rollback(
-    state: State<'_, Arc<LauncherHost>>,
-) -> LauncherResult<AssetsState> {
-    let root = state.inner().layout.root().to_path_buf();
-    let result = tauri::async_runtime::spawn_blocking(move || assets::rollback(&root))
-        .await
-        .map_err(|e| internal("回滚前端资源失败").detail(e.to_string()))?;
-    result
-}

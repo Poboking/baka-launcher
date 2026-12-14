@@ -140,9 +140,9 @@ host::commands::launcher_update_check,
             host::commands::launcher_update_skip,
             host::commands::launcher_update_install,
             host::commands::launcher_update_rollback,
-            host::assets::launcher_assets_state,
-            host::assets::launcher_assets_apply,
-            host::assets::launcher_assets_rollback,
+            host::commands::launcher_assets_state,
+            host::commands::launcher_assets_apply,
+            host::commands::launcher_assets_rollback,
         ])
         .run(tauri::generate_context!())
         .expect("Baka Launcher 启动失败");
