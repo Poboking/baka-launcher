@@ -65,12 +65,23 @@ fn run_install(
     }
     dto.state = "running".to_string();
     dto.started_at = Some(iso_now());
+    // 需要内置引擎的条目第一步是备运行时，开头就报对阶段：否则任务中心先闪一条
+    // 「正在下载安装包 0/0」，玩家会以为下载已经开始了。
+    let engine_first = crate::engine::catalog::needs_engine(&entry);
     dto.progress = Some(TaskProgressDto {
         done: 0,
         total: 0,
         unit: "bytes".to_string(),
-        message: "正在下载安装包".to_string(),
-        message_key: "installDownloading".to_string(),
+        message: if engine_first {
+            "正在准备游戏程序".to_string()
+        } else {
+            "正在下载安装包".to_string()
+        },
+        message_key: if engine_first {
+            "installEngine".to_string()
+        } else {
+            "installDownloading".to_string()
+        },
     });
     store_task(&host, dto.clone());
 
@@ -102,6 +113,26 @@ fn run_install(
             return Err(internal("该条目缺少游戏本体包"));
         }
         parts.sort_by_key(|part| part.into.is_some());
+
+        // 已知自带 .NET 壳启动器的条目：运行时**先于**游戏包就位。引擎拉不动时
+        // 一行游戏流量都不烧；缓存已完整时这段彻底静默，不会多出一个 0% 的条。
+        if crate::engine::catalog::needs_engine(&entry) {
+            let progress_task = Arc::new(Mutex::new(dto.clone()));
+            let progress_last = Mutex::new(std::time::Instant::now());
+            let progress_host = host.clone();
+            let progress = |done: u64, total: u64| {
+                report_bounded_progress(
+                    &progress_host,
+                    &progress_task,
+                    &progress_last,
+                    done,
+                    total,
+                    "installEngine",
+                    "正在准备游戏程序",
+                );
+            };
+            crate::engine::runtime_pack::ensure(&host.layout, &cancel, &progress)?;
+        }
 
         let client = install::client()?;
         // 多包时进度是累计的：第 2 个包的 300 MB 不会让进度条从 100% 倒回 0。
@@ -204,12 +235,26 @@ fn run_install(
                     dto.progress = Some(TaskProgressDto {
                         done: 0,
                         total: 0,
-                        unit: "files".to_string(),
-                        message: "正在准备内置运行时".to_string(),
+                        unit: "bytes".to_string(),
+                        message: "正在准备游戏程序".to_string(),
                         message_key: "installEngine".to_string(),
                     });
                     emit_task(&host, &dto);
-                    crate::engine::runtime_pack::inject(&host.layout, &root, &cancel)?
+                    let progress_task = Arc::new(Mutex::new(dto.clone()));
+                    let progress_last = Mutex::new(std::time::Instant::now());
+                    let progress_host = host.clone();
+                    let progress = |done: u64, total: u64| {
+                        report_bounded_progress(
+                            &progress_host,
+                            &progress_task,
+                            &progress_last,
+                            done,
+                            total,
+                            "installEngine",
+                            "正在准备游戏程序",
+                        );
+                    };
+                    crate::engine::runtime_pack::inject(&host.layout, &root, &cancel, &progress)?
                 }
             };
             profile.executable.relative_path = probed;

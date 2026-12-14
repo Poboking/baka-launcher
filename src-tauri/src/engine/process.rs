@@ -255,6 +255,25 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
     // 细分读数：玩家感知到的「点了没反应」只有两处来源，要么是我们在这几行里做事，
     // 要么是 CreateProcess 之后游戏自己初始化。分开计时，别再靠猜。
     let clock = Instant::now();
+    let mut working = instance.clone();
+    // 记录里的启动程序不见了（被清理工具删掉、或旧版本装成了作者自带的壳）：
+    // 用内置引擎补位再启动，玩家只看到「启动」成功，不用去学什么叫运行时。
+    // 只写 overlay 这个写域，只读基座一个字都不动；换引擎后旧参数一并作废。
+    if working.isolation == "overlay" {
+        let root = working.game_root(&host.layout)?;
+        let recorded = super::paths::resolve_relative(&root, &working.executable.relative_path).ok();
+        if recorded.as_ref().map(|path| path.is_file()) != Some(true) {
+            working.executable.relative_path =
+                super::runtime_pack::inject_silent(&host.layout, &root)?;
+            working.executable.args.clear();
+            working.executable_trust = None;
+            eprintln!(
+                "[launcher] 启动程序缺失，已补内置引擎（instance={}）",
+                working.id
+            );
+        }
+    }
+    let instance = &working;
     let game_root = instance.game_root(&host.layout)?;
     let exe = resolve_executable(instance, &game_root)?;
     let at_exe = clock.elapsed();

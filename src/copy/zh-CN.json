@@ -342,7 +342,7 @@
     "installDownloading": "正在下载安装包",
     "installVerifying": "正在校验安装包",
     "installPreparing": "正在准备游戏文件",
-    "installEngine": "正在准备内置运行时",
+    "installEngine": "正在准备游戏程序",
     "installDone": "安装包已就绪",
     "installCancelled": "已取消",
     "cancelling": "正在取消",

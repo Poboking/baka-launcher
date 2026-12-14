@@ -62,7 +62,14 @@ fn intact(dir: &Path) -> bool {
 }
 
 /// 确保缓存里有完整的一份引擎，返回缓存目录。已完整时零网络。
-pub fn ensure(layout: &LauncherLayout, cancel: &AtomicBool) -> LauncherResult<PathBuf> {
+///
+/// `progress` 收到的是**整份运行时**的字节进度（已缓存的文件也算进去），
+/// 所以界面上的条只前进不回退，两段下载之间不会跳。
+pub fn ensure(
+    layout: &LauncherLayout,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> LauncherResult<PathBuf> {
     let dir = cache_dir(layout);
     if intact(&dir) {
         return Ok(dir);
@@ -70,7 +77,8 @@ pub fn ensure(layout: &LauncherLayout, cancel: &AtomicBool) -> LauncherResult<Pa
     std::fs::create_dir_all(&dir)
         .map_err(|err| crate::core::error::io_failure("创建运行时目录", &dir, &err))?;
     let client = crate::engine::install::client()?;
-    let noop = |_: u64, _: u64| {};
+    let total: u64 = FILES.iter().map(|file| file.bytes).sum();
+    let mut offset = 0u64;
     for file in FILES {
         let dest = dir.join(file.name);
         // 半截文件（上次取消/断电）先清掉：`download` 遇到已存在的目标会直接拒绝。
@@ -80,23 +88,35 @@ pub fn ensure(layout: &LauncherLayout, cancel: &AtomicBool) -> LauncherResult<Pa
             }
         }
         if std::fs::metadata(&dest).is_ok() {
+            offset += file.bytes;
             continue;
         }
+        let base = offset;
+        let this = |done: u64, got_total: u64| {
+            // 单个文件的自报总量不可信（重定向/续传），一律按它自己的固定长度折算。
+            let scaled = if got_total == 0 {
+                0
+            } else {
+                done.saturating_mul(file.bytes) / got_total
+            };
+            progress(base + scaled.min(file.bytes), total);
+        };
         tauri::async_runtime::block_on(crate::engine::download::download(
             &client,
             file.url,
             &dest,
             Some(file.sha1),
             cancel,
-            &noop,
+            &this,
         ))
         .map_err(|err| {
             LauncherErrorDto::new(
                 ErrorCode::RuntimeMissing,
-                "下载内置运行时失败，检查网络后重试",
+                "准备游戏程序失败，检查网络后重试",
             )
             .detail(err.message)
         })?;
+        offset += file.bytes;
     }
     if !intact(&dir) {
         return Err(fail("内置运行时文件不完整").detail(dir.display().to_string()));
@@ -111,10 +131,17 @@ pub fn inject(
     layout: &LauncherLayout,
     root: &Path,
     cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> LauncherResult<String> {
-    let cache = ensure(layout, cancel)?;
+    let cache = ensure(layout, cancel, progress)?;
     place(&cache, root)?;
     Ok(ENGINE_EXE.to_string())
+}
+
+/// 不需要进度的地方（修复、后台自愈）：仍走同一条下载路径，只是不回报字节。
+pub fn inject_silent(layout: &LauncherLayout, root: &Path) -> LauncherResult<String> {
+    let cancel = AtomicBool::new(false);
+    inject(layout, root, &cancel, &|_: u64, _: u64| {})
 }
 
 fn place(cache: &Path, root: &Path) -> LauncherResult<()> {

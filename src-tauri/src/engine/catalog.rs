@@ -451,6 +451,22 @@ fn drop_unplayable(entries: &mut Vec<CatalogEntryDto>) {
     entries.retain(|entry| !UNPLAYABLE_IDS.contains(&entry.id.as_str()));
 }
 
+/// 包里带的是作者自编 .NET 启动器、没有 `emuera*.exe` 的条目。
+///
+/// 这些条目在**下载游戏包之前**就把内置运行时备好：引擎拉不动时一行游戏流量都不烧，
+/// 而不是下完 12 MB 才发现白装。判据是人工核过的仓库内容，不做启发式猜测 ——
+/// 猜错就是给普通包白下 24 MB。
+const NEEDS_ENGINE_IDS: &[&str] = &[
+    "gg-eraidle",
+    "gg-eramakaipasture",
+    "gg-erar2r",
+    "gg-era-dac",
+];
+
+pub fn needs_engine(entry: &CatalogEntryDto) -> bool {
+    NEEDS_ENGINE_IDS.contains(&entry.id.as_str())
+}
+
 fn id_of(name: &str, file: Option<&str>, index: usize, series: &str) -> String {
     let from_file = file
         .and_then(|file| file.strip_suffix(".zip").or_else(|| file.strip_suffix(".ZIP")))

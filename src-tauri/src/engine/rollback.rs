@@ -452,7 +452,15 @@ pub fn repair_incomplete(
         }
         let report = overlay::build_staging(&layout, instance_id, &base_files, progress)?;
         let staging_root = layout.overlay_staging_dir(instance_id)?;
-        let exe = paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
+        // 基座里没有记录里那条启动程序（旧版装成了作者自带壳、或文件被删）：
+        // 用内置引擎补位。写域是 staging，只读基座一个字都不动。
+        let mut exe = paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
+        if !exe.is_file() {
+            instance.executable.relative_path =
+                crate::engine::runtime_pack::inject_silent(&layout, &staging_root)?;
+            instance.executable.args.clear();
+            exe = paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
+        }
         if !exe.is_file() {
             overlay::discard_staging(&layout, instance_id);
             return Err(LauncherErrorDto::new(
