@@ -353,7 +353,15 @@ fn scan_issues(
                 message: "缺少 pack.json：安装记录已损坏".to_string(),
             });
         }
+        // 停用会主动把本包文件从 overlay 撤下（启用时再从 payload 重放）；停用态下
+        // 文件缺席、哈希不符或与他人争路径都是预期结果，不能计为冲突——否则干净停用
+        // 一个包也会被标成 conflict、行内亮红「N 个问题」，与启停状态自相矛盾。
+        // 记录完整性（ownership/manifest/孤儿副本/版本）、依赖与启用顺序仍照常检查。
+        let enabled = pack.state.as_ref().map(|s| s.enabled).unwrap_or(true);
         for file in &ownership.files {
+            if !enabled {
+                continue;
+            }
             let (present, matches) = file_present(&layout, &instance, &pack_id, file);
             if !present {
                 issues.push(IssueDto {

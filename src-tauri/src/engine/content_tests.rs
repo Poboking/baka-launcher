@@ -1018,6 +1018,30 @@ fn disable_then_enable_replays_from_payload() {
 }
 
 #[test]
+fn disabled_pack_is_not_flagged_for_withdrawn_files() {
+    // 风险：停用会主动撤下本包文件，scan_issues 却把撤下的文件报成 missing-file，
+    // 导致停用包被标 conflict、行内亮红「N 个问题」，与启停状态自相矛盾。
+    let dir = TestDir::new("disable-issues");
+    let host = test_host(dir.path());
+    copy_instance(&host, &dir, "inst-di");
+    let archive = make_pack(&dir, "demo.di", &[("data", "a.txt", b"x")]);
+    let plan = content::plan(&host, "inst-di", &archive.to_string_lossy(), None).expect("预检");
+    apply_ok(&host, &plan.plan_id, None);
+
+    content::set_enabled(&host, "inst-di", "demo.di", false).expect("停用");
+    let listed = content::list(&host, "inst-di").expect("列表");
+    assert_eq!(listed[0].issue_count, 0, "停用撤文件是预期行为，不该计问题");
+    assert_eq!(listed[0].status, "ok", "停用包不应被标 conflict");
+    let report = content::diagnose(&host, "inst-di").expect("诊断");
+    assert!(report.issues.is_empty(), "列表与诊断同源：停用包不应报撤下的文件");
+
+    content::set_enabled(&host, "inst-di", "demo.di", true).expect("启用");
+    let listed = content::list(&host, "inst-di").expect("列表");
+    assert_eq!(listed[0].issue_count, 0);
+    assert_eq!(listed[0].status, "ok");
+}
+
+#[test]
 fn set_order_requires_installed_permutation() {
     let dir = TestDir::new("order");
     let host = test_host(dir.path());
