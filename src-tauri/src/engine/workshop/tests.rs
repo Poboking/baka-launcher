@@ -387,3 +387,86 @@ fn unknown_package_is_refused_without_creating_a_task() {
         "拒绝发生在建任务之前"
     );
 }
+
+/// 风险：源被玩家删除后，全局更新检查仍走「全部刷新失败」分支保留旧的 update_available
+/// 结论（stale=true），工坊 rail 红点与「N 个包可更新」在源已移除后继续亮；
+/// 删源不是网络失败，应重算为中性 unknown（source_missing）。
+#[test]
+fn deleted_source_recomputes_unknown_instead_of_keeping_stale_update() {
+    let fixture = setup();
+    let layout = fixture.host.layout.clone();
+    source::add(
+        &layout,
+        SOURCE_ID,
+        "ERB 工坊",
+        "dir",
+        &fixture.source_dir.to_string_lossy(),
+        &hex::encode(signing_key().verifying_key().to_bytes()),
+        "2026-12-09T02:00:00Z",
+    )
+    .expect("加源");
+    let (bytes, signature) = index::read_dir_source(&fixture.source_dir.to_string_lossy()).expect("读索引");
+    let source_dto = source::get(&layout, SOURCE_ID).expect("取源");
+    index::accept(&layout, &source_dto, &bytes, &signature).expect("索引过闸");
+
+    let game = fixture.dir.join("base");
+    std::fs::create_dir_all(game.join("ERB")).expect("基座目录");
+    content::install_test_instance(
+        &layout,
+        "inst-del",
+        &game,
+        "overlay",
+        vec![content_root_json("erb", "ERB")],
+    )
+    .expect("实例");
+    let overlay = layout.overlay_dir("inst-del").expect("overlay");
+    std::fs::create_dir_all(overlay.join("ERB")).expect("overlay ERB");
+    let task = install::enqueue_install(
+        &fixture.host,
+        "inst-del",
+        SOURCE_ID,
+        vec![PACK_ID.to_string()],
+    )
+    .expect("装");
+    let done = wait_task(&fixture.host, &task.id);
+    assert_eq!(done.state, "succeeded", "{:?}", done.error);
+
+    // 上一次检查留下的「1.0.0 → 1.2.0 可更新」旧结论。
+    let old_state = json!({
+        "schemaVersion": 1,
+        "checkedAt": 123_456u64,
+        "stale": false,
+        "updates": [{
+            "packageId": PACK_ID,
+            "installedVersion": "1.0.0",
+            "latestVersion": "1.2.0",
+            "status": "update_available"
+        }]
+    });
+    std::fs::write(
+        layout.root().join("workshop-updates.json"),
+        serde_json::to_vec_pretty(&old_state).expect("序列化旧结论"),
+    )
+    .expect("写旧结论");
+
+    // 玩家删除源（已装内容不受影响，锁里仍记着 sourceId）。
+    source::remove(&layout, SOURCE_ID).expect("删源");
+
+    let state = tauri::async_runtime::block_on(super::updates_check::check_all(&layout, true, None))
+        .expect("删源后检查");
+    assert!(!state.stale, "删源重算成功，不该标 stale");
+    assert_eq!(state.updates.len(), 1);
+    assert_eq!(state.updates[0].package_id, PACK_ID);
+    assert_eq!(
+        state.updates[0].status,
+        super::updates_check::STATUS_UNKNOWN,
+        "源已删必须落 unknown，不能保留 update_available"
+    );
+    assert_eq!(state.updates[0].reason.as_deref(), Some("source_missing"));
+
+    // 落盘结论同步刷新：前端红点只认 update_available，清空后不应再亮。
+    let on_disk = super::updates_check::state(&layout)
+        .expect("读盘")
+        .expect("有结论");
+    assert_eq!(on_disk.updates[0].status, super::updates_check::STATUS_UNKNOWN);
+}

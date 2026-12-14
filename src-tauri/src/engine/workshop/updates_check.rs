@@ -7,8 +7,9 @@
 //!   TTL 内零网络直接回旧结论；
 //! - 检查只在玩家进入工坊界面或显式 `force` 时发生，**不挂冷启动**（AGENTS §3）。
 //!
-//! 失败口径（断网 / 源签名失败 / 源挂了）：保留上一次成功结论，只把 `stale` 置真，
+//! 失败口径（断网 / 源签名失败 / 刷新失败）：保留上一次成功结论，只把 `stale` 置真，
 //! 不清空、不把已装包改标成异常；没有旧结论时才用本地缓存索引给中性的 `unknown`。
+//! 源被玩家删除不算刷新失败：直接重算，对应包落 `unknown`（source_missing），不保留旧红点。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -311,8 +312,8 @@ pub(crate) async fn check_all(
         let source = match source::get(layout, source_id) {
             Ok(source) => source,
             Err(_) => {
-                // 源已被删除：不算网络失败，本地比对会落 neutral 的 unknown。
-                failures += 1;
+                // 源已被删除：不是刷新失败，不计入 failures；
+                // 下面 collect_updates 会按 source_missing 落 neutral 的 unknown。
                 continue;
             }
         };
