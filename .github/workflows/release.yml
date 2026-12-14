@@ -110,7 +110,7 @@ jobs:
       # 资源包签名与 updater 的 rsign/minisign 加密容器密钥不通用，必须单独配置：
       #   secret   BAKA_ASSETS_SIGNING_KEY = 64hex ed25519 种子
       #   variable BAKA_ASSETS_SIGNER      = 信任 key id（对应客户端 trusted-keys.json 的 id）
-      # 二者缺一即 skip 且 exit 0，不阻断发版；仅 tag 发布执行（与上一步同条件）。
+      # 二者缺一即 skip 且 exit 0，不阻断发版（含 latest-web.json 指针生成与上传）；仅 tag 发布执行。
       - name: Pack and upload web assets
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -128,4 +128,9 @@ jobs:
           cargo run --release --manifest-path src-tauri/Cargo.toml --bin pack-assets -- --dist dist --version $version --out dist-assets --key $env:BAKA_ASSETS_SIGNING_KEY --signer $env:BAKA_ASSETS_SIGNER
           $zip = Get-ChildItem -Path 'dist-assets' -Filter 'web-assets-*.zip' -File | Select-Object -First 1
           if (-not $zip) { Write-Error 'pack-assets 未产出 web-assets-*.zip'; exit 1 }
-          gh release upload $env:GITHUB_REF_NAME $zip.FullName --clobber --repo $env:GITHUB_REPOSITORY
+          # 签完包后生成客户端热更指针 latest-web.json（schemaVersion/version/绝对 url/sha256），
+          # 与 zip 同一次 gh release upload 上传；缺它客户端后台热更会恒 404。
+          node scripts/publish-web-pointer.mjs --package $zip.FullName
+          $pointer = Join-Path (Get-Location) 'latest-web.json'
+          if (-not (Test-Path $pointer)) { Write-Error 'publish-web-pointer 未生成 latest-web.json'; exit 1 }
+          gh release upload $env:GITHUB_REF_NAME $zip.FullName $pointer --clobber --repo $env:GITHUB_REPOSITORY
