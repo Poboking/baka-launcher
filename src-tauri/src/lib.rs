@@ -5,6 +5,16 @@ mod games;
 mod host;
 mod platform;
 
+// 构建期资源包工具（src/bin/pack-assets.rs）共用 engine::assets 的校验/哈希纯函数。
+// 只再导出打包器需要的公开项；install_package/load_trusted_keys 带 crate 内类型
+// （TrustedKey），不对外暴露，也不涉及 IPC 命令注册。
+pub use engine::assets::{
+    blake3_of, compute_tree_hash, forbidden_extension, validate_manifest, AssetFileEntry,
+    AssetManifest, ENTRY_FILE, MANIFEST_FILE, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_UNPACKED_BYTES,
+    SCHEMA_VERSION, SIGNATURE_FILE,
+};
+pub use engine::paths;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// 诊断日志：写失败就算了，**绝不 panic**。
