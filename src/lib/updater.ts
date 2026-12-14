@@ -104,7 +104,10 @@ export async function downloadUpdate(
   let done = 0;
   await pending.download((event) => {
     if (event.event === 'Started') {
+      // 可能是一次重新开始的下载（重定向/断线重连会再来一个 Started）：
+      // 分母换了，分子也必须归零，否则百分比会从 60% 直接跳到 100%。
       total = event.data.contentLength ?? 0;
+      done = 0;
       onProgress(total > 0 ? 0 : undefined);
       return;
     }

@@ -123,7 +123,9 @@ export default function TooltipLayer() {
           };
 
   return (
-    <div className="tip" style={style} role="tooltip">
+    // `key` 让"换到另一个元素"这件事被当成换了一张纸：`.tip` 的入场动画只在挂载时播，
+    // 复用同一个节点的话，第二个元素的说明是直接"出现"的（`TipState.key` 就是为它留的）。
+    <div key={tip.key} className="tip" style={style} role="tooltip">
       {tip.text}
     </div>
   );

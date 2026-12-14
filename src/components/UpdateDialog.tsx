@@ -126,7 +126,14 @@ export default function UpdateDialog({ onClose, initial }: Props) {
     }
     if (state.phase === 'ready') {
       return (
-        <button className="button primary" onClick={() => void restartForUpdate()}>
+        <button
+          className="button primary"
+          onClick={() => {
+            // 安装器已经接管进程时 relaunch 会失败（正常路径）；不接住就是一条
+            // unhandled rejection 落在控制台，看起来像崩了一次。
+            void restartForUpdate().catch(() => undefined);
+          }}
+        >
           {copy.update.restart}
         </button>
       );

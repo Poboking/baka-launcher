@@ -86,7 +86,10 @@ export default function ThemeMenu({
 
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // 只归这个菜单：不截住的话，壳那条「Esc 返回上一级」会顺手把页面也退掉
+        // （详情页里换外观菜单 = 关菜单 + 被弹回库）。
         event.preventDefault();
+        event.stopPropagation();
         onClose();
         anchor.focus();
         return;

@@ -13,15 +13,21 @@ export function formatBytes(bytes: number): string {
   return `${value.toFixed(digits)} ${units[unit]}`;
 }
 
-/** ISO-8601（UTC）→ 本地 `MM-DD HH:mm`；坏值原样返回。 */
-export function formatDate(iso: string | null | undefined): string {
-  if (!iso) return "—";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const pad = (n: number) => String(n).padStart(2, "0");
+/** 时间戳（ISO 字符串或毫秒）→ 本地 `MM-DD HH:mm`；字符串坏值原样返回，数字坏值给 `—`。 */
+export function formatDate(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return typeof value === 'string' ? value : '—';
+  const pad = (n: number) => String(n).padStart(2, '0');
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
     date.getMinutes(),
   )}`;
+}
+
+/** 毫秒时间戳。数字直接交给 `formatDate`：那里已经挡住 Invalid Date，
+ *  不经过 `toISOString()`——它对越界的毫秒会抛 RangeError，而渲染里抛一次就是整页白掉。 */
+export function formatMtime(ms: number | null | undefined): string {
+  return formatDate(ms);
 }
 
 /** 毫秒 → `1:23` / `1:02:03`。 */

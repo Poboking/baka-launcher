@@ -11,7 +11,7 @@ import Loading from '../../components/Loading';
 import Modal from '../../components/Modal';
 import { copy, f } from '../../copy';
 import { backupReasonText, detailCopy, savesCopy } from '../../copy/detail';
-import { formatBytes, formatDate } from '../../lib/format';
+import { formatBytes, formatDate, formatMtime } from '../../lib/format';
 import { notify, refreshTasks, reportFrom } from '../../store/launcher';
 
 export default function SavesPanel({
@@ -248,7 +248,7 @@ export default function SavesPanel({
                 </div>
                 <div className="row-sub">
                   <span>{formatBytes(entry.bytes)}</span>
-                  <span>{formatDate(new Date(entry.mtimeMs).toISOString())}</span>
+                  <span>{formatMtime(entry.mtimeMs)}</span>
                 </div>
               </div>
             </li>

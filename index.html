@@ -6,13 +6,16 @@
     <title>Baka Launcher</title>
     <script>
       // 首帧之前定主题：localStorage → data-theme，避免先画默认底色再跳一次。
+      // 白名单必须与 theme/themes.ts 的 THEMES 一致：漏一套 = 那套配色每次冷启动都
+      // 先闪一帧白纸再跳过去。跟随系统也只在这两套默认之间翻（见 systemTheme()）。
       try {
+        var known = { ice: 1, dark: 1, midnight: 1, dracula: 1, sepia: 1, celadon: 1 };
         var pref = localStorage.getItem('baka.theme') || 'ice';
         var theme = pref;
         if (pref === 'system') {
-          theme = matchMedia('(prefers-color-scheme: light)').matches ? 'ice' : 'dark';
+          theme = matchMedia('(prefers-color-scheme: light)').matches ? 'ice' : 'midnight';
         }
-        if (theme !== 'ice' && theme !== 'dark' && theme !== 'midnight') theme = 'ice';
+        if (!known[theme]) theme = 'ice';
         document.documentElement.setAttribute('data-theme', theme);
       } catch (error) {
         /* 读不到就用 html 上的默认值 */

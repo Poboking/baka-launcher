@@ -4,7 +4,6 @@ import {
   useContext,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type ReactNode,
 } from 'react';
@@ -55,12 +54,6 @@ function readPref(): ThemePref {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [pref, setPref] = useState<ThemePref>(readPref);
   const [system, setSystem] = useState<ThemeId>(systemTheme);
-  /**
-   * 下一次选择从**这一枚**算，不从 state 算：揭示的 update 回调要等下一帧才跑，
-   * 同一 tick 里连点两下时 state 还没提交。ref 保证第二下接着第一下。
-   */
-  const prefRef = useRef<ThemePref>(pref);
-  prefRef.current = pref;
 
   // 跟随系统时，系统外观变化要立刻反映，不必重启。
   useEffect(() => {
@@ -81,6 +74,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [theme]);
 
   useEffect(() => {
+    // 开发期 `?theme=` 是"借来看一眼"的：落盘的话，下一次不带参数的启动会被它黏住。
+    if (import.meta.env.DEV && isThemePref(new URLSearchParams(location.search).get('theme'))) return;
     try {
       localStorage.setItem(THEME_STORAGE_KEY, pref);
     } catch {
@@ -94,7 +89,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
    * ——先写属性再提交，双保险。
    */
   const select = useCallback((next: ThemePref, origin?: Element | null) => {
-    prefRef.current = next;
     runWithReveal(() => {
       document.documentElement.setAttribute(THEME_ATTR, resolveTheme(next));
       flushSync(() => setPref(next));
