@@ -729,13 +729,17 @@ pub fn check_one(
 }
 
 /// 按实例 id 检查（单实例命令用）；实例不存在等致命错误向上抛。
+///
+/// `page` 为 `None` 表示清单此刻取不到：结论收敛成 `unknown / catalog-unavailable /
+/// refresh-catalog`，**不抛错**。清单拉不到是玩家可处置的状态（刷新清单），不是
+/// 命令故障；抛错会让详情页只剩一个通用错误面，「刷新清单」按钮永远出不来。
 pub fn evaluate_instance_by_id(
     host: &LauncherHost,
     instance_id: &str,
-    page: &CatalogPageDto,
+    page: Option<&CatalogPageDto>,
 ) -> LauncherResult<InstanceUpdateDto> {
     let instance = store::load_instance(&host.layout, instance_id)?;
-    Ok(check_one(host, &instance, Some(page), &crate::engine::iso_now()))
+    Ok(check_one(host, &instance, page, &crate::engine::iso_now()))
 }
 
 /* ------------------------------- 批量检查 ------------------------------- */
@@ -1201,6 +1205,38 @@ mod tests {
             None,
         );
         assert_eq!(verdict(&origin, &entry), OUTDATED);
+    }
+
+    // 风险：清单取不到时单实例结论若变成命令 Err，详情页只剩通用错误面，
+    // 「刷新清单」这个唯一可执行动作永远出不来（玩家没有下一步可点）。
+    #[test]
+    fn missing_page_degrades_to_refresh_action_instead_of_error() {
+        let origin = origin(
+            vec![fingerprint("https://x/a.zip", "111", None)],
+            "2026-09-01T00:00:00Z",
+        );
+        let dto = InstanceUpdateDto {
+            instance_id: "i1".to_string(),
+            instance_name: "实例一".to_string(),
+            state: UNKNOWN.to_string(),
+            confidence: None,
+            inferred: false,
+            reason: None,
+            action: None,
+            entry_id: None,
+            entry_name: None,
+            installed_at: None,
+            latest_updated_at: None,
+            evidence: Vec::new(),
+            checked_at: "2026-12-14T00:00:00Z".to_string(),
+            error: None,
+        };
+        let out = evaluate_origin(dto, &origin, None);
+        assert_eq!(out.state, UNKNOWN);
+        assert_eq!(out.reason.as_deref(), Some(REASON_CATALOG_UNAVAILABLE));
+        assert_eq!(out.action.as_deref(), Some(ACTION_REFRESH_CATALOG));
+        // 来源信息仍要带出来：玩家得知道这条结论是对哪个来源说的。
+        assert_eq!(out.entry_name.as_deref(), Some("eraTW 画蛇添足"));
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! catalog / 原生选择对话框命令。
 
 use super::*;
+use crate::blog;
 use crate::engine::catalog;
 use crate::engine::origin;
 
@@ -102,11 +103,23 @@ pub async fn launcher_instance_check_update(
     let host = state.inner().clone();
     let layout = host.layout.clone();
     catalog::ensure_root(&layout)?;
-    let page = catalog::page(&layout, force.unwrap_or(false)).await?;
+    // 清单拉不到不算命令失败：结论给 `unknown / catalog-unavailable / refresh-catalog`，
+    // 玩家能在面板上直接点「刷新清单」。真正的坏输入（实例不存在）仍在下面抛错。
+    let page = match catalog::page(&layout, force.unwrap_or(false)).await {
+        Ok(page) => Some(page),
+        Err(err) => {
+            blog!(
+                "[catalog] 检查本体更新时清单不可用：{} {}",
+                err.code.as_str(),
+                err.message
+            );
+            None
+        }
+    };
     let host_worker = host.clone();
     let instance_id_worker = instance_id.clone();
     let dto = block("launcher_instance_check_update", move || {
-        origin::evaluate_instance_by_id(&host_worker, &instance_id_worker, &page)
+        origin::evaluate_instance_by_id(&host_worker, &instance_id_worker, page.as_ref())
     })
     .await?;
     Ok(UpdateCheckDto::from(dto))
