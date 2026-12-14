@@ -410,6 +410,7 @@
     "removing": "正在移除实例",
     "removeDone": "实例已移除",
     "removeCleaning": "正在清理游戏文件",
+    "removeScanning": "正在统计实例文件",
     "overlayImporting": "正在导入游戏文件",
     "overlayPreparing": "正在准备实例文件",
     "overlayDone": "准备完成",

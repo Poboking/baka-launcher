@@ -2406,6 +2406,87 @@ fn remove_instance_deletes_files_then_drops_registry_entry() {
 }
 
 #[test]
+fn remove_instance_emits_scanning_stage_and_ends_at_full_progress() {
+    // 风险：移除开头全量枚举实例树时不发阶段事件，任务行停在 0/0；
+    // 阶段事件只换文案，不能把终态文件进度盖成非 100%。
+    let app = TestDir::new("remove-stage-app");
+    let source = TestDir::new("remove-stage-src");
+    let (host, _events) = test_host(app.path());
+    host.layout.ensure_root().unwrap();
+    std::fs::write(source.join("game.exe"), b"fake-exe").unwrap();
+    approve_once(&host, source.path());
+
+    let request = crate::engine::request::CreateInstanceRequest {
+        name: "待删实例".to_string(),
+        source_root: source.path().to_string_lossy().to_string(),
+        adapter_id: "test-adapter".to_string(),
+        game_id: "test-game".to_string(),
+        candidate_id: "c1".to_string(),
+        isolation: "shared".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::engine::request::LaunchProfileDto {
+        candidate_id: "c1".to_string(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: "game.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: Vec::new(),
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let creation = crate::engine::instance::create_instance(&host, request, profile).unwrap();
+    let id = creation.instance.instance.id.clone();
+
+    let stages: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let progress: Arc<Mutex<Vec<(u64, u64)>>> = Arc::new(Mutex::new(Vec::new()));
+    let stage_cb = stages.clone();
+    let progress_cb = progress.clone();
+    crate::engine::instance::remove_instance_with_progress(
+        &host,
+        &id,
+        true,
+        false,
+        Some(&|done, total| progress_cb.lock().unwrap().push((done, total))),
+        Some(&|key, message| {
+            stage_cb
+                .lock()
+                .unwrap()
+                .push((key.to_string(), message.to_string()))
+        }),
+    )
+    .unwrap();
+
+    let stage_keys: Vec<String> = stages
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(key, _)| key.clone())
+        .collect();
+    assert!(
+        stage_keys.contains(&"removeScanning".to_string()),
+        "枚举阶段必须发出阶段事件：{stage_keys:?}"
+    );
+    let (done, total) = progress
+        .lock()
+        .unwrap()
+        .last()
+        .copied()
+        .expect("删除过程必须报过文件进度");
+    assert!(total > 0 && done == total, "终态进度必须是 100%：{done}/{total}");
+}
+
+#[test]
 fn copy_instance_task_completes_and_marks_ready() {
     let app = TestDir::new("copy-app");
     let source = TestDir::new("copy-src");

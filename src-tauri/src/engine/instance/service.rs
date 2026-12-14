@@ -354,6 +354,11 @@ pub fn remove_instance_with_progress(
                 )
                 .detail(root.display().to_string()));
             }
+            // 全量枚举实例树（上万条目、逐条目 stat）在真机可达数十秒，枚举完成前
+            // 没有任何文件进度回调；先给一条阶段文案，避免任务行停在 0/0。
+            if let Some(stage) = stage {
+                stage("removeScanning", "正在统计实例文件");
+            }
             let blocked = remove_tree(&root, progress)?;
             // 有删不掉的东西（通常是游戏还开着占住了 exe）就**不摘索引**：
             // 摘了会留下一个目录还在、没人认领的幽灵，玩家只能手动去资源管理器刨。
