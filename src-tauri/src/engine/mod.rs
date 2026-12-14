@@ -50,9 +50,10 @@ mod save_tests;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -180,6 +181,9 @@ pub struct LauncherHost {
     pub(crate) manifest_io: Mutex<()>,
     /// 清单后台刷新并发闸：过期缓存的 stale-while-refresh 同一时刻只放一个后台任务。
     pub(crate) catalog_refresh: Arc<AtomicBool>,
+    /// 启动时排出的 exe 哈希后台重算：每实例至多一个在途（去重），结束经 Condvar 通知。
+    pub(crate) exe_recheck: Mutex<HashSet<String>>,
+    pub(crate) exe_recheck_cv: Condvar,
     /// 游戏定义注册表：Host 只按 id 取定义，不认识具体游戏。
     pub games: Arc<dyn GameCatalog>,
     /// 进程容器工厂：Engine 只认端口，不知道 Job Object。
@@ -224,6 +228,8 @@ impl LauncherHost {
             tasks: Mutex::new(BTreeMap::new()),
             manifest_io: Mutex::new(()),
             catalog_refresh: Arc::new(AtomicBool::new(false)),
+            exe_recheck: Mutex::new(HashSet::new()),
+            exe_recheck_cv: Condvar::new(),
             games,
             containment,
             update,
@@ -345,6 +351,40 @@ impl LauncherHost {
             map.remove(instance_id);
         }
         matches
+    }
+
+    /// 尝试占用该实例的 exe 哈希后台重算名额；已在途则返回 false（每实例至多一个）。
+    pub(crate) fn try_begin_exe_recheck(&self, instance_id: &str) -> bool {
+        let mut set = self.exe_recheck.lock().unwrap_or_else(|e| e.into_inner());
+        if set.contains(instance_id) {
+            return false;
+        }
+        set.insert(instance_id.to_string());
+        true
+    }
+
+    /// 释放名额并唤醒等待者（后台任务结束 / 提交失败都必须调用）。
+    pub(crate) fn end_exe_recheck(&self, instance_id: &str) {
+        let mut set = self.exe_recheck.lock().unwrap_or_else(|e| e.into_inner());
+        if set.remove(instance_id) {
+            self.exe_recheck_cv.notify_all();
+        }
+    }
+
+    /// 有界等待该实例的后台 exe 重算收尾（进程退出收尾用）；超时即放行，不阻塞退出。
+    ///
+    /// 事件驱动（Condvar），不是轮询定时器：后台任务结束时 `end_exe_recheck` 唤醒。
+    pub(crate) fn wait_exe_recheck_settled(&self, instance_id: &str, budget: Duration) {
+        let guard = self.exe_recheck.lock().unwrap_or_else(|e| e.into_inner());
+        let deadline = Instant::now() + budget;
+        let mut guard = guard;
+        while guard.contains(instance_id) && Instant::now() < deadline {
+            let (next, _) = self
+                .exe_recheck_cv
+                .wait_timeout(guard, Duration::from_millis(20))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next;
+        }
     }
 
     /// 清单读-改-写（持锁调用本函数，别在锁里做长 IO 之外的事）。

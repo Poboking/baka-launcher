@@ -289,6 +289,9 @@ pub struct StoredInstance {
     pub save_roots: Vec<Value>,
     #[serde(default)]
     pub content_roots: Vec<Value>,
+    /// 宿主自动登记的 exe 摘要（`StoredTrust`）。旧实例缺失 = `None`（未登记），
+    /// 经 `#[serde(default)]` 与 `migrate_instance` 兼容读取；它是实例清单 schemaVersion 2
+    /// 的可选附加字段，不单独升版本。启动漂移时由后台 Io 任务重算写回，不弹确认框。
     #[serde(default)]
     pub executable_trust: Option<StoredTrust>,
     #[serde(default)]

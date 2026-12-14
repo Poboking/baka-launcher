@@ -251,7 +251,10 @@ fn new_session_id(seq: u64) -> String {
 }
 
 /// 校验链（§13.2 第 1~8 步）+ 起进程（第 9 步前半）。**只在阻塞线程里调用**。
-fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> LauncherResult<Spawned> {
+fn prepare_and_spawn(
+    host: &Arc<LauncherHost>,
+    instance: &StoredInstance,
+) -> LauncherResult<Spawned> {
     // 细分读数：玩家感知到的「点了没反应」只有两处来源，要么是我们在这几行里做事，
     // 要么是 CreateProcess 之后游戏自己初始化。分开计时，别再靠猜。
     let clock = Instant::now();
@@ -307,29 +310,14 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
     let game_root = instance.game_root(&host.layout)?;
     let exe = resolve_executable(instance, &game_root)?;
     let at_exe = clock.elapsed();
-    let digest = super::trust::sha256_file(&exe)?;
-    let at_hash = clock.elapsed();
-    // 玩家不做信任裁决：缺失或变化时由宿主就地重登记，变更痕迹留在清单的 updatedAt。
-    let matches = instance
-        .executable_trust
-        .as_ref()
-        .map(|trust| trust.sha256 == digest.sha256)
-        .unwrap_or(false);
-    if !matches {
-        let mut updated = instance.clone();
-        updated.executable.sha256 = Some(digest.sha256.clone());
-        updated.executable_trust = Some(super::trust::make_auto_trust(&digest, &super::iso_now()));
-        updated.updated_at = super::iso_now();
-        {
-            let _guard = host.manifest_io.lock().unwrap_or_else(|e| e.into_inner());
-            super::store::save_instance(&host.layout, &updated)?;
-            let mut registry = super::store::load_registry(&host.layout)?;
-            registry.upsert(updated.registry_entry());
-            super::store::save_registry(&host.layout, &mut registry)?;
-        }
-        host.emit_instance_change("updated", &instance.id);
+    // 启动路径只做廉价的登记摘要比较（size），不读文件内容、不阻塞起进程：
+    // 未登记 / 漂移 / 元数据读不到都丢后台 Io 通道重算，当场不写盘、不报错、不弹窗。
+    // 后台任务自己流式算哈希并在变化时落盘，玩家永远看不到信任确认框。
+    if super::trust::launch_trust_decision(instance, &exe)
+        == super::trust::ExeTrustDecision::Recheck
+    {
+        super::trust::schedule_launch_recheck(host, &instance.id);
     }
-    // 已按当前哈希登记，无需再向玩家要一次确认。
     let driver = super::runtime::driver_for(instance.runtime.as_ref())?;
     let ctx = prepare_context(instance, game_root)?;
     // 预检只进宿主日志：它是给诊断用的读数，不是启动闸（启动闸在 `prepare`）。
@@ -367,10 +355,9 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
     };
     let at_spawn = clock.elapsed();
     eprintln!(
-        "[launcher] 起进程细分：解析 {}ms · 哈希 {}ms · 预检+计划 {}ms · CreateProcess {}ms · 合计 {}ms",
+        "[launcher] 起进程细分：解析 {}ms · 预检+计划 {}ms · CreateProcess {}ms · 合计 {}ms",
         at_exe.as_millis(),
-        at_hash.as_millis() - at_exe.as_millis(),
-        at_plan.as_millis() - at_hash.as_millis(),
+        at_plan.as_millis() - at_exe.as_millis(),
         at_spawn.as_millis() - at_plan.as_millis(),
         at_spawn.as_millis()
     );
@@ -799,6 +786,9 @@ fn monitor_loop(
             store::save_instance(layout, &latest)
         });
     }
+    // 启动时排出的 exe 哈希后台重算若仍在跑，等它收尾再摘运行表：stop 以 monitor
+    // 摘表为等待信号，这里有界等待保证退出后能读到后台登记；超时不阻塞退出，任务继续写完。
+    host.wait_exe_recheck_settled(&instance_id, Duration::from_secs(5));
     store::clear_lock(&host.layout, &instance_id, &session_id);
 
     let status = ProcessStatusDto {
