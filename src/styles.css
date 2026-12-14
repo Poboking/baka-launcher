@@ -2333,6 +2333,37 @@ body {
   font-size: var(--text-sm);
 }
 
+/* 简介两行封顶：长介绍不该把相邻条目推出屏幕，想细看的再展开。 */
+.install-desc {
+  display: -webkit-box;
+  grid-column: 1 / -1;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.install-desc.is-open {
+  -webkit-line-clamp: unset;
+}
+
+/* 展开开关放在行内但不进简介盒：塞进去会被 clamp 一起裁掉。 */
+.install-more {
+  grid-column: 1 / -1;
+  justify-self: start;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.install-row.is-chosen .install-desc,
+.install-row.is-chosen .install-more {
+  color: color-mix(in srgb, var(--color-on-accent) 78%, transparent);
+}
+
 .install-row .install-meta {
   grid-column: 1 / -1;
 }

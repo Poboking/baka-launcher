@@ -53,8 +53,9 @@ const GITHUB_GAMES: &[(&str, &str, &str)] = &[
 ];
 
 /// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓；
-/// v4 = 三个世界观分页 + 语言标签；v6 = 内置运行时兜底，四条 .NET 壳包重新上架。
-const CATALOG_REVISION: u32 = 6;
+/// v4 = 三个世界观分页 + 语言标签；v6 = 内置运行时兜底，四条 .NET 壳包重新上架；
+/// v7 = 蛇版钉 commit（地址不再随分支漂移）+ 简介与真实更新时间。
+const CATALOG_REVISION: u32 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -378,19 +379,59 @@ const SNAKE_ASSETS_FULL: &str =
 const SNAKE_ASSETS_LITE: &str =
     "https://codeload.github.com/Paradox-Phenomenon/eratw-sub-modding-BGI_Resource/zip/refs/heads/main";
 
+/// 分支归档会随分支漂移：同一个 URL 今天与下个月是两个包，玩家也无从判断自己装的是哪一版。
+/// 清单刷新时抓一次远端 HEAD，把地址钉到 commit —— 内容固定，`updatedAt` 也终于是真的。
+#[derive(Debug, Clone, Default)]
+struct SnakeHeads {
+    code: Option<SnakeHead>,
+    full: Option<SnakeHead>,
+    lite: Option<SnakeHead>,
+}
+
+#[derive(Debug, Clone)]
+struct SnakeHead {
+    sha: String,
+    /// 提交日期（`YYYY-MM-DD`），给玩家看的那一天。
+    day: String,
+}
+
+const SNAKE_CODE_PROJECT: &str = "era-games-zh/touhou/eratw-sub-modding";
+const SNAKE_CODE_BRANCH: &str = "main";
+const SNAKE_FULL_PROJECT: &str = "dominare/eratw-resources";
+const SNAKE_FULL_BRANCH: &str = "resources-clean";
+const SNAKE_LITE_REPO: &str = "Paradox-Phenomenon/eratw-sub-modding-BGI_Resource";
+const SNAKE_LITE_BRANCH: &str = "main";
+
 /// 蛇版每个条目都是「代码包 + 素材包」两个部件：代码库单独一个 zip 只有 ERB 与引擎，
 /// 素材库单独一个 zip 只有图 —— 缺一个都开不了游戏，绝不能让玩家自己拼文件夹。
-fn snake_variant(id: &str, variant: &str, size: &str, assets: (&str, &str, &str)) -> CatalogEntryDto {
+fn snake_variant(
+    id: &str,
+    variant: &str,
+    description: &str,
+    size: &str,
+    assets: (String, &str, &str),
+    heads: &SnakeHeads,
+) -> CatalogEntryDto {
     let (url, label, into) = assets;
+    // 钉了 commit 就用 commit，没钉到（离线/接口挂了）退回分支归档：地址仍然可用，
+    // 只是这次清单不承诺"内容固定"。
+    let code_url = match heads.code.as_ref() {
+        Some(head) => gitgud_archive(SNAKE_CODE_PROJECT, &head.sha).unwrap_or_else(|| SNAKE_CODE.to_string()),
+        None => SNAKE_CODE.to_string(),
+    };
     CatalogEntryDto {
         id: id.to_string(),
         name: SNAKE_NAME.to_string(),
         version: Some(variant.to_string()),
         author: Some("中文 era 宇宙".to_string()),
-        description: String::new(),
+        description: description.to_string(),
         file_name: None,
         size: Some(size.to_string()),
-        updated_at: None,
+        updated_at: heads
+            .code
+            .as_ref()
+            .or(heads.full.as_ref())
+            .map(|head| head.day.clone()),
         download_url: None,
         sha1: None,
         commit_url: Some(
@@ -398,13 +439,13 @@ fn snake_variant(id: &str, variant: &str, size: &str, assets: (&str, &str, &str)
         ),
         parts: vec![
             CatalogPartDto {
-                url: SNAKE_CODE.to_string(),
+                url: code_url,
                 sha1: None,
                 into: None,
                 label: Some("代码".to_string()),
             },
             CatalogPartDto {
-                url: url.to_string(),
+                url: url,
                 sha1: None,
                 into: Some(into.to_string()),
                 label: Some(label.to_string()),
@@ -420,21 +461,101 @@ fn snake_variant(id: &str, variant: &str, size: &str, assets: (&str, &str, &str)
 /// `size` 写的是「代码 + 素材」的实测量：2026-12-14 逐包下载对过，
 /// 代码包 98,459,775 B + 全量素材 839,486,076 B ≈ 938 MB；
 /// 代码包 + BGI 素材 220 MB ≈ 319 MB。写小了玩家会以为下错了东西。
-fn snake_entries() -> Vec<CatalogEntryDto> {
+fn snake_entries(heads: &SnakeHeads) -> Vec<CatalogEntryDto> {
+    // 素材包同样按 commit 钉：没钉到就用分支地址，那一支这次不承诺内容固定。
+    let full_assets = heads
+        .full
+        .as_ref()
+        .and_then(|head| gitgud_archive(SNAKE_FULL_PROJECT, &head.sha))
+        .unwrap_or_else(|| SNAKE_ASSETS_FULL.to_string());
+    let lite_assets = heads
+        .lite
+        .as_ref()
+        .map(|head| github_archive(SNAKE_LITE_REPO, &head.sha))
+        .unwrap_or_else(|| SNAKE_ASSETS_LITE.to_string());
     vec![
         snake_variant(
             "eratw-snake-full",
             "蛇版 · 全量素材",
+            "全量素材：立绘、差分、背景与音效一次装齐。",
             "代码 + 素材 938 MB",
-            (SNAKE_ASSETS_FULL, "全量素材", "resources"),
+            (full_assets, "全量素材", "resources"),
+            heads,
         ),
         snake_variant(
             "eratw-snake-lite",
             "蛇版 · 轻量立绘",
+            "只带 BGI 立绘与通用背景，体积约为全量版的三分之一。",
             "代码 + 素材 319 MB",
-            (SNAKE_ASSETS_LITE, "BGI 立绘", "resources/BGI"),
+            (lite_assets, "BGI 立绘", "resources/BGI"),
+            heads,
         ),
     ]
+}
+
+/// codeload 也接受 commit：`/zip/<sha>` 与 `/zip/refs/heads/<branch>` 同一个接口。
+fn github_archive(repo: &str, sha: &str) -> String {
+    format!("https://codeload.github.com/{repo}/zip/{sha}")
+}
+
+/// 三支上游各取一次 HEAD。任何一支取不到都不影响出清单：那一支退回分支归档。
+async fn snake_heads(client: reqwest::Client) -> SnakeHeads {
+    let code = gitgud_head(&client, SNAKE_CODE_PROJECT, SNAKE_CODE_BRANCH).await;
+    let full = gitgud_head(&client, SNAKE_FULL_PROJECT, SNAKE_FULL_BRANCH).await;
+    let lite = github_head(&client, SNAKE_LITE_REPO, SNAKE_LITE_BRANCH).await;
+    SnakeHeads { code, full, lite }
+}
+
+async fn gitgud_head(
+    client: &reqwest::Client,
+    project: &str,
+    branch: &str,
+) -> Option<SnakeHead> {
+    // 项目路径进 API 前必须整段转义（`/` 是路径分隔符）。
+    let encoded = project.replace('/', "%2F");
+    let url = format!(
+        "{GITGUD_ROOT}/api/v4/projects/{encoded}/repository/commits?ref_name={branch}&per_page=1"
+    );
+    let body = get_text(client, &url).await?;
+    let root: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let first = root.as_array()?.first()?;
+    head_from(first.get("id")?.as_str()?, first.get("committed_date")?.as_str()?)
+}
+
+async fn github_head(client: &reqwest::Client, repo: &str, branch: &str) -> Option<SnakeHead> {
+    let url = format!("https://api.github.com/repos/{repo}/commits?sha={branch}&per_page=1");
+    let body = get_text(client, &url).await?;
+    let root: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let first = root.as_array()?.first()?;
+    let stamp = first
+        .get("commit")?
+        .get("committer")?
+        .get("date")?
+        .as_str()?;
+    head_from(first.get("sha")?.as_str()?, stamp)
+}
+
+/// 只要 40 位 sha + 可解析日期；别的形状一律当没取到 —— 半个 sha 拼出来的地址是 404。
+fn head_from(sha: &str, stamp: &str) -> Option<SnakeHead> {
+    let sha_ok = sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit());
+    if !sha_ok || stamp.len() < 10 {
+        return None;
+    }
+    Some(SnakeHead {
+        sha: sha.to_ascii_lowercase(),
+        day: stamp[..10].to_string(),
+    })
+}
+
+async fn get_text(client: &reqwest::Client, url: &str) -> Option<String> {
+    let response = client.get(url).send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    if response.content_length().unwrap_or(0) > MAX_HTML_BYTES {
+        return None;
+    }
+    response.text().await.ok()
 }
 
 /* ------------------------------ 实测不可玩 ------------------------------ */
@@ -644,7 +765,8 @@ pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<Catalo
         .map_err(|e| fail(format!("创建 HTTP 客户端失败：{e}")))?;
 
     // 画蛇添足排最前：它是东方这边玩家最常指名要的那个版本，且 wiki 里没有。
-    let snake = snake_entries();
+    // 三支 HEAD 与三页 wiki 并行取：钉 commit 不该把「取清单」从 3 秒拖成 5 秒。
+    let heads = tokio::spawn(snake_heads(client.clone()));
     let mut entries: Vec<CatalogEntryDto> = Vec::new();
     let mut warnings = Vec::new();
     let mut wiki_ok = 0usize;
@@ -681,6 +803,7 @@ pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<Catalo
             unique.push(entry);
         }
     }
+    let snake = snake_entries(&heads.await.unwrap_or_default());
     unique.splice(0..0, snake);
     apply_lang(&mut unique);
     drop_unplayable(&mut unique);
@@ -957,7 +1080,7 @@ mod tests {
     // 或者少掉代码包，装出来的是「有图没程序」的半成品。
     #[test]
     fn snake_variants_carry_code_and_assets_into_distinct_slots() {
-        let entries = snake_entries();
+        let entries = snake_entries(&SnakeHeads::default());
         assert_eq!(entries.len(), 2, "只留全量素材与轻量立绘两种");
         for entry in &entries {
             assert_eq!(entry.name, "eraTW 画蛇添足", "两个变体靠 name 分组，必须同名");
@@ -981,6 +1104,37 @@ mod tests {
             Some("resources/BGI"),
             "BGI 库的顶层就是 resources/BGI 的内容"
         );
+    }
+
+    // 风险：钉 commit 写成了「把 sha 塞进分支名的位置」，或 HEAD 取不到时地址退化成空/坏 URL，
+    // 结果是蛇版这一条永远装不上；反过来，没钉到还硬报一个假的更新时间，玩家会以为有新内容。
+    #[test]
+    fn snake_entries_pin_commits_and_fall_back_to_branch_urls() {
+        let sha = "a".repeat(40);
+        let heads = SnakeHeads {
+            code: Some(SnakeHead {
+                sha: sha.clone(),
+                day: "2026-12-01".to_string(),
+            }),
+            full: None,
+            lite: None,
+        };
+        let entries = snake_entries(&heads);
+        let full = entries.iter().find(|e| e.id == "eratw-snake-full").unwrap();
+        assert_eq!(full.parts[1].url, SNAKE_ASSETS_FULL, "素材包没 HEAD 时回落分支归档");
+        assert_eq!(full.updated_at.as_deref(), Some("2026-12-01"), "更新日期取 commit 日期");
+        for entry in &entries {
+            assert!(
+                entry.parts[0].url.contains(&sha) && entry.parts[0].url.ends_with(&format!("eratw-sub-modding-{sha}.zip")),
+                "代码包地址必须钉到 commit"
+            );
+            assert!(!entry.description.is_empty(), "安装页要显示简介，不能留空");
+        }
+        assert!(
+            snake_entries(&SnakeHeads::default())[0].updated_at.is_none(),
+            "一支 HEAD 都没取到时不编造更新时间"
+        );
+        assert!(head_from("abc", "2026-12-01T00:00:00Z").is_none(), "短 sha 不能拼地址");
     }
 
     // 风险：实测不可玩的条目（没有 ERB 的 Electron 壳）又漏回清单里，玩家下完只得到

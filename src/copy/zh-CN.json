@@ -326,6 +326,8 @@
     "empty": "清单里没有可装的条目。",
     "updated": "更新于 {time}",
     "variants": "{count} 个版本",
+    "more": "展开",
+    "less": "收起",
     "pickHint": "选一个条目，再按「开始安装」。",
     "otherVersions": "其他版本请用「添加游戏」选已解压的目录。",
     "start": "开始安装",

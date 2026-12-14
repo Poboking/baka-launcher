@@ -62,13 +62,27 @@ function Bar({ percent }: { percent: number | null }) {
   );
 }
 
-/** 一行的副标题：体积 / 更新日期，有哪样说哪样。版本不进这里，它是变体行的事。 */
-function meta(entry: CatalogEntry): string {
+/** 一行的副标题：作者 / 体积 / 更新日期，有哪样说哪样。 */
+function meta(entry: CatalogEntry, withSize: boolean): string {
   const day = entry.updatedAt?.slice(0, 10);
-  return [entry.author, entry.size, day && f(copy.install.updated, { time: day })]
+  return [
+    entry.author,
+    withSize ? entry.size : null,
+    day && f(copy.install.updated, { time: day }),
+  ]
     .filter(Boolean)
     .join(' · ');
 }
+
+/** 变体行只比差异：作者与日期组行已经说过一遍，这里再说就是两行一样的字。
+ *  「代码 + 全量素材」是玩家真正要做的决定 —— 两个包都要下，缺一个都开不了。 */
+function variantMeta(entry: CatalogEntry): string {
+  const packs = (entry.parts ?? []).map((part) => part.label).filter(Boolean).join(' + ');
+  return [packs, entry.size].filter(Boolean).join(' · ');
+}
+
+/** 超过这个长度才收起：三十来个字的简介两行放得下，加个「展开」纯属噪声。 */
+const BRIEF_CLAMP = 56;
 
 /** 变体的名字：有 version 用 version；没有就把文件名退化成去掉 .zip 的样子。
  *  玩家在「选哪个」这一刻看的是人话，不是仓库里的打包名。 */
@@ -88,6 +102,8 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** 简介展开到哪个条目。跟着选中走：换一条就该重新收起。 */
+  const [brief, setBrief] = useState<string | null>(null);
 
   const { all } = useTasks();
   const task = useMemo<TaskDto | null>(
@@ -276,6 +292,11 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             {shown.map((item) => {
               const chosen = item.entries.some((candidate) => candidate.id === picked);
               const expanded = openGroup === item.name;
+              // 组行的简介跟着所选变体说话：没挑就是这个组里的第一个版本。
+              const lead =
+                item.entries.find((candidate) => candidate.id === picked) ?? item.entries[0];
+              const text = lead.description?.trim() ?? '';
+              const open = brief === lead.id;
               return (
                 <li key={item.name}>
                   <button
@@ -300,7 +321,32 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                         {f(copy.install.variants, { count: item.entries.length })}
                       </span>
                     )}
-                    <span className="install-meta">{meta(item.entries[0])}</span>
+                    <span className="install-meta">
+                      {meta(lead, item.entries.length === 1)}
+                    </span>
+                    {text && (
+                      <span className={open ? 'install-desc is-open' : 'install-desc'}>{text}</span>
+                    )}
+                    {text.length > BRIEF_CLAMP && (
+                      <span
+                        className="install-more"
+                        role="button"
+                        tabIndex={0}
+                        onClick={(event) => {
+                          // 行本身是选择器：展开简介不该顺手改选中项。
+                          event.stopPropagation();
+                          setBrief(open ? null : lead.id);
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Enter' && event.key !== ' ') return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          setBrief(open ? null : lead.id);
+                        }}
+                      >
+                        {open ? copy.install.less : copy.install.more}
+                      </span>
+                    )}
                   </button>
                   {expanded && (
                     <div className="install-variants">
@@ -318,7 +364,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                             {variantLabel(candidate)}
                             <LangPill lang={candidate.lang} />
                           </span>
-                          <span className="install-meta">{meta(candidate)}</span>
+                          <span className="install-meta">{variantMeta(candidate)}</span>
                         </button>
                       ))}
                     </div>
