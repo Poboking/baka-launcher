@@ -48,3 +48,28 @@ pub fn bulk_pool() -> &'static ThreadPool {
             .expect("创建批量 I/O 线程池")
     })
 }
+
+/// 最小化动画的逐行合成池：**只借一半核**。
+///
+/// 一次动画 440 ms、十几帧、每帧几十万像素；走全局池就是在这半秒里把逻辑核吃满，
+/// 而这半秒完全可能落在"游戏正开着"的时候——玩家点一下启动器最小化，游戏掉几帧。
+/// 一半核已经够 60 fps（每帧绘制只有 2–3 ms 量级），另一半留给游戏。
+const MAX_RENDER_THREADS: usize = 6;
+const MIN_RENDER_THREADS: usize = 2;
+
+fn render_threads() -> usize {
+    std::thread::available_parallelism()
+        .map(|count| (count.get() / 2).clamp(MIN_RENDER_THREADS, MAX_RENDER_THREADS))
+        .unwrap_or(MIN_RENDER_THREADS)
+}
+
+pub fn render_pool() -> &'static ThreadPool {
+    static POOL: OnceLock<ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        ThreadPoolBuilder::new()
+            .num_threads(render_threads())
+            .thread_name(|index| format!("baka-render-{index}"))
+            .build()
+            .expect("创建渲染线程池")
+    })
+}

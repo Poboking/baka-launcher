@@ -571,6 +571,9 @@ fn premul(px: u32, cov: f32) -> u32 {
 /// 漏斗外面看到的就是**实时桌面**，和 macOS 一致。
 ///
 /// 并行是按**目标行**切的：每行都是"清一行 + 画一段"，彼此不重叠，所以不需要锁。
+///
+/// 走自己的小池（`parallel::render_pool`）而不是全局池：全局池会把逻辑核全吃满，
+/// 而这半秒里游戏可能正在跑。
 fn render(
     out: &mut [u32],
     src: &[u32],
@@ -583,71 +586,73 @@ fn render(
     if dst_w == 0 || src_w == 0 || src_h == 0 {
         return;
     }
-    out.par_chunks_mut(dst_w)
-        .enumerate()
-        .for_each(|(d, row)| {
-            if d < clear.0 || d > clear.1 {
-                return;
-            }
-            row.fill(0);
-            if d < scratch.band.0 || d > scratch.band.1 {
-                return;
-            }
-            let sy_last = scratch.from_row[d];
-            if sy_last == u32::MAX {
-                return;
-            }
-            let row_w = scratch.width[d];
-            if row_w < 1.0 {
-                return;
-            }
-            let center = scratch.center[d];
-            let left_f = center - row_w / 2.0;
-            let right_f = center + row_w / 2.0;
-            let x0 = left_f.floor().max(0.0) as usize;
-            let x1 = (right_f.ceil().max(0.0) as usize).min(dst_w);
-            if x1 <= x0 {
-                return;
-            }
-            let sy_first = scratch.first_row[d].min(sy_last) as usize;
-            let span = (sy_last as usize - sy_first + 1) as f32;
-            // 一条目标行吃掉几条源行，就在这几条里均匀采几个点：只采一条会把整段
-            // 内容压成一道亮线，画面上是一层层横向条纹。
-            let taps_y = (span.round() as usize).clamp(1, 6);
-            let step_y = span / taps_y as f32;
-            let step_x = row_w.recip() * src_w as f32;
-            let pair = step_x > 1.6;
-            let taps = taps_y as u32 * if pair { 2 } else { 1 };
-
-            for (offset, slot) in row.iter_mut().take(x1).skip(x0).enumerate() {
-                let x = x0 + offset;
-                let sx = (x as f32 - left_f + 0.5) * step_x;
-                let i = (sx.max(0.0) as usize).min(src_w - 1);
-                let j = if pair { (i + 1).min(src_w - 1) } else { i };
-                let (mut sr, mut sg, mut sb) = (0_u32, 0_u32, 0_u32);
-                for k in 0..taps_y {
-                    let off = ((k as f32 + 0.5) * step_y) as usize;
-                    let sy = (sy_first + off.min(span as usize - 1)).min(src_h - 1);
-                    let base = sy * src_w;
-                    let a = src[base + i];
-                    sr += (a >> 16) & 0xFF;
-                    sg += (a >> 8) & 0xFF;
-                    sb += a & 0xFF;
-                    if pair {
-                        let b = src[base + j];
-                        sr += (b >> 16) & 0xFF;
-                        sg += (b >> 8) & 0xFF;
-                        sb += b & 0xFF;
-                    }
+    crate::core::parallel::render_pool().install(|| {
+            out.par_chunks_mut(dst_w)
+            .enumerate()
+            .for_each(|(d, row)| {
+                if d < clear.0 || d > clear.1 {
+                    return;
                 }
-                let px = 0xFF00_0000 | ((sr / taps) << 16) | ((sg / taps) << 8) | (sb / taps);
-                // 曲线边按覆盖率混到**透明**上：漏斗两侧才不会是一级级的台阶。
-                let lo = (x as f32).max(left_f);
-                let hi = (x as f32 + 1.0).min(right_f);
-                let cov = (hi - lo).clamp(0.0, 1.0);
-                *slot = if cov < 0.99 { premul(px, cov) } else { px };
-            }
-        });
+                row.fill(0);
+                if d < scratch.band.0 || d > scratch.band.1 {
+                    return;
+                }
+                let sy_last = scratch.from_row[d];
+                if sy_last == u32::MAX {
+                    return;
+                }
+                let row_w = scratch.width[d];
+                if row_w < 1.0 {
+                    return;
+                }
+                let center = scratch.center[d];
+                let left_f = center - row_w / 2.0;
+                let right_f = center + row_w / 2.0;
+                let x0 = left_f.floor().max(0.0) as usize;
+                let x1 = (right_f.ceil().max(0.0) as usize).min(dst_w);
+                if x1 <= x0 {
+                    return;
+                }
+                let sy_first = scratch.first_row[d].min(sy_last) as usize;
+                let span = (sy_last as usize - sy_first + 1) as f32;
+                // 一条目标行吃掉几条源行，就在这几条里均匀采几个点：只采一条会把整段
+                // 内容压成一道亮线，画面上是一层层横向条纹。
+                let taps_y = (span.round() as usize).clamp(1, 6);
+                let step_y = span / taps_y as f32;
+                let step_x = row_w.recip() * src_w as f32;
+                let pair = step_x > 1.6;
+                let taps = taps_y as u32 * if pair { 2 } else { 1 };
+
+                for (offset, slot) in row.iter_mut().take(x1).skip(x0).enumerate() {
+                    let x = x0 + offset;
+                    let sx = (x as f32 - left_f + 0.5) * step_x;
+                    let i = (sx.max(0.0) as usize).min(src_w - 1);
+                    let j = if pair { (i + 1).min(src_w - 1) } else { i };
+                    let (mut sr, mut sg, mut sb) = (0_u32, 0_u32, 0_u32);
+                    for k in 0..taps_y {
+                        let off = ((k as f32 + 0.5) * step_y) as usize;
+                        let sy = (sy_first + off.min(span as usize - 1)).min(src_h - 1);
+                        let base = sy * src_w;
+                        let a = src[base + i];
+                        sr += (a >> 16) & 0xFF;
+                        sg += (a >> 8) & 0xFF;
+                        sb += a & 0xFF;
+                        if pair {
+                            let b = src[base + j];
+                            sr += (b >> 16) & 0xFF;
+                            sg += (b >> 8) & 0xFF;
+                            sb += b & 0xFF;
+                        }
+                    }
+                    let px = 0xFF00_0000 | ((sr / taps) << 16) | ((sg / taps) << 8) | (sb / taps);
+                    // 曲线边按覆盖率混到**透明**上：漏斗两侧才不会是一级级的台阶。
+                    let lo = (x as f32).max(left_f);
+                    let hi = (x as f32 + 1.0).min(right_f);
+                    let cov = (hi - lo).clamp(0.0, 1.0);
+                    *slot = if cov < 0.99 { premul(px, cov) } else { px };
+                }
+            });
+    });
 }
 
 /// 调试回路：设了 `BAKA_GENIE_DUMP=<目录>` 就把**每一帧真实上屏的覆盖层**降采样落盘。
