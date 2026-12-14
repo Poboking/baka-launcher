@@ -40,6 +40,8 @@ pub struct UpdateStoreData {
     pub schema_version: u32,
     #[serde(default)]
     pub skip_version: Option<String>,
+    /// 最近一次竞速实际命中的清单 URL（可能是镜像）；仅用于下次竞速把它排最前，
+    /// 不是面向玩家的来源展示。同一次成功检查里它与 check/state DTO 的 `source` 同值。
     #[serde(default)]
     pub last_source: Option<String>,
     /// 本机稳定灰度 cohort id（首次检查生成，之后不变）。

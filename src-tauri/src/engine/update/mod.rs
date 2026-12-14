@@ -57,6 +57,7 @@ pub struct UpdateCheckDto {
     pub version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// 本次检查实际命中的清单 URL（多源竞速赢家，可能是镜像）；与同次成功检查写入的 last_source 同值。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +79,7 @@ pub struct UpdateStateDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skip_version: Option<String>,
     pub can_rollback: bool,
+    /// 状态对应的实际命中清单 URL（竞速赢家，可能是镜像）；冷启动恢复时取自 last_source。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -183,6 +185,28 @@ impl UpdateManager {
         let mut dto = inner.state.clone();
         dto.skip_version = inner.store.skip_version.clone();
         dto.can_rollback = compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
+        // 冷启动红点（P6）：没有进行中的下载 / 检查态时，用缓存清单跑一遍 decide，
+        // 只有真正 Available（过了版本新、跳过、撤回、最低版本、灰度规则）才把版本放进快照，
+        // 让前端不等 90s 网络检查就能亮红点；Current/Blocked 不暴露，避免绕过策略误亮。
+        if !inner.downloading
+            && inner.state.phase == "idle"
+            && dto.version.is_none()
+            && !inner.current_version.is_empty()
+        {
+            if let Some(manifest) = inner.store.manifest.clone() {
+                let cohort = inner.store.cohort_id.clone().unwrap_or_default();
+                let decision = decide(
+                    &manifest,
+                    &inner.current_version,
+                    &cohort,
+                    inner.store.skip_version.as_deref(),
+                );
+                if matches!(decision, OfferDecision::Available) {
+                    dto.version = Some(manifest.version);
+                    dto.source = inner.store.last_source.clone();
+                }
+            }
+        }
         dto
     }
 
@@ -291,14 +315,16 @@ impl UpdateManager {
 
         {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            inner.state.version = Some(manifest.version.clone());
-            inner.state.source = Some(source.clone());
             inner.state.skip_version = inner.store.skip_version.clone();
             inner.state.can_rollback =
                 compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
-            if !inner.downloading {
+            if inner.downloading {
+                // 下载进行中：保留下载态的 version/source，检查结论不覆盖实时进度。
+            } else {
                 match decision {
                     OfferDecision::Available => {
+                        inner.state.version = Some(manifest.version.clone());
+                        inner.state.source = Some(source.clone());
                         inner.available = Some(manifest.clone());
                         inner.available_source = Some(source.clone());
                         if matches!(inner.state.phase.as_str(), "idle" | "failed") {
@@ -308,6 +334,9 @@ impl UpdateManager {
                     }
                     OfferDecision::Current | OfferDecision::Blocked => {
                         inner.available = None;
+                        // 非可提供结论不进运行态快照，避免红点把 current/blocked 误当可更新。
+                        inner.state.version = None;
+                        inner.state.source = None;
                     }
                 }
             }
@@ -960,5 +989,76 @@ mod tests {
         assert_eq!(reloaded.received, None);
         assert_eq!(reloaded.percent, None);
         let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    fn manifest_for_test(version: &str, rollout: Option<u32>) -> UpdateManifest {
+        UpdateManifest {
+            version: version.to_string(),
+            notes: None,
+            pub_date: None,
+            platforms: Default::default(),
+            rollout_percent: rollout,
+            min_version: None,
+            blocked_versions: Vec::new(),
+        }
+    }
+
+    fn manager_with_cached_manifest(
+        dir: &std::path::Path,
+        manifest: UpdateManifest,
+        current: &str,
+    ) -> Arc<UpdateManager> {
+        std::fs::create_dir_all(dir).unwrap();
+        let layout = LauncherLayout::new(dir);
+        let mut store = UpdateStoreData::fresh();
+        store.cohort_id = Some("c".to_string());
+        store.manifest = Some(manifest);
+        store.last_source = Some("https://gh-proxy.com/x/latest.json".to_string());
+        store::save(&layout, &store).unwrap();
+        let manager = UpdateManager::new(layout, noop_emit());
+        manager.set_current_version(current);
+        manager
+    }
+
+    /// 风险：冷启动快照绕过 decide 直接带版本，会让被灰度扣留 / 已是最新的版本误亮红点。
+    #[test]
+    fn cold_start_snapshot_offers_cached_manifest_only_when_available() {
+        let base = std::env::temp_dir().join(format!(
+            "baka-update-p6-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let available = manager_with_cached_manifest(
+            &base.join("a"),
+            manifest_for_test("0.2.0", Some(100)),
+            "0.1.0",
+        );
+        let snap = available.snapshot();
+        assert_eq!(snap.version.as_deref(), Some("0.2.0"));
+        assert_eq!(
+            snap.source.as_deref(),
+            Some("https://gh-proxy.com/x/latest.json")
+        );
+
+        let blocked = manager_with_cached_manifest(
+            &base.join("b"),
+            manifest_for_test("0.2.0", Some(0)),
+            "0.1.0",
+        );
+        assert!(blocked.snapshot().version.is_none());
+
+        let current = manager_with_cached_manifest(
+            &base.join("c"),
+            manifest_for_test("0.2.0", Some(100)),
+            "0.2.0",
+        );
+        assert!(current.snapshot().version.is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
