@@ -213,41 +213,36 @@ fn attach_geometry_memory(app: &tauri::App) {
         }
     });
 
-    let Some(stored) = host::window::read(&file) else {
+    // 损坏/缺字段/未来 schema 版本由 load 记日志并回 None；首启无文件也是 None。
+    let Some(stored) = host::window::load(&file) else {
         return;
     };
-    // 以当前所有显示器里最大的那块的逻辑尺寸为上限：拔了副屏也不至于开到看不见的地方。
-    let (mut max_w, mut max_h) = (0.0_f64, 0.0_f64);
-    if let Ok(monitors) = app.available_monitors() {
-        for monitor in monitors {
-            let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
-            max_w = max_w.max(size.width);
-            max_h = max_h.max(size.height);
-        }
-    }
-    let Some(geometry) = stored.sane(max_w.max(1.0), max_h.max(1.0)) else {
-        // 几何不可信（另一台机器 / 最大化时记下的整屏尺寸）：回到配置里的默认窗口，
-        // 也**不**恢复"最大化"—— 那条记忆和脏尺寸是同一批写出来的，一起丢掉，
-        // 下次开就是一个尺寸正常的窗口，而不是"还原了却还顶着满屏"。
+    // 把当前显示器的逻辑矩形交给纯函数收敛：换显示器/拔外接屏后，
+    // 离屏位置与超大尺寸都会被夹回可见工作区，而不是把窗口开到屏幕外。
+    let monitors: Vec<host::window::MonitorArea> = app
+        .available_monitors()
+        .map(|monitors| {
+            monitors
+                .iter()
+                .map(|monitor| {
+                    let origin = monitor.position().to_logical::<f64>(monitor.scale_factor());
+                    let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
+                    host::window::MonitorArea {
+                        x: origin.x,
+                        y: origin.y,
+                        width: size.width,
+                        height: size.height,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(geometry) = host::window::converge(stored, &monitors) else {
+        // 没有显示器信息或数值不可信：保留 tauri.conf 的默认居中窗口，不恢复最大化。
         return;
     };
     let _ = window.set_size(tauri::LogicalSize::new(geometry.width, geometry.height));
-    let on_screen = app
-        .available_monitors()
-        .map(|monitors| {
-            monitors.iter().any(|monitor| {
-                let origin = monitor.position().to_logical::<f64>(monitor.scale_factor());
-                let size = monitor.size().to_logical::<f64>(monitor.scale_factor());
-                geometry.x >= origin.x - 32.0
-                    && geometry.y >= origin.y - 32.0
-                    && geometry.x + 128.0 <= origin.x + size.width
-                    && geometry.y + 64.0 <= origin.y + size.height
-            })
-        })
-        .unwrap_or(false);
-    if on_screen {
-        let _ = window.set_position(tauri::LogicalPosition::new(geometry.x, geometry.y));
-    }
+    let _ = window.set_position(tauri::LogicalPosition::new(geometry.x, geometry.y));
     if geometry.maximized {
         let _ = window.maximize();
     }
