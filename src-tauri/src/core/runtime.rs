@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 /// 实例声明的运行时（`instance.json` 里的 `runtime`，形状见 `core::model`）。
 pub use super::model::RuntimeRef;
+use super::error::ErrorCode;
 
 /// 宿主形态：驱动只描述"以什么形态跑起来"，**怎么跑**归 `engine`。
 ///
@@ -111,11 +112,14 @@ pub struct ProbeIssue {
     pub detail: Option<String>,
 }
 
-/// 驱动拒绝启动的原因。错误码由调用方映射成稳定 `LAUNCHER_*` 码，驱动不自造错误面。
+/// 驱动拒绝启动的原因。缺省的错误码由调用方（`engine::process`）按"启动程序无效"填，
+/// 驱动只有在**确实知道原因**时才指定：例如机器上根本没有它要的运行库。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrepareError {
     pub message: String,
     pub detail: Option<String>,
+    /// 玩家看到的稳定错误面；`None` = 由调用方填默认值。
+    pub code: Option<ErrorCode>,
 }
 
 impl PrepareError {
@@ -123,11 +127,17 @@ impl PrepareError {
         Self {
             message: message.into(),
             detail: None,
+            code: None,
         }
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn code(mut self, code: ErrorCode) -> Self {
+        self.code = Some(code);
         self
     }
 }

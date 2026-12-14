@@ -321,7 +321,10 @@ fn prepare_and_spawn(host: &LauncherHost, instance: &StoredInstance) -> Launcher
         );
     }
     let plan = driver.plan(&ctx).map_err(|err| {
-        LauncherErrorDto::new(ErrorCode::ExecutableInvalid, err.message).detail(
+        // 驱动知道原因时用它给的稳定码（例如「机器上没有它要的运行库」），
+        // 不知道就还是「启动程序无效」—— 不让驱动凭空发明错误面。
+        let code = err.code.unwrap_or(ErrorCode::ExecutableInvalid);
+        LauncherErrorDto::new(code, err.message).detail(
             err.detail
                 .unwrap_or_else(|| format!("runtime={} instance={}", driver.id(), ctx.instance_id)),
         )

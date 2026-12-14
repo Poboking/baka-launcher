@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::definition::{self, GameDefinition};
+use crate::core::error::ErrorCode;
 use crate::core::ports::games::GameCandidate;
 use crate::core::runtime::{
     LaunchSpec, PrepareContext, PrepareError, ProbeIssue, RuntimeCapabilities, RuntimeDriver,
@@ -187,6 +188,17 @@ impl RuntimeDriver for EmueraDriver {
     }
 
     fn prepare(&self, ctx: &PrepareContext) -> Result<LaunchSpec, PrepareError> {
+        // 框架依赖的 Emuera 在没装 Desktop Runtime 的机器上**不会报错给我们**：
+        // apphost 弹个框自己退出，启动器只看到窗口没了。先明确拦下，玩家至少知道装什么。
+        let emuera_exe = ctx
+            .executable_relative_path
+            .to_ascii_lowercase()
+            .contains("emuera");
+        if emuera_exe && !crate::platform::dotnet::desktop_present() {
+            return Err(PrepareError::new("缺少 .NET 桌面运行时")
+                .detail("未找到 Microsoft.WindowsDesktop.App；era 系启动程序依赖它")
+                .code(ErrorCode::RuntimeMissing));
+        }
         let program =
             resolve_executable_in(&ctx.game_root, &ctx.executable_relative_path).map_err(|err| {
                 PrepareError::new(err.message).detail(
