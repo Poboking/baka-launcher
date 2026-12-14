@@ -138,14 +138,14 @@ pub struct DiskUsageDto {
 
 /// 实例独占占用：只数「自己多吃掉的盘」，不是目录里所有文件尺寸之和。
 ///
-/// `overlay` / `game` 故意不算：overlay 里的文件是基座的硬链接，尺寸早被基座付过账，
-/// 累加一遍只会得到一个吓人的假数字，还得为此扫 16k 个条目（实测 3–6 s）。
-/// 剩余几处目录条目极少（几十个），逐个查链接数也不慢；链接数 > 1 的一律跳过。
+/// overlay 里与基座共享 inode 的硬链接（链接数 > 1）尺寸早被基座付过账，一律跳过；
+/// 但 overlay 内的独占文件（采纳的存档、分离的顶层配置、Mod 等，链接数 = 1）必须计入，
+/// 否则隔离实例的占用恒为 0。`game` 目录不属于实例写域，不扫。
 ///
 /// 读不动就跳过：它是展示字段，不是判据，静默少算比一条报错更有用。
 pub(crate) fn owned_usage(root: &Path) -> DiskUsageDto {
     let (mut bytes, mut files) = (0u64, 0u64);
-    for part in ["saves", "backups", "content", "logs", "staging"] {
+    for part in ["overlay", "saves", "backups", "content", "logs", "staging"] {
         for entry in walkdir::WalkDir::new(root.join(part)).follow_links(false) {
             let Ok(entry) = entry else {
                 continue;
@@ -282,3 +282,41 @@ pub const COMMAND_NAMES: [&str; 102] = [
     "launcher_assets_apply",
     "launcher_assets_rollback",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn unique_root(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "baka-w52-usage-{tag}-{nanos}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn owned_usage_counts_overlay_exclusive_but_skips_shared_hardlinks() {
+        // 风险：overlay 独占文件（采纳存档/分离配置）被漏算成 0，或把共享硬链接尺寸重复计入。
+        let root = unique_root("overlay");
+        std::fs::create_dir_all(root.join("overlay").join("sav")).unwrap();
+        let shared = root.join("overlay").join("shared.ERB");
+        std::fs::write(&shared, b"x".repeat(100)).unwrap();
+        // 同一 inode 的硬链接：链接数 > 1，必须跳过。
+        std::fs::hard_link(&shared, root.join("overlay").join("link.ERB")).unwrap();
+        // 独占文件：链接数 = 1，必须计入。
+        std::fs::write(root.join("overlay").join("sav").join("a.sav"), b"y".repeat(50)).unwrap();
+
+        let usage = owned_usage(&root);
+        assert_eq!(usage.files, 1);
+        assert_eq!(usage.bytes, 50);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
