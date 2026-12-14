@@ -54,6 +54,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     // 已安装的第三方运行时也在这里登记：实例声明 runtimeId 时才找得到驱动。
     engine::runtime::package::register_installed(&host.layout);
+    // 前端资源热更：启动期解析生效版本；指针/目录/清单/签名任何异常都回落内嵌 dist。
+    let active_assets = engine::assets::resolve_active(&host.layout.root());
     if !app.manage(host) {
         crate::blog!("[setup] 启动器宿主重复登记");
     }
@@ -61,7 +63,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         crate::blog!("[setup] 最小化动画状态重复登记");
     }
 
-    create_main_window(app, &webview_cache)?;
+    create_main_window(app, &webview_cache, &active_assets)?;
 
     // 窗口 `visible:false`：等前端握手再 show，避免"先看见一个空窗口"。
     attach_geometry_memory(app);
@@ -71,9 +73,13 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// 按 `tauri.conf.json` 的窗口配置建主窗口，只覆盖 WebView2 数据目录。
+///
+/// 窗口先按配置加载内嵌 dist；若启动解析出有效的热更版本，再导航到 `baka://`。
+/// 导航失败时内嵌页面已经在跑，只记日志、不阻断启动——白屏是红线。
 fn create_main_window(
     app: &mut tauri::App,
     webview_cache: &std::path::Path,
+    active_assets: &engine::assets::ActiveAssets,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let config = app
         .config()
@@ -83,9 +89,22 @@ fn create_main_window(
         .cloned()
         .ok_or("窗口配置缺失：tauri.conf.json 里没有 main 窗口")?;
     std::fs::create_dir_all(webview_cache)?;
-    tauri::WebviewWindowBuilder::from_config(app, &config)?
+    let window = tauri::WebviewWindowBuilder::from_config(app, &config)?
         .data_directory(webview_cache.to_path_buf())
         .build()?;
+
+    if active_assets.source == "hot" {
+        // 平台入口形态由 platform 统一给出（Windows 为 http://baka.localhost）。
+        let entry = platform::assets::hot_assets_entry("baka");
+        match tauri::Url::parse(&entry) {
+            Ok(url) => {
+                if let Err(err) = window.navigate(url) {
+                    crate::blog!("[setup] 热更资源导航失败，保留内嵌 dist：{err}");
+                }
+            }
+            Err(err) => crate::blog!("[setup] 热更资源 URL 非法，保留内嵌 dist：{err}"),
+        }
+    }
     Ok(())
 }
 

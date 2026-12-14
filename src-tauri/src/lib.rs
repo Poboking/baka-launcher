@@ -40,6 +40,8 @@ pub fn run() {
         // 端点与公钥在 `tauri.conf.json` 的 `plugins.updater`，私钥只在发布机上。
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        // 前端资源热更协议：数据根签名包优先，异常时窗口回退内嵌 dist（见 bootstrap）。
+        .register_uri_scheme_protocol("baka", host::assets::handle_protocol)
         .setup(|app| bootstrap::setup(app))
         .invoke_handler(tauri::generate_handler![
             host::commands::launcher_platform_caps,
@@ -131,13 +133,16 @@ pub fn run() {
             host::commands::launcher_storage_state,
             host::commands::launcher_storage_clean,
             host::commands::launcher_storage_migrate,
-            host::commands::launcher_update_check,
+host::commands::launcher_update_check,
             host::commands::launcher_update_state,
             host::commands::launcher_update_download,
             host::commands::launcher_update_cancel,
             host::commands::launcher_update_skip,
             host::commands::launcher_update_install,
             host::commands::launcher_update_rollback,
+            host::assets::launcher_assets_state,
+            host::assets::launcher_assets_apply,
+            host::assets::launcher_assets_rollback,
         ])
         .run(tauri::generate_context!())
         .expect("Baka Launcher 启动失败");

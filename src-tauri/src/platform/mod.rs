@@ -6,6 +6,7 @@
 //!
 //! 领域层（`core` / `engine`）出现 `#[cfg(windows)]` 即视为越界。
 
+pub mod assets;
 pub mod caps;
 pub mod dotnet;
 pub mod fonts;

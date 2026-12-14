@@ -11,6 +11,7 @@
 //! 两条日志泵线程 + 一条监视线程接管，命令立即返回。
 
 pub mod archive;
+pub mod assets;
 pub mod base;
 pub mod catalog;
 pub mod content;
