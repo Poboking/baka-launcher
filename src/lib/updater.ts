@@ -53,28 +53,6 @@ export interface UpdateState {
   error?: UpdateError;
 }
 
-/** 旧面板用过的摘要类型，保留导出以免外部引用断裂。 */
-export interface UpdateInfo {
-  version: string;
-  notes: string | null;
-}
-
-/** 旧面板的结果联合，保留导出。 */
-export type UpdatePhase =
-  | 'checking'
-  | 'available'
-  | 'downloading'
-  | 'ready'
-  | 'current'
-  | 'failed';
-
-export interface UpdateOutcome {
-  phase: UpdatePhase;
-  info?: UpdateInfo;
-  percent?: number;
-  message?: string;
-}
-
 /* -------------------------------- 常量 -------------------------------- */
 
 /** 静默检查的起始延迟：首帧之后再动手，冷启动路径不碰网络。 */
@@ -150,11 +128,6 @@ function subscribe(listener: () => void) {
 /** 订阅更新状态；组件只取自己需要的切片，状态变化才重渲染。 */
 export function useUpdateStore(): UpdateStoreSnapshot {
   return useSyncExternalStore(subscribe, () => snapshot);
-}
-
-/** 非 React 环境（面板挂载 effect）读当前快照。 */
-export function getUpdateSnapshot(): UpdateStoreSnapshot {
-  return snapshot;
 }
 
 /* ----------------------------- 事件订阅 ----------------------------- */
@@ -341,9 +314,4 @@ export function markUpdateSeen(version?: string): void {
     // 存不下只影响跨重启记忆，本次会话仍消点。
   }
   setSnapshot({ seenVersion: target });
-}
-
-/** 下载流水线是否进行中（下载 / 校验）；此时不发起检查、不覆盖进度。 */
-export function isUpdateActivePhase(phase: UpdateRuntimePhase | undefined): boolean {
-  return phase === 'downloading' || phase === 'verifying';
 }
