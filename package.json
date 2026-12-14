@@ -1,13 +1,15 @@
 {
   "name": "baka-launcher",
   "private": true,
-  "version": "0.1.5",
+  "version": "0.1.6",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "copy:export": "node tools/export-copy.mjs",
+    "version:sync": "node scripts/version.mjs sync",
+    "version:check": "node scripts/version.mjs check",
     "tauri": "tauri"
   },
   "dependencies": {
