@@ -79,6 +79,27 @@ fn run_remove(
     let progress = |done: u64, total: u64| {
         report_remove_progress(&progress_host, &progress_task, &progress_last, done, total);
     };
+    // 阶段事件（基座回收等无文件量纲的长阶段）：保留最后一次文件计数，只换文案，
+    // 进度条不会从接近 100% 跳回 0；阶段边界稀少，不走 10 Hz 合并。
+    let stage = |message_key: &str, message: &str| {
+        let snapshot = {
+            let mut task = progress_task.lock().unwrap_or_else(|poison| poison.into_inner());
+            let (done, total) = task
+                .progress
+                .as_ref()
+                .map(|p| (p.done, p.total))
+                .unwrap_or((0, 0));
+            task.progress = Some(TaskProgressDto {
+                done,
+                total,
+                unit: "files".to_string(),
+                message: message.to_string(),
+                message_key: message_key.to_string(),
+            });
+            task.clone()
+        };
+        store_task(&progress_host, snapshot);
+    };
 
     match crate::engine::instance::remove_instance_with_progress(
         &host,
@@ -86,6 +107,7 @@ fn run_remove(
         delete_files,
         keep_backups,
         Some(&progress),
+        Some(&stage),
     ) {
         Ok(()) => {
             dto.state = "succeeded".to_string();
@@ -117,7 +139,9 @@ fn report_remove_progress(
     let now = std::time::Instant::now();
     {
         let mut last = last.lock().unwrap_or_else(|poison| poison.into_inner());
-        if now.duration_since(*last).as_millis() < PROGRESS_INTERVAL_MS {
+        // 终态 100% 必须放行：最后几个目录条目删得比 100ms 节流窗口快时，
+        // 最后一次 report(total,total) 会被丢掉，界面就永远停在 99.9%。
+        if done < total && now.duration_since(*last).as_millis() < PROGRESS_INTERVAL_MS {
             return;
         }
         *last = now;

@@ -285,19 +285,29 @@ pub fn remove_instance(
     delete_files: bool,
     keep_backups: bool,
 ) -> LauncherResult<()> {
-    remove_instance_with_progress(host, instance_id, delete_files, keep_backups, None)
+    remove_instance_with_progress(
+        host,
+        instance_id,
+        delete_files,
+        keep_backups,
+        None,
+        None,
+    )
 }
 
 /// 带条目进度的移除。1.2 GB / 数千个文件在机械盘上能有十几秒，
 /// 这段时间不报进度，玩家只会以为界面卡死。
 ///
 /// 实参 `progress(done, total)` 的 `total` 是全树条目数（文件 + 目录）。
+/// `stage(key, message)` 用于没有文件量纲的长阶段（如删完实例树后回收基座），
+/// 由任务层转成阶段文案事件；它不参与取消语义。
 pub fn remove_instance_with_progress(
     host: &Arc<LauncherHost>,
     instance_id: &str,
     delete_files: bool,
     keep_backups: bool,
     progress: Option<&dyn Fn(u64, u64)>,
+    stage: Option<&dyn Fn(&str, &str)>,
 ) -> LauncherResult<()> {
     let layout = host.layout.clone();
     // 先停进程（"先停再删"是硬顺序）
@@ -322,6 +332,8 @@ pub fn remove_instance_with_progress(
         if keep_backups {
             let backups = layout.backups_dir(instance_id)?;
             if backups.exists() {
+                // 同卷 rename 是毫秒级搬移，不是移除任务尾部的耗时来源；
+                // 尾部几十秒花在删完实例树后回收基座（见下方 base::remove_dir）。
                 let trash = layout
                     .trash_dir()
                     .join(crate::engine::session_stamp())
@@ -374,11 +386,17 @@ pub fn remove_instance_with_progress(
             })
             .unwrap_or(true);
         if !still_used {
+            // 实例树删完后回收不再被引用的基座（上万文件 / 数百 MB），真机可达数十秒，
+            // 且不在文件进度回调内——不发阶段事件时进度条会停在 99.9% 像卡死。
+            if let Some(stage) = stage {
+                stage("removeCleaning", "正在清理游戏文件");
+            }
             base::remove_dir(&layout, &instance.game_id, base_id);
         }
     }
     host.emit_instance_change("removed", instance_id);
     if delete_files && keep_backups {
+        // 回收目录只留最近 20 份，正常只有几次目录删除，不是尾部空档来源。
         prune_trash(&layout);
     }
     eprintln!(
