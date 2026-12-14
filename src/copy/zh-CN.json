@@ -193,11 +193,17 @@
     "current": "已是最新版本。",
     "available": "发现新版本 {version}。",
     "install": "下载并安装",
+    "installNow": "立即安装",
     "downloading": "正在下载 {percent}%",
     "downloadingUnknown": "正在下载",
-    "ready": "安装完成，重启后生效。",
+    "verifying": "正在校验更新文件…",
+    "ready": "更新已下载完成，安装后生效。",
+    "installing": "安装程序已启动，启动器将关闭并完成更新。",
     "restart": "立即重启",
     "later": "以后再说",
+    "skip": "跳过此版本",
+    "resume": "继续下载",
+    "rollback": "回滚到上一版本",
     "failed": "更新失败。"
   },
   "tasks": {

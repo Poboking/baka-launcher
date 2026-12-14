@@ -46,8 +46,16 @@ import {
 } from './components/icons';
 import ThemeMenu from './components/ThemeMenu';
 import type { ThemeId } from './theme/themes';
-import { checkInBackground, SILENT_CHECK_DELAY_MS, updateSupported } from './lib/updater';
-import type { UpdateInfo } from './lib/updater';
+import {
+  checkInBackground,
+  markUpdateSeen,
+  refreshUpdateState,
+  selectUpdateDot,
+  selectUpdateVersion,
+  SILENT_CHECK_DELAY_MS,
+  updateSupported,
+  useUpdateStore,
+} from './lib/updater';
 import { frameSupported, primeMinimize, useWindowState } from './lib/window';
 import { motionOn } from './lib/motion';
 import brand from './assets/brand.png';
@@ -150,9 +158,10 @@ export default function App() {
   const closeThemeMenu = useCallback(() => setThemeAnchor(null), []);
   const { items } = useLibrary();
   const { all: tasks } = useTasks();
-  // 静默查到的版本：只用来点一颗红点，不预下载、不打断玩家。
-  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
-  const [updateDot, setUpdateDot] = useState(false);
+  // 更新红点与宿主状态：红点按「未看过的版本号」持久化，下载/待装状态由宿主持有。
+  const updateStore = useUpdateStore();
+  const updateDot = selectUpdateDot(updateStore);
+  const updateVersion = selectUpdateVersion(updateStore);
   const { state: frameState, act: frameAct } = useWindowState();
 
   /**
@@ -293,17 +302,18 @@ export default function App() {
     };
   }, []);
 
+  // 启动先恢复宿主持有的更新状态（待装 / 下载进度 / 跳过版本），纯本地 IPC。
+  useEffect(() => {
+    if (!updateSupported()) return;
+    void refreshUpdateState();
+  }, []);
+
   // 静默查一次更新：首帧 90 s 之后，24 小时最多一次，找到就点红点。
   // 这条路径不 await、不弹窗、失败静默——冷启动仍然零网络。
   useEffect(() => {
     if (!updateSupported()) return;
     const timer = window.setTimeout(() => {
-      void checkInBackground().then((outcome) => {
-        if (outcome?.phase === 'available' && outcome.info) {
-          setUpdateInfo(outcome.info);
-          setUpdateDot(true);
-        }
-      });
+      void checkInBackground();
     }, SILENT_CHECK_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, []);
@@ -463,16 +473,16 @@ export default function App() {
               type="button"
               className={updateDot ? 'rail-item has-dot' : 'rail-item'}
               data-tip={
-                updateInfo
-                  ? f(copy.update.checkNew, { version: updateInfo.version })
+                updateDot && updateVersion
+                  ? f(copy.update.checkNew, { version: updateVersion })
                   : copy.update.check
               }
               data-tip-pos="right"
               aria-label={copy.update.check}
               onClick={() => {
                 setUpdateOpen(true);
-                // 红点只表示"你没看见过"；点开就算看见，不再重弹。
-                setUpdateDot(false);
+                // 点开即视为看过当前候选版本；面板内查到更高版本时会再标记。
+                markUpdateSeen();
               }}
             >
               <IconUpdate />
@@ -623,7 +633,7 @@ export default function App() {
               <SettingsView
                 onCheckUpdate={() => {
                   setUpdateOpen(true);
-                  setUpdateDot(false);
+                  markUpdateSeen();
                 }}
               />
             )}
@@ -641,7 +651,7 @@ export default function App() {
       <ContextMenuLayer />
       {updateOpen && (
         <Suspense fallback={null}>
-          <UpdateDialog initial={updateInfo} onClose={() => setUpdateOpen(false)} />
+          <UpdateDialog onClose={() => setUpdateOpen(false)} />
         </Suspense>
       )}
     </div>

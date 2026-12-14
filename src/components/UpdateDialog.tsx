@@ -1,67 +1,163 @@
 /**
- * 更新面板：一件事一条主操作 —— 有新版就「下载并安装」，装完就「重启」。
- * 关闭方式与其它浮层一致：点背板、按 Esc。
+ * 更新面板：一件事一条主操作。
+ *
+ * 状态全部来自宿主（`useUpdateStore`）：下载中关面板再打开，进度仍在；
+ * 下载 / 校验阶段只有「取消」，可下载阶段是「下载并安装 + 跳过此版本」，
+ * 失败只有「继续下载 / 重试」。安装器接管进程后不再给假的重启按钮，
+ * 只留一句收尾说明，窗口随安装器的实际生命周期收敛。
+ *
+ * 关闭方式与其它浮层一致：点背板、按 Esc；下载在后台继续，不随面板关闭而取消。
  */
 import { useEffect, useState } from 'react';
 
-import { copy, f } from '../copy';
+import { copy, errorDetail, errorText, f } from '../copy';
 import { useProgressChase } from '../effects/chase';
-import { checkForUpdate, downloadUpdate, restartForUpdate } from '../lib/updater';
-import type { UpdateInfo, UpdateOutcome } from '../lib/updater';
+import {
+  cancelUpdate,
+  checkForUpdate,
+  downloadUpdate,
+  installUpdate,
+  markUpdateSeen,
+  normalizeUpdateError,
+  refreshUpdateState,
+  rollbackUpdate,
+  skipUpdate,
+  useUpdateStore,
+} from '../lib/updater';
+import type { UpdateError } from '../lib/updater';
 import Modal from './Modal';
 
 interface Props {
   onClose: () => void;
-  /** 静默检查已经找到的版本：直接用，不再多打一次网络请求。 */
-  initial?: UpdateInfo | null;
 }
 
-export default function UpdateDialog({ onClose, initial }: Props) {
-  const [state, setState] = useState<UpdateOutcome>(() =>
-    initial ? { phase: 'available', info: initial } : { phase: 'checking' },
-  );
+type DialogView =
+  | { kind: 'checking' }
+  | { kind: 'current' }
+  | { kind: 'available'; version: string; notes?: string }
+  | { kind: 'downloading'; percent?: number }
+  | { kind: 'verifying' }
+  | { kind: 'ready' }
+  | { kind: 'installing' }
+  | { kind: 'failed'; error: UpdateError | null; resume: boolean }
+  | { kind: 'blocked'; error: UpdateError | null };
+
+type RetryKind = 'download' | 'install' | 'rollback' | 'check';
+
+export default function UpdateDialog({ onClose }: Props) {
+  const { runtime, check, installing } = useUpdateStore();
+  const [actionError, setActionError] = useState<UpdateError | null>(null);
   const [busy, setBusy] = useState(false);
-  // 下载进度：宿主只给整百分比，条还要自己追过去（口径同任务中心）。
-  const barRef = useProgressChase(state.percent ?? null);
+  const [retryKind, setRetryKind] = useState<RetryKind>('check');
+  const barRef = useProgressChase(runtime?.percent ?? null);
 
-  // Esc 与点背板由 Modal 统一处理；这一层只负责"检查/下载"。
-  const check = async () => {
-    setState({ phase: 'checking' });
-    try {
-      setState(await checkForUpdate());
-    } catch (raw) {
-      setState({ phase: 'failed', message: raw instanceof Error ? raw.message : String(raw) });
-    }
-  };
+  const candidate = runtime?.version ?? check?.version ?? null;
 
+  // 挂载先恢复宿主状态：有进行中 / 待装 / 失败状态就不重复检查，避免覆盖进度；
+  // 否则按玩家手动打开处理，force 检查不受 24h 限频。
   useEffect(() => {
-    if (!initial) void check();
-    // 只在挂载时自动查一次；重查走面板里的「重试」。
+    let alive = true;
+    void (async () => {
+      const state = await refreshUpdateState();
+      if (!alive) return;
+      if (!state || state.phase === 'idle') {
+        await checkForUpdate(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
   }, []);
 
-  const install = async () => {
+  // 面板展示过的版本即视为已读：红点消失，出现更高版本才再亮。
+  useEffect(() => {
+    if (candidate) markUpdateSeen(candidate);
+  }, [candidate]);
+
+  const phase = runtime?.phase ?? 'idle';
+
+  let view: DialogView;
+  if (installing) {
+    view = { kind: 'installing' };
+  } else if (phase === 'downloading') {
+    view = { kind: 'downloading', percent: runtime?.percent };
+  } else if (phase === 'verifying') {
+    view = { kind: 'verifying' };
+  } else if (phase === 'failed') {
+    view = { kind: 'failed', error: runtime?.error ?? actionError, resume: true };
+  } else if (actionError && phase === 'ready') {
+    // 安装被闸门拦下（如有游戏在跑）：宿主仍停在待装，错误进失败面，重试即重新安装。
+    view = { kind: 'failed', error: actionError, resume: false };
+  } else if (phase === 'ready') {
+    view = { kind: 'ready' };
+  } else if (check?.phase === 'available' && check.version) {
+    view = { kind: 'available', version: check.version, notes: check.notes };
+  } else if (check?.phase === 'current') {
+    view = { kind: 'current' };
+  } else if (check?.phase === 'blocked') {
+    view = { kind: 'blocked', error: check.error ?? actionError };
+  } else {
+    view = { kind: 'checking' };
+  }
+
+  const run = async (kind: RetryKind, action: () => Promise<unknown>) => {
     setBusy(true);
-    setState({ phase: 'downloading', percent: 0, info: state.info });
+    setActionError(null);
+    setRetryKind(kind);
     try {
-      const outcome = await downloadUpdate((percent) =>
-        setState((current) =>
-          current.phase === 'downloading' ? { ...current, percent } : current,
-        ),
-      );
-      setState((current) => ({ ...outcome, info: current.info }));
+      await action();
     } catch (raw) {
-      setState({
-        phase: 'failed',
-        info: state.info,
-        message: raw instanceof Error ? raw.message : String(raw),
-      });
+      setActionError(normalizeUpdateError(raw));
     } finally {
       setBusy(false);
     }
   };
 
+  const runCheck = () => run('check', () => checkForUpdate(true));
+  const startDownload = () => run('download', () => downloadUpdate());
+  const install = () => run('install', () => installUpdate());
+  const rollback = () => run('rollback', () => rollbackUpdate());
+
+  const cancelDownload = async () => {
+    setBusy(true);
+    try {
+      await cancelUpdate();
+    } catch (raw) {
+      setActionError(normalizeUpdateError(raw));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const skip = async () => {
+    if (!candidate) return;
+    setBusy(true);
+    try {
+      await skipUpdate(candidate);
+      onClose();
+    } catch (raw) {
+      setActionError(normalizeUpdateError(raw));
+      setBusy(false);
+    }
+  };
+
+  const retry = () => {
+    if (view.kind === 'failed' && view.resume) {
+      void startDownload();
+    } else if (retryKind === 'install') {
+      void install();
+    } else if (retryKind === 'rollback') {
+      void rollback();
+    } else {
+      void runCheck();
+    }
+  };
+
+  const headline = (error: UpdateError | null | undefined): string =>
+    error?.code ? errorText(error.code) : copy.update.failed;
+
   const body = () => {
-    switch (state.phase) {
+    switch (view.kind) {
       case 'checking':
         return <p className="update-line muted">{copy.update.checking}</p>;
       case 'current':
@@ -70,33 +166,41 @@ export default function UpdateDialog({ onClose, initial }: Props) {
         return (
           <>
             <p className="update-line">
-              {f(copy.update.available, { version: state.info?.version ?? '' })}
+              {f(copy.update.available, { version: view.version })}
             </p>
-            {state.info?.notes && (
-              <pre className="update-notes">{state.info.notes}</pre>
-            )}
+            {view.notes && <pre className="update-notes">{view.notes}</pre>}
           </>
         );
       case 'downloading':
         return (
           <>
             <p className="update-line">
-              {state.percent === undefined
+              {view.percent === undefined
                 ? copy.update.downloadingUnknown
-                : f(copy.update.downloading, { percent: state.percent })}
+                : f(copy.update.downloading, { percent: view.percent })}
             </p>
             <span className="update-track" aria-hidden="true">
               <span className="update-bar" ref={barRef} />
             </span>
           </>
         );
+      case 'verifying':
+        return <p className="update-line">{copy.update.verifying}</p>;
       case 'ready':
         return <p className="update-line">{copy.update.ready}</p>;
+      case 'installing':
+        return <p className="update-line">{copy.update.installing}</p>;
       case 'failed':
+      case 'blocked':
         return (
           <>
-            <p className="update-line bad">{copy.update.failed}</p>
-            {state.message && <pre className="update-notes">{state.message}</pre>}
+            <p className="update-line bad">{headline(view.error)}</p>
+            {view.error && (
+              <details className="detail update-detail">
+                <summary>{copy.misc.details}</summary>
+                <pre>{errorDetail(view.error)}</pre>
+              </details>
+            )}
           </>
         );
       default:
@@ -104,55 +208,87 @@ export default function UpdateDialog({ onClose, initial }: Props) {
     }
   };
 
-  const action = () => {
-    if (state.phase === 'failed') {
-      // 下载失败的 `info` 还在：重试即重下；检查失败的重新查一遍。
+  const footer = () => {
+    if (view.kind === 'downloading' || view.kind === 'verifying') {
       return (
-        <button
-          className="button primary"
-          onClick={() => void (state.info ? install() : check())}
-          disabled={busy}
-        >
-          {copy.actions.retry}
+        <>
+          <button className="button primary" onClick={() => void cancelDownload()} disabled={busy}>
+            {copy.actions.cancel}
+          </button>
+          <button className="button ghost" onClick={onClose}>
+            {copy.actions.close}
+          </button>
+        </>
+      );
+    }
+    if (view.kind === 'available') {
+      return (
+        <>
+          <button className="button primary" onClick={() => void startDownload()} disabled={busy}>
+            {copy.update.install}
+          </button>
+          <button className="button ghost" onClick={() => void skip()} disabled={busy}>
+            {copy.update.skip}
+          </button>
+        </>
+      );
+    }
+    if (view.kind === 'ready') {
+      return (
+        <>
+          <button className="button primary" onClick={() => void install()} disabled={busy}>
+            {copy.update.installNow}
+          </button>
+          {runtime?.canRollback && (
+            <button className="button ghost" onClick={() => void rollback()} disabled={busy}>
+              {copy.update.rollback}
+            </button>
+          )}
+          <button className="button ghost" onClick={onClose}>
+            {copy.update.later}
+          </button>
+        </>
+      );
+    }
+    if (view.kind === 'installing') {
+      return (
+        <button className="button ghost" onClick={onClose}>
+          {copy.actions.close}
         </button>
       );
     }
-    if (state.phase === 'available') {
+    if (view.kind === 'failed' || view.kind === 'blocked') {
       return (
-        <button className="button primary" onClick={() => void install()} disabled={busy}>
-          {copy.update.install}
-        </button>
+        <>
+          <button className="button primary" onClick={retry} disabled={busy}>
+            {view.kind === 'failed' && view.resume ? copy.update.resume : copy.actions.retry}
+          </button>
+          <button className="button ghost" onClick={onClose}>
+            {copy.actions.close}
+          </button>
+        </>
       );
     }
-    if (state.phase === 'ready') {
-      return (
-        <button
-          className="button primary"
-          onClick={() => {
-            // 安装器已经接管进程时 relaunch 会失败（正常路径）；不接住就是一条
-            // unhandled rejection 落在控制台，看起来像崩了一次。
-            void restartForUpdate().catch(() => undefined);
-          }}
-        >
-          {copy.update.restart}
+    // checking / current：仅关闭；宿主支持回滚时给一个次级入口。
+    return (
+      <>
+        {runtime?.canRollback && (
+          <button className="button ghost" onClick={() => void rollback()} disabled={busy}>
+            {copy.update.rollback}
+          </button>
+        )}
+        <button className="button ghost" onClick={onClose}>
+          {copy.actions.close}
         </button>
-      );
-    }
-    return null;
+      </>
+    );
   };
 
   return (
     <Modal variant="ask" className="update" label={copy.update.title} onClose={onClose}>
       <p className="update-title">{copy.update.title}</p>
       {body()}
-      <div className="ask-actions">
-        <button className="button ghost" onClick={onClose}>
-          {state.phase === 'available' || state.phase === 'ready'
-            ? copy.update.later
-            : copy.dialog.cancel}
-        </button>
-        {action()}
-      </div>
+      <div className="ask-actions">{footer()}</div>
     </Modal>
   );
 }

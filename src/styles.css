@@ -2655,6 +2655,11 @@ body {
   border-radius: var(--radius-sm);
 }
 
+/* 失败面的折叠技术详情：与正文、底部操作保持同一节奏。 */
+.update-detail {
+  margin: 0 0 var(--space-6);
+}
+
 .update-track {
   display: block;
   height: 10px;
