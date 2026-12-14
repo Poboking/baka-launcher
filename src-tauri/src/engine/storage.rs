@@ -36,7 +36,9 @@ const STORAGE_SCHEMA_VERSION: u32 = 2;
 const STATE_TTL: Duration = Duration::from_secs(15);
 
 /// 会跟着数据根走的顶层条目。`window.json` 与 `storage.json` 不在其中。
-const MOVABLE: [&str; 12] = [
+/// `updates/` 是自更新状态与安装包归档（状态里只存相对文件名，路径按新根重推），
+/// 不跟着走会在旧根留下整包、新根丢掉更新记忆。
+const MOVABLE: [&str; 13] = [
     paths::INSTANCES_DIR,
     paths::GAMES_DIR,
     paths::INSTALL_DIR,
@@ -46,6 +48,7 @@ const MOVABLE: [&str; 12] = [
     paths::RUNTIME_DIR,
     paths::PROJECT_STAGING_DIR,
     paths::WORKSHOP_DIR,
+    paths::UPDATES_DIR,
     paths::REGISTRY_FILE,
     paths::APPROVALS_FILE,
     "task-history.json",
@@ -76,6 +79,31 @@ fn state_cache() -> &'static Mutex<Option<CachedState>> {
     STATE_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+/// 本次进程启动时处理掉的上次迁移中断结论；`state()` 把它带进盘点 DTO，
+/// 库页据此显示可操作横幅，而不是让自动回滚静默发生。
+static RECOVERY: OnceLock<Mutex<Option<StorageRecoveryDto>>> = OnceLock::new();
+
+fn recovery_slot() -> &'static Mutex<Option<StorageRecoveryDto>> {
+    RECOVERY.get_or_init(|| Mutex::new(None))
+}
+
+fn set_recovery(value: Option<StorageRecoveryDto>) {
+    *recovery_slot().lock().unwrap_or_else(|err| err.into_inner()) = value;
+}
+
+fn recovery_snapshot() -> Option<StorageRecoveryDto> {
+    recovery_slot()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone()
+}
+
+/// 测试隔离：每个用例开始前清掉进程级恢复结论。
+#[cfg(test)]
+pub(crate) fn reset_recovery_for_tests() {
+    set_recovery(None);
+}
+
 /// 清理/迁移改过盘之后调用；下次盘点必须重扫。
 pub fn invalidate_state() {
     *state_cache().lock().unwrap_or_else(|err| err.into_inner()) = None;
@@ -94,6 +122,8 @@ struct MigrationJournal {
 pub struct ResolvedRoot {
     pub layout: LauncherLayout,
     pub legacy: bool,
+    /// 本次启动处理掉的上次迁移中断（已回滚 / 已提交）；无台账时为 `None`。
+    pub recovery: Option<StorageRecoveryDto>,
 }
 
 /// 一块落点的体积读数（逻辑字节；硬链接会重复计，只用于展示）。
@@ -103,6 +133,17 @@ pub struct StorageAreaDto {
     pub id: String,
     pub bytes: u64,
     pub files: u64,
+}
+
+/// 启动时发现上次迁移没走完后的恢复结论，给库页一条可操作提示。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageRecoveryDto {
+    /// `rolledBack`：中断的迁移已自动搬回原根；`committed`：指针已切到新根，仅清理残留台账。
+    pub kind: String,
+    pub from: String,
+    pub to: String,
+    pub entries: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -118,6 +159,8 @@ pub struct StorageStateDto {
     pub total_bytes: u64,
     pub total_files: u64,
     pub areas: Vec<StorageAreaDto>,
+    /// 本次启动处理掉的上次迁移中断（已回滚 / 已提交）；无则为 `None`。
+    pub recovery: Option<StorageRecoveryDto>,
 }
 
 /// 清理回执里的一条：删掉了什么、多大。
@@ -159,7 +202,7 @@ pub struct MigrationReportDto {
 pub fn resolve(config_root: &Path) -> LauncherResult<ResolvedRoot> {
     std::fs::create_dir_all(config_root)
         .map_err(|err| io_failure("创建配置目录", config_root, &err))?;
-    recover_migration(config_root)?;
+    let recovery = recover_migration(config_root)?;
 
     let pointer = config_root.join(STORAGE_FILE);
     if let Some(config) = store::read_json::<StorageConfig>(&pointer, "数据目录")? {
@@ -172,6 +215,7 @@ pub fn resolve(config_root: &Path) -> LauncherResult<ResolvedRoot> {
         return Ok(ResolvedRoot {
             layout: LauncherLayout::with_roots(config_root, &data_root),
             legacy,
+            recovery,
         });
     }
 
@@ -186,14 +230,19 @@ pub fn resolve(config_root: &Path) -> LauncherResult<ResolvedRoot> {
     Ok(ResolvedRoot {
         layout: LauncherLayout::with_roots(config_root, &data_root),
         legacy,
+        recovery,
     })
 }
 
 /// 上次迁移没走完：指针已经指向新根 = 已提交，只差删台账；否则把搬走的条目搬回。
-fn recover_migration(config_root: &Path) -> LauncherResult<()> {
+///
+/// 成功恢复时返回结论并写入进程级槽位，供 `state()` 带给库页横幅；
+/// 没有台账返回 `None`（同时清掉上一进程/测试残留的结论）。
+fn recover_migration(config_root: &Path) -> LauncherResult<Option<StorageRecoveryDto>> {
     let journal_path = config_root.join(MIGRATION_FILE);
     let Some(journal) = store::read_json::<MigrationJournal>(&journal_path, "迁移台账")? else {
-        return Ok(());
+        set_recovery(None);
+        return Ok(None);
     };
     let pointer = store::read_json::<StorageConfig>(&config_root.join(STORAGE_FILE), "数据目录")?
         .map(|config| PathBuf::from(config.data_root));
@@ -202,7 +251,14 @@ fn recover_migration(config_root: &Path) -> LauncherResult<()> {
         .map_or(false, |root| same_path(root, &PathBuf::from(&journal.to)))
     {
         let _ = std::fs::remove_file(&journal_path);
-        return Ok(());
+        let recovery = StorageRecoveryDto {
+            kind: "committed".to_string(),
+            from: journal.from.clone(),
+            to: journal.to.clone(),
+            entries: journal.entries.len() as u32,
+        };
+        set_recovery(Some(recovery.clone()));
+        return Ok(Some(recovery));
     }
 
     let problems = rollback_migration(
@@ -212,7 +268,14 @@ fn recover_migration(config_root: &Path) -> LauncherResult<()> {
     );
     if problems.is_empty() {
         let _ = std::fs::remove_file(&journal_path);
-        return Ok(());
+        let recovery = StorageRecoveryDto {
+            kind: "rolledBack".to_string(),
+            from: journal.from.clone(),
+            to: journal.to.clone(),
+            entries: journal.entries.len() as u32,
+        };
+        set_recovery(Some(recovery.clone()));
+        return Ok(Some(recovery));
     }
     Err(internal("上次数据迁移未完成，自动回滚失败").detail(problems.join("；")))
 }
@@ -350,6 +413,7 @@ fn compute_state(layout: &LauncherLayout, chosen_by_user: bool) -> StorageStateD
         total_bytes,
         total_files,
         areas,
+        recovery: recovery_snapshot(),
     }
 }
 
@@ -500,20 +564,99 @@ where
     })
 }
 
-/// 尽力回滚：源目录不存在的条目，从新根搬回去。返回没搬成的条目说明。
+/// 尽力回滚到原数据根：按条目在「复制暂存 / 已提交 / 删源」三个中断点分别恢复，再清掉未提交暂存。
+/// 返回没恢复成的条目说明。
 fn rollback_migration(from: &Path, to: &Path, entries: &[String]) -> Vec<String> {
     let mut problems = Vec::new();
     for name in entries {
         let source = from.join(name);
-        let moved = to.join(name);
-        if !moved.exists() || source.exists() {
+        let committed = to.join(name);
+        if !committed.exists() {
+            // 目标没有正式副本：复制阶段被杀（源未动），或该条目尚未处理（源也在），都无需搬回。
             continue;
         }
-        if let Err(err) = move_entry(&moved, &source) {
+        if !source.exists() {
+            // 已提交到目标、源已整体删除：把完整副本搬回原根。
+            if let Err(err) = move_entry(&committed, &source) {
+                problems.push(format!("{name}：{}", err.message));
+            }
+            continue;
+        }
+        // 目标有校验过的完整副本、源仍在（可能在删源阶段被删了一部分）：
+        // 只把源缺失的文件合并回来，绝不覆盖源里现存文件，再删掉目标副本。
+        if let Err(err) = merge_missing_tree(&committed, &source) {
             problems.push(format!("{name}：{}", err.message));
+        } else if let Err(err) = remove_path(&committed) {
+            problems.push(format!("{name}：合并后清理目标副本失败（{err}）"));
         }
     }
+    cleanup_orphan_staging(to, &mut problems);
     problems
+}
+
+/// 把已提交目标副本里、源目录缺失的文件补回源；源已存在的文件一律不覆盖。
+/// 用于「rename 提交完成、删源途中被杀」的分裂脑恢复：目标是校验过的完整副本，源可能被删了一部分。
+fn merge_missing_tree(target: &Path, source: &Path) -> LauncherResult<()> {
+    if target.is_file() {
+        if source.exists() {
+            return Ok(());
+        }
+        if let Some(parent) = source.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| io_failure("创建恢复文件父目录", parent, &err))?;
+        }
+        std::fs::copy(target, source).map_err(|err| io_failure("恢复迁移文件", source, &err))?;
+        return Ok(());
+    }
+    std::fs::create_dir_all(source).map_err(|err| io_failure("创建恢复目录", source, &err))?;
+    for entry in WalkDir::new(target).follow_links(false) {
+        let entry = entry.map_err(|err| {
+            internal("遍历恢复副本失败").detail(format!("{}：{err}", target.display()))
+        })?;
+        let relative = match entry.path().strip_prefix(target) {
+            Ok(relative) => relative,
+            Err(_) => continue,
+        };
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        if entry.file_type().is_symlink() {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::PathEscape,
+                "数据目录含符号链接，无法恢复",
+            )
+            .detail(entry.path().display().to_string()));
+        }
+        let dest = source.join(relative);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&dest).map_err(|err| io_failure("创建恢复子目录", &dest, &err))?;
+        } else if entry.file_type().is_file() {
+            if dest.exists() {
+                continue; // 删源阶段只删不改；现存源文件保留，避免覆盖迁移期间的更新。
+            }
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).map_err(|err| io_failure("创建恢复文件父目录", parent, &err))?;
+            }
+            std::fs::copy(entry.path(), &dest).map_err(|err| io_failure("恢复迁移文件", &dest, &err))?;
+        }
+    }
+    Ok(())
+}
+
+/// 进程在跨卷复制中途被杀：目标根会残留 `.{条目}.baka-moving` 未提交暂存目录。
+/// 它们从不参与提交（提交是 rename 成正式条目），回滚时直接清掉，避免在玩家选定的目标盘留下 GB 级孤儿。
+fn cleanup_orphan_staging(target_root: &Path, problems: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(target_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with('.') || !name.ends_with(".baka-moving") {
+            continue;
+        }
+        if let Err(err) = remove_path(&entry.path()) {
+            problems.push(format!("{name}：清理未完成暂存失败（{err}）"));
+        }
+    }
 }
 
 fn validate_target(from: &Path, config_root: &Path, target: &Path) -> LauncherResult<()> {
@@ -601,6 +744,31 @@ fn move_across_volumes(
             .unwrap_or_else(|| "data".to_string())
     ));
     let _ = remove_path(&staging);
+
+    // 顶层文件条目（registry.json 等）：copy_tree 按目录遍历会跳过根文件本身，
+    // 暂存会是空目录、长度校验必失败。文件走单文件复制 + 长度校验 + 改名提交。
+    if from.is_file() {
+        if let Some(parent) = to.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| io_failure("创建目标父目录", parent, &err))?;
+        }
+        std::fs::copy(from, &staging).map_err(|err| io_failure("复制迁移文件", &staging, &err))?;
+        let source_len = std::fs::metadata(from).map(|meta| meta.len()).unwrap_or(0);
+        let copied_len = std::fs::metadata(&staging).map(|meta| meta.len()).unwrap_or(0);
+        if source_len != copied_len {
+            let _ = remove_path(&staging);
+            return Err(LauncherErrorDto::new(
+                ErrorCode::Internal,
+                "复制校验失败，原文件未动",
+            )
+            .detail(format!("src={source_len}B dst={copied_len}B")));
+        }
+        std::fs::rename(&staging, to).map_err(|err| io_failure("提交迁移文件", to, &err))?;
+        std::fs::remove_file(from).map_err(|err| io_failure("删除旧数据文件", from, &err))?;
+        on_bytes(source_len);
+        return Ok(());
+    }
+
     copy_tree(from, &staging, on_bytes)?;
     let source = scan_bytes(from);
     let copied = scan_bytes(&staging);
@@ -972,6 +1140,21 @@ mod tests {
         remove_path(&to).expect("清理目标");
     }
 
+    /// 风险：顶层文件条目（registry.json 等）跨卷迁移时 copy_tree 跳过根文件，
+    /// 暂存为空导致校验失败，整个跨卷迁移在文件条目处静默中止（真机 D:→C: 复现：已回滚 8 项后失败）。
+    #[test]
+    fn cross_volume_move_top_level_file_preserves_content() {
+        let app = TestDir::new("storage-file-move");
+        let from = app.join("registry.json");
+        std::fs::write(&from, b"{\"ok\":true}").expect("写源文件");
+        let to = app.join("moved").join("registry.json");
+
+        move_across_volumes(&from, &to, &mut |_| {}).expect("文件条目跨卷移动必须成功");
+
+        assert!(!from.exists(), "提交后源文件应删除");
+        assert_eq!(std::fs::read(&to).expect("读回目标文件"), b"{\"ok\":true}");
+    }
+
     /// 风险：迁移到一半进程被杀，下次启动既找不到旧实例、也不知道它们在新根。
     #[test]
     fn pending_migration_is_rolled_back_on_next_start() {
@@ -998,5 +1181,128 @@ mod tests {
         );
         assert!(!target.join("instances").exists());
         assert!(!config.join(MIGRATION_FILE).exists(), "回滚完要删台账");
+    }
+
+    /// 风险：kill 发生在跨卷复制中途，目标根残留 `.games.baka-moving` 暂存、已提交的 instances 已搬到目标；
+    /// 重启回滚必须把 instances 搬回源、并清掉未提交暂存，否则玩家选定的目标盘留下 GB 级孤儿。
+    #[test]
+    fn rollback_restores_committed_entry_and_cleans_orphan_staging() {
+        let app = TestDir::new("storage-rollback-staging");
+        let from = app.join("data-root");
+        let to = app.join("target");
+        std::fs::create_dir_all(to.join("instances/abc")).expect("建目标 instances");
+        std::fs::write(to.join("instances/abc/instance.json"), b"{}").expect("写文件");
+        std::fs::create_dir_all(to.join(".games.baka-moving/chunk")).expect("建 kill 残留暂存");
+        std::fs::write(to.join(".games.baka-moving/chunk/x.bin"), vec![7u8; 2048]).expect("写暂存");
+
+        let problems = rollback_migration(&from, &to, &["instances".to_string(), "games".to_string()]);
+        assert!(problems.is_empty(), "回滚不应有问题：{problems:?}");
+        assert!(from.join("instances/abc/instance.json").exists(), "已提交条目必须搬回源");
+        assert!(!to.join("instances").exists(), "搬回后目标正式条目应消失");
+        assert!(!to.join(".games.baka-moving").exists(), "未提交暂存必须清理");
+    }
+
+    /// 风险：跨卷提交完成、删源途中被杀，目标是完整副本而源被删了一部分；
+    /// 旧逻辑见源目录存在就跳过，活动根（指针未切）永久缺文件，横幅却声称已恢复。
+    #[test]
+    fn rollback_merges_committed_target_into_partial_source() {
+        let app = TestDir::new("storage-rollback-merge");
+        let from = app.join("data-root");
+        let to = app.join("target");
+        std::fs::create_dir_all(to.join("games")).expect("建目标完整副本");
+        std::fs::write(to.join("games/a.bin"), b"a".repeat(100)).expect("写 a");
+        std::fs::write(to.join("games/b.bin"), b"b".repeat(200)).expect("写 b");
+        std::fs::create_dir_all(from.join("games")).expect("建残缺源");
+        std::fs::write(from.join("games/a.bin"), b"a".repeat(100)).expect("源只剩 a");
+
+        let problems = rollback_migration(&from, &to, &["games".to_string()]);
+        assert!(problems.is_empty(), "回滚不应有问题：{problems:?}");
+        assert_eq!(std::fs::read(from.join("games/a.bin")).expect("读 a"), b"a".repeat(100));
+        assert_eq!(
+            std::fs::read(from.join("games/b.bin")).expect("读补回的 b"),
+            b"b".repeat(200),
+            "源缺失文件必须从目标完整副本补回"
+        );
+        assert!(!to.join("games").exists(), "合并后目标副本应删除");
+    }
+
+    /// 风险：源里现存文件可能是迁移期间的更新，合并补缺时绝不能被目标旧副本覆盖。
+    #[test]
+    fn rollback_does_not_overwrite_existing_source_files() {
+        let app = TestDir::new("storage-rollback-keep");
+        let from = app.join("data-root");
+        let to = app.join("target");
+        std::fs::create_dir_all(to.join("games")).expect("建目标副本");
+        std::fs::write(to.join("games/x.bin"), b"target-old").expect("写目标旧文件");
+        std::fs::create_dir_all(from.join("games")).expect("建源");
+        std::fs::write(from.join("games/x.bin"), b"source-newer").expect("写源新文件");
+
+        let problems = rollback_migration(&from, &to, &["games".to_string()]);
+        assert!(problems.is_empty(), "回滚不应有问题：{problems:?}");
+        assert_eq!(
+            std::fs::read(from.join("games/x.bin")).expect("读源文件"),
+            b"source-newer",
+            "现存源文件不得被目标副本覆盖"
+        );
+        assert!(!to.join("games").exists(), "目标重复副本应清理");
+    }
+
+    /// 风险：中断回滚成功后界面没有任何结果，玩家不知道数据已回到原目录、也无法重新迁移。
+    #[test]
+    fn interrupted_migration_recovery_is_reported_to_storage_state() {
+        let _state = state_guard();
+        reset_recovery_for_tests();
+        let app = TestDir::new("storage-recovery");
+        let config = app.join("launcher");
+        std::fs::create_dir_all(&config).expect("建配置根");
+        let target = app.join("moved");
+        std::fs::create_dir_all(target.join("instances/abc")).expect("建目标");
+        std::fs::write(target.join("instances/abc/instance.json"), b"{}").expect("写文件");
+
+        let journal = MigrationJournal {
+            schema_version: STORAGE_SCHEMA_VERSION,
+            from: config.to_string_lossy().to_string(),
+            to: target.to_string_lossy().to_string(),
+            entries: vec!["instances".to_string()],
+        };
+        store::write_json(&config.join(MIGRATION_FILE), &journal).expect("写台账");
+
+        let resolved = resolve(&config).expect("启动恢复");
+        let recovery = resolved.recovery.expect("回滚结论必须随解析返回");
+        assert_eq!(recovery.kind, "rolledBack");
+        assert_eq!(recovery.entries, 1);
+        assert_eq!(recovery.to, target.to_string_lossy());
+        assert!(
+            config.join("instances/abc/instance.json").exists(),
+            "数据必须已搬回旧根"
+        );
+        reset_recovery_for_tests();
+    }
+
+    /// 风险：自更新状态与安装包归档留在旧根，迁移后新根丢更新记忆、旧根残留整包。
+    #[test]
+    fn migrate_moves_update_archive_and_state() {
+        let _state = state_guard();
+        let app = TestDir::new("storage-updates");
+        let data = app.join("data");
+        let root = data.join("launcher");
+        std::fs::create_dir_all(root.join(paths::UPDATES_DIR).join("1.2.3")).expect("建更新归档");
+        std::fs::write(root.join(paths::UPDATES_DIR).join("1.2.3/setup.exe"), b"pkg").expect("写归档");
+        std::fs::write(root.join(paths::UPDATES_DIR).join(paths::UPDATE_STATE_FILE), b"{}")
+            .expect("写更新状态");
+
+        crate::games::register_drivers();
+        let host = LauncherHost::new(
+            &data,
+            Arc::new(|_: &str, _: serde_json::Value| {}),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        );
+        let target = app.join("moved");
+        migrate(&host, &target, |_, _| {}).expect("迁移");
+
+        assert!(target.join(paths::UPDATES_DIR).join("1.2.3/setup.exe").exists());
+        assert!(target.join(paths::UPDATES_DIR).join(paths::UPDATE_STATE_FILE).exists());
+        assert!(!root.join(paths::UPDATES_DIR).exists(), "旧根更新目录必须搬走");
     }
 }

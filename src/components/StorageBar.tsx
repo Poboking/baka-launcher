@@ -22,6 +22,8 @@ export default function StorageBar() {
   const [note, setNote] = useState<string | null>(null);
   /** 上一次清理的逐条回执：玩家要能核对"到底删了哪个目录"，而不是只有一个总字节数。 */
   const [cleaned, setCleaned] = useState<StorageClean | null>(null);
+  /** 中断回滚横幅可被玩家手动收起；重新迁移或重启后复位。 */
+  const [recoveryDismissed, setRecoveryDismissed] = useState(false);
   const ask = useAsk();
   const migrating = useStorageMigrating();
   const running = useAnyRunning();
@@ -36,6 +38,9 @@ export default function StorageBar() {
     migrateTask?.progress && migrateTask.progress.total > 0
       ? Math.min(99, Math.floor((migrateTask.progress.done / migrateTask.progress.total) * 100))
       : null;
+  // 上次迁移中途被杀、本次启动已自动搬回原根：给一句结果 + 重新迁移的动作。
+  const recovery =
+    data?.recovery?.kind === 'rolledBack' && !recoveryDismissed ? data.recovery : null;
 
   useEffect(() => {
     let alive = true;
@@ -76,8 +81,9 @@ export default function StorageBar() {
     }
   };
 
-  const migrate = async () => {
-    if (!(await ask.confirm(copy.storage.migrateConfirm))) return;
+  // 返回是否真正发起迁移：恢复横幅只在任务启动后收起，玩家在确认框取消时横幅必须保留。
+  const migrate = async (): Promise<boolean> => {
+    if (!(await ask.confirm(copy.storage.migrateConfirm))) return false;
     setBusy('migrate');
     setNote(null);
     try {
@@ -85,9 +91,12 @@ export default function StorageBar() {
       if (task) {
         setNote(copy.storage.migrateStarted);
         await refreshTasks();
+        return true;
       }
+      return false;
     } catch (raw) {
       reportFrom(raw);
+      return false;
     } finally {
       setBusy(null);
     }
@@ -142,6 +151,26 @@ export default function StorageBar() {
           </span>
         )}
       </div>
+      {recovery && (
+        <div className="storage-recovery" role="status">
+          <span className="storage-recovery-text">{copy.storage.recoveredRollback}</span>
+          <span className="storage-recovery-actions">
+            <button
+              className="button primary"
+              onClick={() => {
+                void migrate().then((started) => {
+                  if (started) setRecoveryDismissed(true);
+                });
+              }}
+            >
+              {copy.storage.recoveredRemigrate}
+            </button>
+            <button className="button ghost" onClick={() => setRecoveryDismissed(true)}>
+              {copy.storage.recoveredDismiss}
+            </button>
+          </span>
+        </div>
+      )}
       {cleaned && (
         <details className="detail">
           <summary>{f(copy.storage.cleanEntries, { count: cleaned.entries.length })}</summary>

@@ -32,6 +32,15 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             resolved.layout.root().display()
         );
     }
+    if let Some(recovery) = &resolved.recovery {
+        crate::blog!(
+            "[setup] 上次数据迁移恢复：kind={} entries={} from={} to={}",
+            recovery.kind,
+            recovery.entries,
+            recovery.from,
+            recovery.to
+        );
+    }
     // WebView2 的 profile/cache 跟着数据根走；窗口配置里 `create:false`，这里手动建。
     let webview_cache = resolved.layout.root().join("webview");
 

@@ -251,6 +251,14 @@ export interface StorageArea {
   files: number;
 }
 
+/** 启动时处理掉的上次迁移中断：rolledBack=已自动搬回原根，committed=已切到新根。 */
+export interface StorageRecovery {
+  kind: 'rolledBack' | 'committed' | string;
+  from: string;
+  to: string;
+  entries: number;
+}
+
 export interface StorageState {
   dataRoot: string;
   configRoot: string;
@@ -260,6 +268,7 @@ export interface StorageState {
   totalBytes: number;
   totalFiles: number;
   areas: StorageArea[];
+  recovery?: StorageRecovery | null;
 }
 
 /** 清理回执的一条：删掉了什么（相对数据根的名字）、多大。 */

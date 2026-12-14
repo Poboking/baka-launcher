@@ -181,7 +181,10 @@
     "cleanEntries": "已清理 {count} 项",
     "cleanMore": "另有 {count} 项",
     "cleanNone": "没有可清理的内容。",
-    "breakdown": "实例 {instances} · 游戏 {games} · 其他 {other}"
+    "breakdown": "实例 {instances} · 游戏 {games} · 其他 {other}",
+    "recoveredRollback": "上次迁移中途中断，数据已恢复到原目录，可重新迁移。",
+    "recoveredRemigrate": "重新迁移",
+    "recoveredDismiss": "知道了"
   },
   "state": {
     "ready": "就绪",
