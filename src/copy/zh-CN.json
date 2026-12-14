@@ -59,7 +59,9 @@
     "pending": "已更新 {version}，重启后生效",
     "unchecked": "未检查",
     "import": "导入本地资源包",
-    "importing": "正在导入…"
+    "importing": "正在导入…",
+    "rollback": "回滚到上一版本",
+    "rollingBack": "正在回滚…"
   },
   "menu": {
     "cut": "剪切",

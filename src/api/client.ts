@@ -126,6 +126,8 @@ export const assets = {
   state: () => call<AssetsState>('launcher_assets_state'),
   /** 原生对话框选本地签名资源包并在同一命令内安装；玩家取消选择时返回 null。 */
   importLocal: () => call<InstallReport | null>('launcher_assets_apply'),
+  /** 交换当前与上一版指针；无可回滚版本时后端返回错误，由面板就地渲染。 */
+  rollback: () => call<AssetsState>('launcher_assets_rollback'),
 };
 
 /* -------------------------------- 进程 -------------------------------- */

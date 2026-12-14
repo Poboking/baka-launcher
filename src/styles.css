@@ -3353,7 +3353,8 @@ body {
 }
 
 /* 手动导入资源包按钮标签较长：头部动作区不被压缩、文字不换行。 */
-.settings .assets-import-btn {
+.settings .assets-import-btn,
+.settings .assets-rollback-btn {
   flex: none;
   white-space: nowrap;
 }

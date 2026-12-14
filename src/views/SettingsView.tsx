@@ -163,6 +163,7 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
 
   /** 手动导入本地签名资源包：选文件与安装都在 Rust 命令内，前端不持有路径。 */
   const [assetsBusy, setAssetsBusy] = useState(false);
+  const [assetsRollbackBusy, setAssetsRollbackBusy] = useState(false);
   const [assetsError, setAssetsError] = useState<{
     code?: string;
     message?: string;
@@ -180,6 +181,19 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
       setAssetsError(normalizePackError(raw));
     } finally {
       setAssetsBusy(false);
+    }
+  };
+
+  /** 回滚到上一版：后端交换指针并返回最新状态；失败复用同一错误面，不新造样式。 */
+  const rollbackAssets = async () => {
+    setAssetsRollbackBusy(true);
+    setAssetsError(null);
+    try {
+      setAssetsState(await assetsApi.rollback());
+    } catch (raw) {
+      setAssetsError(normalizePackError(raw));
+    } finally {
+      setAssetsRollbackBusy(false);
     }
   };
 
@@ -358,7 +372,7 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
         </div>
       </section>
 
-      {/* 界面资源：后台热更成功后下次启动才生效；手动导入走原生对话框选包，失败就地可见。 */}
+      {/* 界面资源：后台热更成功后下次启动才生效；手动导入走原生对话框选包，可回滚到上一版，失败就地可见。 */}
       <section className="panel">
         <div className="panel-head">
           <h2 className="panel-title">{copy.assetsPack.title}</h2>
@@ -368,10 +382,20 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               type="button"
               className="button compact ghost assets-import-btn"
               onClick={() => void importAssets()}
-              disabled={assetsBusy}
+              disabled={assetsBusy || assetsRollbackBusy}
             >
               {assetsBusy ? copy.assetsPack.importing : copy.assetsPack.import}
             </button>
+            {assetsState?.rollbackAvailable && (
+              <button
+                type="button"
+                className="button compact ghost assets-rollback-btn"
+                onClick={() => void rollbackAssets()}
+                disabled={assetsBusy || assetsRollbackBusy}
+              >
+                {assetsRollbackBusy ? copy.assetsPack.rollingBack : copy.assetsPack.rollback}
+              </button>
+            )}
           </div>
         </div>
         <div className="panel-body">
