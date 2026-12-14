@@ -47,6 +47,7 @@ mod runtime;
 mod saves;
 mod snapshot;
 mod storage;
+mod update;
 mod window;
 mod workshop;
 
@@ -61,6 +62,7 @@ pub use runtime::*;
 pub use saves::*;
 pub use snapshot::*;
 pub use storage::*;
+pub use update::*;
 pub use window::*;
 pub use workshop::*;
 
@@ -172,7 +174,7 @@ fn now() -> String {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 85] = [
+pub const COMMAND_NAMES: [&str; 92] = [
     "launcher_platform_caps",
     "launcher_game_probe",
     "launcher_game_define",
@@ -258,4 +260,11 @@ pub const COMMAND_NAMES: [&str; 85] = [
     "launcher_storage_state",
     "launcher_storage_clean",
     "launcher_storage_migrate",
+    "launcher_update_check",
+    "launcher_update_state",
+    "launcher_update_download",
+    "launcher_update_cancel",
+    "launcher_update_skip",
+    "launcher_update_install",
+    "launcher_update_rollback",
 ];

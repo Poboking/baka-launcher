@@ -224,6 +224,22 @@ mod imp {
         }
         Ok(())
     }
+
+    /// 拉起更新安装器（NSIS 静默参数），**不挂 Job、不等待**：
+    /// 启动器随后退出，安装器作为独立进程继续完成文件替换。
+    /// 调用方必须已通过 live 实例闸门——这里绝不替调用方杀游戏进程。
+    pub fn spawn_installer(path: &std::path::Path) -> crate::core::error::LauncherResult<()> {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        let mut command = std::process::Command::new(path);
+        command.arg("/S");
+        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        command
+            .spawn()
+            .map(|_| ())
+            .map_err(|err| crate::core::error::io_failure("启动更新安装器", path, &err))
+    }
 }
 
 #[cfg(not(windows))]
@@ -269,6 +285,11 @@ mod imp {
         _pid: u32,
     ) -> crate::core::error::LauncherResult<()> {
         Err(crate::core::error::platform_unsupported("进程托管"))
+    }
+
+    #[allow(dead_code)]
+    pub fn spawn_installer(_path: &std::path::Path) -> crate::core::error::LauncherResult<()> {
+        Err(crate::core::error::platform_unsupported("更新安装"))
     }
 }
 

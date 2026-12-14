@@ -43,6 +43,9 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         games::registry(),
         platform::job::containment(),
     );
+    // 当前版本只从包信息取，不写死常量；自更新状态机据此比较与判定回滚。
+    let current_version = app.package_info().version.to_string();
+    host.update.set_current_version(&current_version);
     host.layout
         .ensure_root()
         .map_err(|err| format!("初始化启动器目录失败：{}", err.message))?;
