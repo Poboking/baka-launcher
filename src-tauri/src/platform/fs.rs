@@ -43,7 +43,74 @@ pub fn link_count(path: &Path) -> Option<u32> {
     std::fs::metadata(path).ok().map(|meta| meta.nlink() as u32)
 }
 
-/// 数据根默认落点：**系统盘之外**剩余空间最大的固定盘下的 `BakaLauncher`。
+/// 首次选址时固态盘的最低余量：era 实例典型 2–6 GB（eratw 一份 overlay 1.8 万文件），
+/// 加上备份与更新包，20 GiB 够放三个实例且不至于把一块小盘塞满。装不下就宁可慢一点。
+#[cfg(windows)]
+const SSD_MIN_AVAILABLE: u64 = 20 * 1024 * 1024 * 1024;
+
+/// 卷是否**不需要寻道**（固态/NVMe）。
+///
+/// 判据就是 Windows 分区整理策略用的那一项，不靠盘符或型号猜：
+/// `StorageDeviceSeekPenaltyProperty` + `IncursSeekPenalty == false`。
+/// `None` = 问不出来（虚拟盘、存储池、权限不足），按"未知"处理，不参与优先。
+#[cfg(windows)]
+fn no_seek_penalty(root: &str) -> Option<bool> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::Ioctl::{
+        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+        STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    // 卷设备必须写成 `\\.\D:`，`D:\` 打不开。
+    let device: Vec<u16> = std::ffi::OsStr::new(&format!("\\\\.\\{}", root.trim_end_matches('\\')))
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        let handle = CreateFileW(
+            device.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            std::ptr::null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut query = STORAGE_PROPERTY_QUERY::default();
+        query.PropertyId = StorageDeviceSeekPenaltyProperty;
+        query.QueryType = PropertyStandardQuery;
+        let mut descriptor = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+        let mut returned = 0u32;
+        let ok = DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            &query as *const _ as *const c_void,
+            std::mem::size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            &mut descriptor as *mut _ as *mut c_void,
+            std::mem::size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32,
+            &mut returned,
+            std::ptr::null_mut(),
+        );
+        CloseHandle(handle);
+        (ok != 0).then_some(!descriptor.IncursSeekPenalty)
+    }
+}
+
+/// 数据根默认落点：**系统盘之外、装得下的固态盘**优先，其次剩余空间最大的固定盘。
+///
+/// 为什么先看介质：同一台机器上"剩余空间最大"经常正好是那块大容量机械盘，而启动器
+/// 会把整份游戏写进数据根、游戏之后就从那块盘读——从 SSD 搬到 HDD 换来的是空间，
+/// 代价是每次启动都要等一圈寻道。所以"固态 + 至少 20 GiB 可用"置顶；小固态再快也不选。
 ///
 /// 启动器会把整份游戏与基座写进数据根，AppData（尤其 Roaming）不是它的地方：
 /// Roaming 会被漫游配置同步，几 GB 的实例足以拖垮登录；系统盘也不该被一个
@@ -82,7 +149,8 @@ fn best_non_system_drive() -> Option<std::path::PathBuf> {
         .unwrap_or_else(|_| "C:".to_string())
         .to_ascii_uppercase();
 
-    let mut best: Option<(u64, std::path::PathBuf)> = None;
+    // 排序键：先"固态且装得下"，再比可用空间（大者优先）。
+    let mut best: Option<((u8, std::cmp::Reverse<u64>), std::path::PathBuf)> = None;
     for index in 0..26u32 {
         if mask & (1 << index) == 0 {
             continue;
@@ -106,8 +174,17 @@ fn best_non_system_drive() -> Option<std::path::PathBuf> {
         if ok == 0 {
             continue;
         }
-        if best.as_ref().map_or(true, |(bytes, _)| available > *bytes) {
-            best = Some((available, std::path::PathBuf::from(root)));
+        // 同一台机器上"剩余空间最大"经常正好是那块大机械盘；把整份游戏搬过去，
+        // 换来的只有空间，代价是每次启动都等一圈寻道。
+        let solid = no_seek_penalty(&root).unwrap_or(false);
+        let rank = if solid && available >= SSD_MIN_AVAILABLE {
+            0
+        } else {
+            1
+        };
+        let key = (rank, std::cmp::Reverse(available));
+        if best.as_ref().map_or(true, |(best_key, _)| key < *best_key) {
+            best = Some((key, std::path::PathBuf::from(root)));
         }
     }
     best.map(|(_, root)| root)
