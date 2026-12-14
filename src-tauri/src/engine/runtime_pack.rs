@@ -1,4 +1,4 @@
-//! **内置引擎兜底**：全机共享一份通用 Emuera（`runtime/emuera-skia-v18/`），
+//! **内置引擎兜底**：全机共享一份通用 Emuera（`runtime/<engineDir>/`），
 //! 安装时发现包里没有 `emuera*.exe` 就把它硬链接进游戏根。
 //!
 //! 为什么要有它：一批 era 包带的是作者自编的 .NET 启动器（`eraidle` 里那对
@@ -9,10 +9,17 @@
 //!
 //! 三条不变量：作者自带的壳**原样留着**（只决定启动目标，不删文件）；
 //! 缓存只读（注入是硬链接 + 目标先 unlink，永不写穿到缓存）；
-//! 版本信息编码在目录名里，换引擎就是换目录，老实例不会半新半旧。
+//! 版本信息编码在桶目录名里，换引擎就是换桶，老实例不会半新半旧。
+//!
+//! 清单来源：编译期常量（[`default_manifest`]）只是离线/首装兜底；数据根下的
+//! `runtime-pack.json`（带 `schemaVersion`）可覆盖引擎目录名与全部文件清单。
+//! 启动路径**只读本地清单、绝不联网**；将来远端刷新 = 拉字节 → [`parse_manifest`]
+//! → [`save_manifest`]，再走同一条 `ensure`。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
+
+use serde::{Deserialize, Serialize};
 
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::LauncherLayout;
@@ -20,7 +27,25 @@ use crate::engine::paths::LauncherLayout;
 /// 注入到游戏根后的文件名。保持 `Emuera.exe` 这一常规名，脚本里的相对路径不受影响。
 pub const ENGINE_EXE: &str = "Emuera.exe";
 
-const ENGINE_DIR: &str = "emuera-skia-v18";
+/// 清单持久化结构版本。字段语义变化必须升版并在 [`parse_manifest`] 做迁移。
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// 数据根下的运行时清单文件名（`<数据根>/runtime-pack.json`）。
+const MANIFEST_FILE: &str = "runtime-pack.json";
+
+/// 字体在引擎桶内的固定子目录（`runtime/<engineDir>/fonts/`）。
+const FONTS_DIR: &str = "fonts";
+
+/// 引擎桶内的本包标记文件：启动 GC 靠它识别"这是 runtime_pack 的桶"，
+/// 绝不误删 `runtime/<id>/<version>/` 形态的签名运行时包。
+const PACK_MARKER: &str = ".runtime-pack.json";
+
+/// 旧版编译期钉死的引擎桶名。老缓存目录没有标记文件，靠这个名字 + `Emuera.exe`
+/// 识别为可回收的旧内置桶（迁移/版本切换兜底）。
+const LEGACY_ENGINE_DIR: &str = "emuera-skia-v18";
+
+/// 内置默认引擎桶名（离线/首装兜底；可被数据根清单覆盖）。
+const DEFAULT_ENGINE_DIR: &str = LEGACY_ENGINE_DIR;
 
 struct EngineFile {
     name: &'static str,
@@ -33,15 +58,13 @@ struct EngineFile {
 /// 是一屏错位的方块 —— 而 Emuera 不会报错，只会画成别的字形。
 ///
 /// 与引擎同源（蛇版仓的 `font/`），也落在同一份共享缓存里：全机一份 2 MB，
-/// 按需下载，装完硬链接进游戏根。**不覆盖**玩家自己换过的字体（见 `place_fonts`）。
+/// 按需下载，装完硬链接进游戏根。**不覆盖**玩家自己换过的字体（见 `place_font_files`）。
 struct FontFile {
     name: &'static str,
     url: &'static str,
     sha1: &'static str,
     bytes: u64,
 }
-
-const FONT_DIR: &str = "fonts";
 
 const FONTS: &[FontFile] = &[FontFile {
     name: "Saitamaar.ttf",
@@ -66,20 +89,208 @@ const FILES: &[EngineFile] = &[
     },
 ];
 
-fn fail(message: impl Into<String>) -> LauncherErrorDto {
+/// 清单里的一个文件：路径相对引擎桶（引擎文件）或字体目录（字体文件）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackFile {
+    pub path: String,
+    pub url: String,
+    pub sha1: String,
+    pub bytes: u64,
+}
+
+/// 可落盘的运行时包清单。`schemaVersion` 是持久化结构版本；引擎目录名与全部
+/// 文件清单都在这里，编译期常量只负责生成内置默认值。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimePackManifest {
+    pub schema_version: u32,
+    /// 引擎缓存桶目录名（`runtime/` 下的单段目录）。版本切换即换桶，旧桶不复用。
+    pub engine_dir: String,
+    pub engine_files: Vec<PackFile>,
+    pub font_files: Vec<PackFile>,
+}
+
+/// 磁盘上的原始形态：`schemaVersion` 可选——旧的无版本清单按迁移规则视为 v1，
+/// 但缓存文件本身**不**因此被清空（完整性靠 sha1 重新校验，不靠删目录）。
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawManifest {
+    #[serde(default)]
+    schema_version: Option<u32>,
+    #[serde(default)]
+    engine_dir: Option<String>,
+    #[serde(default)]
+    engine_files: Vec<PackFile>,
+    #[serde(default)]
+    font_files: Vec<PackFile>,
+}
+
+/// 编译期内置默认清单（离线 / 首装兜底）。
+pub fn default_manifest() -> RuntimePackManifest {
+    RuntimePackManifest {
+        schema_version: SCHEMA_VERSION,
+        engine_dir: DEFAULT_ENGINE_DIR.to_string(),
+        engine_files: FILES
+            .iter()
+            .map(|file| PackFile {
+                path: file.name.to_string(),
+                url: file.url.to_string(),
+                sha1: file.sha1.to_string(),
+                bytes: file.bytes,
+            })
+            .collect(),
+        font_files: FONTS
+            .iter()
+            .map(|font| PackFile {
+                path: font.name.to_string(),
+                url: font.url.to_string(),
+                sha1: font.sha1.to_string(),
+                bytes: font.bytes,
+            })
+            .collect(),
+    }
+}
+
+fn manifest_error(message: &str, detail: impl Into<String>) -> LauncherErrorDto {
+    LauncherErrorDto::new(ErrorCode::SchemaUnsupported, message).detail(detail)
+}
+
+fn validate_pack_file(file: &PackFile, what: &str) -> LauncherResult<()> {
+    if file.path.is_empty() {
+        return Err(manifest_error(
+            "运行时清单文件路径为空",
+            format!("{what}：path 为空"),
+        ));
+    }
+    // 外部输入一律先过相对路径闸：拒绝对路径 / 盘符 / `..` / 反斜杠，杜绝拼出桶目录。
+    crate::engine::paths::normalize_relative(&file.path).map_err(|err| {
+        manifest_error(
+            "运行时清单文件路径非法",
+            format!("{what}：{}（{}）", file.path, err.message),
+        )
+    })?;
+    if !file.url.starts_with("http://") && !file.url.starts_with("https://") {
+        return Err(manifest_error(
+            "运行时清单下载地址非法",
+            format!("{what}：{}", file.url),
+        ));
+    }
+    let sha1_ok = file.sha1.len() == 40 && file.sha1.chars().all(|c| c.is_ascii_hexdigit());
+    if !sha1_ok {
+        return Err(manifest_error(
+            "运行时清单校验值非法",
+            format!("{what}：{} 不是 40 位十六进制 SHA-1", file.path),
+        ));
+    }
+    Ok(())
+}
+
+/// 解析清单字节。缺 `schemaVersion` 的旧格式迁移为当前版本；版本更高 / 字段非法
+/// 一律 `Err`（调用方决定回退内置默认还是报错）。
+pub fn parse_manifest(bytes: &[u8]) -> LauncherResult<RuntimePackManifest> {
+    let raw: RawManifest = serde_json::from_slice(bytes)
+        .map_err(|err| manifest_error("运行时清单格式无效", err.to_string()))?;
+
+    let schema_version = raw.schema_version.unwrap_or(SCHEMA_VERSION);
+    if schema_version != SCHEMA_VERSION {
+        return Err(manifest_error(
+            "运行时清单版本不受支持",
+            format!("schemaVersion={schema_version}，本机支持 {SCHEMA_VERSION}"),
+        ));
+    }
+
+    let engine_dir = match raw.engine_dir.filter(|dir| !dir.trim().is_empty()) {
+        Some(dir) => {
+            if !crate::engine::paths::valid_component(&dir) {
+                return Err(manifest_error(
+                    "运行时引擎目录名非法",
+                    format!("engineDir={dir}"),
+                ));
+            }
+            dir
+        }
+        None => DEFAULT_ENGINE_DIR.to_string(),
+    };
+
+    if raw.engine_files.is_empty() {
+        return Err(manifest_error("运行时清单缺少引擎文件", "engineFiles 为空"));
+    }
+    for file in &raw.engine_files {
+        validate_pack_file(file, "引擎文件")?;
+    }
+    for font in &raw.font_files {
+        validate_pack_file(font, "字体文件")?;
+    }
+
+    Ok(RuntimePackManifest {
+        schema_version: SCHEMA_VERSION,
+        engine_dir,
+        engine_files: raw.engine_files,
+        font_files: raw.font_files,
+    })
+}
+
+/// 读取数据根清单；缺失 / 损坏 / 版本不识别时回退内置默认（离线兜底，不联网）。
+///
+/// 这是启动路径唯一的清单入口：只读本地文件。将来远端刷新的入口是
+/// `拉取字节 → parse_manifest → save_manifest`，绝不在启动时触发网络。
+pub fn load_manifest(layout: &LauncherLayout) -> RuntimePackManifest {
+    let path = layout.root().join(MANIFEST_FILE);
+    match std::fs::read(&path) {
+        Ok(bytes) => match parse_manifest(&bytes) {
+            Ok(manifest) => manifest,
+            Err(err) => {
+                eprintln!(
+                    "[launcher] 运行时清单无效，回退内置默认：{}（{}）",
+                    err.message,
+                    err.detail.unwrap_or_default()
+                );
+                default_manifest()
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => default_manifest(),
+        Err(err) => {
+            eprintln!("[launcher] 读取运行时清单失败，回退内置默认：{err}");
+            default_manifest()
+        }
+    }
+}
+
+/// 原子落盘清单（带 `schemaVersion`）。当前供测试与未来远端刷新使用；启动路径不写。
+#[allow(dead_code)] // 未来远端刷新入口：拉取字节 → parse_manifest → save_manifest
+pub fn save_manifest(
+    layout: &LauncherLayout,
+    manifest: &RuntimePackManifest,
+) -> LauncherResult<()> {
+    crate::engine::store::write_json(&layout.root().join(MANIFEST_FILE), manifest)
+}
+
+fn fail(message: &str) -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::RuntimeMissing, message)
 }
 
-pub fn cache_dir(layout: &LauncherLayout) -> PathBuf {
-    layout.runtime_dir().join(ENGINE_DIR)
+fn cache_dir_for(layout: &LauncherLayout, manifest: &RuntimePackManifest) -> PathBuf {
+    layout.runtime_dir().join(&manifest.engine_dir)
 }
 
-fn intact(dir: &Path) -> bool {
-    FILES.iter().all(|file| {
-        std::fs::metadata(dir.join(file.name))
-            .map(|meta| meta.len() == file.bytes)
-            .unwrap_or(false)
-    })
+/// 单文件完整性：长度与 SHA-1 双判据。长度对但内容被截断 / 改一字节同样判坏。
+fn file_intact(dir: &Path, file: &PackFile) -> bool {
+    let path = dir.join(&file.path);
+    let Ok(meta) = std::fs::metadata(&path) else {
+        return false;
+    };
+    if meta.len() != file.bytes {
+        return false;
+    }
+    match crate::engine::download::sha1_file(&path) {
+        Ok(actual) => actual.eq_ignore_ascii_case(&file.sha1),
+        Err(_) => false,
+    }
+}
+
+fn bucket_intact(dir: &Path, files: &[PackFile]) -> bool {
+    files.iter().all(|file| file_intact(dir, file))
 }
 
 /// 确保缓存里有完整的一份引擎，返回缓存目录。已完整时零网络。
@@ -91,26 +302,41 @@ pub fn ensure(
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> LauncherResult<PathBuf> {
-    let dir = cache_dir(layout);
-    if intact(&dir) {
+    let manifest = load_manifest(layout);
+    ensure_with(layout, &manifest, cancel, progress)
+}
+
+fn ensure_with(
+    layout: &LauncherLayout,
+    manifest: &RuntimePackManifest,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> LauncherResult<PathBuf> {
+    let dir = cache_dir_for(layout, manifest);
+    if bucket_intact(&dir, &manifest.engine_files) {
+        // 命中：零网络。当前桶完好后才回收旧版本桶，绝不先删可用缓存。
+        write_marker(&dir, manifest);
+        sweep_old_buckets(layout, &manifest.engine_dir);
         return Ok(dir);
     }
     std::fs::create_dir_all(&dir)
         .map_err(|err| crate::core::error::io_failure("创建运行时目录", &dir, &err))?;
     let client = crate::engine::install::client()?;
-    let total: u64 = FILES.iter().map(|file| file.bytes).sum();
+    let total: u64 = manifest.engine_files.iter().map(|file| file.bytes).sum();
     let mut offset = 0u64;
-    for file in FILES {
-        let dest = dir.join(file.name);
-        // 半截文件（上次取消/断电）先清掉：`download` 遇到已存在的目标会直接拒绝。
-        if let Ok(meta) = std::fs::metadata(&dest) {
-            if meta.len() != file.bytes {
-                let _ = std::fs::remove_file(&dest);
-            }
+    for file in &manifest.engine_files {
+        let dest = dir.join(&file.path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| crate::core::error::io_failure("创建运行时子目录", parent, &err))?;
         }
-        if std::fs::metadata(&dest).is_ok() {
+        if file_intact(&dir, file) {
             offset += file.bytes;
             continue;
+        }
+        // 坏文件（长度不符或 SHA-1 不符）先删：`download` 遇到已存在的目标会直接拒绝。
+        if dest.exists() {
+            let _ = std::fs::remove_file(&dest);
         }
         let base = offset;
         let this = |done: u64, got_total: u64| {
@@ -124,9 +350,9 @@ pub fn ensure(
         };
         tauri::async_runtime::block_on(crate::engine::download::download(
             &client,
-            file.url,
+            &file.url,
             &dest,
-            Some(file.sha1),
+            Some(&file.sha1),
             cancel,
             &this,
         ))
@@ -139,10 +365,60 @@ pub fn ensure(
         })?;
         offset += file.bytes;
     }
-    if !intact(&dir) {
+    if !bucket_intact(&dir, &manifest.engine_files) {
         return Err(fail("内置运行时文件不完整").detail(dir.display().to_string()));
     }
+    write_marker(&dir, manifest);
+    sweep_old_buckets(layout, &manifest.engine_dir);
     Ok(dir)
+}
+
+/// 写桶标记，供启动 GC 识别本包桶。写失败不拦启动（旧内置名兜底识别）。
+fn write_marker(dir: &Path, manifest: &RuntimePackManifest) {
+    let marker = serde_json::json!({
+        "schemaVersion": manifest.schema_version,
+        "engineDir": manifest.engine_dir,
+    });
+    if let Err(err) = crate::engine::store::write_json(&dir.join(PACK_MARKER), &marker) {
+        eprintln!("[launcher] 运行时桶标记写入失败：{}", err.message);
+    }
+}
+
+/// 版本切换后回收旧引擎桶：只删带本包标记的直接子目录，或旧版内置桶名；
+/// `runtime/<id>/<version>/` 形态的签名运行时包（如 Kotera）绝不碰。
+///
+/// 调用前提是当前桶已校验完好——新桶没备好之前不动旧桶，避免一次失败下载把
+/// 玩家唯一可用的缓存删掉。
+fn sweep_old_buckets(layout: &LauncherLayout, current: &str) {
+    let runtime = layout.runtime_dir();
+    let Ok(entries) = std::fs::read_dir(&runtime) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == current || name.starts_with('.') {
+            continue;
+        }
+        let is_pack_bucket = path.join(PACK_MARKER).is_file()
+            || (name == LEGACY_ENGINE_DIR && path.join(ENGINE_EXE).is_file());
+        if !is_pack_bucket {
+            continue;
+        }
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => eprintln!("[launcher] 已回收旧运行时桶：runtime/{name}"),
+            Err(err) => eprintln!("[launcher] 旧运行时桶回收失败：{name}：{err}"),
+        }
+    }
+}
+
+/// 启动 GC 入口：按当前清单回收非当前版本的引擎桶（后台线程调用，失败只记日志）。
+pub fn gc_old_buckets(layout: &LauncherLayout) {
+    let manifest = load_manifest(layout);
+    sweep_old_buckets(layout, &manifest.engine_dir);
 }
 
 /// 把引擎落进游戏根，返回 `executable.relativePath` 该写的名字。
@@ -154,8 +430,9 @@ pub fn inject(
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> LauncherResult<String> {
-    let cache = ensure(layout, cancel, progress)?;
-    place(&cache, root)?;
+    let manifest = load_manifest(layout);
+    let cache = ensure_with(layout, &manifest, cancel, progress)?;
+    place_engine_files(&cache, root, &manifest.engine_files)?;
     Ok(ENGINE_EXE.to_string())
 }
 
@@ -165,10 +442,14 @@ pub fn inject_silent(layout: &LauncherLayout, root: &Path) -> LauncherResult<Str
     inject(layout, root, &cancel, &|_: u64, _: u64| {})
 }
 
-fn place(cache: &Path, root: &Path) -> LauncherResult<()> {
-    for file in FILES {
-        let source = cache.join(file.name);
-        let dest = root.join(file.name);
+fn place_engine_files(cache: &Path, root: &Path, files: &[PackFile]) -> LauncherResult<()> {
+    for file in files {
+        let source = cache.join(&file.path);
+        let dest = root.join(&file.path);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| crate::core::error::io_failure("创建引擎文件目录", parent, &err))?;
+        }
         if dest.exists() {
             std::fs::remove_file(&dest)
                 .map_err(|err| crate::core::error::io_failure("清理旧的引擎文件", &dest, &err))?;
@@ -182,40 +463,46 @@ fn place(cache: &Path, root: &Path) -> LauncherResult<()> {
     Ok(())
 }
 
-/// 字符画字体的共享缓存目录（与引擎同一份 `runtime/` 下）。
-pub fn font_cache_dir(layout: &LauncherLayout) -> PathBuf {
-    cache_dir(layout).join(FONT_DIR)
+/// 内置默认清单的注入（仅既有测试使用；生产走 [`place_engine_files`]）。
+#[cfg(test)]
+fn place(cache: &Path, root: &Path) -> LauncherResult<()> {
+    place_engine_files(cache, root, &default_manifest().engine_files)
 }
 
-fn fonts_intact(dir: &Path) -> bool {
-    FONTS.iter().all(|font| {
-        std::fs::metadata(dir.join(font.name))
-            .map(|meta| meta.len() == font.bytes)
-            .unwrap_or(false)
-    })
+fn font_cache_dir_for(layout: &LauncherLayout, manifest: &RuntimePackManifest) -> PathBuf {
+    cache_dir_for(layout, manifest).join(FONTS_DIR)
+}
+
+fn fonts_intact(dir: &Path, fonts: &[PackFile]) -> bool {
+    bucket_intact(dir, fonts)
 }
 
 /// 确保缓存里有字符画字体，返回缓存目录。已完整时零网络。
-fn ensure_fonts(layout: &LauncherLayout) -> LauncherResult<PathBuf> {
-    let dir = font_cache_dir(layout);
-    if fonts_intact(&dir) {
+fn ensure_fonts(
+    layout: &LauncherLayout,
+    manifest: &RuntimePackManifest,
+) -> LauncherResult<PathBuf> {
+    let dir = font_cache_dir_for(layout, manifest);
+    if fonts_intact(&dir, &manifest.font_files) {
         return Ok(dir);
     }
     std::fs::create_dir_all(&dir)
         .map_err(|err| crate::core::error::io_failure("创建字体缓存", &dir, &err))?;
     let client = crate::engine::install::client()?;
     let cancel = AtomicBool::new(false);
-    for font in FONTS {
-        let dest = dir.join(font.name);
-        if std::fs::metadata(&dest).map(|meta| meta.len() == font.bytes).unwrap_or(false) {
+    for font in &manifest.font_files {
+        let dest = dir.join(&font.path);
+        if file_intact(&dir, font) {
             continue;
         }
-        let _ = std::fs::remove_file(&dest);
+        if dest.exists() {
+            let _ = std::fs::remove_file(&dest);
+        }
         tauri::async_runtime::block_on(crate::engine::download::download(
             &client,
-            font.url,
+            &font.url,
             &dest,
-            Some(font.sha1),
+            Some(&font.sha1),
             &cancel,
             &|_: u64, _: u64| {},
         ))
@@ -224,7 +511,7 @@ fn ensure_fonts(layout: &LauncherLayout) -> LauncherResult<PathBuf> {
                 .detail(err.message)
         })?;
     }
-    if !fonts_intact(&dir) {
+    if !fonts_intact(&dir, &manifest.font_files) {
         return Err(fail("字符画字体不完整").detail(dir.display().to_string()));
     }
     Ok(dir)
@@ -234,19 +521,28 @@ fn ensure_fonts(layout: &LauncherLayout) -> LauncherResult<PathBuf> {
 ///
 /// 只补缺失的：玩家自己换过一个同名但内容不同的字体（自定义 AA 字形很常见），
 /// 那是他的选择，不能因为"文件长度不对"就覆盖掉。
-pub fn inject_fonts_silent(
-    layout: &LauncherLayout,
-    root: &Path,
-) -> LauncherResult<Vec<&'static str>> {
-    let missing = fonts_absent_in(root);
+pub fn inject_fonts_silent(layout: &LauncherLayout, root: &Path) -> LauncherResult<Vec<String>> {
+    let manifest = load_manifest(layout);
+    let missing = fonts_absent_for(root, &manifest.font_files);
     if missing.is_empty() {
         return Ok(Vec::new());
     }
-    let cache = ensure_fonts(layout)?;
-    place_fonts(&cache, root, &missing)
+    let cache = ensure_fonts(layout, &manifest)?;
+    place_font_files(&cache, root, &missing)?;
+    Ok(missing)
 }
 
 /// 游戏根 `font/` 下**文件不存在**的那几份。存在即视为玩家已满足（不论内容）。
+fn fonts_absent_for(root: &Path, fonts: &[PackFile]) -> Vec<String> {
+    fonts
+        .iter()
+        .filter(|font| !root.join("font").join(&font.path).exists())
+        .map(|font| font.path.clone())
+        .collect()
+}
+
+/// 内置默认字体清单的缺失判定（仅既有测试使用；生产走 [`fonts_absent_for`]）。
+#[cfg(test)]
 fn fonts_absent_in(root: &Path) -> Vec<&'static str> {
     FONTS
         .iter()
@@ -255,28 +551,43 @@ fn fonts_absent_in(root: &Path) -> Vec<&'static str> {
         .collect()
 }
 
-fn place_fonts(
-    cache: &Path,
-    root: &Path,
-    names: &[&'static str],
-) -> LauncherResult<Vec<&'static str>> {
+fn place_font_files(cache: &Path, root: &Path, names: &[String]) -> LauncherResult<()> {
     let dir = root.join("font");
     std::fs::create_dir_all(&dir)
         .map_err(|err| crate::core::error::io_failure("创建字体目录", &dir, &err))?;
     for name in names {
         let source = cache.join(name);
         let dest = dir.join(name);
+        // 双保险：只补缺失，绝不覆盖玩家换过的同名字体。
+        if dest.exists() {
+            continue;
+        }
         if std::fs::hard_link(&source, &dest).is_err() {
             std::fs::copy(&source, &dest)
                 .map_err(|err| crate::core::error::io_failure("写入字符画字体", &dest, &err))?;
         }
     }
+    Ok(())
+}
+
+/// 内置默认字体的放置（仅既有测试使用；返回静态名）。
+#[cfg(test)]
+fn place_fonts(
+    cache: &Path,
+    root: &Path,
+    names: &[&'static str],
+) -> LauncherResult<Vec<&'static str>> {
+    let owned: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+    place_font_files(cache, root, &owned)?;
     Ok(names.to_vec())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -289,6 +600,51 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn sha1_hex(body: &[u8]) -> String {
+        use sha1::{Digest, Sha1};
+        let mut hasher = Sha1::new();
+        hasher.update(body);
+        format!("{:x}", hasher.finalize())
+    }
+
+    /// 本地 loopback 源：收到一次请求就把固定 body 发回去（默认套件零外网）。
+    fn serve_once(listener: TcpListener, body: Vec<u8>, seen: mpsc::Sender<()>) {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut raw = Vec::new();
+        let mut buffer = [0u8; 4096];
+        loop {
+            let read = socket.read(&mut buffer).unwrap();
+            if read == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buffer[..read]);
+            if raw.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let _ = seen.send(());
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        socket.write_all(header.as_bytes()).unwrap();
+        socket.write_all(&body).unwrap();
+    }
+
+    fn manifest(engine_dir: &str, body: &[u8], url: &str) -> RuntimePackManifest {
+        RuntimePackManifest {
+            schema_version: SCHEMA_VERSION,
+            engine_dir: engine_dir.to_string(),
+            engine_files: vec![PackFile {
+                path: "Emuera.exe".to_string(),
+                url: url.to_string(),
+                sha1: sha1_hex(body),
+                bytes: body.len() as u64,
+            }],
+            font_files: Vec::new(),
+        }
     }
 
     // 风险：注入前没有 unlink 旧的 `Emuera.exe`，硬链接（或覆盖写）会直接改穿到
@@ -357,6 +713,154 @@ mod tests {
             );
         }
         assert!(fonts_absent_in(&root).is_empty(), "补完就不该再报缺");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 风险：缓存文件长度对但内容被改一字节（截断/写坏的同长残尸），旧逻辑只比长度
+    /// 会判"已就绪"，玩家启动即崩。必须判损坏、删掉重下，而不是带病放行。
+    #[test]
+    fn same_length_corrupt_cache_is_redownloaded() {
+        let base = temp_dir("corrupt");
+        let layout = LauncherLayout::new(&base);
+        let body = b"engine-bytes-0123456789-abcdef".to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let served = body.clone();
+        let server = std::thread::spawn(move || serve_once(listener, served, seen_tx));
+
+        let url = format!("http://{addr}/Emuera.exe");
+        save_manifest(&layout, &manifest("test-engine-v1", &body, &url)).unwrap();
+        let bucket = layout.runtime_dir().join("test-engine-v1");
+        std::fs::create_dir_all(&bucket).unwrap();
+        let mut corrupt = body.clone();
+        corrupt[0] ^= 0xFF; // 同长度改一字节：长度判据发现不了
+        std::fs::write(bucket.join("Emuera.exe"), &corrupt).unwrap();
+
+        let dir = ensure(&layout, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        assert_eq!(dir, bucket);
+        assert_eq!(
+            std::fs::read(bucket.join("Emuera.exe")).unwrap(),
+            body,
+            "损坏文件必须被重下覆盖"
+        );
+        assert_eq!(
+            seen_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap(),
+            (),
+            "必须触发一次下载"
+        );
+        server.join().unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 风险：清单引擎目录名变化后，旧桶被当成新版本复用（半新半旧、串味），
+    /// 或旧桶永久残留成孤儿目录；同时不能误删 `runtime/<id>/<version>/` 签名包。
+    #[test]
+    fn manifest_switch_uses_new_bucket_and_reclaims_old() {
+        let base = temp_dir("switch");
+        let layout = LauncherLayout::new(&base);
+        let body1 = b"engine-v1-content-0001".to_vec();
+        let body2 = b"engine-v2-content-0002-different".to_vec();
+
+        let listener1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr1 = listener1.local_addr().unwrap();
+        let (tx1, rx1) = mpsc::channel();
+        let served1 = body1.clone();
+        let server1 = std::thread::spawn(move || serve_once(listener1, served1, tx1));
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let (tx2, rx2) = mpsc::channel();
+        let served2 = body2.clone();
+        let server2 = std::thread::spawn(move || serve_once(listener2, served2, tx2));
+
+        save_manifest(
+            &layout,
+            &manifest("pack-v1", &body1, &format!("http://{addr1}/e")),
+        )
+        .unwrap();
+        let dir1 = ensure(&layout, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        assert_eq!(dir1, layout.runtime_dir().join("pack-v1"));
+        assert!(dir1.join("Emuera.exe").is_file());
+
+        // 签名运行时包（两级目录）与本包桶同处 runtime/，切换时绝不能被误删。
+        let signed = layout.runtime_dir().join("kotera").join("1.0.0");
+        std::fs::create_dir_all(&signed).unwrap();
+        std::fs::write(signed.join("package.json"), b"{}").unwrap();
+
+        save_manifest(
+            &layout,
+            &manifest("pack-v2", &body2, &format!("http://{addr2}/e")),
+        )
+        .unwrap();
+        let dir2 = ensure(&layout, &AtomicBool::new(false), &|_, _| {}).unwrap();
+
+        assert_eq!(
+            dir2,
+            layout.runtime_dir().join("pack-v2"),
+            "必须按新版本分桶"
+        );
+        assert_eq!(
+            std::fs::read(dir2.join("Emuera.exe")).unwrap(),
+            body2,
+            "新桶必须是新版本内容，不能复用旧桶"
+        );
+        assert!(
+            !layout.runtime_dir().join("pack-v1").exists(),
+            "旧版本桶在新桶完好后必须回收"
+        );
+        assert!(signed.exists(), "签名运行时包目录不能被当旧桶删掉");
+
+        rx1.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        rx2.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        server1.join().unwrap();
+        server2.join().unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 风险：旧的无 `schemaVersion` 清单迁移时被当成"缓存全废"，把玩家已下载且
+    /// 完好的缓存清空。迁移只应让缓存进入"重新校验"，sha1 过了就原样复用。
+    #[test]
+    fn old_unversioned_manifest_migrates_without_wiping_valid_cache() {
+        let base = temp_dir("migrate");
+        let layout = LauncherLayout::new(&base);
+        let body = b"built-in-engine-bytes-0001".to_vec();
+        let digest = sha1_hex(&body);
+
+        // 旧格式：没有 schemaVersion，引擎目录用旧内置桶名。
+        let old_json = serde_json::json!({
+            "engineDir": "emuera-skia-v18",
+            "engineFiles": [{
+                "path": "Emuera.exe",
+                "url": "http://127.0.0.1:1/Emuera.exe",
+                "sha1": digest,
+                "bytes": body.len()
+            }],
+            "fontFiles": []
+        });
+        std::fs::create_dir_all(layout.root()).unwrap();
+        std::fs::write(
+            layout.root().join(MANIFEST_FILE),
+            serde_json::to_vec(&old_json).unwrap(),
+        )
+        .unwrap();
+
+        let bucket = layout.runtime_dir().join(LEGACY_ENGINE_DIR);
+        std::fs::create_dir_all(&bucket).unwrap();
+        std::fs::write(bucket.join("Emuera.exe"), &body).unwrap();
+
+        let migrated = load_manifest(&layout);
+        assert_eq!(
+            migrated.schema_version, SCHEMA_VERSION,
+            "旧清单要迁移到当前版本"
+        );
+        assert_eq!(migrated.engine_dir, LEGACY_ENGINE_DIR);
+
+        // 缓存 sha1 完好：ensure 必须零网络命中，文件原样保留，不做无谓清空。
+        let dir = ensure(&layout, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        assert_eq!(dir, bucket);
+        assert_eq!(std::fs::read(bucket.join("Emuera.exe")).unwrap(), body);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -206,7 +206,7 @@ pub fn gc_stale(layout: &LauncherLayout, max_age: Duration) -> LauncherResult<us
 
 /// 启动时调用：24h 阈值，失败只记日志。
 pub fn gc_at_startup(layout: &LauncherLayout) -> usize {
-    match gc_stale(layout, STALE_AFTER) {
+    let removed = match gc_stale(layout, STALE_AFTER) {
         Ok(removed) => removed,
         Err(err) => {
             eprintln!(
@@ -215,7 +215,11 @@ pub fn gc_at_startup(layout: &LauncherLayout) -> usize {
             );
             0
         }
-    }
+    };
+    // 运行时引擎桶按清单版本分桶：非当前版本的桶在这里回收（只认本包标记/旧内置名，
+    // 不碰 runtime/<id>/<version> 签名包）。失败只记日志，不影响启动。
+    crate::engine::runtime_pack::gc_old_buckets(layout);
+    removed
 }
 
 #[cfg(test)]
