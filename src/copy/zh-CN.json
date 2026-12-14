@@ -463,7 +463,7 @@
     "LAUNCHER_PLATFORM_UNSUPPORTED": "当前系统不受支持。",
     "LAUNCHER_WORKSHOP_INDEX_STALE": "工坊索引已过期。",
     "LAUNCHER_CATALOG_MISSING": "清单里已经没有这个游戏。",
-    "LAUNCHER_INTERNAL": "操作未能完成，请稍后重试。",
+    "LAUNCHER_INTERNAL": "操作未能完成。",
     "update.blocked_running": "游戏正在运行，请先关闭后再更新。",
     "update.rollback_unavailable": "没有可回滚的版本。"
   }
