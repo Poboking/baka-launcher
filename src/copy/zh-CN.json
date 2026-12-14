@@ -151,14 +151,14 @@
     "migrating": "迁移中…",
     "migratePercent": "迁移中 {percent}%",
     "cleaning": "清理中…",
-    "migrateConfirm": "迁移数据目录？实例与基座会搬到新位置，完成后启动器自动重启。",
-    "cleanConfirm": "清理无主实例与过期快照？此操作不可撤销。",
+    "migrateConfirm": "迁移数据目录？实例与游戏文件会搬到新位置，完成后启动器自动重启。",
+    "cleanConfirm": "清理无主实例与过期临时文件？此操作不可撤销。",
     "migrateStarted": "迁移已开始，可在任务中查看进度。",
     "cleanDone": "已释放 {size}",
     "cleanEntries": "已清理 {count} 项",
     "cleanMore": "另有 {count} 项",
     "cleanNone": "没有可清理的内容。",
-    "breakdown": "实例 {instances} · 基座 {games} · 其他 {other}"
+    "breakdown": "实例 {instances} · 游戏 {games} · 其他 {other}"
   },
   "state": {
     "ready": "就绪",

@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "copy:export": "node tools/export-copy.mjs",
     "check:error-copy": "node scripts/check-error-copy.mjs",
+    "check:copy-style": "node scripts/check-copy-style.mjs",
     "version:sync": "node scripts/version.mjs sync",
     "version:check": "node scripts/version.mjs check",
     "manifest:publish": "node scripts/publish-manifest.mjs",
