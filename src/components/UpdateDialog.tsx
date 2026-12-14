@@ -85,8 +85,9 @@ export default function UpdateDialog({ onClose }: Props) {
     view = { kind: 'verifying' };
   } else if (phase === 'failed') {
     view = { kind: 'failed', error: runtime?.error ?? actionError, resume: true };
-  } else if (actionError && phase === 'ready') {
-    // 安装被闸门拦下（如有游戏在跑）：宿主仍停在待装，错误进失败面，重试即重新安装。
+  } else if (actionError) {
+    // 任一用户动作（安装 / 回滚 / 下载）被拒：进失败面，重试按 retryKind 走原动作。
+    // 不限定 phase：回滚主入口在 current 视图，限定 ready 会把回滚失败静默吞掉。
     view = { kind: 'failed', error: actionError, resume: false };
   } else if (phase === 'ready') {
     view = { kind: 'ready' };

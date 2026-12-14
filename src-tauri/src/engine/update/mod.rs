@@ -730,7 +730,7 @@ impl UpdateManager {
         let candidate = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let current = inner.current_version.clone();
-            inner
+            let selected = inner
                 .store
                 .archived
                 .iter()
@@ -743,11 +743,18 @@ impl UpdateManager {
                     }
                 })
                 .max_by(|(a, _), (b, _)| compare_versions(a, b))
-                .map(|(version, pkg)| (version.clone(), pkg.clone()))
+                .map(|(version, pkg)| (version.clone(), pkg.clone()));
+            match selected {
+                Some(candidate) => candidate,
+                None => {
+                    // 无候选是玩家可理解的终态（无归档 / 未验签 / 无历史版 / 文件缺失），
+                    // 统一稳定码；具体原因只进 detail，不把内部串当玩家文案。
+                    let reason = rollback_unavailable_reason(&self.layout, &inner.store, &current);
+                    return Err(rollback_unavailable_error(reason));
+                }
+            }
         };
-        let Some((version, pkg)) = candidate else {
-            return Err(internal("没有可回滚的已归档版本"));
-        };
+        let (version, pkg) = candidate;
         let path = self.layout.update_version_dir(&version)?.join(&pkg.file);
         let bytes = std::fs::read(&path)
             .map_err(|err| crate::core::error::io_failure("读取回滚安装包", &path, &err))?;
@@ -839,6 +846,55 @@ pub fn blocked_running_error_detail(live: usize, external: usize) -> LauncherErr
         detail: Some(format!("liveInstances={live}, external={external}")),
         retryable: false,
     }
+}
+
+/// 回滚无可用归档：稳定 code `update.rollback_unavailable`，玩家文案走 errors 表。
+pub fn rollback_unavailable_error(reason: &str) -> LauncherErrorDto {
+    LauncherErrorDto {
+        code: "update.rollback_unavailable".to_string(),
+        message: "update.rollback_unavailable".to_string(),
+        detail: Some(format!("reason={reason}")),
+        retryable: false,
+    }
+}
+
+/// 回滚无候选时的机器可读原因（只进技术详情）；判定口径与 `prepare_rollback` 的候选过滤一致。
+/// 优先级：无归档 → 非当前归档未验签 → 只有当前版本 → 已验签非当前条目文件缺失。
+fn rollback_unavailable_reason(
+    layout: &LauncherLayout,
+    store: &UpdateStoreData,
+    current: &str,
+) -> &'static str {
+    if store.archived.is_empty() {
+        return "no_archive";
+    }
+    if store
+        .archived
+        .iter()
+        .any(|(version, pkg)| version.as_str() != current && !pkg.verified)
+    {
+        return "unverified";
+    }
+    let has_other_version = store
+        .archived
+        .iter()
+        .any(|(version, _)| version.as_str() != current);
+    if !has_other_version {
+        return "no_previous_version";
+    }
+    let missing_verified_file = store.archived.iter().any(|(version, pkg)| {
+        version.as_str() != current
+            && pkg.verified
+            && !layout
+                .update_version_dir(version)
+                .map(|dir| dir.join(&pkg.file).is_file())
+                .unwrap_or(false)
+    });
+    if missing_verified_file {
+        return "archive_file_missing";
+    }
+    // 理论不可达：非当前已验签条目文件都在时候选必非空；兜底归为文件缺失。
+    "archive_file_missing"
 }
 
 fn compute_can_rollback(layout: &LauncherLayout, store: &UpdateStoreData, current: &str) -> bool {
