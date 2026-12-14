@@ -107,6 +107,9 @@ pub struct AssetsState {
     pub previous_version: Option<String>,
     pub rollback_available: bool,
     pub assets_dir: String,
+    /// 已下载落盘、待下次启动生效的版本；`None` 表示没有待重启的更新。
+    /// 纯内存投影，不对应任何持久化字段（台账在 `auto-update.json`）。
+    pub pending_version: Option<String>,
 }
 
 /// 安装结果。
@@ -259,6 +262,9 @@ pub fn state(data_root: &Path) -> AssetsState {
         previous_version,
         rollback_available,
         assets_dir: root.display().to_string(),
+        // 启动快照与台账比对在命令层完成（需要宿主持有的本次启动版本）；
+        // 纯磁盘读路径不臆测待生效版本。
+        pending_version: None,
     }
 }
 

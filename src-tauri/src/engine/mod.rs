@@ -186,6 +186,9 @@ pub struct LauncherHost {
     pub containment: Arc<dyn ContainmentFactory>,
     /// 启动器自更新状态机（多源拉取 / 下载 / 验签 / 安装闸门 / 回滚）。
     pub update: Arc<update::UpdateManager>,
+    /// 本次进程启动时实际加载的前端资源版本（热更导航版本；内嵌 dist 为 `None`）。
+    /// 启动期写一次；命令面据此判断后台下载的版本是否仍待重启生效。
+    pub(crate) boot_assets_version: std::sync::OnceLock<Option<String>>,
 }
 
 impl LauncherHost {
@@ -224,7 +227,18 @@ impl LauncherHost {
             games,
             containment,
             update,
+            boot_assets_version: std::sync::OnceLock::new(),
         })
+    }
+
+    /// 启动期登记本次进程实际加载的前端资源版本（只写一次，重复登记忽略）。
+    pub(crate) fn set_boot_assets_version(&self, version: Option<String>) {
+        let _ = self.boot_assets_version.set(version);
+    }
+
+    /// 本次进程启动时加载的前端资源版本；未登记（测试 / 老装配）时为 `None`。
+    pub(crate) fn boot_assets_version(&self) -> Option<&str> {
+        self.boot_assets_version.get().and_then(|version| version.as_deref())
     }
 
     /// 启动时收口上次中断的「准备中」实例：没有任务线程能跨进程存活，状态必须落地。

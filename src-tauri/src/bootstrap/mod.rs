@@ -56,6 +56,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     engine::runtime::package::register_installed(&host.layout);
     // 前端资源热更：启动期解析生效版本；指针/目录/清单/签名任何异常都回落内嵌 dist。
     let active_assets = engine::assets::resolve_active(&host.layout.root());
+    // 登记本次进程实际加载的版本：后台热更成功后，命令面据此判断「待重启生效」。
+    host.set_boot_assets_version(active_assets.version.clone());
     if !app.manage(host) {
         crate::blog!("[setup] 启动器宿主重复登记");
     }

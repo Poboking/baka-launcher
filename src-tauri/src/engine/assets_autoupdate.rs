@@ -555,6 +555,34 @@ fn save_state(assets_dir: &Path, state: &AssetsAutoState) {
     }
 }
 
+/// 设置页「已更新、重启后生效」的版本。
+///
+/// 台账 `appliedVersion` 是后台下载并已切指针的版本；运行中的 WebView 不会 reload，
+/// 因此还要满足：它仍是当前指针版本（未被手动回滚），且不同于本次进程启动时实际加载的
+/// 版本（重启后 `resolve_active` 已加载它，不再提示）。
+///
+/// 台账缺失 / 损坏 / 未知 schema 由 [`load_state`] 兜底为默认态，这里一律返回 `None`：
+/// 这是窗口首帧会调的只读路径，不报错、不 panic、不写盘、不缓存。
+pub fn pending_version(
+    data_root: &Path,
+    current_version: Option<&str>,
+    boot_version: Option<&str>,
+) -> Option<String> {
+    let applied = load_state(&assets::assets_root(data_root)).applied_version?;
+    if !crate::engine::paths::valid_component(&applied) {
+        return None;
+    }
+    // 已回滚或指针已被别的通道切换：台账版本不再是待生效版本。
+    if current_version != Some(applied.as_str()) {
+        return None;
+    }
+    // 本次启动已加载该版本（重启后）：不再提示重启。
+    if boot_version == Some(applied.as_str()) {
+        return None;
+    }
+    Some(applied)
+}
+
 /// 终态失败：推进检查时间（避免坏端点每次启动都打），记错误码与时间，保留已应用版本。
 fn record_failure(
     assets_dir: &Path,
@@ -695,6 +723,35 @@ mod tests {
         assert_eq!(assets::state(root.path()).current_version, None);
         assert!(!assets_dir.join("3.0.0").exists());
         assert_no_temp_leftover(&assets_dir);
+    }
+
+    /// 风险：auto-update.json 缺失/损坏/未知 schema 时，设置页状态读路径必须回落「无待生效版本」，
+    /// 不能把整个设置页打挂（窗口首帧只读路径，fail-safe）。
+    #[test]
+    fn pending_version_fail_safe_on_unreadable_state() {
+        let root = tempfile::tempdir().unwrap();
+        let assets_dir = root.path().join(assets::ASSETS_DIR);
+
+        // 文件缺失：无台账 → None。
+        assert_eq!(pending_version(root.path(), Some("1.0.0"), None), None);
+
+        std::fs::create_dir_all(&assets_dir).unwrap();
+        // JSON 损坏：None，不 panic。
+        std::fs::write(assets_dir.join(STATE_FILE), b"{not json").unwrap();
+        assert_eq!(pending_version(root.path(), Some("1.0.0"), None), None);
+
+        // 未知 schema：load_state 按默认态兜底 → None。
+        std::fs::write(
+            assets_dir.join(STATE_FILE),
+            serde_json::json!({
+                "schemaVersion": 99,
+                "lastCheckedAt": 1,
+                "appliedVersion": "1.0.0"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(pending_version(root.path(), Some("1.0.0"), None), None);
     }
 
     fn assert_no_temp_leftover(dir: &Path) {
