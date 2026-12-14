@@ -13,7 +13,8 @@ use crate::engine::store::{read_json, write_json};
 use super::manifest::UpdateManifest;
 
 /// 持久化结构版本；字段语义变化时递增并在读取侧做迁移。
-pub const UPDATE_SCHEMA_VERSION: u32 = 1;
+/// v2：新增下载中断恢复字段 phase/received/total/percent（v1 缺省为 None）。
+pub const UPDATE_SCHEMA_VERSION: u32 = 2;
 
 /// 清单缓存保鲜期：冷启动不敲网，过期后非 force 检查才重新拉取。
 pub const MANIFEST_CACHE_TTL_MS: u128 = 6 * 60 * 60 * 1000;
@@ -54,6 +55,16 @@ pub struct UpdateStoreData {
     /// version → 归档包。
     #[serde(default)]
     pub archived: BTreeMap<String, ArchivedPackage>,
+    /// 最近一次下载阶段：仅 downloading/verifying 进行中落盘；完成 / 失败 / 取消 / 跳过清空。
+    /// 重启后据此把中断的下载收敛为可续传 idle，而不是恢复成没有任务、进度冻结的 downloading。
+    #[serde(default)]
+    pub phase: Option<String>,
+    #[serde(default)]
+    pub received: Option<u64>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default)]
+    pub percent: Option<u32>,
 }
 
 impl UpdateStoreData {
@@ -69,12 +80,27 @@ impl UpdateStoreData {
 pub fn load(layout: &LauncherLayout) -> crate::core::error::LauncherResult<UpdateStoreData> {
     match read_json::<UpdateStoreData>(&layout.update_state_file(), "更新状态")? {
         Some(mut data) => {
-            // 旧版本文件：当前只有 v1，保留版本号供未来迁移分支。
-            data.schema_version = UPDATE_SCHEMA_VERSION;
+            migrate(&mut data);
             Ok(data)
         }
         None => Ok(UpdateStoreData::fresh()),
     }
+}
+
+/// 幂等迁移：旧版（v1）缺少的进度字段由 `#[serde(default)]` 补成 None，这里只盖章当前版本。
+/// 重复读取 v2 文件不产生变化；未来升版在此追加分支。
+fn migrate(data: &mut UpdateStoreData) {
+    if data.schema_version < UPDATE_SCHEMA_VERSION {
+        data.schema_version = UPDATE_SCHEMA_VERSION;
+    }
+}
+
+/// 清空进行中下载的持久化进度（完成 / 失败 / 取消 / 跳过 / 重启收敛后调用）。
+pub fn clear_progress(data: &mut UpdateStoreData) {
+    data.phase = None;
+    data.received = None;
+    data.total = None;
+    data.percent = None;
 }
 
 pub fn save(
@@ -168,5 +194,55 @@ mod tests {
             1_000 + MANIFEST_CACHE_TTL_MS - 1
         ));
         assert!(!manifest_cache_fresh(&data, 1_000 + MANIFEST_CACHE_TTL_MS));
+    }
+
+    /// 风险：v1 旧状态文件（无 phase/received/percent）读取不炸、盖章 v2、写回后字段齐全。
+    #[test]
+    fn v1_file_migrates_to_v2_and_stamps_on_save() {
+        let layout = temp_layout("v1mig");
+        let file = layout.update_state_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let v1 = r#"{
+            "schemaVersion": 1,
+            "skipVersion": "0.1.1",
+            "lastSource": "https://gh-proxy.com/x/latest.json",
+            "cohortId": "c",
+            "lastCheckAt": 1,
+            "manifest": null,
+            "manifestFetchedAt": null,
+            "archived": {}
+        }"#;
+        std::fs::write(&file, v1).unwrap();
+
+        let loaded = load(&layout).unwrap();
+        assert_eq!(loaded.schema_version, UPDATE_SCHEMA_VERSION);
+        assert_eq!(loaded.skip_version.as_deref(), Some("0.1.1"));
+        assert_eq!(loaded.phase, None);
+        assert_eq!(loaded.received, None);
+
+        save(&layout, &loaded).unwrap();
+        let raw = std::fs::read_to_string(&file).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            saved["schemaVersion"],
+            serde_json::json!(UPDATE_SCHEMA_VERSION)
+        );
+        assert!(saved["phase"].is_null());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 风险：完成 / 取消后残留 phase 会让重启误判为下载中；clear_progress 必须清空活动标记。
+    #[test]
+    fn clear_progress_resets_active_marker() {
+        let mut data = UpdateStoreData::fresh();
+        data.phase = Some("downloading".to_string());
+        data.received = Some(1);
+        data.total = Some(2);
+        data.percent = Some(50);
+        clear_progress(&mut data);
+        assert_eq!(data.phase, None);
+        assert_eq!(data.received, None);
+        assert_eq!(data.total, None);
+        assert_eq!(data.percent, None);
     }
 }

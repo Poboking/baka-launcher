@@ -125,16 +125,34 @@ pub struct UpdateManager {
 
 impl UpdateManager {
     pub fn new(layout: LauncherLayout, emit: EmitFn) -> Arc<Self> {
-        let store = store::load(&layout).unwrap_or_else(|err| {
+        let mut store = store::load(&layout).unwrap_or_else(|err| {
             eprintln!("[launcher] 更新状态读取失败，按空态启动：{}", err.message);
             UpdateStoreData::fresh()
         });
         let can_rollback = compute_can_rollback(&layout, &store, "");
-        let state = UpdateStateDto {
+        let mut state = UpdateStateDto {
             skip_version: store.skip_version.clone(),
             can_rollback,
             ..UpdateStateDto::default()
         };
+        // 跨进程恢复：进程被杀时下载可能停在 downloading/verifying，但本进程没有任务在跑，
+        // 绝不能恢复成 phase=downloading 却进度永远不动。收敛为 idle（可续传），保留版本与上次
+        // 进度；.part 仍在盘上，start_download 走 Range 断点续传。随后清掉持久化活动标记并盖章。
+        let interrupted = matches!(store.phase.as_deref(), Some("downloading") | Some("verifying"));
+        if interrupted {
+            if let Some(manifest) = &store.manifest {
+                state.version = Some(manifest.version.clone());
+            }
+            state.source = store.last_source.clone();
+            state.received = store.received.unwrap_or(0);
+            state.total = store.total;
+            state.percent = store.percent;
+            state.phase = "idle".to_string();
+            store::clear_progress(&mut store);
+            if let Err(err) = store::save(&layout, &store) {
+                eprintln!("[launcher] 中断下载恢复落盘失败：{}", err.message);
+            }
+        }
         Arc::new(Self {
             layout,
             emit,
@@ -374,6 +392,13 @@ impl UpdateManager {
                 .available_source
                 .clone()
                 .or_else(|| inner.store.last_source.clone());
+            inner.store.phase = Some("downloading".to_string());
+            inner.store.received = Some(0);
+            inner.store.total = None;
+            inner.store.percent = None;
+            if let Err(err) = store::save(&self.layout, &inner.store) {
+                eprintln!("[launcher] 下载进度落盘失败：{}", err.message);
+            }
             (
                 version,
                 platform.url.clone(),
@@ -442,6 +467,7 @@ impl UpdateManager {
                                 downloaded_at: unix_ms() as u64,
                             },
                         );
+                        store::clear_progress(&mut inner.store);
                         if let Err(err) = store::save(&self.layout, &inner.store) {
                             eprintln!("[launcher] 更新归档台账落盘失败：{}", err.message);
                         }
@@ -476,6 +502,10 @@ impl UpdateManager {
                     inner.downloading = false;
                     inner.state.phase = "idle".to_string();
                     inner.state.error = None;
+                    store::clear_progress(&mut inner.store);
+                    if let Err(save_err) = store::save(&self.layout, &inner.store) {
+                        eprintln!("[launcher] 取消后进度落盘失败：{}", save_err.message);
+                    }
                     drop(inner);
                     self.emit_state();
                 } else {
@@ -491,6 +521,10 @@ impl UpdateManager {
         inner.state.phase = "failed".to_string();
         inner.state.version = Some(version.to_string());
         inner.state.error = Some(error);
+        store::clear_progress(&mut inner.store);
+        if let Err(err) = store::save(&self.layout, &inner.store) {
+            eprintln!("[launcher] 失败状态落盘失败：{}", err.message);
+        }
         drop(inner);
         self.emit_state();
     }
@@ -529,6 +563,16 @@ impl UpdateManager {
             let due = now.duration_since(inner.last_progress_emit) >= PROGRESS_EMIT_INTERVAL;
             if due {
                 inner.last_progress_emit = now;
+                inner.store.phase = Some("downloading".to_string());
+                inner.store.received = Some(done);
+                if total > 0 {
+                    inner.store.total = Some(total);
+                    inner.store.percent =
+                        Some(((done as u128 * 100 / total as u128) as u32).min(100));
+                }
+                if let Err(err) = store::save(&self.layout, &inner.store) {
+                    eprintln!("[launcher] 下载进度落盘失败：{}", err.message);
+                }
             }
             due
         };
@@ -567,6 +611,10 @@ impl UpdateManager {
             inner.state.version = None;
             inner.state.percent = None;
             inner.state.error = None;
+            store::clear_progress(&mut inner.store);
+            if let Err(err) = store::save(&self.layout, &inner.store) {
+                eprintln!("[launcher] 跳过版本后进度清理落盘失败：{}", err.message);
+            }
         }
         drop(inner);
         self.emit_state();
@@ -857,5 +905,60 @@ mod tests {
         assert_eq!(urls[0], last);
         assert!(urls.iter().any(|u| u.starts_with("https://github.com/")));
         assert!(urls.iter().any(|u| u.starts_with("https://gh-proxy.com/")));
+    }
+
+    fn noop_emit() -> EmitFn {
+        std::sync::Arc::new(|_event: &str, _payload: serde_json::Value| {})
+    }
+
+    /// 风险：进程被杀在 downloading 后重启，若恢复成 phase=downloading 却无任务，进度会永久冻结。
+    /// 必须收敛为 idle 可续传，同时保留版本与上次进度，并清掉持久化活动标记。
+    #[test]
+    fn recovers_interrupted_download_as_resumable_idle() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-d1-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+
+        let mut store = UpdateStoreData::fresh();
+        store.phase = Some("downloading".to_string());
+        store.received = Some(2_000_000);
+        store.total = Some(5_000_000);
+        store.percent = Some(40);
+        store.last_source = Some("https://gh-proxy.com/x/latest.json".to_string());
+        store.manifest = Some(UpdateManifest {
+            version: "0.1.1".to_string(),
+            notes: None,
+            pub_date: None,
+            platforms: Default::default(),
+            rollout_percent: None,
+            min_version: None,
+            blocked_versions: Vec::new(),
+        });
+        store::save(&layout, &store).unwrap();
+
+        let manager = UpdateManager::new(layout.clone(), noop_emit());
+        let snap = manager.snapshot();
+        assert_eq!(snap.phase, "idle");
+        assert_eq!(snap.version.as_deref(), Some("0.1.1"));
+        assert_eq!(snap.received, 2_000_000);
+        assert_eq!(snap.total, Some(5_000_000));
+        assert_eq!(snap.percent, Some(40));
+        assert_eq!(
+            snap.source.as_deref(),
+            Some("https://gh-proxy.com/x/latest.json")
+        );
+
+        let reloaded = store::load(&layout).unwrap();
+        assert_eq!(reloaded.phase, None);
+        assert_eq!(reloaded.received, None);
+        assert_eq!(reloaded.percent, None);
+        let _ = std::fs::remove_dir_all(layout.root());
     }
 }
