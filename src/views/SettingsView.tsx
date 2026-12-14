@@ -11,18 +11,23 @@
  *
  * 群号点一下直接开会话（qq.com 的群邀请页），不复制——玩家点它是要进群，不是要背号码。
  */
-import { useEffect, useRef, useState } from 'react';
-import { assets as assetsApi, runtimePack as runtimePackApi } from '../api/client';
-import type { AssetsState, RuntimePackState } from '../api/types';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  assets as assetsApi,
+  localRuntime as localRuntimeApi,
+  runtimePack as runtimePackApi,
+} from '../api/client';
+import type { AssetsState, InstalledRuntime, RuntimePackState, TrustedRuntimeKey } from '../api/types';
 import { foldHeight } from '../effects/fold';
 import { knobAt, useKnobSpring } from '../effects/toggle';
 import avatar from '../assets/avatar-poboking.png';
 import { IconCat, IconCheck, IconChevron, IconMonitor, IconPenguin } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
+import { useAsk } from '../components/Ask';
 import { copy, errorDetail, errorHeadline, f } from '../copy';
 import { isDefaultTheme, THEMES, type ThemeId } from '../theme/themes';
 import { useTheme } from '../theme/ThemeProvider';
-import { formatDate } from '../lib/format';
+import { formatBytes, formatDate } from '../lib/format';
 import { setMotion, useMotionPrefs, type MotionKey } from '../lib/motion';
 import { updateSupported } from '../lib/updater';
 
@@ -196,6 +201,97 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
       setAssetsRollbackBusy(false);
     }
   };
+
+  /** 本地运行时：签名归档的安装/卸载与信任公钥，全部走既有命令，不造新命令。 */
+  const ask = useAsk();
+  const [runtimes, setRuntimes] = useState<InstalledRuntime[] | null>(null);
+  const [runtimeKeys, setRuntimeKeys] = useState<TrustedRuntimeKey[]>([]);
+  const [runtimeError, setRuntimeError] = useState<{
+    code?: string;
+    message?: string;
+    detail?: string | null;
+  } | null>(null);
+  const [runtimeBusy, setRuntimeBusy] = useState(false);
+  const [runtimeBusyId, setRuntimeBusyId] = useState<string | null>(null);
+  const [keyDraft, setKeyDraft] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
+
+  const refreshRuntimes = async () => {
+    const [list, keys] = await Promise.all([
+      localRuntimeApi.list(),
+      localRuntimeApi.keys(),
+    ]);
+    setRuntimes(list);
+    setRuntimeKeys(keys);
+  };
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      try {
+        await refreshRuntimes();
+      } catch (raw) {
+        if (alive) setRuntimeError(normalizePackError(raw));
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const installRuntime = async () => {
+    setRuntimeBusy(true);
+    setRuntimeError(null);
+    try {
+      const dto = await localRuntimeApi.install();
+      if (!dto) return; // 玩家在原生对话框里取消
+      await refreshRuntimes();
+    } catch (raw) {
+      setRuntimeError(normalizePackError(raw));
+    } finally {
+      setRuntimeBusy(false);
+    }
+  };
+
+  const removeRuntime = async (item: InstalledRuntime) => {
+    if (
+      !(await ask.confirm(
+        f(copy.localRuntime.removeConfirm, { name: item.id, version: item.version }),
+        { danger: true },
+      ))
+    ) {
+      return;
+    }
+    setRuntimeBusyId(`${item.id}@${item.version}`);
+    setRuntimeError(null);
+    try {
+      await localRuntimeApi.remove(item.id, item.version);
+      await refreshRuntimes();
+    } catch (raw) {
+      setRuntimeError(normalizePackError(raw));
+    } finally {
+      setRuntimeBusyId(null);
+    }
+  };
+
+  const addRuntimeKey = async (event: FormEvent) => {
+    event.preventDefault();
+    const publicKey = keyDraft.trim();
+    if (!/^[0-9a-f]{64}$/i.test(publicKey)) return;
+    setKeyBusy(true);
+    setRuntimeError(null);
+    try {
+      await localRuntimeApi.addKey(publicKey);
+      setKeyDraft('');
+      await refreshRuntimes();
+    } catch (raw) {
+      setRuntimeError(normalizePackError(raw));
+    } finally {
+      setKeyBusy(false);
+    }
+  };
+
+  const keyDraftOk = /^[0-9a-f]{64}$/i.test(keyDraft.trim());
 
   const pick = (id: ThemeId, origin: Element | null) => select(id, origin);
 
@@ -372,6 +468,124 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
         </div>
       </section>
 
+      {/* 本地运行时：签名归档的安装/卸载与信任公钥；选包在 Rust 命令内完成，前端不持路径。 */}
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">{copy.localRuntime.title}</h2>
+          <span className="panel-note">{copy.localRuntime.note}</span>
+          <div className="panel-actions">
+            <button
+              type="button"
+              className="button compact ghost assets-import-btn"
+              onClick={() => void installRuntime()}
+              disabled={runtimeBusy}
+            >
+              {runtimeBusy ? copy.localRuntime.installing : copy.localRuntime.install}
+            </button>
+          </div>
+        </div>
+        <div className="panel-body">
+          {runtimes === null ? (
+            <span className="muted">—</span>
+          ) : runtimes.length === 0 ? (
+            <p className="settings-note">{copy.localRuntime.empty}</p>
+          ) : (
+            <ul className="runtime-list">
+              {runtimes.map((item) => {
+                return (
+                  <li key={`${item.id}@${item.version}`} className="runtime-row">
+                    <div className="runtime-main">
+                      <span className="runtime-title">
+                        <span className="mono">{item.id}</span>
+                        <span className="muted">
+                          {f(copy.localRuntime.version, { version: item.version })}
+                        </span>
+                        {!item.available && (
+                          <span className="bad">{copy.localRuntime.unavailable}</span>
+                        )}
+                      </span>
+                      <span className="runtime-sub">
+                        <span className="muted">
+                          {f(copy.localRuntime.size, { size: formatBytes(item.sizeBytes) })}
+                        </span>
+                        {item.signer && (
+                          <span className="muted">
+                            {f(copy.localRuntime.source, { signer: item.signer })}
+                          </span>
+                        )}
+                        {item.issues.map((issue) => (
+                          <span key={issue} className="row-error">
+                            {issue}
+                          </span>
+                        ))}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="button compact ghost"
+                      onClick={() => void removeRuntime(item)}
+                      disabled={runtimeBusyId !== null || runtimeBusy}
+                    >
+                      {copy.actions.uninstall}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          <div className="runtime-keys">
+            <div className="runtime-keys-head">
+              <span className="runtime-subtitle">{copy.localRuntime.keysTitle}</span>
+              {runtimeKeys.length > 0 && (
+                <span className="muted">
+                  {f(copy.localRuntime.keyCount, { count: runtimeKeys.length })}
+                </span>
+              )}
+            </div>
+            {runtimeKeys.length === 0 ? (
+              <p className="settings-note">{copy.localRuntime.keysEmpty}</p>
+            ) : (
+              <ul className="runtime-key-list">
+                {runtimeKeys.map((key) => (
+                  <li key={key.id} className="runtime-key-row" title={key.publicKey}>
+                    <span className="mono">{key.id}</span>
+                    <span className="muted">{formatDate(key.addedAt)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <form className="origin-source-form" onSubmit={(event) => void addRuntimeKey(event)}>
+              <input
+                className="ask-input mono"
+                value={keyDraft}
+                onChange={(event) => setKeyDraft(event.target.value)}
+                placeholder={copy.localRuntime.keyPlaceholder}
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={keyDraft.trim().length > 0 && !keyDraftOk}
+              />
+              <button type="submit" className="button compact" disabled={!keyDraftOk || keyBusy}>
+                {keyBusy ? copy.localRuntime.keyAdding : copy.localRuntime.keyAdd}
+              </button>
+            </form>
+            {keyDraft.trim().length > 0 && !keyDraftOk && (
+              <p className="form-hint is-bad">{copy.localRuntime.keyBad}</p>
+            )}
+          </div>
+
+          {runtimeError && (
+            <>
+              <p className="update-line bad">{errorHeadline(runtimeError)}</p>
+              <details className="detail">
+                <summary>{copy.misc.details}</summary>
+                <pre>{errorDetail(runtimeError)}</pre>
+              </details>
+            </>
+          )}
+        </div>
+      </section>
+
       {/* 界面资源：后台热更成功后下次启动才生效；手动导入走原生对话框选包，可回滚到上一版，失败就地可见。 */}
       <section className="panel">
         <div className="panel-head">
@@ -491,6 +705,7 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
           </div>
         </div>
       </section>
+      {ask.node}
     </div>
   );
 }

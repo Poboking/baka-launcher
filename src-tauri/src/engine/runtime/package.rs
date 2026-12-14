@@ -79,6 +79,12 @@ pub struct InstalledRuntimeDto {
     /// 不可用 / 值得提示的原因（人话，一条一句）。
     pub issues: Vec<String>,
     pub installed_at: String,
+    /// 安装目录占用字节（递归求和；读不动的条目跳过）。
+    pub size_bytes: u64,
+    /// 签名者 id（安装记录里的信任公钥 id；旧安装记录为空串）。
+    pub signer: String,
+    /// 来源安装包 SHA-256（旧安装记录为空串）。
+    pub source_sha256: String,
 }
 
 /* ------------------------------- 信任表 ------------------------------- */
@@ -310,7 +316,7 @@ fn signature_problem(
 pub fn verify_archive(
     layout: &paths::LauncherLayout,
     archive_path: &Path,
-) -> LauncherResult<RuntimePackage> {
+) -> LauncherResult<(RuntimePackage, String)> {
     let candidate = read_manifest(archive_path)?;
     let package: RuntimePackage = serde_json::from_slice(&candidate.bytes).map_err(|err| {
         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "runtime.json 不是合法清单")
@@ -323,7 +329,7 @@ pub fn verify_archive(
         );
     }
     let keys = trusted_keys(layout)?;
-    signature_problem(&candidate, &keys)?;
+    let signer = signature_problem(&candidate, &keys)?;
 
     let file = std::fs::File::open(archive_path)
         .map_err(|err| io_failure("打开运行时包", archive_path, &err))?;
@@ -398,7 +404,7 @@ pub fn verify_archive(
         )
         .detail(missing.to_string()));
     }
-    Ok(package)
+    Ok((package, signer))
 }
 
 /* ------------------------------- 安装 ------------------------------- */
@@ -418,7 +424,7 @@ pub fn install(
     layout: &paths::LauncherLayout,
     archive_path: &Path,
 ) -> LauncherResult<InstalledRuntimeDto> {
-    let package = verify_archive(layout, archive_path)?;
+    let (package, signer) = verify_archive(layout, archive_path)?;
     let target = runtime_root(layout, &package.id, &package.version)?;
     let source_sha256 = trust::sha256_file(archive_path)?.sha256;
     if target.join(MANIFEST_NAME).is_file() {
@@ -493,7 +499,7 @@ pub fn install(
             version: package.version.clone(),
             installed_at: crate::engine::iso_now(),
             source_sha256,
-            signer: "trusted".to_string(),
+            signer,
         };
         store::write_json(&staging.join(INSTALL_FILE), &install_doc)?;
         Ok(())
@@ -573,8 +579,19 @@ pub fn probe(
             .detail(format!("{id}@{version}：{}", dir.display()))
     })?;
     let (available, issues) = evaluate(&dir, &package);
-    let installed_at = store::read_json::<InstallDoc>(&dir.join(INSTALL_FILE), "运行时安装记录")?
-        .map(|doc| doc.installed_at)
+    let install_doc =
+        store::read_json::<InstallDoc>(&dir.join(INSTALL_FILE), "运行时安装记录")?;
+    let installed_at = install_doc
+        .as_ref()
+        .map(|doc| doc.installed_at.clone())
+        .unwrap_or_default();
+    let signer = install_doc
+        .as_ref()
+        .map(|doc| doc.signer.clone())
+        .unwrap_or_default();
+    let source_sha256 = install_doc
+        .as_ref()
+        .map(|doc| doc.source_sha256.clone())
         .unwrap_or_default();
     Ok(InstalledRuntimeDto {
         id: package.id.clone(),
@@ -586,7 +603,29 @@ pub fn probe(
         available,
         issues,
         installed_at,
+        size_bytes: dir_size(&dir),
+        signer,
+        source_sha256,
     })
+}
+
+/// 递归求和安装目录字节；读不动的条目跳过（目录由启动器自己写，失败只影响大小展示）。
+fn dir_size(path: &Path) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_dir() {
+            total = total.saturating_add(dir_size(&entry.path()));
+        } else {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
 }
 
 /// 已安装的全部运行时（按 id、版本排序；坏记录跳过，不影响其它条目）。

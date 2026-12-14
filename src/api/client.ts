@@ -45,6 +45,8 @@ import type {
   GenieOutcome,
   InstallReport,
   RuntimePackState,
+  InstalledRuntime,
+  TrustedRuntimeKey,
 } from './types';
 
 const call = invoke;
@@ -128,6 +130,23 @@ export const assets = {
   importLocal: () => call<InstallReport | null>('launcher_assets_apply'),
   /** 交换当前与上一版指针；无可回滚版本时后端返回错误，由面板就地渲染。 */
   rollback: () => call<AssetsState>('launcher_assets_rollback'),
+};
+
+/* --------------------------- 本地运行时包（签名归档） --------------------------- */
+
+export const localRuntime = {
+  /** 已安装运行时摘要（id/版本/大小/来源/可用性）。 */
+  list: () => call<InstalledRuntime[]>('launcher_runtime_list'),
+  /** 原生对话框选本地签名运行时包并在同一命令内安装；玩家取消选择时返回 null。 */
+  install: () => call<InstalledRuntime | null>('launcher_runtime_install'),
+  /** 卸载指定版本；id/版本在 Rust 侧过形状闸，不接受任意路径。 */
+  remove: (runtimeId: string, version: string) =>
+    call<void>('launcher_runtime_remove', { runtimeId, version }),
+  /** 已登记的运行时信任公钥。 */
+  keys: () => call<TrustedRuntimeKey[]>('launcher_runtime_keys'),
+  /** 登记一次公钥（64 hex）；重复添加幂等返回已存在记录。 */
+  addKey: (publicKey: string) =>
+    call<TrustedRuntimeKey>('launcher_runtime_add_key', { publicKey }),
 };
 
 /* -------------------------------- 进程 -------------------------------- */

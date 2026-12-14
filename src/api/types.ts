@@ -723,3 +723,41 @@ export interface InstallReport {
   bytes: number;
   previousVersion: string | null;
 }
+
+/** 运行时能力位，与 Rust `RuntimeCapabilities` 同形；面板只按 available/issues 展示。 */
+export interface RuntimeCapabilities {
+  nativeMods: boolean;
+  sidecarSaves: boolean;
+  displayList: boolean;
+  compiledCache: boolean;
+  inputForwarding: boolean;
+  saveWriteSet: boolean;
+  nativeWindow: boolean;
+}
+
+/** `launcher_runtime_list` 元素：已安装的本地运行时。 */
+export interface InstalledRuntime {
+  id: string;
+  version: string;
+  kind: string;
+  entry: string;
+  capabilities: RuntimeCapabilities;
+  path: string;
+  /** 入口在且依赖满足才为真；否则 issues 给一句人话。 */
+  available: boolean;
+  issues: string[];
+  installedAt: string;
+  /** 安装目录占用字节。 */
+  sizeBytes: number;
+  /** 签名者公钥 id；旧安装记录为空串。 */
+  signer: string;
+  /** 来源安装包 SHA-256；旧安装记录为空串。 */
+  sourceSha256: string;
+}
+
+/** `launcher_runtime_keys` 元素：已登记的运行时信任公钥。 */
+export interface TrustedRuntimeKey {
+  id: string;
+  publicKey: string;
+  addedAt: string;
+}

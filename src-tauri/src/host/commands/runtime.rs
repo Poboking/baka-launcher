@@ -1,11 +1,11 @@
 //! 运行时包命令面（`DESIGN.md` §9.3）：列表 / 安装 / 卸载 / 探测 / 公钥。
 //!
 //! 形状纪律：
-//! - 安装只接受**本机绝对路径**（用户在原生对话框里选中的包），命令内不拼落点；
+//! - 安装由命令内原生对话框选包，选文件与安装同一命令完成，前端不持有路径（AGENTS §1.5）；
 //! - 公钥添加一次长期有效，之后的包自动校验，不逐包弹信任框；
 //! - 运行时目录落点全部由 `LauncherLayout::runtime_dir` 拼，命令不接受任何落点参数。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tauri::State;
 
@@ -16,22 +16,6 @@ use crate::engine::LauncherHost;
 use super::block;
 
 type HostState<'a> = State<'a, std::sync::Arc<LauncherHost>>;
-
-fn archive_argument(raw: &str) -> LauncherResult<PathBuf> {
-    let path = PathBuf::from(raw);
-    if !path.is_absolute() || raw.contains('\0') {
-        return Err(
-            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时包必须选本机文件")
-                .detail(raw.to_string()),
-        );
-    }
-    if !path.is_file() {
-        return Err(
-            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时包不存在").detail(raw.to_string()),
-        );
-    }
-    Ok(path)
-}
 
 /// 玩家在本机缺系统运行时（.NET）时，唯一能自己去补的地方。
 ///
@@ -89,14 +73,24 @@ pub async fn launcher_runtime_probe(
 #[tauri::command]
 pub async fn launcher_runtime_install(
     state: HostState<'_>,
-    archive_path: String,
-) -> LauncherResult<InstalledRuntimeDto> {
+) -> LauncherResult<Option<InstalledRuntimeDto>> {
+    // 本地运行时包只能由原生对话框选入：选文件与安装在同一命令内完成，
+    // 前端拿不到任意路径入口（AGENTS §1.5）。玩家取消选择时返回 None。
+    let Some(picked) = rfd::AsyncFileDialog::new()
+        .set_title("选择本地运行时包")
+        .add_filter("ZIP 压缩包", &["zip"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let archive_path = picked.path().to_path_buf();
     let host = state.inner().clone();
-    block("launcher_runtime_install", move || {
-        let archive = archive_argument(&archive_path)?;
-        package::install(&host.layout, &archive)
+    let dto = block("launcher_runtime_install", move || {
+        package::install(&host.layout, &archive_path)
     })
-    .await
+    .await?;
+    Ok(Some(dto))
 }
 
 #[tauri::command]
