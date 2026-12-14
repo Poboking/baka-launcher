@@ -288,6 +288,18 @@ export default function UpdateDialog({ onClose }: Props) {
     <Modal variant="ask" className="update" label={copy.update.title} onClose={onClose}>
       <p className="update-title">{copy.update.title}</p>
       {body()}
+      {/* 跳过 / 回滚在 available、current、checking 视图里就地失败时，
+          这几个视图的 body 不含错误面，补同一套错误行，避免点击后无反馈。 */}
+      {actionError &&
+        (view.kind === 'available' || view.kind === 'current' || view.kind === 'checking') && (
+          <>
+            <p className="update-line bad">{headline(actionError)}</p>
+            <details className="detail update-detail">
+              <summary>{copy.misc.details}</summary>
+              <pre>{errorDetail(actionError)}</pre>
+            </details>
+          </>
+        )}
       <div className="ask-actions">{footer()}</div>
     </Modal>
   );
