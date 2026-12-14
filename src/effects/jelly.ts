@@ -19,12 +19,16 @@
  */
 import { SpringValue } from '@react-spring/web';
 
-const CONFIG = { tension: 300, friction: 14, precision: 0.002 };
+/**
+ * 全站唯一一套弹簧口径。别的动效（折叠卡的高度、开关旋钮）都从这里取 k/d，
+ * 手感才不会一边是果冻、一边是橡皮。
+ */
+export const JELLY_CONFIG = { tension: 300, friction: 14, precision: 0.002 };
 /**
  * `precision` 是**绝对值**：缩放上 0.002 是 0.2%；位移上 0.002 px 等于永远到不了。
  * 所以抬起那一条单独放宽到 0.3 px——肉眼在这一层分辨不出 1 px 的差。
  */
-const LIFT_CONFIG = { ...CONFIG, precision: 0.3 };
+const LIFT_CONFIG = { ...JELLY_CONFIG, precision: 0.3 };
 /** 硬兜底：这时候残余不足 1 px，一律收场（正常路径 366 ms 自己就停了）。 */
 const HARD_LAND = 420;
 
@@ -64,7 +68,7 @@ export function jelly(el: HTMLElement | null): () => void {
   };
 
   el.classList.add('is-jelly');
-  const props = { config: CONFIG, onChange: apply, onRest: done };
+  const props = { config: JELLY_CONFIG, onChange: apply, onRest: done };
   sx.start({ to: 1, ...props });
   sy.start({ to: 1, ...props });
   lift.start({ to: 0, ...props, config: LIFT_CONFIG });

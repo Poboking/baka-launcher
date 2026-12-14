@@ -545,6 +545,9 @@ body {
   overflow: auto;
   /* 纵向交给 stage 滚；横向一律不滚（宽内容自己缩，别让整页左右晃）。 */
   overflow-x: hidden;
+  /* 滚动条来去（比如展开一张卡让内容刚好多出一行者）不再掀动版心宽度：
+     条出现的那一刻整页文字会横跳半个字，比动画本身更像"抖"。 */
+  scrollbar-gutter: stable;
   padding: var(--space-10) var(--space-14) var(--space-20);
 }
 
@@ -3193,24 +3196,35 @@ body {
   outline-offset: -3px;
 }
 
-/* 展开之后才在头下面画线：合着的时候那是一条没有下半截的分隔线，像少了点什么。 */
-.fold-head[aria-expanded='true'] {
-  padding-bottom: var(--space-2);
+/*
+ * 折起来的那一段。以前用 `hidden` 硬切：一开一合都是 0 → 150 px 的瞬移，下面的"关于"卡
+ * 被它一帧掀翻，读起来像页面自己抖了一下。现在高度交给 `effects/fold.ts` 的弹簧，
+ * 这里只管"永远存在、永远裁掉溢出的那几行"。
+ *
+ * `.is-open` 是动画落地之后的口子：那一刻内联高度被清掉、改由这个类交还给布局，
+ * 否则窗口一拉宽、开关文案一变长，写死的像素就会把最后一行裁掉。
+ */
+.fold-body {
+  overflow: hidden;
+  height: 0;
 }
 
-.fold-head[aria-expanded='true'] + .panel-body {
-  padding-top: var(--space-2);
-  border-top: var(--stroke) solid var(--color-border-subtle);
+.fold-body.is-open {
+  height: auto;
 }
 
-/* `hidden` 的优先级低于 `.panel-body` 的 `display: flex`，必须自己按住它——
-   少了这一条，合上的卡照样摊开四条开关（真机上就是这么发现的）。 */
-.motion-body[hidden] {
-  display: none;
+/* 内层才是内容：外层的高度由弹簧写，内层不加任何约束，`scrollHeight` 才量得准。 */
+.fold-inner {
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--space-6) var(--space-3);
 }
 
-.motion-body {
-  padding-inline: var(--space-6);
+/* 那条发丝线跟着内容一起长：放在里面，展开时不会在高度之外额外跳 1.5 px。 */
+.fold-rule {
+  height: var(--stroke);
+  margin-bottom: var(--space-2);
+  background: var(--color-border-subtle);
 }
 
 .fold-caret {
@@ -3282,6 +3296,8 @@ body {
   background: var(--color-accent);
 }
 
+/* 旋钮的位置由 `effects/toggle.ts` 的弹簧写（含一点横向挤压），所以这里**不许**
+   再挂 `transition: transform`——一条 CSS 曲线叠在逐帧写的 transform 上，手感会先软一截。 */
 .switch-knob {
   position: absolute;
   top: 50%;
@@ -3292,11 +3308,7 @@ body {
   border: 1.5px solid var(--color-ink);
   border-radius: var(--radius-full);
   background: var(--color-surface);
-  transition: transform var(--dur-2) var(--ease-spring);
-}
-
-.switch-track.is-on .switch-knob {
-  transform: translateX(20px);
+  will-change: transform;
 }
 
 /**

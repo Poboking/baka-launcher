@@ -11,7 +11,9 @@
  *
  * 群号点一下直接开会话（qq.com 的群邀请页），不复制——玩家点它是要进群，不是要背号码。
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { foldHeight } from '../effects/fold';
+import { knobAt, useKnobSpring } from '../effects/toggle';
 import avatar from '../assets/avatar-poboking.png';
 import { IconCat, IconCheck, IconChevron, IconMonitor, IconPenguin } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
@@ -36,6 +38,28 @@ const MOTION_ROWS: { key: MotionKey; label: string }[] = [
   { key: 'chase', label: copy.settings.motionChase },
 ];
 
+/**
+ * 一行 = 一颗开关。单独成组件只为一件事：旋钮的弹簧要按行持有，
+ * 塞进 map 里就只能按索引存 ref，删一行全错位。
+ */
+function MotionRow({ on, label, onToggle }: { on: boolean; label: string; onToggle: () => void }) {
+  const knob = useKnobSpring(on);
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      className="switch-row"
+      onClick={onToggle}
+    >
+      <span className="switch-label">{label}</span>
+      <span className={on ? 'switch-track is-on' : 'switch-track'} aria-hidden="true">
+        <span ref={knob} className="switch-knob" style={{ transform: knobAt(on) }} />
+      </span>
+    </button>
+  );
+}
+
 export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => void }) {
   const { pref, select } = useTheme();
   const [version, setVersion] = useState<string | null>(null);
@@ -43,6 +67,9 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
   const onCount = MOTION_ROWS.filter((row) => prefs[row.key]).length;
   /** 折叠状态不落盘：每次进设置都从合起来开始。 */
   const [open, setOpen] = useState(false);
+  /** 折起来的那一段：高度由弹簧写，见 `effects/fold.ts`。 */
+  const foldRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => foldHeight(foldRef.current, open), [open]);
 
   useEffect(() => {
     let alive = true;
@@ -157,25 +184,25 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
             <IconChevron size={16} />
           </span>
         </button>
-        <div className="panel-body motion-body" id="motion-rows" hidden={!open}>
-          {MOTION_ROWS.map(({ key, label }) => {
-            const on = prefs[key];
-            return (
-              <button
+        <div
+          className="fold-body"
+          id="motion-rows"
+          ref={foldRef}
+          aria-hidden={!open}
+          // 合着的时候这几行不该被 Tab 摸到：高度是 0，焦点却会跑进看不见的按钮。
+          inert={!open}
+        >
+          <div className="fold-inner">
+            <span className="fold-rule" aria-hidden="true" />
+            {MOTION_ROWS.map(({ key, label }) => (
+              <MotionRow
                 key={key}
-                type="button"
-                role="switch"
-                aria-checked={on}
-                className="switch-row"
-                onClick={() => setMotion(key, !on)}
-              >
-                <span className="switch-label">{label}</span>
-                <span className={on ? 'switch-track is-on' : 'switch-track'} aria-hidden="true">
-                  <span className="switch-knob" />
-                </span>
-              </button>
-            );
-          })}
+                label={label}
+                on={prefs[key]}
+                onToggle={() => setMotion(key, !prefs[key])}
+              />
+            ))}
+          </div>
         </div>
       </section>
 
