@@ -467,6 +467,32 @@ pub fn needs_engine(entry: &CatalogEntryDto) -> bool {
     NEEDS_ENGINE_IDS.contains(&entry.id.as_str())
 }
 
+/// 从清单里取一条**可安装**的条目：命令面只认 `entryId`，地址与 SHA-1 都从这份
+/// 缓存清单里取（§1.5）。缺下载地址在这里当场拒，别等任务跑到工作线程才发现。
+///
+/// 安装与「按原意图重试」共用这一处：重试不是另开一条路径，它就是要装同一条条目。
+pub fn entry_of(page: &CatalogPageDto, entry_id: &str) -> LauncherResult<CatalogEntryDto> {
+    let entry = page
+        .entries
+        .iter()
+        .find(|entry| entry.id == entry_id)
+        .cloned()
+        .ok_or_else(|| {
+            // 条目下线 ≠ 包坏了：重试时最常撞到这一档，说成「安装包无效」会把人引向网络。
+            LauncherErrorDto::new(ErrorCode::CatalogMissing, "清单里没有这个游戏")
+                .detail(format!("entryId={entry_id}"))
+                .with_retryable(true)
+        })?;
+    // 单包条目看 `downloadUrl`，多部件条目（代码 + 素材）看 `parts`。
+    if entry.download_url.is_none() && entry.parts.is_empty() {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "该条目缺少下载地址")
+                .with_retryable(true),
+        );
+    }
+    Ok(entry)
+}
+
 fn id_of(name: &str, file: Option<&str>, index: usize, series: &str) -> String {
     let from_file = file
         .and_then(|file| file.strip_suffix(".zip").or_else(|| file.strip_suffix(".ZIP")))

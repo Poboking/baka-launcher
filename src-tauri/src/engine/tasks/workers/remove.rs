@@ -21,6 +21,7 @@ pub fn enqueue_remove(
         result: None,
         // 删一半停下的目录比不删更难收拾：这个任务不接受取消，但必须给进度。
         cancellable: false,
+        intent: None,
     };
     host.tasks
         .lock()

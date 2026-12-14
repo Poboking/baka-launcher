@@ -29,22 +29,36 @@ pub async fn launcher_catalog_install(
     let host = state.inner().clone();
     catalog::ensure_root(&host.layout)?;
     let page = catalog::page(&host.layout, false).await?;
-    let entry = page
-        .entries
-        .into_iter()
-        .find(|entry| entry.id == entry_id)
-        .ok_or_else(|| {
-            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "清单中没有这个游戏")
-                .with_retryable(true)
-        })?;
-    // 单包条目看 `downloadUrl`，多部件条目（代码 + 素材）看 `parts`。
-    if entry.download_url.is_none() && entry.parts.is_empty() {
-        return Err(
-            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "该条目缺少下载地址")
-                .with_retryable(true),
-        );
-    }
+    let entry = catalog::entry_of(&page, &entry_id)?;
     Ok(tasks::enqueue_install(&host, entry, request, profile))
+}
+
+/// `launcher_task_retry`：按**当时的意图**重放一条失败的安装。
+///
+/// 意图里只有条目 id 与 adapter 编好的 `request`/`profile`，没有下载地址：
+/// 地址继续从清单取（§1.5）；清单里已经没有这条时，这里给出的就是「清单中没有这个游戏」，
+/// 而不是把玩家扔进一条永远下不完的任务。
+///
+/// 旧任务留着：任务中心要能看出「这条失败过一次，我又重来了一遍」。
+#[tauri::command]
+pub async fn launcher_task_retry(
+    state: HostState<'_>,
+    task_id: String,
+) -> LauncherResult<TaskDto> {
+    let host = state.inner().clone();
+    let intent = tasks::retry_intent(&host, &task_id)?;
+    if intent.kind != "catalogInstall" {
+        return Err(internal(format!("不认识的安装意图：{}", intent.kind)));
+    }
+    catalog::ensure_root(&host.layout)?;
+    let page = catalog::page(&host.layout, false).await?;
+    let entry = catalog::entry_of(&page, &intent.entry_id)?;
+    Ok(tasks::enqueue_install(
+        &host,
+        entry,
+        intent.request,
+        intent.profile,
+    ))
 }
 
 /* ------------------------------- 选择对话框 ------------------------------- */

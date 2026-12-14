@@ -18,6 +18,14 @@ pub fn enqueue_install(
         error: None,
         result: None,
         cancellable: true,
+        // 失败后要能原样重来：参数在登记这一刻定死，之后清单怎么变都不影响这一次重试。
+        intent: Some(TaskIntentDto {
+            kind: "catalogInstall".to_string(),
+            entry_id: entry.id.clone(),
+            label: entry.name.clone(),
+            request: request.clone(),
+            profile: profile.clone(),
+        }),
     };
     let cancel = Arc::new(AtomicBool::new(false));
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(

@@ -66,6 +66,7 @@ pub fn run() {
             host::commands::launcher_pick_source_root,
             host::commands::launcher_catalog_touhou,
             host::commands::launcher_catalog_install,
+            host::commands::launcher_task_retry,
             host::commands::launcher_pick_write_root,
             host::commands::launcher_window_ready,
             host::commands::launcher_window_background,

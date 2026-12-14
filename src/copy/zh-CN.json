@@ -211,6 +211,7 @@
     "emptyFinished": "还没有结束的任务",
     "cancel": "取消任务",
     "cancelling": "正在取消…",
+    "retrying": "正在重试",
     "clear": "清空已结束",
     "clearConfirm": "清空已结束的任务记录？",
     "partial": "已装好 {done} 个，未装完的是 {id}",
@@ -393,6 +394,7 @@
     "LAUNCHER_SCHEMA_UNSUPPORTED": "数据版本不受支持。",
     "LAUNCHER_PLATFORM_UNSUPPORTED": "当前系统不受支持。",
     "LAUNCHER_WORKSHOP_INDEX_STALE": "工坊索引已过期。",
+    "LAUNCHER_CATALOG_MISSING": "清单里已经没有这个游戏。",
     "LAUNCHER_INTERNAL": "内部错误。"
   }
 }

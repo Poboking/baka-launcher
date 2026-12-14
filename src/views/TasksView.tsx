@@ -78,6 +78,23 @@ export default function TasksView() {
     }
   };
 
+  /**
+   * 重来一遍：新任务由宿主按**当时**的安装意图重新登记，旧的那条留在已结束里。
+   * 停在「已结束」筛选时必须跟着切到「进行中」，否则刚按下的重试看不见任何变化。
+   */
+  const retry = async (taskId: string) => {
+    setBusy(taskId);
+    try {
+      await taskApi.retry(taskId);
+      await refreshTasks();
+      if (filter === 'finished') setFilter('active');
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   // 实例删了就别拿 UUID 当名字糊在界面上。
   const nameOf = (instanceId: string) =>
     items.find((item) => item.id === instanceId)?.name ?? copy.tasks.goneInstance;
@@ -85,6 +102,9 @@ export default function TasksView() {
   const active = all.filter((task) => task.state === 'queued' || task.state === 'running');
   const finished = all.filter((task) => task.state !== 'queued' && task.state !== 'running');
   const shown = filter === 'active' ? active : filter === 'finished' ? finished : all;
+
+  /** 已经在排队的那些条目：同一个游戏再点一次「重试」只会多下载一遍。 */
+  const pending = new Set(active.map((task) => task.intent?.entryId).filter(Boolean));
 
   const clearFinished = async () => {
     if (!(await ask.confirm(copy.tasks.clearConfirm, { danger: true }))) return;
@@ -160,6 +180,11 @@ export default function TasksView() {
                   <div className="row-title">
                     <span>{kindText(task.kind)}</span>
                     {task.instanceId && <span className="muted">{nameOf(task.instanceId)}</span>}
+                    {/* 安装任务还没有实例：标题得靠意图里存下来的条目名，否则一条失败记录
+                        在界面上只剩「安装游戏」，而旁边那颗按钮正要重装它。 */}
+                    {!task.instanceId && task.intent?.label && (
+                      <span className="muted">{task.intent.label}</span>
+                    )}
                     <span className={`pill state-${task.state}`}>{taskStateText(task.state)}</span>
                   </div>
                   <div className="row-sub">
@@ -204,6 +229,19 @@ export default function TasksView() {
                       {busy === task.id ? copy.tasks.cancelling : copy.tasks.cancel}
                     </button>
                   )}
+                  {/* 只有带意图的任务能重来，且同一个条目已经在排队时不再给按钮：
+                      再点一次只会多下载一遍，玩家等的是那一条，不是两条。 */}
+                  {!running &&
+                    task.intent &&
+                    !pending.has(task.intent.entryId) && (
+                      <button
+                        className="button tiny"
+                        onClick={() => void retry(task.id)}
+                        disabled={busy === task.id}
+                      >
+                        {busy === task.id ? copy.tasks.retrying : copy.actions.retry}
+                      </button>
+                    )}
                 </div>
               </li>
             );

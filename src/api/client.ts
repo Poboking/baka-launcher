@@ -107,6 +107,8 @@ export const process = {
 export const tasks = {
   list: () => call<TaskDto[]>('launcher_task_list'),
   cancel: (taskId: string) => call<void>('launcher_task_cancel', { taskId }),
+  /** 失败/取消的安装按**当时**的意图原样重来，返回新任务（旧的那条留在历史里）。 */
+  retry: (taskId: string) => call<TaskDto>('launcher_task_retry', { taskId }),
   clearFinished: () => call<void>('launcher_task_clear_finished'),
 };
 

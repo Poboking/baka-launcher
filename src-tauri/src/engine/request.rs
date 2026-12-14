@@ -5,14 +5,14 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 fn default_include_saves() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateInstanceRequest {
     pub name: String,
@@ -37,7 +37,7 @@ pub struct CreateInstanceRequest {
 }
 
 /// `LaunchExecutable`（`sha256` 从 JS 传进来也不收：本结构体没有这个字段）。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutableInputDto {
     pub relative_path: String,
@@ -59,7 +59,7 @@ fn default_window_mode() -> String {
 /// 直接后果：`LauncherInstance`（§5.1）里没有 cwd / 运行时需求的存放位置，宿主当前以
 /// `gameRoot` 作为工作目录并把运行时需求判为未解析（见 `process::prepare_and_spawn`）。
 #[allow(dead_code)]
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchProfileDto {
     #[serde(default)]

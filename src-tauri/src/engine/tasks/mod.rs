@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::catalog::CatalogEntryDto;
+use super::request::{CreateInstanceRequest, LaunchProfileDto};
 use super::sched::{self, Lane, Priority};
 use super::store;
 use super::{base, download, install, overlay, process, trust};
@@ -36,6 +37,28 @@ pub struct TaskProgressDto {
     pub message_key: String,
 }
 
+/// 任务里存着的**安装意图**：失败后按它原样重放，不按当前清单的默认值重建。
+///
+/// `request` / `profile` 是 adapter 编译好的产物，宿主一个字都不解释（§1.2），
+/// 只负责一字不改地交回去 —— 重试装出来的实例必须和第一次点「安装」时打算装的
+/// 那一个完全相同：同样的名字、同样的隔离方式、同样的启动目标。
+///
+/// 只增不改字段、缺省读成 `None`：上一版写下的任务历史没有这一格，读进来仍然
+/// 是「不可重试」，不会被凭空解释成一条可重放的意图。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskIntentDto {
+    /// 意图形状（今天是 `catalogInstall`）；将来别的入口可重放时按这个分派。
+    pub kind: String,
+    /// 清单条目标识。下载地址与 SHA-1 不存：重试时重新从清单取（§1.5）。
+    pub entry_id: String,
+    /// 玩家可见的条目名。任务行的标题靠它：安装任务的 `instanceId` 是空的，
+    /// 没有这一格，一条失败记录在界面上只剩「安装游戏」四个字。
+    pub label: String,
+    pub request: CreateInstanceRequest,
+    pub profile: LaunchProfileDto,
+}
+
 /// 任务（`LauncherTask` 同形）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +74,9 @@ pub struct TaskDto {
     pub error: Option<LauncherErrorDto>,
     pub result: Option<Value>,
     pub cancellable: bool,
+    /// 能从失败处原样重放的任务才有这一格（今天只有在线安装）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent: Option<TaskIntentDto>,
 }
 
 pub struct TaskSlot {
@@ -176,6 +202,35 @@ pub fn list(host: &LauncherHost) -> Vec<TaskDto> {
     out
 }
 
+/// 一条失败/取消任务的**重放参数**：宿主只认这一份，不重新编造。
+///
+/// 两类拒绝写在这里而不是界面上：还在跑的任务重试等于同一暂存目录上排第二条安装，
+/// 两条都会以为自己是唯一的主人。
+pub fn retry_intent(host: &LauncherHost, task_id: &str) -> LauncherResult<TaskIntentDto> {
+    let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = tasks.get(task_id) else {
+        return Err(LauncherErrorDto::new(
+            crate::core::error::ErrorCode::Internal,
+            "找不到这个任务",
+        )
+        .detail(format!("taskId={task_id}")));
+    };
+    if !matches!(slot.dto.state.as_str(), "failed" | "cancelled") {
+        return Err(LauncherErrorDto::new(
+            crate::core::error::ErrorCode::TaskBusy,
+            "这条任务还没结束，不能重试",
+        )
+        .detail(format!("taskId={task_id} state={}", slot.dto.state)));
+    }
+    slot.dto.intent.clone().ok_or_else(|| {
+        LauncherErrorDto::new(
+            crate::core::error::ErrorCode::Internal,
+            "这条任务没有可重试的安装参数",
+        )
+        .detail(format!("taskId={task_id} kind={}", slot.dto.kind))
+    })
+}
+
 /// 取消：只置标记，**回滚由任务自己完成**（契约 §7.2）。终态任务不报错（幂等）。
 ///
 /// `queued` 是唯一的例外：它还没有执行体，标记了也没人来收尾。若也只在标记上停手，
@@ -274,6 +329,7 @@ fn enqueue_with_cancel(
         error: None,
         result: None,
         cancellable,
+        intent: None,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -302,6 +358,7 @@ pub fn begin(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> Task
         error: None,
         result: None,
         cancellable: true,
+        intent: None,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(

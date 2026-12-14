@@ -17,6 +17,7 @@ pub fn enqueue_duplicate(
         error: None,
         result: None,
         cancellable: true,
+        intent: None,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(

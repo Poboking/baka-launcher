@@ -13,6 +13,7 @@ pub fn enqueue_repair(host: &Arc<LauncherHost>, instance_id: &str) -> TaskDto {
         error: None,
         result: None,
         cancellable: false,
+        intent: None,
     };
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
         task.id.clone(),

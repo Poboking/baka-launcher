@@ -184,6 +184,28 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /**
+   * 失败原地重来：宿主按当时存下的意图重新排一条，不用玩家回去重挑一遍条目。
+   *
+   * 只有意图不在了（上一版留下的账、或清单里这条真没了）才退回清单 —— 那时候
+   * 直接失败也没意义，重挑一个版本往往就过了。
+   */
+  const retryTask = async () => {
+    if (!taskId) return;
+    setBusy(true);
+    try {
+      const next = await taskApi.retry(taskId);
+      setTaskId(next.id);
+      await refreshTasks();
+    } catch (raw) {
+      setTaskId(null);
+      void load();
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const active = task !== null && (task.state === 'queued' || task.state === 'running');
   const failed = task?.state === 'failed' || task?.state === 'cancelled';
   const percent =
@@ -377,10 +399,15 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             {failed && (
               <button
                 className="button ghost"
+                disabled={busy}
                 onClick={() => {
-                  // 回到清单重挑：同一个条目的临时故障，重试一次往往就过了。
-                  setTaskId(null);
-                  void load();
+                  if (task?.intent) void retryTask();
+                  else {
+                    // 没有意图可重放（上一版留下的账）：回到清单重挑，
+                    // 同一个条目的临时故障，重试一次往往就过了。
+                    setTaskId(null);
+                    void load();
+                  }
                 }}
               >
                 {copy.actions.retry}

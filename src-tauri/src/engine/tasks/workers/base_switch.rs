@@ -13,6 +13,7 @@ pub fn enqueue_base_switch(host: &Arc<LauncherHost>, instance_id: &str, base_id:
         error: None,
         result: None,
         cancellable: false,
+        intent: None,
     };
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
         task.id.clone(),

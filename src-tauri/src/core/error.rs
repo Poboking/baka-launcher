@@ -42,6 +42,11 @@ pub enum ErrorCode {
     /// （地址/公钥不成立）不是一回事，混用会让玩家看到"目录不可用"这种答非所问的话。
     /// 码必须与 `src/copy/zh-CN.json` 的 `errors` 同步出现。
     WorkshopIndexStale,
+    /// 清单里已经没有这条游戏（条目下线、或清单换版后 id 变了）。
+    ///
+    /// 2026-12-14 新增：安装失败后按意图重试时，这一档原先借 `ARCHIVE_INVALID`，
+    /// 玩家看到"安装包无效"会去怀疑下载，实际是他的清单里没有这条可装了。
+    CatalogMissing,
     Internal,
 }
 
@@ -69,6 +74,7 @@ impl ErrorCode {
             Self::SchemaUnsupported => "LAUNCHER_SCHEMA_UNSUPPORTED",
             Self::PlatformUnsupported => "LAUNCHER_PLATFORM_UNSUPPORTED",
             Self::WorkshopIndexStale => "LAUNCHER_WORKSHOP_INDEX_STALE",
+            Self::CatalogMissing => "LAUNCHER_CATALOG_MISSING",
             Self::Internal => "LAUNCHER_INTERNAL",
         }
     }
@@ -93,6 +99,7 @@ impl ErrorCode {
                 | Self::PluginDependency
                 | Self::SaveRestoreFailed
                 | Self::WorkshopIndexStale
+                | Self::CatalogMissing
         )
     }
 }

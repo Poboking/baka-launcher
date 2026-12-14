@@ -91,6 +91,17 @@ export interface TaskProgress {
   messageKey: string;
 }
 
+/**
+ * 任务里存着的**安装意图**。界面只看有没有它：有这一格，这条失败任务就能原样重来。
+ * 重放的参数在宿主手里，前端不读、也不重算。
+ */
+export interface TaskIntent {
+  kind: string;
+  entryId: string;
+  /** 条目名。安装任务的 `instanceId` 是空的，行标题上的游戏名就靠它。 */
+  label: string;
+}
+
 export interface TaskDto {
   id: string;
   kind: string;
@@ -107,6 +118,8 @@ export interface TaskDto {
    * `installed`（装好的）与 `failed`（卡住的），见 `partialInstall`。
    */
   result?: unknown;
+  /** 只有能原样重放的任务才有（今天只有在线安装）；旧账本读进来是 undefined。 */
+  intent?: TaskIntent | null;
 }
 
 /** `launcher_snapshot`：一次拿全库/进程/任务；`seq` 是之后事件的水位。 */

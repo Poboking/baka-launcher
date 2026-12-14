@@ -803,6 +803,120 @@ fn task_history_survives_restart_and_never_resurrects_running() {
 }
 
 #[test]
+fn task_history_without_intent_reads_clean_and_never_offers_replay() {
+    // 风险：上一版写下的 task-history.json 没有 intent 这格。读取时整份解析失败，
+    // 任务页变成「0 个任务」；或者更糟——被默认值解释成一条可重放的意图，
+    // 重试时拿空参数去重装一遍。
+    let app = TestDir::new("task-intent-old");
+    let (host, _) = test_host(app.path());
+    std::fs::create_dir_all(host.layout.root()).unwrap();
+    let old = serde_json::json!([{
+        "id": "task-old",
+        "kind": "install",
+        "instanceId": null,
+        "state": "failed",
+        "progress": null,
+        "createdAt": "2026-01-01T00:00:00+08:00",
+        "startedAt": null,
+        "endedAt": null,
+        "error": null,
+        "result": null,
+        "cancellable": true
+    }]);
+    std::fs::write(
+        host.layout.root().join("task-history.json"),
+        serde_json::to_vec(&old).unwrap(),
+    )
+    .unwrap();
+
+    let (host2, _) = test_host(app.path());
+    crate::engine::tasks::load_history(&host2);
+    let list = crate::engine::tasks::list(&host2);
+    assert_eq!(list.len(), 1, "旧账本必须还能读进来：{list:?}");
+    assert!(list[0].intent.is_none(), "缺字段必须读成「没有意图」");
+    assert!(
+        crate::engine::tasks::retry_intent(&host2, "task-old").is_err(),
+        "没有意图的任务不能重试"
+    );
+}
+
+#[test]
+fn install_intent_survives_history_and_replays_verbatim() {
+    // 风险：重试按「当前清单默认值」重建参数。装出来的实例与第一次点安装时打算装的
+    // 不是同一个（名字、隔离方式、启动目标都可能被悄悄换掉），而玩家看不出区别。
+    let app = TestDir::new("task-intent-replay");
+    let (host, _) = test_host(app.path());
+    let intent = sample_install_intent();
+    let mut handle = crate::engine::tasks::begin(&host, None, "install");
+    handle.dto.intent = Some(intent.clone());
+    let failed = crate::engine::tasks::fail(
+        &host,
+        handle.dto,
+        crate::core::error::LauncherErrorDto::new(
+            crate::core::error::ErrorCode::Internal,
+            "模拟一次下载失败",
+        ),
+    );
+    assert!(
+        crate::engine::tasks::retry_intent(&host, &failed.id).is_ok(),
+        "失败任务的重试必须先过宿主这一关"
+    );
+
+    // 同一个应用目录再起一个 host = 进程重启：意图跟着历史一起回来。
+    let (host2, _) = test_host(app.path());
+    crate::engine::tasks::load_history(&host2);
+    assert_eq!(
+        crate::engine::tasks::retry_intent(&host2, &failed.id).unwrap(),
+        intent,
+        "重放的参数必须一字不差"
+    );
+
+    // 还在跑的任务不能重来：同一暂存目录上排第二条安装，两条都会以为自己是唯一的主人。
+    let running = crate::engine::tasks::enqueue(&host2, None, "install");
+    assert!(
+        crate::engine::tasks::retry_intent(&host2, &running.0.id).is_err(),
+        "没结束的任务不该被重试"
+    );
+}
+
+fn sample_install_intent() -> super::tasks::TaskIntentDto {
+    super::tasks::TaskIntentDto {
+        kind: "catalogInstall".to_string(),
+        entry_id: "gg-eratw".to_string(),
+        label: "eraTW".to_string(),
+        request: super::request::CreateInstanceRequest {
+            name: "eraTW".to_string(),
+            source_root: String::new(),
+            adapter_id: "era".to_string(),
+            game_id: "era".to_string(),
+            candidate_id: "emuera".to_string(),
+            isolation: "overlay".to_string(),
+            include_saves: false,
+            runtime_id: None,
+            locale: None,
+            encoding: None,
+            notes: None,
+        },
+        profile: super::request::LaunchProfileDto {
+            candidate_id: "emuera".to_string(),
+            executable: super::request::ExecutableInputDto {
+                relative_path: "Emuera.exe".to_string(),
+                args: Vec::new(),
+                env: std::collections::BTreeMap::new(),
+                window_mode: "auto".to_string(),
+            },
+            cwd_relative: ".".to_string(),
+            runtime: None,
+            locale: None,
+            encoding: None,
+            save_roots: Vec::new(),
+            content_roots: Vec::new(),
+            warnings: Vec::new(),
+        },
+    }
+}
+
+#[test]
 fn overlay_copies_top_level_config_so_game_writes_stay_local() {
     // 风险：emuera.config 这类顶层配置被硬链接进 overlay，游戏退出时原地写，
     // 把只读基座改坏——校验当场报差异，所有共用基座的实例一起串味。
