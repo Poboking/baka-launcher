@@ -1,5 +1,5 @@
 /**
- * 三个外部 store（库 / 进程 / 任务）+ 一条事件桥。
+ * 外部 store（库 / 进程 / 任务 / 清单）+ 一条事件桥。
  *
  * **状态所有权**：Rust 宿主是权威源（安装态、运行态、任务态、事务态），这里只是投影。
  * 恢复顺序固定为「先挂监听 → 再拉快照 → 放行比快照新的事件」；事件带 `seq`，
@@ -10,8 +10,15 @@
  * 不做全局轮询；窗口聚焦时对一次快照。
  */
 import { useSyncExternalStore } from 'react';
-import { library as libraryApi, process as processApi, snapshot as snapshotApi, tasks as taskApi } from '../api/client';
+import {
+  catalog as catalogApi,
+  library as libraryApi,
+  process as processApi,
+  snapshot as snapshotApi,
+  tasks as taskApi,
+} from '../api/client';
 import type {
+  CatalogPage,
   InstanceDto,
   LauncherError,
   LauncherSnapshot,
@@ -237,6 +244,31 @@ function announceTask(task: TaskDto) {
   else notify('info', f(copy.notice.cancelled, { kind }));
 }
 
+/* -------------------------------- 清单 -------------------------------- */
+
+interface CatalogState {
+  page: CatalogPage | null;
+  loading: boolean;
+}
+
+const catalogStore = createStore<CatalogState>({ page: null, loading: false });
+
+/** 清单页投影；对话框打开时调 refreshCatalog，事件驱动的静默换表也走同一份状态。 */
+export function useCatalog() {
+  return useSyncExternalStore(catalogStore.subscribe, catalogStore.get);
+}
+
+/** 拉取清单；失败保留旧表、不弹错（后台刷新失败由 baka:catalog 的 stale 事件兜底）。 */
+export async function refreshCatalog(force = false) {
+  catalogStore.set({ ...catalogStore.get(), loading: true });
+  try {
+    const page = await catalogApi.touhou(force);
+    catalogStore.set({ page, loading: false });
+  } catch {
+    catalogStore.set({ ...catalogStore.get(), loading: false });
+  }
+}
+
 /* ------------------------------- 同步协议 ------------------------------- */
 /** 已处理的最高事件序号；快照把它抬到水位。 */
 let lastSeq = 0;
@@ -284,6 +316,13 @@ interface TaskEvent extends SeqPayload {
   task?: TaskDto;
 }
 
+interface CatalogEventPayload {
+  fetchedAt?: string;
+  stale?: boolean;
+  entryCount?: number;
+  errorCode?: string;
+}
+
 let wired = false;
 
 /** 启动时调用一次：**先挂监听**，再拉快照，最后放行排队事件。 */
@@ -317,6 +356,11 @@ export async function bootstrap() {
               void pullLibrary();
             }
           });
+        }),
+        listen<CatalogEventPayload>('baka:catalog', (event) => {
+          // 后台刷新成功：宿主已替换缓存，重取一次把新表投影到 store（不闪空、不弹错）。
+          // stale:true 是刷新失败：旧缓存原样保留，这里什么都不做，更不报错。
+          if (event.payload?.stale === false) void refreshCatalog(false);
         }),
       ]);
     } catch {
