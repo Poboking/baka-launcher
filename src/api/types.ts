@@ -617,15 +617,25 @@ export interface DisplayFixDto {
 /**
  * 实例相对清单的版本结论。
  *
- * - `latest`   与清单同一版；
- * - `outdated` 清单上的包变了（commit 或 sha1）；
- * - `unknown`  这个实例没有安装来源记录（早期装的老实例）；
- * - `gone`     清单里已经没有这条条目。
+ * - `latest`           与清单同一版；
+ * - `update_available` 清单上的包变了（commit 或 sha1）；
+ * - `unknown`          推不出来（老实例没有来源记录、条目已下架、清单不可用）；
+ *                      此时 `reason` 说明为什么，`action` 给出该做什么。
+ *
+ * `confidence` 区分结论的可靠度：`recorded` 装的时候记过来源、`inferred` 由证据推断、
+ * `manual` 玩家自己指定。推断结论必须让玩家看得出来，不能冒充确定结论。
  */
 export interface UpdateCheckDto {
-  state: 'latest' | 'outdated' | 'unknown' | 'gone';
+  state: 'latest' | 'update_available' | 'unknown';
   entryId: string | null;
   entryName: string | null;
   installedAt: string | null;
   latestUpdatedAt: string | null;
+  confidence: 'recorded' | 'inferred' | 'manual' | null;
+  inferred: boolean;
+  /** 稳定码，不是玩家文案：`no-source-evidence` / `catalog-entry-gone` / ... */
+  reason: string | null;
+  /** 稳定码：`specify-source` / `refresh-catalog` / `retry-check`。 */
+  action: string | null;
+  evidence: string[];
 }

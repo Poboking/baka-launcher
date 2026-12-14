@@ -816,14 +816,15 @@ export default function InstanceView({
                       {updateCheck.state === 'latest' && (
                         <span className="ok">{detailCopy.origin.latest}</span>
                       )}
-                      {updateCheck.state === 'outdated' && (
+                      {updateCheck.state === 'update_available' && (
                         <span className="bad">{detailCopy.origin.outdated}</span>
                       )}
                       {updateCheck.state === 'unknown' && (
                         <span className="muted">{detailCopy.origin.unknown}</span>
                       )}
-                      {updateCheck.state === 'gone' && (
-                        <span className="muted">{detailCopy.origin.gone}</span>
+                      {/* 推断出来的来源要标出来，不能让玩家把它当确定结论。 */}
+                      {updateCheck.inferred && (
+                        <span className="muted">{detailCopy.origin.inferred}</span>
                       )}
                     </div>
                   </>
