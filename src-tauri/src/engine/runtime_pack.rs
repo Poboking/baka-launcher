@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::LauncherLayout;
+use crate::engine::signed::{self, TrustedKey};
 
 /// 注入到游戏根后的文件名。保持 `Emuera.exe` 这一常规名，脚本里的相对路径不受影响。
 pub const ENGINE_EXE: &str = "Emuera.exe";
@@ -32,6 +33,14 @@ pub const SCHEMA_VERSION: u32 = 1;
 
 /// 数据根下的运行时清单文件名（`<数据根>/runtime-pack.json`）。
 const MANIFEST_FILE: &str = "runtime-pack.json";
+
+/// 远端清单签名后缀：与工坊 https 源 `<url>` + `<url>.sig` 同一口径。
+#[allow(dead_code)] // 远端刷新入口待安装/后台通道接线，当前由测试覆盖
+const MANIFEST_SIGNATURE_SUFFIX: &str = ".sig";
+
+/// 远端清单字节上限：清单只含文件 URL/哈希，1 MiB 是明显畸形的分界。
+#[allow(dead_code)] // 同上
+const MAX_REMOTE_MANIFEST_BYTES: usize = 1024 * 1024;
 
 /// 字体在引擎桶内的固定子目录（`runtime/<engineDir>/fonts/`）。
 const FONTS_DIR: &str = "fonts";
@@ -257,13 +266,81 @@ pub fn load_manifest(layout: &LauncherLayout) -> RuntimePackManifest {
     }
 }
 
-/// 原子落盘清单（带 `schemaVersion`）。当前供测试与未来远端刷新使用；启动路径不写。
-#[allow(dead_code)] // 未来远端刷新入口：拉取字节 → parse_manifest → save_manifest
+/// 原子落盘清单（带 `schemaVersion`）。远端刷新（[`refresh_manifest`]）与测试使用；启动路径不写。
+#[allow(dead_code)] // 触发接线在安装/后台通道（跨文件 lane），当前由测试覆盖
 pub fn save_manifest(
     layout: &LauncherLayout,
     manifest: &RuntimePackManifest,
 ) -> LauncherResult<()> {
     crate::engine::store::write_json(&layout.root().join(MANIFEST_FILE), manifest)
+}
+
+/// 拉取并验签远端运行时包清单，通过后原子落盘；下次 [`ensure`] 按新清单分桶重下。
+///
+/// 口径与工坊 https 源一致：清单字节取 `url`，签名取 `url + ".sig"`（Ed25519 十六进制，
+/// 覆盖清单字节原样，复用 [`signed`] 原语）。先验签再解析，验签 / 解析失败都不写本地缓存；
+/// `keys` 由调用方从运行时公钥表或源信任表提供，本函数不内置信任锚。
+///
+/// 启动冷路径不调用本函数（冷启动零网络）；它属于安装前刷新或后台空闲通道。
+#[allow(dead_code)] // 触发接线在安装/后台通道（跨文件 lane），当前由测试覆盖
+pub fn refresh_manifest(
+    layout: &LauncherLayout,
+    url: &str,
+    keys: &[TrustedKey],
+    cancel: &AtomicBool,
+) -> LauncherResult<RuntimePackManifest> {
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::RuntimeMissing,
+            "运行时清单刷新已取消",
+        ));
+    }
+    let client = crate::engine::install::client()?;
+    let manifest_bytes = tauri::async_runtime::block_on(fetch_manifest_bytes(&client, url))?;
+    if manifest_bytes.len() > MAX_REMOTE_MANIFEST_BYTES {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::ArchiveLimit,
+            "运行时清单过大",
+        )
+        .detail(format!("{} 字节", manifest_bytes.len())));
+    }
+    let signature_bytes = tauri::async_runtime::block_on(fetch_manifest_bytes(
+        &client,
+        &format!("{url}{MANIFEST_SIGNATURE_SUFFIX}"),
+    ))?;
+    let signature_text = std::str::from_utf8(&signature_bytes).map_err(|_| {
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时清单签名不是文本")
+    })?;
+    let signature = signed::decode_signature(signature_text)?;
+    signed::verify(keys, &manifest_bytes, signature, "运行时包清单")?;
+    let manifest = parse_manifest(&manifest_bytes)?;
+    save_manifest(layout, &manifest)?;
+    Ok(manifest)
+}
+
+#[allow(dead_code)] // 仅 refresh_manifest 使用，随入口接线后移除
+async fn fetch_manifest_bytes(client: &reqwest::Client, url: &str) -> LauncherResult<Vec<u8>> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| {
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "拉取运行时清单失败")
+                .detail(format!("{url}：{err}"))
+        })?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::RuntimeMissing,
+            "拉取运行时清单失败",
+        )
+        .detail(format!("{url} 返回 HTTP {status}")));
+    }
+    let bytes = response.bytes().await.map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::RuntimeMissing, "读取运行时清单失败")
+            .detail(format!("{url}：{err}"))
+    })?;
+    Ok(bytes.to_vec())
 }
 
 fn fail(message: &str) -> LauncherErrorDto {
@@ -275,6 +352,11 @@ fn cache_dir_for(layout: &LauncherLayout, manifest: &RuntimePackManifest) -> Pat
 }
 
 /// 单文件完整性：长度与 SHA-1 双判据。长度对但内容被截断 / 改一字节同样判坏。
+///
+/// 这里可以放心全量算 SHA-1：本函数只被安装任务（后台线程、带进度）、游戏启动时
+/// 「登记 exe 缺失」的补位分支、字体缺失补全、回滚与显示修复命令调用；应用冷启动
+/// （setup 到首帧可交互）只走 [`gc_old_buckets`]，不做哈希，稳态启动游戏时 exe 与
+/// 字体都在，会在进入本函数前短路。不要把这条检查挪进启动首帧路径。
 fn file_intact(dir: &Path, file: &PackFile) -> bool {
     let path = dir.join(&file.path);
     let Ok(meta) = std::fs::metadata(&path) else {
@@ -633,6 +715,34 @@ mod tests {
         socket.write_all(&body).unwrap();
     }
 
+    /// 测试用：同一端口按请求行是否含 `.sig` 回清单或签名，处理两次连接后通知。
+    fn serve_manifest_pair(
+        listener: TcpListener,
+        manifest: Vec<u8>,
+        signature: Vec<u8>,
+        seen: mpsc::Sender<()>,
+    ) {
+        for _ in 0..2 {
+            let Ok((mut socket, _)) = listener.accept() else { break };
+            let mut buffer = [0u8; 2048];
+            let read = socket.read(&mut buffer).unwrap_or(0);
+            let request_line = String::from_utf8_lossy(&buffer[..read]);
+            let is_sig = request_line
+                .lines()
+                .next()
+                .map_or(false, |line| line.contains(".sig"));
+            let body = if is_sig { &signature } else { &manifest };
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(header.as_bytes());
+            let _ = socket.write_all(body);
+            let _ = socket.flush();
+        }
+        let _ = seen.send(());
+    }
+
     fn manifest(engine_dir: &str, body: &[u8], url: &str) -> RuntimePackManifest {
         RuntimePackManifest {
             schema_version: SCHEMA_VERSION,
@@ -861,6 +971,96 @@ mod tests {
         let dir = ensure(&layout, &AtomicBool::new(false), &|_, _| {}).unwrap();
         assert_eq!(dir, bucket);
         assert_eq!(std::fs::read(bucket.join("Emuera.exe")).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 风险：远端清单写入端没接通时，"版本可更新"只剩本地文件手动覆盖；接通后必须证明
+    /// 拉取→验签→落盘→ensure 换代：旧 bucket 被回收、新 bucket 被下载，而不是复用旧桶。
+    #[test]
+    fn remote_manifest_refresh_switches_bucket_and_downloads() {
+        use ed25519_dalek::Signer;
+        let base = temp_dir("remote-refresh");
+        let layout = LauncherLayout::new(&base);
+
+        let body1 = b"engine-v1-content-0001".to_vec();
+        let body2 = b"engine-v2-content-0002-different".to_vec();
+
+        // 首装 v1：本地清单 + loopback 引擎源。
+        let listener1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr1 = listener1.local_addr().unwrap();
+        let (tx1, rx1) = mpsc::channel();
+        let served1 = body1.clone();
+        let server1 = std::thread::spawn(move || serve_once(listener1, served1, tx1));
+        let m1 = manifest("pack-v1", &body1, &format!("http://{addr1}/Emuera.exe"));
+        save_manifest(&layout, &m1).unwrap();
+        let bucket1 = layout.runtime_dir().join("pack-v1");
+        let dir1 = ensure(&layout, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        assert_eq!(dir1, bucket1);
+        assert!(bucket1.join("Emuera.exe").is_file());
+        rx1.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        server1.join().unwrap();
+
+        // 发布方密钥对 v2 清单字节原样签名（与 signed.rs 口径一致）。
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let verifying_key = signing_key.verifying_key();
+        let keys = vec![crate::engine::signed::TrustedKey::from_hex(
+            "publisher",
+            &hex::encode(verifying_key.to_bytes()),
+        )
+        .unwrap()];
+
+        let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let (tx2, rx2) = mpsc::channel();
+        let served2 = body2.clone();
+        let server2 = std::thread::spawn(move || serve_once(listener2, served2, tx2));
+        let m2 = manifest("pack-v2", &body2, &format!("http://{addr2}/Emuera.exe"));
+        let m2_bytes = serde_json::to_vec(&m2).unwrap();
+        let signature_hex = hex::encode(signing_key.sign(&m2_bytes).to_bytes());
+
+        // 远端清单与签名走同一 loopback 源：refresh 依次取 <url> 与 <url>.sig。
+        let manifest_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let manifest_addr = manifest_listener.local_addr().unwrap();
+        let (manifest_tx, manifest_rx) = mpsc::channel();
+        let manifest_server = std::thread::spawn(move || {
+            serve_manifest_pair(
+                manifest_listener,
+                m2_bytes.clone(),
+                signature_hex.as_bytes().to_vec(),
+                manifest_tx,
+            )
+        });
+
+        let refreshed = refresh_manifest(
+            &layout,
+            &format!("http://{manifest_addr}/runtime-pack.json"),
+            &keys,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(refreshed.engine_dir, "pack-v2");
+        assert_eq!(
+            load_manifest(&layout).engine_dir,
+            "pack-v2",
+            "验签通过的远端清单必须落盘覆盖旧本地清单"
+        );
+        manifest_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        manifest_server.join().unwrap();
+
+        // 下次 ensure 按新清单换代：下载 v2 到新桶，旧桶回收。
+        let dir2 = ensure(&layout, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        assert_eq!(dir2, layout.runtime_dir().join("pack-v2"));
+        assert_eq!(
+            std::fs::read(dir2.join("Emuera.exe")).unwrap(),
+            body2,
+            "新桶必须下载 v2 内容"
+        );
+        assert!(!bucket1.exists(), "旧桶在新桶完好后必须回收");
+        rx2.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        server2.join().unwrap();
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }
