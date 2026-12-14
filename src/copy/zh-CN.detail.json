@@ -13,7 +13,7 @@
       "executable": "程序",
       "runtime": "运行环境",
       "disk": "占用",
-      "diskHint": "不含与基座共享的游戏文件",
+      "diskHint": "不含与游戏本体共享的文件",
       "lastExit": "上次退出",
       "lastLaunch": "上次启动",
       "launches": "启动次数",
@@ -28,7 +28,7 @@
       "shared": "原位运行"
     },
     "overlayMode": {
-      "hardlink": "硬链接",
+      "hardlink": "共用本体",
       "copy": "复制"
     },
     "conflictKind": {
@@ -75,7 +75,7 @@
     "removeFilesConfirm": "移除「{name}」并删除实例文件？",
     "repair": "重新准备",
     "repairing": "准备中…",
-    "repairConfirm": "「{name}」上次准备没有做完。重新准备会按游戏基座重建实例目录，你自己放进去的文件会丢失。继续？",
+    "repairConfirm": "「{name}」上次准备没有做完。重新准备会按游戏本体重建实例目录，你自己放进去的文件会丢失。继续？",
     "incompleteHint": "上次准备没有做完，这个实例还不能启动。",
     "display": {
       "title": "显示",
