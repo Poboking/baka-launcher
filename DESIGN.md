@@ -49,7 +49,7 @@
 | 运行时 | RuntimeDriver + `runtime.json` | Emuera 只是其中一种 |
 | Kotera | JDK 17 `jlink` + `kotera-host.jar` | 玩家不装 Java；erbc 预编译 mmap |
 | 下载 | reqwest + rustls；单流优先，Range 自适应 | 不为了并行而并行 |
-| 观测 | tracing + `BAKA_PERF` JSON | 每阶段有数，性能不回退靠读数 |
+| 观测 | `BAKA_PERF` 启动分段 + 既有 `blog!` 通道（无 tracing 依赖） | 每阶段有数，性能不回退靠读数 |
 
 ---
 
