@@ -357,7 +357,10 @@ pub fn play(app: &AppHandle) -> GenieOutcome {
         std::thread::sleep(Duration::from_millis(4));
     };
     let Some(armed) = armed else {
-        release_gate(app);
+        // 不能在这里放闸：上一段动画可能正在 run() 里跑（连点两次最小化），
+        // 或预热线程还在等开工信号（按下后拖走又补了一次 play）。闸的 owner 是
+        // run() 收尾或预热线程超时/断连；这里提前放会让下一段动画与当前段重叠，
+        // 屏幕上两层漏斗打架。无 arm 的普通调用下闸本就是 false，放了也是空操作。
         return GenieOutcome::Skipped;
     };
     let clicked = Instant::now();
