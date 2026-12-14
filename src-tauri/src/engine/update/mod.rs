@@ -922,7 +922,7 @@ pub fn blocked_running_error(count: usize) -> LauncherErrorDto {
 pub fn blocked_running_error_detail(live: usize, external: usize) -> LauncherErrorDto {
     LauncherErrorDto {
         code: "update.blocked_running".to_string(),
-        message: "update.blocked_running".to_string(),
+        message: "更新被运行中的实例拦截（live 闸门）".to_string(),
         detail: Some(format!("liveInstances={live}, external={external}")),
         retryable: false,
     }
@@ -932,7 +932,7 @@ pub fn blocked_running_error_detail(live: usize, external: usize) -> LauncherErr
 pub fn rollback_unavailable_error(reason: &str) -> LauncherErrorDto {
     LauncherErrorDto {
         code: "update.rollback_unavailable".to_string(),
-        message: "update.rollback_unavailable".to_string(),
+        message: "没有可用的回滚归档".to_string(),
         detail: Some(format!("reason={reason}")),
         retryable: false,
     }
