@@ -46,9 +46,8 @@ pub fn run() {
     install_crypto_provider();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        // 自更新：检查/下载/校验在本进程内完成，重启交给 process 插件。
-        // 端点与公钥在 `tauri.conf.json` 的 `plugins.updater`，私钥只在发布机上。
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        // 自更新检查/下载/验签/安装全部在本进程的 engine::update 内完成（唯一信任根是
+        // update::keyring）；安装器拉起与进程重启交给 process 插件。
         .plugin(tauri_plugin_process::init())
         // 前端资源热更协议：数据根签名包优先，异常时窗口回退内嵌 dist（见 bootstrap）。
         .register_uri_scheme_protocol("baka", host::assets::handle_protocol)
