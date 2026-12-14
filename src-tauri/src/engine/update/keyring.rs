@@ -2,9 +2,8 @@
 //!
 //! 两种公钥 / 签名编码都吃：
 //! - 裸 Ed25519：公钥 32 字节 hex、签名 64 字节 hex（本启动器自建签名约定）；
-//! - minisign 文本：`untrusted comment:` 行 + base64 行（与 `tauri.conf.json`
-//!   `plugins.updater.pubkey`、tauri updater 清单 `signature` 同形），运行时解出
-//!   原始 Ed25519 点与 64 字节签名，不引入新 crate。
+//! - minisign 文本：`untrusted comment:` 行 + base64 行（与发布清单 `signature` 同形），
+//!   运行时解出原始 Ed25519 点与 64 字节签名，不引入新 crate。
 //!
 //! 铁律：**没有任何一把钥验过就是失败**，不存在「验不过也放行」的旁路；
 //! 坏掉的公钥条目跳过（不当成通过），空 keyring 直接拒绝。
@@ -13,10 +12,8 @@ use ed25519_dalek::{Signature, VerifyingKey};
 
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 
-/// 内置受信公钥（换钥时追加新条目即可；任一通过即放行）。
-///
-/// 第一条与 `src-tauri/tauri.conf.json` 的 `plugins.updater.pubkey` 是同一把发布钥
-/// （minisign 公钥文本，运行时解析）。私钥只在发布机上，不进仓库。
+/// 内置受信公钥（minisign 公钥文本，运行时解析）；这是客户端唯一信任根，
+/// 私钥只在发布机上，不进仓库。换钥时追加新条目即可，任一通过即放行。
 pub(crate) const BUILTIN_PUBLIC_KEYS: &[&str] = &[
     "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc3MTZFQjRBOTAyN0ExMTMKUldRVG9TZVFTdXNXZDdDRFBkQUZISXErbVp5S0pXUXpDOTZ0aDM5dW5nbDllNm4yTXNlT1NldmMK",
 ];
@@ -140,7 +137,12 @@ fn parse_public_key(raw: &str) -> Option<TrustedKey> {
     None
 }
 
-/// 解析签名：裸 hex 64 字节，或 minisign 签名文本（base64 行解码后 `Ed` + 8 字节 keyid + 64 字节签名）。
+/// 签名二进制魔数：标准 minisign 为 `Ed`；Tauri 发布签名实测为 `ED`（大写 D），两者都接受。
+fn is_signature_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 2 && matches!((bytes[0], bytes[1]), (b'E', b'd') | (b'E', b'D'))
+}
+
+/// 解析签名：裸 hex 64 字节，或 minisign 签名文本（base64 行解码后 `Ed`/`ED` + 8 字节 keyid + 64 字节签名）。
 fn decode_signature(text: &str) -> LauncherResult<Signature> {
     let trimmed = text.trim();
     if let Ok(bytes) = hex::decode(trimmed) {
@@ -168,7 +170,7 @@ fn decode_signature(text: &str) -> LauncherResult<Signature> {
             else {
                 continue;
             };
-            if bytes.len() == 2 + 8 + ED25519_SIGNATURE_LEN && &bytes[0..2] == b"Ed" {
+            if bytes.len() == 2 + 8 + ED25519_SIGNATURE_LEN && is_signature_magic(&bytes) {
                 let array =
                     <[u8; ED25519_SIGNATURE_LEN]>::try_from(&bytes[10..74]).map_err(|_| {
                         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "签名长度不是 64 字节")
@@ -239,5 +241,30 @@ mod tests {
         let keyring = UpdateKeyring::from_keys(vec![("test".to_string(), verifying_key)]);
         assert!(keyring.verify(message, &signature_text).is_ok());
         assert!(keyring.verify(b"other", &signature_text).is_err());
+    }
+
+    /// 风险：Tauri 发布签名的魔数实测为大写 `ED`，解析器只认 `Ed` 会让真机更新全部验签失败。
+    #[test]
+    fn verifies_tauri_uppercase_ed_signature_magic() {
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[13u8; 32]);
+        let verifying_key = signing_key.verifying_key();
+        let message = b"tauri-installer";
+        let signature = signing_key.sign(message);
+        // 真机形态：外层 base64(minisign 文本)，签名行魔数为 `ED`，另有一行 64 字节 trusted 签名。
+        let mut binary = b"ED".to_vec();
+        binary.extend_from_slice(&[0x22u8; 8]);
+        binary.extend_from_slice(&signature.to_bytes());
+        let inner = format!(
+            "untrusted comment: signature from tauri secret key\n{}\ntrusted comment: timestamp:1\n{}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &binary),
+            base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                &signature.to_bytes()
+            )
+        );
+        let wrapped = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, inner.as_bytes());
+        let keyring = UpdateKeyring::from_keys(vec![("test".to_string(), verifying_key)]);
+        assert!(keyring.verify(message, &wrapped).is_ok());
+        assert!(keyring.verify(b"tampered", &wrapped).is_err());
     }
 }
