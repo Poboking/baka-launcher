@@ -5,7 +5,7 @@
  * 签名与依赖全部由宿主判定，这里只显示结论（已安装 / 可更新 / 缺依赖），
  * 不在前端复算一遍版本语义——两套判定迟早会说出不同的话。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { content as contentApi, workshop as shopApi } from '../api/client';
 import type {
   InstalledContent,
@@ -289,6 +289,8 @@ function PackageRow({
 }
 
 const VISIBLE_STEP = 60;
+/** 边打边查的防抖窗口。索引在本地、一次查询是毫秒级，180 ms 只用来压住连打。 */
+const SEARCH_DEBOUNCE_MS = 180;
 
 export default function WorkshopView() {
   const { items: instances } = useLibrary();
@@ -408,16 +410,25 @@ export default function WorkshopView() {
     void reloadInstalled();
   }, [reloadInstalled, revision, taskRevision]);
 
+  /** 后发的那次搜索为准：连着打字会有多条请求在飞，慢的那条后到就是"关键词已经改了，屏幕上却是旧结果"。 */
+  const searchSeq = useRef(0);
+  /** 防抖那颗定时器：回车要能一脚踩掉它，否则一次提交会发两条 IPC。 */
+  const searchTimer = useRef(0);
+
   const runSearch = useCallback(
     async (sourceId: string, text: string) => {
       if (!sourceId) return;
+      const seq = ++searchSeq.current;
       // 搜索不抢别人手里的锁：安装/同步还在这时候按一下搜索，一收工就把 `busy`
       // 清成 null，安装键又亮起来——同一包能被排两次。
       setBusy((current) => (current === null ? 'search' : current));
       try {
-        setPackages(await shopApi.search(sourceId, text));
+        const found = await shopApi.search(sourceId, text);
+        // 已经被更新的一次覆盖：这条结果属于上一个关键词，落到屏幕上就是错的结果。
+        if (seq !== searchSeq.current) return;
+        setPackages(found);
       } catch (raw) {
-        reportFrom(raw);
+        if (seq === searchSeq.current) reportFrom(raw);
       } finally {
         setBusy((current) => (current === 'search' ? null : current));
       }
@@ -429,15 +440,25 @@ export default function WorkshopView() {
     setVisible(VISIBLE_STEP);
   }, [packages]);
 
+  // 边打边出结果：索引在本地，让玩家先回车再看结果没有任何理由。
+  // 切源、清空、改关键词都走这一条；回车在提交处踩掉防抖，立刻查。
+  // 切源不防抖：那次不是"打字"，玩家盯着的是空列表，多等 180 ms 纯属迟钝。
+  const lastSource = useRef('');
   useEffect(() => {
     if (!active) {
+      lastSource.current = '';
       setPackages(null);
       return;
     }
-    void runSearch(active.id, '');
-    // 只在切源时重载一次；输入框的搜索走 onSubmit。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active?.id]);
+    const delay = lastSource.current === active.id ? SEARCH_DEBOUNCE_MS : 0;
+    lastSource.current = active.id;
+    window.clearTimeout(searchTimer.current);
+    searchTimer.current = window.setTimeout(
+      () => void runSearch(active.id, query),
+      delay,
+    );
+    return () => window.clearTimeout(searchTimer.current);
+  }, [active, query, runSearch]);
 
   const sync = async () => {
     if (!active) return;
@@ -645,6 +666,8 @@ export default function WorkshopView() {
           role="search"
           onSubmit={(event) => {
             event.preventDefault();
+            // 回车是"现在就要"：踩掉防抖那颗，别再让它在 180 ms 后补一枪。
+            window.clearTimeout(searchTimer.current);
             void runSearch(active.id, query);
           }}
         >
