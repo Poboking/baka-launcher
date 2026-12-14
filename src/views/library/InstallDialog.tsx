@@ -62,14 +62,11 @@ function Bar({ percent }: { percent: number | null }) {
   );
 }
 
-/** 一行的副标题：作者 / 体积 / 更新日期，有哪样说哪样。 */
-function meta(entry: CatalogEntry, withSize: boolean): string {
+/** 一行的副标题：作者 / 体积 / 更新日期，有哪样说哪样。
+ *  多版本时体积是各档并列（`938 MB / 319 MB`）：玩家先要知道自己要点下多大的东西。 */
+function meta(entry: CatalogEntry, size: string): string {
   const day = entry.updatedAt?.slice(0, 10);
-  return [
-    entry.author,
-    withSize ? entry.size : null,
-    day && f(copy.install.updated, { time: day }),
-  ]
+  return [entry.author, size, day && f(copy.install.updated, { time: day })]
     .filter(Boolean)
     .join(' · ');
 }
@@ -81,8 +78,9 @@ function variantMeta(entry: CatalogEntry): string {
   return [packs, entry.size].filter(Boolean).join(' · ');
 }
 
-/** 超过这个长度才收起：三十来个字的简介两行放得下，加个「展开」纯属噪声。 */
-const BRIEF_CLAMP = 56;
+/** 超过这个长度才收起：两行放得下的简介加个「展开」纯属噪声。
+ *  按这个对话框的宽度折算（14px 字号、每行约 40 个汉字）≈ 两行。 */
+const BRIEF_CLAMP = 72;
 
 /** 变体的名字：有 version 用 version；没有就把文件名退化成去掉 .zip 的样子。
  *  玩家在「选哪个」这一刻看的是人话，不是仓库里的打包名。 */
@@ -328,7 +326,13 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                       </span>
                     )}
                     <span className="install-meta">
-                      {meta(lead, item.entries.length === 1)}
+                      {meta(
+                        lead,
+                        item.entries
+                          .map((candidate) => candidate.size)
+                          .filter(Boolean)
+                          .join(' / '),
+                      )}
                     </span>
                     {text && (
                       <span className={open ? 'install-desc is-open' : 'install-desc'}>{text}</span>
