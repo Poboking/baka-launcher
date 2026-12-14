@@ -10,7 +10,7 @@ import { process as processApi, tasks as taskApi } from '../api/client';
 import { complete, launch } from '../effects/sakuga';
 import { useProgressChase } from '../effects/chase';
 import type { InstanceDto } from '../api/types';
-import { copy, errorHeadline, f, stateText, taskLine } from '../copy';
+import { copy, errorDetail, errorHeadline, f, stateText, taskLine } from '../copy';
 import brand from '../assets/brand.png';
 import { elapsedSince, useNow } from '../lib/clock';
 import { formatDate, formatElapsed, lastSegment } from '../lib/format';
@@ -417,6 +417,12 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
           <div className="empty-mark"><img src={brand} alt="" width={40} height={40} /></div>
           <div className="empty-title">{copy.library.loadFailed}</div>
           <div className="empty-hint">{errorHeadline(error)}</div>
+          {(error.detail || error.message) && (
+            <details className="detail">
+              <summary>{copy.misc.details}</summary>
+              <pre>{errorDetail(error)}</pre>
+            </details>
+          )}
           <div className="empty-actions">
             <button className="button primary" onClick={() => void refreshLibrary()}>
               {copy.actions.retry}
