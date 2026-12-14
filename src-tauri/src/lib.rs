@@ -31,9 +31,19 @@ pub(crate) fn allow_close() {
     CLOSE_ALLOWED.store(true, Ordering::SeqCst);
 }
 
+/// rustls 0.23 的 provider 只能装一次；重复调用返回 Err，忽略即可。
+#[allow(deprecated)] // 与 `engine::install::client` 同源，稳定替代尚未发布。
+fn install_crypto_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
 /// 纯组装入口：setup 在 `bootstrap`，命令面在 `host`，这里只把它们接起来。
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // reqwest 用的是 `rustls-no-provider`：进程里没人先装 provider 时，第一次建 client
+    // 会 panic（真机冷启动 90s 后台查更新就撞上过）。这里装一次，比在每个调用点都记着
+    // 装一遍可靠——漏一处就是一个只在特定启动顺序下才炸的崩溃。
+    install_crypto_provider();
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         // 自更新：检查/下载/校验在本进程内完成，重启交给 process 插件。

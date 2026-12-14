@@ -756,6 +756,10 @@ fn candidate_urls(last_source: Option<&str>) -> Vec<String> {
 async fn fetch_manifest_race(
     last_source: Option<&str>,
 ) -> LauncherResult<(UpdateManifest, String)> {
+    // 进程入口（`lib.rs::run`）已经装过一次；这里再兜一次：查更新可能在任何
+    // TLS 客户端之前发生，漏装 provider 的代价是 panic，不是一条错误。
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let client = reqwest::Client::builder()
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
         .timeout(SOURCE_TIMEOUT)
