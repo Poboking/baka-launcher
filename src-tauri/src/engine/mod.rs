@@ -279,6 +279,14 @@ impl LauncherHost {
         }) {
             eprintln!("[launcher] 运行时清单后台刷新未受理：{}", err.message);
         }
+        // 自更新残留归档回收：只枚举 updates/ 顶层（通常个位数条目），挂后台 Io 闸；
+        // 清理内部逐项容错，失败只记日志，不拖首帧、不阻断启动。
+        let update_manager = self.update.clone();
+        if let Err(err) = sched::submit(sched::Lane::Io, sched::Priority::Background, move || {
+            update_manager.sweep_orphan_archives();
+        }) {
+            eprintln!("[launcher] 更新残留回收未受理：{}", err.message);
+        }
         Ok(())
     }
 

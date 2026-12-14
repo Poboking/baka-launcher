@@ -4,10 +4,11 @@
 //! 内容：跳过版本、上次命中源、稳定 cohort、清单缓存（带 TTL）、已归档安装包台账。
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::engine::paths::LauncherLayout;
+use crate::engine::paths::{LauncherLayout, UPDATE_STATE_FILE};
 use crate::engine::store::{read_json, write_json};
 
 use super::manifest::UpdateManifest;
@@ -134,6 +135,83 @@ pub fn manifest_cache_fresh(data: &UpdateStoreData, now_ms: u128) -> bool {
     }
 }
 
+/* ----------------------------- 残留归档回收 ----------------------------- */
+
+/// 纯规划：只读枚举 `updates/` 直接子项，按台账算出应删清单，不做任何写删。
+///
+/// 只认 `updates/` 这一层（版本目录是直接子目录；下载半包在版本目录内或顶层 `*.part`）：
+/// - `update-state.json` 永不列入；
+/// - 台账 `archived` 登记的版本目录一律保留，不递归进其内部；
+/// - `active_version`（本进程下载中 / 上一轮中断可续传的版本）即使尚未验签入台账也保留，
+///   避免删掉还能 Range 续传的半包目录；
+/// - 其余未登记目录视为旧版本归档，整目录回收；
+/// - 顶层孤儿 `*.part` 半包回收；
+/// - 其它顶层文件（散落 exe 等）不列入，避免越界删除。
+///
+/// 目录名再过一遍单段形状闸，杜绝路径逃逸；`read_dir` 失败按空清单处理（回收是尽力而为）。
+pub fn plan_orphan_archive_cleanup(
+    updates_dir: &Path,
+    archived: &BTreeMap<String, ArchivedPackage>,
+    active_version: Option<&str>,
+) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(updates_dir) else {
+        return Vec::new();
+    };
+    let mut targets = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == UPDATE_STATE_FILE {
+            continue;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            let registered = archived.contains_key(&name)
+                || active_version.is_some_and(|active| active == name);
+            if registered || !crate::engine::paths::valid_component(&name) {
+                continue;
+            }
+            targets.push(entry.path());
+        } else if file_type.is_file() && name.ends_with(".part") {
+            targets.push(entry.path());
+        }
+    }
+    targets
+}
+
+/// 执行残留回收：按 [`plan_orphan_archive_cleanup`] 的清单逐项删除。
+///
+/// 删除域结构性限定在 `layout.updates_dir()` 之下（清单路径全部由该目录枚举拼接），
+/// 绝不触碰 `update-state.json` 与 `runtime/`、`webview-assets/`、`overlay/`、`saves/`。
+/// `active_version` 为下载中 / 中断可续传版本，其目录保留。
+/// 单项删除失败（文件被占用 / 权限不足）只记日志并继续下一项，不 panic、不 `unwrap`、不上抛；
+/// 返回实际删除条目数，供调用方记日志。
+pub fn cleanup_orphan_archives(
+    layout: &LauncherLayout,
+    archived: &BTreeMap<String, ArchivedPackage>,
+    active_version: Option<&str>,
+) -> usize {
+    let updates_dir = layout.updates_dir();
+    let targets = plan_orphan_archive_cleanup(&updates_dir, archived, active_version);
+    let mut removed = 0usize;
+    for path in targets {
+        let result = if path.is_dir() {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        match result {
+            Ok(()) => removed += 1,
+            Err(err) => eprintln!(
+                "[launcher] 更新残留回收失败，跳过：{}：{err}",
+                path.display()
+            ),
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,5 +324,73 @@ mod tests {
         assert_eq!(data.received, None);
         assert_eq!(data.total, None);
         assert_eq!(data.percent, None);
+    }
+
+    /// 风险：未验签残留包留在 updates/ 被当缓存续传，续出的文件 SHA 对不上却已进安装流程。
+    /// 冷启动回收必须删掉台账未登记的版本目录与顶层孤儿 *.part，同时保留登记版本、
+    /// update-state.json 以及 updates/ 之外的 runtime/overlay/saves。
+    #[test]
+    fn reclaims_unregistered_version_dirs_and_orphan_parts_idempotently() {
+        let layout = temp_layout("orphan");
+        let updates = layout.updates_dir();
+        std::fs::create_dir_all(updates.join("0.1.1")).unwrap();
+        std::fs::write(updates.join("0.1.1").join("setup.exe"), b"unsigned-residual").unwrap();
+        std::fs::create_dir_all(updates.join("0.2.0")).unwrap();
+        std::fs::write(updates.join("0.2.0").join("setup.exe"), b"verified").unwrap();
+        // 未验签入台账、但属于中断可续传的活动版本：必须保留，不能当残留删掉。
+        std::fs::create_dir_all(updates.join("0.3.0")).unwrap();
+        std::fs::write(updates.join("0.3.0").join("setup.exe"), b"resumable").unwrap();
+        std::fs::write(updates.join("orphan.part"), b"half-download").unwrap();
+        std::fs::write(layout.update_state_file(), b"{}").unwrap();
+        // updates/ 之外的写域一律不碰。
+        for outside in ["runtime", "overlay", "saves"] {
+            let dir = layout.root().join(outside);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("keep.txt"), b"keep").unwrap();
+        }
+
+        let mut archived = BTreeMap::new();
+        archived.insert(
+            "0.2.0".to_string(),
+            ArchivedPackage {
+                file: "setup.exe".to_string(),
+                signature: Some("sig".to_string()),
+                verified: true,
+                size: 9,
+                downloaded_at: 1,
+            },
+        );
+
+        // 纯规划：清单只含未登记目录与孤儿半包，不碰盘；登记版本与活动版本都不在清单里。
+        let planned = plan_orphan_archive_cleanup(&updates, &archived, Some("0.3.0"));
+        assert!(planned.iter().any(|p| p == &updates.join("0.1.1")));
+        assert!(planned.iter().any(|p| p == &updates.join("orphan.part")));
+        assert!(!planned.iter().any(|p| p == &updates.join("0.2.0")));
+        assert!(!planned.iter().any(|p| p == &updates.join("0.3.0")));
+        assert!(!planned
+            .iter()
+            .any(|p| p == &updates.join(UPDATE_STATE_FILE)));
+
+        let removed = cleanup_orphan_archives(&layout, &archived, Some("0.3.0"));
+        assert_eq!(removed, 2);
+        assert!(!updates.join("0.1.1").exists());
+        assert!(!updates.join("orphan.part").exists());
+        assert!(updates.join("0.2.0").join("setup.exe").is_file());
+        assert!(updates.join("0.3.0").join("setup.exe").is_file());
+        assert!(layout.update_state_file().is_file());
+        for outside in ["runtime", "overlay", "saves"] {
+            assert!(layout.root().join(outside).join("keep.txt").is_file());
+        }
+
+        // 幂等：再跑一次无项可删，登记版本、活动版本与状态文件仍在。
+        assert_eq!(
+            cleanup_orphan_archives(&layout, &archived, Some("0.3.0")),
+            0
+        );
+        assert!(updates.join("0.2.0").join("setup.exe").is_file());
+        assert!(updates.join("0.3.0").join("setup.exe").is_file());
+        assert!(layout.update_state_file().is_file());
+
+        let _ = std::fs::remove_dir_all(layout.root());
     }
 }

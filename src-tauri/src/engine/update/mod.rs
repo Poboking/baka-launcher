@@ -123,14 +123,21 @@ pub struct UpdateManager {
     inner: Mutex<Inner>,
     /// 当前下载任务的取消标记（`engine::download` 在块边界轮询）。
     cancel: AtomicBool,
+    /// 台账是否成功读取；降级空态（状态文件损坏）时不做残留删除，避免按空台账误删归档。
+    archive_sweep_enabled: bool,
+    /// 上一轮中断下载的可续传版本（冷启动恢复后保留其半包目录）；无中断则为 None。
+    resumable_version: Option<String>,
 }
 
 impl UpdateManager {
     pub fn new(layout: LauncherLayout, emit: EmitFn) -> Arc<Self> {
-        let mut store = store::load(&layout).unwrap_or_else(|err| {
-            eprintln!("[launcher] 更新状态读取失败，按空态启动：{}", err.message);
-            UpdateStoreData::fresh()
-        });
+        let (mut store, archive_sweep_enabled) = match store::load(&layout) {
+            Ok(data) => (data, true),
+            Err(err) => {
+                eprintln!("[launcher] 更新状态读取失败，按空态启动：{}", err.message);
+                (UpdateStoreData::fresh(), false)
+            }
+        };
         let can_rollback = compute_can_rollback(&layout, &store, "");
         let mut state = UpdateStateDto {
             skip_version: store.skip_version.clone(),
@@ -155,6 +162,13 @@ impl UpdateManager {
                 eprintln!("[launcher] 中断下载恢复落盘失败：{}", err.message);
             }
         }
+        // 中断可续传版本：新进程没有在跑的下载，但该版本目录里的 .part 仍可 Range 续传，
+        // 冷启动回收必须保留它；区别于从未下载、仅缓存了清单的旧版本残留。
+        let resumable_version = if interrupted {
+            state.version.clone()
+        } else {
+            None
+        };
         Arc::new(Self {
             layout,
             emit,
@@ -169,6 +183,8 @@ impl UpdateManager {
                 last_progress_emit: Instant::now(),
             }),
             cancel: AtomicBool::new(false),
+            archive_sweep_enabled,
+            resumable_version,
         })
     }
 
@@ -178,6 +194,34 @@ impl UpdateManager {
         inner.current_version = version.to_string();
         inner.state.can_rollback =
             compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
+    }
+
+    /// 冷启动后台回收 `updates/` 下未登记版本目录与孤儿 `*.part`。
+    ///
+    /// 台账读取失败的降级启动直接跳过（不按空台账删归档）；清理逐项容错，
+    /// 任何 IO 错误只在 [`store::cleanup_orphan_archives`] 内记日志，绝不阻断启动。
+    pub fn sweep_orphan_archives(&self) {
+        if !self.archive_sweep_enabled {
+            return;
+        }
+        let (archived, active_version) = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            // 本进程正在下载（冷启动后台回收时通常没有）或上一轮中断可续传的版本，目录保留。
+            let active = if inner.downloading {
+                inner.state.version.clone()
+            } else {
+                self.resumable_version.clone()
+            };
+            (inner.store.archived.clone(), active)
+        };
+        let removed = store::cleanup_orphan_archives(
+            &self.layout,
+            &archived,
+            active_version.as_deref(),
+        );
+        if removed > 0 {
+            eprintln!("[launcher] 更新残留回收：删除 {removed} 项未登记归档/半包");
+        }
     }
 
     pub fn snapshot(&self) -> UpdateStateDto {
