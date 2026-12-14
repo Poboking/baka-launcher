@@ -20,6 +20,7 @@ mod imp {
         CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent,
         WaitForSingleObject,
     };
+    use std::time::{Duration, Instant};
 
     /// 会话级命名（`Local\` 不需要管理员权限，也不跨用户会话）。
     const MUTEX_NAME: &str = "Local\\dev.poboking.baka.single-instance";
@@ -74,19 +75,45 @@ mod imp {
         }
     }
 
+    /// 重启子进程标记：旧实例在 `app.restart()` 前设置，子进程继承。
+    /// 与普通二次启动区分——后者必须立即 Secondary 退出并激活首实例。
+    const RESTART_ENV: &str = "BAKA_RESTART";
+    /// 重启子进程等待旧实例释放互斥体的上限；旧进程 WebView2 拆除通常 1~2s。
+    const RESTART_WAIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+    fn restart_wait_enabled() -> bool {
+        std::env::var(RESTART_ENV)
+            .map(|v| !v.trim().is_empty() && v.trim() != "0")
+            .unwrap_or(false)
+    }
+
     pub fn acquire() -> Decision {
         let suffix = scope_suffix();
-        acquire_named(
+        acquire_named_inner(
             &format!("{MUTEX_NAME}{suffix}"),
             &format!("{ACTIVATE_EVENT_NAME}{suffix}"),
+            restart_wait_enabled(),
+            RESTART_WAIT_TIMEOUT,
         )
     }
 
-    /// 可注入名字的核心实现，供同进程测试锁定判重与唤醒契约。
+    /// 可注入名字的核心实现，供同进程测试锁定判重与唤醒契约（普通二次启动，不等待）。
+    #[cfg(test)]
     fn acquire_named(mutex_name: &str, event_name: &str) -> Decision {
+        acquire_named_inner(mutex_name, event_name, false, RESTART_WAIT_TIMEOUT)
+    }
+
+    /// `restart=true` 时，若互斥体仍被正在退出的旧实例持有，轮询等待其释放后成为 Primary；
+    /// 超时仍被占用则回退 Secondary，避免重启子进程无限挂起在启动阶段。
+    fn acquire_named_inner(
+        mutex_name: &str,
+        event_name: &str,
+        restart: bool,
+        wait_timeout: Duration,
+    ) -> Decision {
         let mutex_wide = wide(mutex_name);
         // SAFETY: 名称是合法 NUL 结尾宽字符串；失败时 CreateMutexW 返回 null。
-        let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_wide.as_ptr()) };
+        let mut mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_wide.as_ptr()) };
         if mutex.is_null() {
             // 互斥体建不出来（极端权限/资源问题）：fail-open 按首实例启动，
             // 不能让单实例保护本身把启动器彻底堵死。
@@ -96,7 +123,42 @@ mod imp {
                 event: std::ptr::null_mut(),
             });
         }
-        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        let mut already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+
+        if already_exists && restart {
+            let deadline = Instant::now() + wait_timeout;
+            let mut acquired = false;
+            while Instant::now() < deadline {
+                // 关掉本次拿到的已存在句柄后重建，探测命名对象是否已随旧进程退出而销毁。
+                unsafe {
+                    let _ = CloseHandle(mutex);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+                mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mutex_wide.as_ptr()) };
+                if mutex.is_null() {
+                    crate::blog!("[single-instance] 重启等待中创建互斥体失败，按首实例继续");
+                    return Decision::Primary(ActivationChannel {
+                        mutex: std::ptr::null_mut(),
+                        event: std::ptr::null_mut(),
+                    });
+                }
+                if unsafe { GetLastError() } != ERROR_ALREADY_EXISTS {
+                    acquired = true;
+                    break;
+                }
+            }
+            if !acquired {
+                // 超时仍被占用：不无限挂起，按普通第二实例处理（通知首实例 + 退出）。
+                unsafe {
+                    let _ = CloseHandle(mutex);
+                }
+                notify_primary(event_name);
+                return Decision::Secondary;
+            }
+            already_exists = false;
+        }
+
+        if already_exists {
             notify_primary(event_name);
             // 拿到的是已存在互斥体的句柄（未请求初始所有权），关掉自己的句柄即可；
             // 真正的互斥体由首实例持有。
@@ -213,6 +275,47 @@ mod imp {
                 std::thread::sleep(Duration::from_millis(20));
             }
             assert!(fired.load(Ordering::SeqCst), "激活事件必须唤醒监听回调");
+        }
+
+        /// 风险：迁移成功后 app.restart() 与旧进程退出抢互斥体，重启子进程被判 Secondary
+        /// 静默退出，表现为“迁移完成但应用消失”。BAKA_RESTART 子进程必须等旧实例释放后成为 Primary。
+        #[test]
+        fn restart_child_waits_for_old_mutex_release() {
+            let (mutex, event) = unique_names("restart-ok");
+            let old = match acquire_named(&mutex, &event) {
+                Decision::Primary(channel) => channel,
+                Decision::Secondary => panic!("首次获取必须是 Primary"),
+            };
+            let old_mutex = SendHandle(old.mutex);
+            // 模拟旧实例在 200ms 后随进程退出释放互斥体句柄。
+            std::thread::spawn(move || {
+                let handle = old_mutex;
+                std::thread::sleep(Duration::from_millis(200));
+                unsafe {
+                    CloseHandle(handle.0);
+                }
+            });
+
+            let decision = acquire_named_inner(&mutex, &event, true, Duration::from_secs(5));
+            assert!(
+                matches!(decision, Decision::Primary(_)),
+                "重启子进程应在旧实例释放后成为 Primary，而非 Secondary"
+            );
+        }
+
+        /// 风险：重启等待若在互斥体被长期占用时无限轮询，会把重启后的启动器卡死在启动阶段。
+        #[test]
+        fn restart_child_times_out_to_secondary() {
+            let (mutex, event) = unique_names("restart-timeout");
+            let _holder = match acquire_named(&mutex, &event) {
+                Decision::Primary(channel) => channel,
+                Decision::Secondary => panic!("首次获取必须是 Primary"),
+            };
+            // 持有者在测试期间不释放；restart 等待 300ms 后必须回退 Secondary，不挂起。
+            let started = Instant::now();
+            let decision = acquire_named_inner(&mutex, &event, true, Duration::from_millis(300));
+            assert!(matches!(decision, Decision::Secondary), "超时后应回退 Secondary");
+            assert!(started.elapsed() < Duration::from_secs(2), "等待必须有上限");
         }
     }
 }

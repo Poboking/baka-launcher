@@ -107,6 +107,8 @@ fn run_migration(
             // 给终态事件与命令回包留一点时间；重启后按新指针加载。
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(700));
+                // 标记重启子进程：单实例层据此等待旧实例释放互斥体，避免重启竞争被判 Secondary 退出。
+                std::env::set_var("BAKA_RESTART", "1");
                 app.restart();
             });
         }
