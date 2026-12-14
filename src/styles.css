@@ -650,6 +650,31 @@ body {
   margin-left: auto;
 }
 
+/* 库页头部右侧操作组：批量检查与安装/添加站在一起，整体靠右。 */
+.view-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+  margin-left: auto;
+}
+
+.view-head-actions .view-actions {
+  margin-left: 0;
+}
+
+.batch-check {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.batch-check-state {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
 /* 头栏里的分段（任务筛选）靠右，和右侧那组按钮站在同一条线上。 */
 .view-head > .segmented {
   margin-left: auto;
@@ -1105,6 +1130,21 @@ body {
   font-size: var(--text-sm);
 }
 
+/* 指定来源内联输入：复用 ask-input 的纸面样式，去掉模态专用的下边距。 */
+.origin-source-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  flex-basis: 100%;
+}
+
+.origin-source-form .ask-input {
+  flex: 1;
+  min-width: 220px;
+  margin-bottom: 0;
+}
+
 .path-line {
   color: var(--color-text-secondary);
   font-family: var(--font-mono);
@@ -1302,6 +1342,11 @@ body {
 }
 
 .inst-state.is-warn {
+  color: var(--color-warning);
+}
+
+/* 有新版本可更新：沿用行内状态点语言，用警告色提示，不当成错误标红。 */
+.inst-state.is-update {
   color: var(--color-warning);
 }
 

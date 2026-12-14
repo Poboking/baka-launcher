@@ -639,3 +639,46 @@ export interface UpdateCheckDto {
   action: string | null;
   evidence: string[];
 }
+
+/**
+ * 批量检查事件里的逐实例结论（`baka:launcher-instance-updates` 的 `item` 阶段）。
+ * 比单实例 `UpdateCheckDto` 多实例标识、检查时间与失败技术细节。
+ */
+export interface InstanceUpdateDto {
+  instanceId: string;
+  instanceName: string;
+  state: 'latest' | 'update_available' | 'unknown';
+  confidence: 'recorded' | 'inferred' | 'manual' | null;
+  inferred: boolean;
+  reason: string | null;
+  action: string | null;
+  entryId: string | null;
+  entryName: string | null;
+  installedAt: string | null;
+  latestUpdatedAt: string | null;
+  evidence: string[];
+  checkedAt: string;
+  error: string | null;
+}
+
+/** `baka:launcher-instance-updates` 事件载荷：`item` 逐条推，`done`/`cancelled` 带全量结果。 */
+export interface InstanceUpdatesEvent {
+  phase: 'item' | 'done' | 'cancelled';
+  update?: InstanceUpdateDto;
+  checkedAt?: string;
+  results?: InstanceUpdateDto[];
+}
+
+/** `launcher_instance_set_origin` 回执：玩家手动指定的来源记录（前端只回显，不读指纹）。 */
+export interface OriginDto {
+  schemaVersion: number;
+  entryId: string;
+  entryName: string;
+  parts: unknown[];
+  installedAt: string;
+  confidence: string | null;
+  sourceUrl: string | null;
+  evidence: string[];
+  inferredAt: string | null;
+  manualAt: string | null;
+}

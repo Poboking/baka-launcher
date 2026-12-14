@@ -114,7 +114,11 @@
     "sortRecent": "最近启动",
     "sortName": "名称",
     "noMatch": "没有匹配的实例",
-    "running": "已运行 {time}"
+    "running": "已运行 {time}",
+    "checkUpdates": "检查本体更新",
+    "checkingUpdates": "正在检查",
+    "updateAvailable": "可更新",
+    "updateAvailableTip": "有新版本可用"
   },
   "storage": {
     "label": "数据目录",
@@ -177,7 +181,8 @@
     "workshop-install": "安装工坊包",
     "instance-repair": "重新准备",
     "instance-remove": "移除实例",
-    "storage-migrate": "迁移数据目录"
+    "storage-migrate": "迁移数据目录",
+    "instanceCheckAll": "检查本体更新"
   },
   "notice": {
     "done": "{kind}完成",
@@ -373,7 +378,8 @@
     "duplicateDone": "副本已就绪",
     "duplicateCancelled": "已取消",
     "repairing": "正在重新准备实例",
-    "repairDone": "实例已重新准备好"
+    "repairDone": "实例已重新准备好",
+    "instanceCheckAll": "正在检查本体更新"
   },
   "misc": {
     "details": "技术详情",

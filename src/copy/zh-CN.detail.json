@@ -108,9 +108,29 @@
       "outdated": "有新版本可用。安装新版会得到一个独立实例，当前实例不受影响。",
       "unknown": "推不出来源，无法检查。",
       "inferred": "来源为推断。",
+      "inferredHint": "来源为推断，指定来源后可纠正。",
       "gone": "清单里已经没有这个游戏。",
       "installedAt": "安装于 {date}",
-      "entry": "清单条目"
+      "latestUpdatedAt": "清单更新于 {date}",
+      "entry": "清单条目",
+      "specifySource": "指定来源",
+      "sourcePlaceholder": "清单条目 id 或 https:// 链接",
+      "sourceSaving": "正在保存…",
+      "refreshCatalog": "刷新清单",
+      "refreshing": "正在刷新…",
+      "retryCheck": "重试",
+      "reason": {
+        "no-source-evidence": "没有找到来源记录。",
+        "catalog-entry-gone": "清单里已经没有这个游戏。",
+        "manual-source-unmatched": "手动指定的来源与清单条目对不上。",
+        "catalog-unavailable": "清单暂时取不到。",
+        "check-failed": "检查失败，请重试。"
+      },
+      "action": {
+        "specify-source": "指定来源",
+        "refresh-catalog": "刷新清单",
+        "retry-check": "重试"
+      }
     }
   },
   "content": {

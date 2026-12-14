@@ -23,7 +23,14 @@ import {
   useProcess,
   useStorageMigrating,
   useTaskFor,
+  useTasks,
 } from '../store/launcher';
+import { percentOf } from '../components/TaskBar';
+import {
+  initInstanceUpdates,
+  startInstanceCheckAll,
+  useInstanceUpdate,
+} from '../store/instanceUpdates';
 import Loading from '../components/Loading';
 
 // 数据目录条在首屏折叠线以下，且要扫一遍数据根：按需加载，不占主包预算。
@@ -41,6 +48,79 @@ function stateTone(state: string): string {
   return '';
 }
 
+/**
+ * 库页头部的批量检查入口：发起 `instanceCheckAll` 后台任务，进度与取消都走任务中心，
+ * 这里不另造进度条。检查中这颗按钮变成「检查中 + 取消」，点取消即调任务取消。
+ */
+function BatchCheckButton() {
+  const { all } = useTasks();
+  const { items } = useLibrary();
+  const active = all.find(
+    (task) =>
+      task.kind === 'instanceCheckAll' &&
+      (task.state === 'queued' || task.state === 'running'),
+  );
+  const [busy, setBusy] = useState(false);
+
+  const start = async () => {
+    setBusy(true);
+    try {
+      await startInstanceCheckAll(true);
+      await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancel = async () => {
+    if (!active) return;
+    setBusy(true);
+    try {
+      await taskApi.cancel(active.id);
+      await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (active) {
+    const percent = percentOf(active);
+    return (
+      <span className="batch-check">
+        <span className="batch-check-state">
+          {copy.library.checkingUpdates}
+          {percent !== null ? ` ${percent}%` : ''}
+        </span>
+        {active.cancellable && (
+          <button
+            type="button"
+            className="button tiny ghost"
+            onClick={() => void cancel()}
+            disabled={busy}
+          >
+            {busy ? copy.tasks.cancelling : copy.actions.cancel}
+          </button>
+        )}
+      </span>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className="button ghost"
+      onClick={() => void start()}
+      disabled={busy || items.length === 0}
+    >
+      {busy ? copy.library.checkingUpdates : copy.library.checkUpdates}
+    </button>
+  );
+}
+
 function InstanceRow({
   item,
   onOpen,
@@ -52,6 +132,7 @@ function InstanceRow({
 }) {
   const status = useProcess(item.id);
   const task = useTaskFor(item.id);
+  const update = useInstanceUpdate(item.id);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
 
@@ -134,6 +215,12 @@ function InstanceRow({
           {/* 就绪是常态，不值得一行字；只有偏离常态（在跑/失败/准备中）才报。 */}
           {state !== 'ready' && (
             <span className={`inst-state ${stateTone(state)}`}>{stateText(state)}</span>
+          )}
+          {/* 可更新只在有结论时亮一颗点；latest 不吵，unknown 是「推不出来」，不当错误标红。 */}
+          {update?.state === 'update_available' && (
+            <span className="inst-state is-update" data-tip={copy.library.updateAvailableTip}>
+              {copy.library.updateAvailable}
+            </span>
           )}
         </div>
 
@@ -229,6 +316,11 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'recent' | 'name'>('recent');
 
+  // 批量检查的逐实例结论由事件推进 store；库页是首屏，挂载即挂监听。
+  useEffect(() => {
+    initInstanceUpdates();
+  }, []);
+
   // 只有一两个实例时搜索与排序都是噪音；到六个以上才值得占一行。
   const crowded = items.length >= 6;
   const shown = useMemo(() => {
@@ -258,9 +350,12 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     <div className="view">
       <header className="view-head">
         <span className="view-sub">{f(copy.library.count, { count: items.length })}</span>
-        <Suspense fallback={<div className="view-actions" />}>
-          <LibraryActions variant="header" />
-        </Suspense>
+        <div className="view-head-actions">
+          <BatchCheckButton />
+          <Suspense fallback={<div className="view-actions" />}>
+            <LibraryActions variant="header" />
+          </Suspense>
+        </div>
       </header>
 
       {crowded && (

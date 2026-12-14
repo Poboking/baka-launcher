@@ -37,6 +37,7 @@ import {
   useTaskFor,
   useTasks,
 } from '../store/launcher';
+import { applySingleCheck, initInstanceUpdates } from '../store/instanceUpdates';
 import ContentPanel from './instance/ContentPanel';
 import LogsPanel from './instance/LogsPanel';
 import SavesPanel from './instance/SavesPanel';
@@ -89,6 +90,12 @@ export default function InstanceView({
   /** 检查更新的结论：`null` = 还没查过。 */
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckDto | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
+  /** 指定来源内联表单：输入、保存中。 */
+  const [sourceEditing, setSourceEditing] = useState(false);
+  const [sourceDraft, setSourceDraft] = useState('');
+  const [sourceBusy, setSourceBusy] = useState(false);
+  /** 刷新清单动作进行中（refresh-catalog）。 */
+  const [catalogBusy, setCatalogBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   /** 哪个长操作在跑：按钮上要写清楚，别让界面看起来像卡死。 */
   const [pending, setPending] = useState<'restore' | 'duplicate' | null>(null);
@@ -121,6 +128,17 @@ export default function InstanceView({
   /** 实例已经不在了就别再发请求：那只会刷出一屏「实例不存在」。 */
   const gone = loaded && !item;
 
+  // unknown 的稳定码映射成玩家话；映射不到就照原样显示码，不吞信息。
+  const originReasonText = updateCheck?.reason
+    ? detailCopy.origin.reason[updateCheck.reason as keyof typeof detailCopy.origin.reason] ??
+      updateCheck.reason
+    : null;
+  const originActionCode = updateCheck?.state === 'unknown' ? updateCheck.action : null;
+  const originActionText = originActionCode
+    ? detailCopy.origin.action[originActionCode as keyof typeof detailCopy.origin.action] ??
+      originActionCode
+    : null;
+
   const load = useCallback(async () => {
     // 实例已经从库里消失了就别再问：那只会刷出一条「实例不存在」的错误面，
     // 而页面马上就要退回库，玩家看到的是一句莫名其妙的红字。
@@ -135,6 +153,11 @@ export default function InstanceView({
   useEffect(() => {
     void load();
   }, [load, revision]);
+
+  // 直开详情页（开发期路由）时库页未挂载，这里也确保批量事件监听已挂上；幂等。
+  useEffect(() => {
+    initInstanceUpdates();
+  }, []);
 
   // 占用单独取：它要遍历实例目录，不该把详情页首帧一起拖住。
   useEffect(() => {
@@ -230,11 +253,44 @@ export default function InstanceView({
     setUpdateChecking(true);
     try {
       // 显式入口就该联网那一侧：玩家点「检查更新」是要真结论，不是再读一遍本地缓存。
-      setUpdateCheck(await catalogApi.checkUpdate(instanceId, true));
+      const result = await catalogApi.checkUpdate(instanceId, true);
+      setUpdateCheck(result);
+      // 同步进库页列表投影：返回列表时这一行的更新点不必等下一次批量检查。
+      applySingleCheck(instanceId, result);
     } catch (raw) {
       reportFrom(raw);
     } finally {
       setUpdateChecking(false);
+    }
+  };
+
+  /** 手动指定来源（清单条目 id 或链接）：成功后立刻重跑本实例检查，结论当场刷新。 */
+  const submitOrigin = async () => {
+    const source = sourceDraft.trim();
+    if (!source) return;
+    setSourceBusy(true);
+    try {
+      await catalogApi.setOrigin(instanceId, source);
+      setSourceEditing(false);
+      setSourceDraft('');
+      await checkUpdate();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setSourceBusy(false);
+    }
+  };
+
+  /** 刷新清单后重查：`refresh-catalog` 动作的落地。 */
+  const refreshCatalogAndCheck = async () => {
+    setCatalogBusy(true);
+    try {
+      await catalogApi.touhou(true);
+      await checkUpdate();
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setCatalogBusy(false);
     }
   };
 
@@ -790,7 +846,7 @@ export default function InstanceView({
                   <button
                     className="button compact ghost"
                     onClick={() => void checkUpdate()}
-                    disabled={updateChecking}
+                    disabled={updateChecking || sourceBusy || catalogBusy}
                   >
                     {updateChecking ? detailCopy.origin.checking : detailCopy.origin.check}
                   </button>
@@ -812,6 +868,15 @@ export default function InstanceView({
                         )}
                       </div>
                     )}
+                    {updateCheck.state === 'update_available' && updateCheck.latestUpdatedAt && (
+                      <div className="fact-line">
+                        <span className="muted">
+                          {f(detailCopy.origin.latestUpdatedAt, {
+                            date: formatDate(updateCheck.latestUpdatedAt),
+                          })}
+                        </span>
+                      </div>
+                    )}
                     <div className="row">
                       {updateCheck.state === 'latest' && (
                         <span className="ok">{detailCopy.origin.latest}</span>
@@ -820,13 +885,97 @@ export default function InstanceView({
                         <span className="bad">{detailCopy.origin.outdated}</span>
                       )}
                       {updateCheck.state === 'unknown' && (
-                        <span className="muted">{detailCopy.origin.unknown}</span>
+                        <span className="muted">{originReasonText ?? detailCopy.origin.unknown}</span>
                       )}
                       {/* 推断出来的来源要标出来，不能让玩家把它当确定结论。 */}
                       {updateCheck.inferred && (
                         <span className="muted">{detailCopy.origin.inferred}</span>
                       )}
                     </div>
+                    {updateCheck.inferred && (
+                      <div className="row">
+                        <span className="muted">{detailCopy.origin.inferredHint}</span>
+                      </div>
+                    )}
+                    {updateCheck.state === 'unknown' && (
+                      <div className="row panel-row">
+                        {originActionCode === 'specify-source' && !sourceEditing && (
+                          <button
+                            className="button compact"
+                            onClick={() => {
+                              setSourceDraft('');
+                              setSourceEditing(true);
+                            }}
+                            disabled={updateChecking || sourceBusy || catalogBusy}
+                          >
+                            {originActionText ?? detailCopy.origin.specifySource}
+                          </button>
+                        )}
+                        {originActionCode === 'refresh-catalog' && (
+                          <button
+                            className="button compact"
+                            onClick={() => void refreshCatalogAndCheck()}
+                            disabled={updateChecking || sourceBusy || catalogBusy}
+                          >
+                            {catalogBusy
+                              ? detailCopy.origin.refreshing
+                              : (originActionText ?? detailCopy.origin.refreshCatalog)}
+                          </button>
+                        )}
+                        {(originActionCode === 'retry-check' || originActionCode === null) && (
+                          <button
+                            className="button compact"
+                            onClick={() => void checkUpdate()}
+                            disabled={updateChecking || sourceBusy || catalogBusy}
+                          >
+                            {updateChecking
+                              ? detailCopy.origin.checking
+                              : (originActionText ?? detailCopy.origin.retryCheck)}
+                          </button>
+                        )}
+                        {originActionCode === 'specify-source' && sourceEditing && (
+                          <div className="origin-source-form">
+                            <input
+                              className="ask-input"
+                              type="text"
+                              value={sourceDraft}
+                              autoFocus
+                              maxLength={200}
+                              placeholder={detailCopy.origin.sourcePlaceholder}
+                              aria-label={detailCopy.origin.sourcePlaceholder}
+                              onChange={(event) => setSourceDraft(event.target.value)}
+                              onKeyDown={(event) => {
+                                if (event.key === 'Enter') {
+                                  event.preventDefault();
+                                  void submitOrigin();
+                                } else if (event.key === 'Escape') {
+                                  event.preventDefault();
+                                  setSourceEditing(false);
+                                  setSourceDraft('');
+                                }
+                              }}
+                            />
+                            <button
+                              className="button compact primary"
+                              onClick={() => void submitOrigin()}
+                              disabled={sourceBusy || updateChecking || sourceDraft.trim().length === 0}
+                            >
+                              {sourceBusy ? detailCopy.origin.sourceSaving : copy.dialog.ok}
+                            </button>
+                            <button
+                              className="button compact ghost"
+                              onClick={() => {
+                                setSourceEditing(false);
+                                setSourceDraft('');
+                              }}
+                              disabled={sourceBusy}
+                            >
+                              {copy.actions.cancel}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </>
                 ) : (
                   <div className="row">

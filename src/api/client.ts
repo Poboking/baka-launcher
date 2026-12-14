@@ -31,6 +31,7 @@ import type {
   TaskDto,
   DiskUsage,
   UpdateCheckDto,
+  OriginDto,
   VerifyResult,
   WorkshopIndex,
   WorkshopLock,
@@ -214,6 +215,12 @@ export const catalog = {
   /** 这个实例相对清单是不是最新。默认用缓存清单，`force` 才联网。 */
   checkUpdate: (instanceId: string, force = false) =>
     call<UpdateCheckDto>('launcher_instance_check_update', { instanceId, force }),
+  /** 批量检查全部实例：后台任务（kind `instanceCheckAll`），逐实例结果走事件。 */
+  checkAllUpdates: (force = false) =>
+    call<TaskDto>('launcher_instance_check_all', { force }),
+  /** 玩家手动指定来源：清单条目 id 或 http(s) 链接，写入 `confidence = manual`。 */
+  setOrigin: (instanceId: string, source: string) =>
+    call<OriginDto>('launcher_instance_set_origin', { instanceId, source }),
 };
 
 /* -------------------------------- 数据目录 ------------------------------- */
