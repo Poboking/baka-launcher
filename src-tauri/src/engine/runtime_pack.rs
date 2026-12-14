@@ -768,8 +768,21 @@ fn sweep_old_buckets(layout: &LauncherLayout, current: &str) {
 }
 
 /// 启动 GC 入口：按当前清单回收非当前版本的引擎桶（后台线程调用，失败只记日志）。
+///
+/// 启动路径不做 SHA-1（§13 启动预算），只用 `Emuera.exe` 存在性做廉价闸门：当前清单
+/// 声明的桶尚未就位时（典型：远端清单刚刷新、引擎还没经 [`ensure`] 下载）绝不动旧桶——
+/// 否则会把玩家唯一可用的旧引擎删掉，下载失败或离线时无法启动。新桶完整性与回收顺序
+/// 由 [`ensure`] 保证（桶完好后才 sweep），这里只做启动期的保守清理。
 pub fn gc_old_buckets(layout: &LauncherLayout) {
     let manifest = load_manifest(layout);
+    let current_ready = layout
+        .runtime_dir()
+        .join(&manifest.engine_dir)
+        .join(ENGINE_EXE)
+        .is_file();
+    if !current_ready {
+        return;
+    }
     sweep_old_buckets(layout, &manifest.engine_dir);
 }
 
@@ -1196,6 +1209,47 @@ mod tests {
         rx2.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         server1.join().unwrap();
         server2.join().unwrap();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 风险：远端清单已换代但新引擎桶尚未下载时，启动 GC 若直接按新清单 sweep，
+    /// 会把玩家唯一可用的旧桶删掉；此后下载失败或离线即无法启动。启动 GC 必须在
+    /// 当前桶就位后才回收旧桶，与 ensure「桶完好后才 sweep」是同一条安全前提。
+    #[test]
+    fn startup_gc_keeps_old_bucket_until_current_bucket_present() {
+        let base = temp_dir("gc-safe");
+        let layout = LauncherLayout::new(&base);
+
+        // 旧版本桶：带本包标记与引擎 exe，模拟玩家已装好的可用引擎。
+        let old_bucket = layout.runtime_dir().join("pack-v1");
+        std::fs::create_dir_all(&old_bucket).unwrap();
+        std::fs::write(
+            old_bucket.join(PACK_MARKER),
+            r#"{"schemaVersion":1,"engineDir":"pack-v1"}"#,
+        )
+        .unwrap();
+        std::fs::write(old_bucket.join(ENGINE_EXE), b"old-engine").unwrap();
+
+        // 远端清单已指向 pack-v2，但新桶还没下载（手动刷新只拉清单的窗口）。
+        save_manifest(
+            &layout,
+            &manifest("pack-v2", b"new-engine-bytes", "http://127.0.0.1:1/Emuera.exe"),
+        )
+        .unwrap();
+
+        gc_old_buckets(&layout);
+        assert!(
+            old_bucket.join(ENGINE_EXE).is_file(),
+            "新桶未就位时启动 GC 必须保留旧桶，不能先删唯一可用缓存"
+        );
+
+        // 新桶就位后，启动 GC 仍要正常回收旧桶（稳态清理不被闸门误伤）。
+        let new_bucket = layout.runtime_dir().join("pack-v2");
+        std::fs::create_dir_all(&new_bucket).unwrap();
+        std::fs::write(new_bucket.join(ENGINE_EXE), b"new-engine").unwrap();
+        gc_old_buckets(&layout);
+        assert!(!old_bucket.exists(), "当前桶就位后旧桶应被回收");
+
         let _ = std::fs::remove_dir_all(&base);
     }
 
