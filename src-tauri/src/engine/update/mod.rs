@@ -196,8 +196,60 @@ impl UpdateManager {
     pub fn set_current_version(&self, version: &str) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.current_version = version.to_string();
+        self.reconcile_ready_locked(&mut inner);
         inner.state.can_rollback =
             compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
+    }
+
+    /// 把内存待装态与台账 / 磁盘 / 当前版本对齐（不联网、不读包内容）：
+    /// - 已验签归档且版本高于当前版本 → `ready`（重启后恢复待装，或 check 命中已下载包）；
+    /// - `ready` 指向的归档缺失、未验签或版本已安装 → 回 `idle`，避免安装命令必败，
+    ///   或 ready 与新清单版本错配（ready+新版本号却没有对应归档）；
+    /// - 下载进行中由下载任务持有状态，这里不介入。
+    fn reconcile_ready_locked(&self, inner: &mut Inner) {
+        if inner.downloading {
+            return;
+        }
+        let current = inner.current_version.clone();
+        let candidate = inner
+            .state
+            .version
+            .clone()
+            .or_else(|| inner.store.manifest.as_ref().map(|m| m.version.clone()));
+        let Some(version) = candidate else {
+            if inner.state.phase == "ready" {
+                inner.state.phase = "idle".to_string();
+                inner.state.error = None;
+            }
+            return;
+        };
+        let archive = inner.store.archived.get(&version);
+        let archive_ready = archive
+            .map(|pkg| {
+                pkg.verified
+                    && self
+                        .layout
+                        .update_version_dir(&version)
+                        .map(|dir| dir.join(&pkg.file).is_file())
+                        .unwrap_or(false)
+            })
+            .unwrap_or(false);
+        let newer_than_current = current.is_empty()
+            || compare_versions(&version, &current) == std::cmp::Ordering::Greater;
+        if archive_ready && newer_than_current {
+            let size = archive.map(|pkg| pkg.size).unwrap_or(0);
+            inner.state.phase = "ready".to_string();
+            inner.state.version = Some(version);
+            inner.state.received = size;
+            inner.state.total = Some(size);
+            inner.state.percent = Some(100);
+            inner.state.error = None;
+        } else if inner.state.phase == "ready" {
+            // ready 包已不可装（文件缺失 / 已安装 / 版本回退）：回 idle；
+            // state.version 保留为清单候选版本，供 available 视图与下载残留检测使用。
+            inner.state.phase = "idle".to_string();
+            inner.state.error = None;
+        }
     }
 
     /// 冷启动后台回收 `updates/` 下未登记版本目录与孤儿 `*.part`。
@@ -387,6 +439,9 @@ impl UpdateManager {
                         inner.state.source = None;
                     }
                 }
+                // 决策写入后再按台账 / 磁盘对齐：已下载验签包直接 ready，
+                // 失效的 ready（文件丢失 / 已安装 / 被更新清单顶替）回 idle。
+                self.reconcile_ready_locked(&mut inner);
             }
         }
         self.emit_state();
