@@ -34,13 +34,18 @@ pub const ENTRY_FILE: &str = "index.html";
 /// 持久化元数据版本；字段语义变化必须升版 + 迁移。
 pub const SCHEMA_VERSION: u32 = 1;
 
-const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
-const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
-const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_ENTRIES: usize = 10_000;
+/// 清单字节上限（安装侧读取闸；打包侧产出的清单远小于此）。
+pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+/// 单文件解压上限；打包器扫描 dist 时复用同一阈值，避免产出必被拒的包。
+pub const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
+/// 整包解压总字节上限。
+pub const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
+/// 包内条目数上限。
+pub const MAX_ENTRIES: usize = 10_000;
 
 /// 前端资源里绝不允许出现的可执行/脚本扩展名（`.js`/`.mjs` 是前端本体，允许）。
-const FORBIDDEN_EXT: &[&str] = &[
+/// 打包 bin 与运行时安装闸共用这一份黑名单，禁止两边各抄一份导致漂移。
+pub const FORBIDDEN_EXT: &[&str] = &[
     "exe", "dll", "sys", "com", "scr", "cpl", "msi", "msp", "mst", "bat", "cmd", "ps1", "psm1",
     "vbs", "vbe", "wsf", "wsh", "hta", "lnk", "url", "jar", "msix", "appx",
 ];
@@ -520,7 +525,9 @@ fn read_embedded_entry<R: std::io::Read + std::io::Seek>(
     Ok(buf)
 }
 
-fn validate_manifest(manifest: &AssetManifest) -> LauncherResult<()> {
+/// 清单结构闸（schema/版本形状/哈希形状/重复路径）。打包器签名前必须先过这道闸，
+/// 保证产出的清单与客户端安装时的判定完全一致。
+pub fn validate_manifest(manifest: &AssetManifest) -> LauncherResult<()> {
     if manifest.schema_version != SCHEMA_VERSION {
         return Err(invalid("资源清单 schemaVersion 不受支持").detail(manifest.schema_version.to_string()));
     }
@@ -560,7 +567,9 @@ fn verify_tree_hash(manifest: &AssetManifest) -> LauncherResult<()> {
     Ok(())
 }
 
-pub(crate) fn compute_tree_hash(files: &[AssetFileEntry]) -> String {
+/// 总树哈希：按路径字节序排序后，逐文件喂 `path\0blake3hex\0`。
+/// 打包器与安装复核共用同一实现，避免两处排序/喂字节口径漂移。
+pub fn compute_tree_hash(files: &[AssetFileEntry]) -> String {
     let mut sorted = files.to_vec();
     sorted.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
     let mut hasher = blake3::Hasher::new();
@@ -573,7 +582,8 @@ pub(crate) fn compute_tree_hash(files: &[AssetFileEntry]) -> String {
     hex::encode(hasher.finalize().as_bytes())
 }
 
-fn blake3_of<R: std::io::Read>(reader: &mut R) -> std::io::Result<String> {
+/// 流式 BLAKE3（64KiB 块）；打包器逐文件哈希与安装侧共用。
+pub fn blake3_of<R: std::io::Read>(reader: &mut R) -> std::io::Result<String> {
     let mut hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; 64 * 1024];
     loop {
@@ -586,7 +596,9 @@ fn blake3_of<R: std::io::Read>(reader: &mut R) -> std::io::Result<String> {
     Ok(hex::encode(hasher.finalize().as_bytes()))
 }
 
-fn forbidden_extension(name: &str) -> Option<String> {
+/// 取 basename 最后一个点后的小写扩展名；无 stem（如 `.gitignore`）不算可执行。
+/// 打包器扫描 dist 与安装侧 zip 条目共用这一判定。
+pub fn forbidden_extension(name: &str) -> Option<String> {
     let file = name.rsplit('/').next().unwrap_or(name);
     let (stem, ext) = file.rsplit_once('.')?;
     if stem.is_empty() {
@@ -800,5 +812,130 @@ mod tests {
             zip.write_all(data).unwrap();
         }
         zip.finish().unwrap();
+    }
+
+    // 风险：打包器产出的签名包必须走通客户端真实安装闸（schema/treeHash/raw ed25519/
+    // 禁用扩展/入口/逐文件 BLAKE3）；改 1 字节树内文件必须被拒且不污染当前版本指针。
+    // 默认 #[ignore]：需要 pack-assets 产出的真实 zip 与对应公钥（env 见下）。
+    // 运行：
+    //   $env:BAKA_PACK_ZIP='...\web-assets-0.1.6.zip'
+    //   $env:BAKA_PACK_PUBKEY='<种子对应 32 字节 hex 公钥>'
+    //   cargo test --manifest-path src-tauri/Cargo.toml --lib real_packaged_zip -- --ignored --nocapture
+    #[test]
+    #[ignore = "需要真实签名包：BAKA_PACK_ZIP / BAKA_PACK_PUBKEY"]
+    fn real_packaged_zip_installs_and_tamper_is_rejected() {
+        use std::io::Read as _;
+        use zip::ZipArchive;
+
+        let zip_path = std::env::var("BAKA_PACK_ZIP").expect("缺少 BAKA_PACK_ZIP（pack-assets 产出的 zip 路径）");
+        let public_key_hex = std::env::var("BAKA_PACK_PUBKEY").expect("缺少 BAKA_PACK_PUBKEY（与打包 --key 种子对应的公钥）");
+        let zip_path = Path::new(&zip_path);
+        assert!(zip_path.is_file(), "资源包不存在：{}", zip_path.display());
+
+        let root = tempfile::tempdir().unwrap();
+        let assets_dir = root.path().join(ASSETS_DIR);
+        std::fs::create_dir_all(&assets_dir).unwrap();
+        let trust_doc = AssetTrustDoc {
+            schema_version: SCHEMA_VERSION,
+            keys: vec![AssetTrustKey {
+                id: "ci-pack".into(),
+                public_key: public_key_hex.trim().into(),
+            }],
+        };
+        store::write_json(&assets_dir.join(TRUST_FILE), &trust_doc).unwrap();
+
+        let keys = load_trusted_keys(root.path()).unwrap();
+        assert_eq!(keys.len(), 1, "信任锚应解析出 1 把公钥");
+
+        // 正常包：install_package 内部已过 schema/treeHash/签名/扩展名/入口/哈希全闸。
+        let report = install_package(root.path(), zip_path, &keys).expect("签名资源包必须通过客户端安装校验");
+        assert!(report.files > 0, "安装报告文件数应大于 0");
+        assert!(!report.version.is_empty(), "安装报告应带版本");
+
+        // 契约点显式复核：清单 schema、treeHash、64 字节 raw 签名、入口、禁用扩展。
+        let zip_file = std::fs::File::open(zip_path).unwrap();
+        let mut archive = ZipArchive::new(zip_file).unwrap();
+
+        let mut manifest_bytes = Vec::new();
+        archive
+            .by_name(MANIFEST_FILE)
+            .unwrap()
+            .read_to_end(&mut manifest_bytes)
+            .unwrap();
+        let manifest: AssetManifest = serde_json::from_slice(&manifest_bytes).unwrap();
+        assert_eq!(manifest.schema_version, SCHEMA_VERSION);
+        assert_eq!(manifest.tree_hash.len(), 64);
+        assert_eq!(compute_tree_hash(&manifest.files), manifest.tree_hash);
+
+        let mut signature_bytes = Vec::new();
+        archive
+            .by_name(SIGNATURE_FILE)
+            .unwrap()
+            .read_to_end(&mut signature_bytes)
+            .unwrap();
+        assert_eq!(signature_bytes.len(), 64, "签名必须是 64 字节 raw ed25519");
+
+        let mut has_entry = false;
+        for index in 0..archive.len() {
+            let entry = archive.by_index(index).unwrap();
+            let name = entry.name();
+            if name == ENTRY_FILE {
+                has_entry = true;
+            }
+            if let Some(ext) = forbidden_extension(name) {
+                panic!("包内出现禁用扩展名 .{ext}：{name}");
+            }
+        }
+        assert!(has_entry, "包内必须有 index.html");
+
+        // 篡改树内 1 字节后重打包：清单与签名原样（签名覆盖清单字节，仍有效），
+        // 失败点落在逐文件 BLAKE3；安装必须拒绝且当前版本指针不被污染。
+        let mutated_path = root.path().join("mutated.zip");
+        mutate_one_tree_byte(zip_path, &mutated_path);
+        let error = install_package(root.path(), &mutated_path, &keys).expect_err("篡改 1 字节的包必须被拒绝");
+        assert!(
+            matches!(error.code.as_str(), "LAUNCHER_ARCHIVE_INVALID" | "LAUNCHER_TRUST_REQUIRED"),
+            "篡改包应在哈希/签名闸被拒，实际错误码：{}（{}）",
+            error.code,
+            error.message
+        );
+        assert_eq!(
+            state(root.path()).current_version.as_deref(),
+            Some(report.version.as_str()),
+            "拒绝坏包后当前版本必须保持为已安装的好版本"
+        );
+    }
+
+    /// 复制 zip 到 dst，把第一个树内文件（非清单/签名）首字节翻转 1 位；
+    /// 清单与签名原样保留，因此失败点落在逐文件哈希而非 zip 结构。
+    fn mutate_one_tree_byte(src: &Path, dst: &Path) {
+        use std::io::Write as _;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipArchive;
+
+        let src_file = std::fs::File::open(src).unwrap();
+        let mut src_zip = ZipArchive::new(src_file).unwrap();
+        let dst_file = std::fs::File::create(dst).unwrap();
+        let mut dst_zip = zip::ZipWriter::new(dst_file);
+        let options = SimpleFileOptions::default();
+
+        let mut mutated = false;
+        for index in 0..src_zip.len() {
+            let mut entry = src_zip.by_index(index).unwrap();
+            let name = entry.name().to_string();
+            if name.ends_with('/') {
+                continue;
+            }
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            if !mutated && name != MANIFEST_FILE && name != SIGNATURE_FILE && !data.is_empty() {
+                data[0] ^= 0x01;
+                mutated = true;
+            }
+            dst_zip.start_file(&name, options).unwrap();
+            dst_zip.write_all(&data).unwrap();
+        }
+        assert!(mutated, "源包内没有可篡改的树内文件");
+        dst_zip.finish().unwrap();
     }
 }
