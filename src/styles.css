@@ -3414,64 +3414,74 @@ body {
   min-width: 0;
 }
 
+/* 名字是这张卡的主语，作者标签只是它下面的一行附注——两者差点儿字号就把
+   "谁做的"抬到和"项目叫什么"同层，那块小纸片立刻变成第二个按钮。 */
 .author-name {
-  font-size: var(--text-lg);
+  font-size: 17px;
   font-weight: var(--weight-semibold);
   letter-spacing: var(--tracking-tight);
+  color: var(--color-text-primary);
 }
 
 /**
- * 作者标签：贴在仓库路径下面的一行属性，不是第二个按钮。
+ * 作者标签：贴在仓库路径下面的一行附注，不是第二个按钮。
  *
- * 高度只有 18px、描边 1px——它跟上面 18px 的名字、14px 的路径排成一列，
- * 再厚一档就把"谁做的"抬成和"项目在哪"同级的东西了。点它去作者主页，
- * 悬停换成实墨边与一级文字色，是唯一提示"这枚可以点"的地方。
+ * 它是斜的、有纸片轮廓，但**静止时不带投影**——投影在纸片语言里等于"可以按下去"，
+ * 而这里只是"谁做的"。悬停才把它揭起来：转角回正、抬起 1px、压出 2px 硬投影。
+ * 高度比上面两行都矮一档（10px 字、1px 边），一列扫下去先读到项目与仓库。
  */
 .author-tag {
   display: inline-flex;
   align-items: baseline;
   gap: var(--space-3);
   align-self: flex-start;
-  margin-top: 2px;
-  padding: 0 var(--space-3);
+  margin-top: 3px;
+  padding: 1px var(--space-4);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-full);
+  border-radius: var(--radius-button);
   background: none;
   color: var(--color-text-tertiary);
   font: inherit;
   font-size: var(--text-2xs);
-  line-height: 1.5;
+  line-height: 1.4;
   white-space: nowrap;
   cursor: pointer;
+  transform: rotate(-1.2deg);
   transition:
+    transform var(--dur-2) var(--ease-spring),
+    box-shadow var(--dur-2) var(--ease-out),
     border-color var(--dur-2) var(--ease-out),
-    color var(--dur-2) var(--ease-out),
     background var(--dur-2) var(--ease-out);
 }
 
 .author-tag-key {
-  letter-spacing: var(--tracking-wide);
+  font-size: 9px;
+  letter-spacing: 0.18em;
   text-transform: uppercase;
 }
 
 .author-tag-name {
   color: var(--color-text-secondary);
-  letter-spacing: 0.01em;
+  font-weight: var(--weight-medium);
+  letter-spacing: 0.02em;
 }
 
 .author-tag:hover {
   border-color: var(--color-ink);
-  background: var(--color-surface-hover);
-  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  transform: rotate(0deg) translateY(-1px);
+  box-shadow: 0 2px 0 var(--color-ink);
 }
 
 .author-tag:hover .author-tag-name {
   color: var(--color-text-primary);
 }
 
+/* 仓库路径跟名字同一条信息轴：名字大而重，路径小半档但不再是灰噪点。 */
 .author-path {
-  color: var(--color-text-tertiary);
-  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
 }
 
 /* 两条入口贴在右边：宽列里跟"检查更新"落在同一条竖线上。 */
