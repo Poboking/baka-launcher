@@ -194,9 +194,9 @@ impl RuntimeDriver for EmueraDriver {
             .executable_relative_path
             .to_ascii_lowercase()
             .contains("emuera");
-        if emuera_exe && !crate::platform::dotnet::desktop_present() {
-            return Err(PrepareError::new("缺少 .NET 桌面运行时")
-                .detail("未找到 Microsoft.WindowsDesktop.App；era 系启动程序依赖它")
+        if emuera_exe && !crate::platform::dotnet::present() {
+            return Err(PrepareError::new("缺少 .NET 运行时")
+                .detail("未找到 dotnet/shared 下的 Microsoft.WindowsDesktop.App 或 Microsoft.NETCore.App")
                 .code(ErrorCode::RuntimeMissing));
         }
         let program =
