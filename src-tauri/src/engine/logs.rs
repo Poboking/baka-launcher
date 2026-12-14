@@ -528,8 +528,19 @@ pub fn export_bytes(
 
 /* ------------------------------- 日志泵 ------------------------------- */
 
-/// 起一条泵线程：逐块读 → 原样写会话文件 → 节流发事件（**已解码文本**）。
+/// 写盘队列上限（块）：8 KiB × 64 = 512 KiB 纯内存缓冲。
 ///
+/// 为什么必须有界且**允许丢**：泵线程一旦阻塞在磁盘上（满盘、杀软扫、机械盘排队），
+/// 管道 64 KiB 一满就把写阻塞反压到游戏进程自己的线程上——这是启动器唯一能凭空
+/// 给游戏造出卡顿的通道。日志缺一块可以重开一局，游戏卡一下不行。
+const LOG_QUEUE_BLOCKS: usize = 64;
+/// 丢弃时最多这么频繁地出声：一次会话每秒丢几百块也只留一句。
+const DROP_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// 起一条泵线程：逐块读 → 有界队列 → 写会话文件、节流发事件（**已解码文本**）。
+///
+/// 读侧只做 `read` + `try_send`：它**永不**等磁盘、永不因写盘慢而停止读管道，
+/// 于是游戏侧的 `Write` 永远不会被我们的文件系统状况挡住。
 /// 文件里仍是原始字节（导出的诊断包要字节原样）；解码只发生在发给界面这一层。
 pub fn spawn_pump(
     host: Arc<LauncherHost>,
@@ -541,8 +552,12 @@ pub fn spawn_pump(
     counters: Arc<StreamCounters>,
     encoding: Option<String>,
 ) -> std::thread::JoinHandle<()> {
-    std::thread::Builder::new()
-        .name(format!("launcher-log-{stream}-{instance_id}"))
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(LOG_QUEUE_BLOCKS);
+
+    let sink_instance = instance_id.clone();
+    let sink_session = session_id.clone();
+    let sink = std::thread::Builder::new()
+        .name(format!("launcher-log-sink-{stream}-{instance_id}"))
         .spawn(move || {
             let mut file = match std::fs::OpenOptions::new().append(true).open(&path) {
                 Ok(file) => file,
@@ -551,45 +566,33 @@ pub fn spawn_pump(
                     return;
                 }
             };
-            let mut buf = vec![0u8; 8 * 1024];
             let mut pending: Vec<u8> = Vec::new();
             // 块边界可能切在多字节字符中间：UTF-8 路径下把不完整的尾字节留到下一块。
             let mut carry: Vec<u8> = Vec::new();
             let mut last_emit = Instant::now();
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(read) => {
-                        let chunk = &buf[..read];
-                        counters.add(stream, read);
-                        let _ = file.write_all(chunk);
-                        pending.extend_from_slice(chunk);
-                        if pending.len() >= LOG_EMIT_BYTES
-                            || last_emit.elapsed() >= LOG_EMIT_INTERVAL
-                        {
-                            emit_chunk(
-                                &host,
-                                &instance_id,
-                                &session_id,
-                                stream,
-                                &pending,
-                                encoding.as_deref(),
-                                &mut carry,
-                                false,
-                            );
-                            pending.clear();
-                            last_emit = Instant::now();
-                        }
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+            while let Ok(chunk) = rx.recv() {
+                let _ = file.write_all(&chunk);
+                pending.extend_from_slice(&chunk);
+                if pending.len() >= LOG_EMIT_BYTES || last_emit.elapsed() >= LOG_EMIT_INTERVAL {
+                    emit_chunk(
+                        &host,
+                        &sink_instance,
+                        &sink_session,
+                        stream,
+                        &pending,
+                        encoding.as_deref(),
+                        &mut carry,
+                        false,
+                    );
+                    pending.clear();
+                    last_emit = Instant::now();
                 }
             }
             if !pending.is_empty() {
                 emit_chunk(
                     &host,
-                    &instance_id,
-                    &session_id,
+                    &sink_instance,
+                    &sink_session,
                     stream,
                     &pending,
                     encoding.as_deref(),
@@ -598,6 +601,40 @@ pub fn spawn_pump(
                 );
             }
             let _ = file.flush();
+        })
+        .expect("日志写线程必须起得来");
+
+    std::thread::Builder::new()
+        .name(format!("launcher-log-{stream}-{instance_id}"))
+        .spawn(move || {
+            let mut buf = vec![0u8; 8 * 1024];
+            let mut last_drop: Option<Instant> = None;
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        // 字节数记的是"游戏输出了多少"，与丢没丢无关。
+                        counters.add(stream, read);
+                        // 队列满 = 写盘跟不上。丢这一块换游戏不卡，绝不在这里等。
+                        if tx.try_send(buf[..read].to_vec()).is_err() {
+                            let now = Instant::now();
+                            let due = last_drop
+                                .map_or(true, |at| now.duration_since(at) >= DROP_LOG_INTERVAL);
+                            if due {
+                                eprintln!(
+                                    "[launcher] 日志写入跟不上，已丢弃部分输出（{stream}，instance={instance_id}）：游戏不受影响"
+                                );
+                                last_drop = Some(now);
+                            }
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => break,
+                }
+            }
+            // 关队列 → 写线程把余量落盘、flush 完才退出；monitor 之后才读计数与收尾。
+            drop(tx);
+            let _ = sink.join();
         })
         .expect("日志泵线程必须起得来")
 }
