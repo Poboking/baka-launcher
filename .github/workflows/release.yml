@@ -64,3 +64,44 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: --target x86_64-pc-windows-msvc
+
+      # tauri-action 产出的 latest.json 只有版本与平台条目；这里注入灰度/最低版本/拉黑策略，
+      # 再覆盖回 Release 资产。客户端已消费 rolloutPercent/minVersion/blockedVersions，
+      # 缺了这一步，灰度与拉黑在现实中永远不会生效。仅标签发布执行：手动 workflow_dispatch
+      # 没有对应 Release 标签，上传无意义。
+      - name: Publish updater manifest with rollout policy
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 非密发布策略走仓库 Variables（Settings → Secrets and variables → Actions → Variables）；
+          # 未配置时脚本使用安全默认：全量灰度、不设最低版本、不拉黑。
+          BAKA_ROLLOUT_PERCENT: ${{ vars.BAKA_ROLLOUT_PERCENT }}
+          BAKA_MIN_VERSION: ${{ vars.BAKA_MIN_VERSION }}
+          BAKA_BLOCKED_VERSIONS: ${{ vars.BAKA_BLOCKED_VERSIONS }}
+        run: |
+          # --target 会让产物落在 target/<triple>/release 下，先按常见根目录找，再全 target 兜底。
+          $manifest = $null
+          foreach ($root in @(
+            'src-tauri/target/x86_64-pc-windows-msvc/release/bundle',
+            'src-tauri/target/release/bundle',
+            'src-tauri/target/x86_64-pc-windows-msvc/release',
+            'src-tauri/target/release'
+          )) {
+            if (Test-Path $root) {
+              $manifest = Get-ChildItem -Path $root -Recurse -Filter 'latest.json' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($manifest) { break }
+            }
+          }
+          if (-not $manifest) {
+            $manifest = Get-ChildItem -Path 'src-tauri/target' -Recurse -Filter 'latest.json' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $manifest) {
+            Write-Error '未找到 tauri-action 生成的 latest.json（src-tauri/target 下）'
+            exit 1
+          }
+          Copy-Item -LiteralPath $manifest.FullName -Destination 'latest.json' -Force
+          node scripts/publish-manifest.mjs
+          # releaseDraft: true 时 Release 是草稿，但 tag 形态仍是 github.ref_name（vX.Y.Z）；
+          # gh 按 tag 定位草稿并以 --clobber 覆盖同名资产，--repo 显式指定避免依赖工作目录推断。
+          gh release upload $env:GITHUB_REF_NAME latest.json --clobber --repo $env:GITHUB_REPOSITORY

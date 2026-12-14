@@ -10,6 +10,7 @@
     "copy:export": "node tools/export-copy.mjs",
     "version:sync": "node scripts/version.mjs sync",
     "version:check": "node scripts/version.mjs check",
+    "manifest:publish": "node scripts/publish-manifest.mjs",
     "tauri": "tauri"
   },
   "dependencies": {
