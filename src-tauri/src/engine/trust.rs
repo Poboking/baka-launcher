@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 use crate::core::error::{ErrorCode, LauncherErrorDto};
 use super::store::{self, StoredInstance, StoredTrust};
-use super::{sched, LauncherHost};
+use super::LauncherHost;
 use crate::core::error::{io_failure, LauncherResult};
 use crate::core::parallel;
 
@@ -122,7 +122,7 @@ pub fn verify_trust(expected: Option<&StoredTrust>, actual: &FileDigest) -> Laun
 pub enum ExeTrustDecision {
     /// 已登记且廉价摘要一致：启动路径不做任何哈希 / 写盘。
     Keep,
-    /// 未登记、size 漂移或元数据读不到：丢后台 Io 通道重算，当场不阻塞。
+    /// 未登记、size 漂移或元数据读不到：丢后台阻塞任务重算（不占 `sched::Lane::Io` 闸），当场不阻塞。
     Recheck,
 }
 
@@ -160,35 +160,29 @@ impl Drop for RecheckGuard {
 
 /// 启动时排一次 exe 哈希后台重算；同一实例已有在途任务时不重复排队。
 ///
-/// 提交失败只记日志、释放名额，绝不影响已经起来的游戏进程。
+/// 直接派发到 Tauri 阻塞池，**不进 `sched::Lane::Io` 闸**：该闸容量仅 2，
+/// overlay 物化 / 复制实例等玩家可见任务也走它（`tasks::shared::spawn_task`），
+/// 启动漂移重算若占名额，高负载下会把 overlay 创建任务堵在排队里，表现为
+/// `state == ready` 等待超时。哈希本体再落到 `core::parallel` Rayon 池
+/// （`sched` 模块文档明确哈希不设闸、走并行池）。派发本身不阻塞启动线程。
 pub fn schedule_launch_recheck(host: &Arc<LauncherHost>, instance_id: &str) {
     if !host.try_begin_exe_recheck(instance_id) {
         return;
     }
     let job_host = host.clone();
     let id = instance_id.to_string();
-    let submitted = sched::submit(
-        sched::Lane::Io,
-        sched::Priority::Background,
-        move || {
-            let _guard = RecheckGuard {
-                host: job_host.clone(),
-                instance_id: id.clone(),
-            };
-            recheck_exe_trust(&job_host, &id);
-        },
-    );
-    if let Err(err) = submitted {
-        host.end_exe_recheck(instance_id);
-        crate::blog!(
-            "[launcher] exe 哈希后台重算未受理（{}）：{}",
-            instance_id,
-            err.message
-        );
-    }
+    // 与 `sched::submit` 同源的阻塞池；桌面与 `cargo test` 运行时均已初始化。
+    let handle = tauri::async_runtime::spawn_blocking(move || {
+        let _guard = RecheckGuard {
+            host: job_host.clone(),
+            instance_id: id.clone(),
+        };
+        recheck_exe_trust(&job_host, &id);
+    });
+    drop(handle);
 }
 
-/// 后台重算本体（也是 sched 任务体）：流式哈希 → 与最新登记比较 → 变化才落盘。
+/// 后台重算本体（阻塞池任务体）：流式哈希 → 与最新登记比较 → 变化才落盘。
 ///
 /// 任何失败都只记日志并保留旧登记：exe 缺失 / 权限不足 / 清单读不出都不 panic、
 /// 不 `unwrap`、不删除既有信任记录。只写实例自己的 `instance.json` 与注册表索引，
@@ -390,7 +384,7 @@ mod tests {
         assert!(host.try_begin_exe_recheck(id));
         host.end_exe_recheck(id);
 
-        // 后台 worker 本体（等价于 sched 任务体）：重算并写回。
+        // 后台 worker 本体（等价于阻塞池任务体）：重算并写回。
         recheck_exe_trust(&host, id);
         let repaired = store::load_instance(&layout, id).unwrap();
         let new_digest = sha256_file(&exe).unwrap();

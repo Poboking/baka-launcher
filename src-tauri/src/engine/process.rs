@@ -311,7 +311,7 @@ fn prepare_and_spawn(
     let exe = resolve_executable(instance, &game_root)?;
     let at_exe = clock.elapsed();
     // 启动路径只做廉价的登记摘要比较（size），不读文件内容、不阻塞起进程：
-    // 未登记 / 漂移 / 元数据读不到都丢后台 Io 通道重算，当场不写盘、不报错、不弹窗。
+    // 未登记 / 漂移 / 元数据读不到都丢后台阻塞任务重算，当场不写盘、不报错、不弹窗。
     // 后台任务自己流式算哈希并在变化时落盘，玩家永远看不到信任确认框。
     if super::trust::launch_trust_decision(instance, &exe)
         == super::trust::ExeTrustDecision::Recheck
@@ -552,7 +552,7 @@ pub fn start_blocking(
 
     let status = attach(host, &instance, spawned)?;
     eprintln!(
-        "[launcher] 启动分段：拆链 {}ms · 起进程 {}ms（含哈希与预检）· 登记会话 {}ms · 合计 {}ms（instance={instance_id}）",
+        "[launcher] 启动分段：拆链 {}ms · 起进程 {}ms（含预检与计划，exe 哈希在后台重算）· 登记会话 {}ms · 合计 {}ms（instance={instance_id}）",
         detached_at.as_millis(),
         spawned_at.as_millis() - detached_at.as_millis(),
         clock.elapsed().as_millis() - spawned_at.as_millis(),
@@ -786,9 +786,9 @@ fn monitor_loop(
             store::save_instance(layout, &latest)
         });
     }
-    // 启动时排出的 exe 哈希后台重算若仍在跑，等它收尾再摘运行表：stop 以 monitor
-    // 摘表为等待信号，这里有界等待保证退出后能读到后台登记；超时不阻塞退出，任务继续写完。
-    host.wait_exe_recheck_settled(&instance_id, Duration::from_secs(5));
+    // exe 哈希后台重算不在 monitor 摘表关键路径上等待：显式 stop 由 `stop_blocking`
+    // 在摘表后按本次 stop 超时预算统一 drain（见 `drain_exe_recheck`）；自然退出则让
+    // 后台任务自行写完，不拖慢终态事件与运行表摘除。
     store::clear_lock(&host.layout, &instance_id, &session_id);
 
     let status = ProcessStatusDto {
@@ -899,7 +899,9 @@ pub fn stop_blocking(
         })
     };
     let Some((job, stop, session_id, pid, started_at)) = running else {
-        // 没在跑：按"当前读数"回答（幂等，不报错）
+        // 没在跑：按"当前读数"回答（幂等，不报错）；仍兜底等一次在途重算，避免上一轮
+        //  detached 任务的登记在 stop 返回后才落盘。
+        drain_exe_recheck(host, instance_id, timeout_ms);
         return Ok(status(host, instance_id));
     };
     let grace = grace_period(timeout_ms);
@@ -911,6 +913,7 @@ pub fn stop_blocking(
             job.terminate(STOP_EXIT_CODE)?;
         }
         wait_turned_down(host, instance_id, grace);
+        drain_exe_recheck(host, instance_id, timeout_ms);
         return Ok(finishing_status(
             host,
             instance_id,
@@ -960,6 +963,7 @@ pub fn stop_blocking(
         instance_id,
         Duration::from_millis(MONITOR_SETTLE_TIMEOUT_MS),
     );
+    drain_exe_recheck(host, instance_id, timeout_ms);
     Ok(finishing_status(
         host,
         instance_id,
@@ -967,6 +971,19 @@ pub fn stop_blocking(
         &session_id,
         &started_at,
     ))
+}
+
+/// stop 返回前等在途的 exe 哈希后台重算收尾（Condvar 事件驱动、有上限）。
+///
+/// 无在途重算时集合为空、立即返回，不拖慢正常停止（标准夹具启动即预置可信登记，
+/// 根本不会排重算）。预算取本次 stop 超时并夹到上下限：饱和并行下小哈希任务也有
+/// 足够调度时间；它只在"停止"这个同步收尾点保证退出后能读到后台登记，启动路径
+/// 依旧不阻塞。
+fn drain_exe_recheck(host: &LauncherHost, instance_id: &str, timeout_ms: Option<u64>) {
+    let budget_ms = timeout_ms
+        .unwrap_or(DEFAULT_STOP_TIMEOUT_MS)
+        .min(MAX_STOP_TIMEOUT_MS);
+    host.wait_exe_recheck_settled(instance_id, Duration::from_millis(budget_ms));
 }
 
 /// 等运行表里没有它（monitor 摘表 = 退出记录 / 清锁都写完了），有上限。
