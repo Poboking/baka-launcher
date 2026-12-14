@@ -1082,3 +1082,60 @@ pub fn list(host: &LauncherHost) -> Vec<ProcessStatusDto> {
     out.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
     out
 }
+
+/// 所有已登记实例的真实 exe 候选路径（按各实例 isolation 的运行根解析）。
+///
+/// 为什么必须按实例自己的 `game_root`：overlay 实例的 exe 是
+/// `<实例>/overlay/...` 里的副本，不是共享基座路径；若拿基座路径求交，
+/// 多个实例共享同一基座时会永远误报"游戏在跑"。
+/// 单个实例清单损坏 / 根解析失败只跳过该实例，不阻塞闸门（内存表闸门仍在）。
+pub fn registered_exe_paths(host: &LauncherHost) -> Vec<PathBuf> {
+    let registry = match store::load_registry(&host.layout) {
+        Ok(registry) => registry,
+        Err(err) => {
+            crate::blog!(
+                "[launcher] 外部进程闸门读取实例注册表失败，按空集合处理：{}",
+                err.message
+            );
+            return Vec::new();
+        }
+    };
+    let mut exe_paths = std::collections::BTreeSet::new();
+    for entry in &registry.instances {
+        let instance = match store::load_instance(&host.layout, &entry.id) {
+            Ok(instance) => instance,
+            Err(err) => {
+                crate::blog!(
+                    "[launcher] 外部进程闸门跳过损坏实例 {}：{}",
+                    entry.id,
+                    err.message
+                );
+                continue;
+            }
+        };
+        let root = match instance.game_root(&host.layout) {
+            Ok(root) => root,
+            Err(err) => {
+                crate::blog!(
+                    "[launcher] 外部进程闸门解析实例根失败 {}：{}",
+                    entry.id,
+                    err.message
+                );
+                continue;
+            }
+        };
+        match paths::resolve_relative(&root, &instance.executable.relative_path) {
+            Ok(exe) => {
+                exe_paths.insert(exe);
+            }
+            Err(err) => {
+                crate::blog!(
+                    "[launcher] 外部进程闸门解析 exe 路径失败 {}：{}",
+                    entry.id,
+                    err.message
+                );
+            }
+        }
+    }
+    exe_paths.into_iter().collect()
+}

@@ -12,6 +12,7 @@ pub mod keyring;
 pub mod manifest;
 pub mod store;
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -26,6 +27,7 @@ use crate::engine::download;
 use crate::engine::paths::LauncherLayout;
 use crate::engine::process::{self, ProcessStatusDto};
 use crate::engine::{unix_ms, EmitFn, LauncherHost};
+use crate::platform::process::RunningProcess;
 
 use keyring::UpdateKeyring;
 use manifest::{compare_versions, decide, OfferDecision, UpdateManifest};
@@ -696,13 +698,10 @@ impl UpdateManager {
 
     /* ------------------------------- 安装 / 回滚 ------------------------------- */
 
-    /// 安装前闸门：有 live 实例（running/starting/stopping）一律拒绝，返回稳定码。
-    /// 绝不在有游戏进程时退出 / 杀进程。
+    /// 安装前闸门：有 live 实例（running/starting/stopping）或系统里有外部游戏进程
+    /// 命中已登记 exe 路径时一律拒绝，返回稳定码。绝不在有游戏进程时退出 / 杀进程。
     pub fn prepare_install(&self, host: &LauncherHost) -> LauncherResult<PathBuf> {
-        let live = live_instance_count(&process::list(host));
-        if live > 0 {
-            return Err(blocked_running_error(live));
-        }
+        running_gate(host)?;
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.state.phase != "ready" {
             return Err(internal("更新包尚未下载完成或未通过验签，不能安装"));
@@ -727,10 +726,7 @@ impl UpdateManager {
 
     /// 回滚到上一版：同样先过 live 闸门，再选已归档、已验签、非当前版本的最高版本。
     pub fn prepare_rollback(&self, host: &LauncherHost) -> LauncherResult<PathBuf> {
-        let live = live_instance_count(&process::list(host));
-        if live > 0 {
-            return Err(blocked_running_error(live));
-        }
+        running_gate(host)?;
         let candidate = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let current = inner.current_version.clone();
@@ -772,12 +768,75 @@ pub fn live_instance_count(statuses: &[ProcessStatusDto]) -> usize {
         .count()
 }
 
+/// 安装 / 回滚共用的 live 闸门：本进程内存登记表 + 系统进程里命中已登记 exe 的外部进程。
+///
+/// 外部进程枚举失败时 fail-open 到原有行为（只认内存表），但留一行 `blog!`；
+/// 枚举只在安装 / 回滚点击时跑，不进启动路径、不开轮询。
+fn running_gate(host: &LauncherHost) -> LauncherResult<()> {
+    let live = live_instance_count(&process::list(host));
+    let registered = process::registered_exe_paths(host);
+    let external = if registered.is_empty() {
+        0
+    } else {
+        match crate::platform::process::list_running_processes() {
+            Ok(processes) => {
+                // 本进程登记的 pid 已计入 liveInstances，external 只数表外进程，避免重复。
+                let live_pids: HashSet<u32> = host
+                    .running_map()
+                    .iter()
+                    .map(|(_, proc)| proc.pid)
+                    .collect();
+                external_matches(&registered, &processes, &live_pids).len()
+            }
+            Err(err) => {
+                crate::blog!("[update] 系统进程枚举失败，外部进程闸门按空列表放行：{err}");
+                0
+            }
+        }
+    };
+    if live > 0 || external > 0 {
+        // 纯内存表命中沿用旧 detail（liveInstances=N）；有外部命中时补 external 读数。
+        return Err(if external > 0 {
+            blocked_running_error_detail(live, external)
+        } else {
+            blocked_running_error(live)
+        });
+    }
+    Ok(())
+}
+
+/// 纯函数：系统进程镜像路径命中已登记实例 exe 集合、且不属于本进程内存登记表的，
+/// 即视为外部 live 进程。`live_pids` 把启动器自己登记的进程从 external 读数里剔除，
+/// 避免 detail 中 `liveInstances` 与 `external` 重复计数。
+pub fn external_matches(
+    registered_exes: &[PathBuf],
+    processes: &[RunningProcess],
+    live_pids: &HashSet<u32>,
+) -> Vec<RunningProcess> {
+    processes
+        .iter()
+        .filter(|proc| !live_pids.contains(&proc.pid))
+        .filter(|proc| {
+            registered_exes
+                .iter()
+                .any(|exe| crate::platform::process::same_image_path(exe, &proc.image_path))
+        })
+        .cloned()
+        .collect()
+}
+
 /// 安装闸门错误：稳定 code `update.blocked_running`，前端按 code 取文案。
+/// 纯内存表命中（无外部进程）时使用，detail 保持 `liveInstances=N`。
 pub fn blocked_running_error(count: usize) -> LauncherErrorDto {
+    blocked_running_error_detail(count, 0)
+}
+
+/// 带外部进程读数的闸门错误：detail 同时给内存表 live 数与系统进程外部命中数。
+pub fn blocked_running_error_detail(live: usize, external: usize) -> LauncherErrorDto {
     LauncherErrorDto {
         code: "update.blocked_running".to_string(),
         message: "update.blocked_running".to_string(),
-        detail: Some(format!("liveInstances={count}")),
+        detail: Some(format!("liveInstances={live}, external={external}")),
         retryable: false,
     }
 }
@@ -960,6 +1019,41 @@ mod tests {
         let err = blocked_running_error(3);
         assert_eq!(err.code, "update.blocked_running");
         assert!(!err.retryable);
+    }
+
+    /// 风险：外部手动启动的游戏进程不在本进程登记表里，安装闸门漏放后，
+    /// 更新器退出进程会连带杀掉玩家游戏。纯函数：系统进程路径命中已登记 exe 集合即判 live。
+    #[test]
+    fn external_process_match_registered_exe_set() {
+        let registered = vec![
+            PathBuf::from(r"D:\games\eraTW\overlay\eraTW.exe"),
+            PathBuf::from(r"D:\games\other\overlay\game.exe"),
+        ];
+        let tracked = HashSet::from([1001u32]);
+        let processes = vec![
+            // 本进程登记的 pid：即使路径命中也不计入 external（liveInstances 已计）。
+            RunningProcess {
+                pid: 1001,
+                image_path: PathBuf::from(r"D:\games\eraTW\overlay\eraTW.exe"),
+            },
+            // 不相关进程。
+            RunningProcess {
+                pid: 1002,
+                image_path: PathBuf::from(r"C:\Windows\System32\notepad.exe"),
+            },
+        ];
+        assert!(external_matches(&registered, &processes, &tracked).is_empty());
+
+        let external = external_matches(
+            &registered,
+            &[RunningProcess {
+                pid: 2002,
+                image_path: PathBuf::from(r"D:\games\other\overlay\game.exe"),
+            }],
+            &HashSet::new(),
+        );
+        assert_eq!(external.len(), 1);
+        assert_eq!(external[0].pid, 2002);
     }
 
     #[test]
