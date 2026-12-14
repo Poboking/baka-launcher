@@ -74,6 +74,17 @@ fn run_copy(
     dto.started_at = Some(iso_now());
     store_task(&host, dto.clone());
 
+    // collect_files 递归枚举并 stat 整棵源树（上万文件），枚举完成前没有字节进度；
+    // 先落阶段文案，避免复制开始前任务行长时间无变化。
+    dto.progress = Some(TaskProgressDto {
+        done: 0,
+        total: 0,
+        unit: "files".to_string(),
+        message: "正在统计游戏文件".to_string(),
+        message_key: "copyScanning".to_string(),
+    });
+    store_task(&host, dto.clone());
+
     let files = collect_files(&source, &skip_roots);
     let total: u64 = files.iter().map(|(_, size)| *size).sum();
     let mut done: u64 = 0;

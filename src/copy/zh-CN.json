@@ -418,6 +418,7 @@
     "baseSwitching": "正在切换版本",
     "baseSwitchDone": "版本已切换",
     "copyRunning": "正在复制文件",
+    "copyScanning": "正在统计游戏文件",
     "copyDone": "复制完成",
     "copyCancelled": "已取消",
     "duplicateLinking": "正在铺实例文件",
