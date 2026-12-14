@@ -547,6 +547,72 @@ pub fn refresh_if_due(
     }
 }
 
+/* --------------------- 玩家可见状态（只读投影） --------------------- */
+
+/// `launcher_runtime_pack_state` 的返回：引擎/字体当前版本、可更新判定、上次检查与信任锚。
+///
+/// 纯本地只读：不联网、不写盘、不做文件哈希。`update_available` 只在「远端/覆盖清单已落盘、
+/// 但清单声明的引擎桶尚未下载就位」时为真——清单刷新（[`refresh_if_due`]）只更新清单字节，
+/// 引擎桶仍由安装/启动的 [`ensure`] 下载，两者之间的窗口就是玩家可见的「可更新」。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimePackStatusDto {
+    /// 当前生效引擎标识（清单 `engineDir`；版本编码在桶目录名里）。
+    pub engine_version: String,
+    /// 当前生效字体标识（清单字体文件名，逗号连接；无字体为空串）。
+    pub font_version: String,
+    /// 有已落盘的远端/覆盖清单且目标引擎桶未就位时为 true。
+    pub update_available: bool,
+    /// 可更新到的引擎标识；无更新时为 `None`。
+    pub latest_engine_version: Option<String>,
+    /// 上次成功刷新时间（Unix 毫秒）；0 = 从未成功刷新。
+    pub last_checked_at: u64,
+    /// 是否配置了可用信任锚；空表或读取失败均为 `false`（前端显示「未配置更新源」）。
+    pub has_trust_anchor: bool,
+}
+
+/// 只读状态投影，供 `launcher_runtime_pack_state` 与手动刷新命令回读。
+pub fn pack_status(layout: &LauncherLayout) -> RuntimePackStatusDto {
+    let manifest = load_manifest(layout);
+    let engine_version = manifest.engine_dir.clone();
+    let font_version = manifest
+        .font_files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    // 目标桶只看引擎可执行文件在不在（存在性判定，不做 SHA-1：状态命令不扫大文件）。
+    let target_installed = layout
+        .runtime_dir()
+        .join(&manifest.engine_dir)
+        .join(ENGINE_EXE)
+        .is_file();
+    // 纯内置默认（数据根没有清单文件）不冒充「可更新」：那是尚未安装，不是有新版本。
+    let manifest_persisted = layout.root().join(MANIFEST_FILE).is_file();
+    let update_available = manifest_persisted && !target_installed;
+    let latest_engine_version = if update_available {
+        Some(engine_version.clone())
+    } else {
+        None
+    };
+
+    let last_checked_at = read_refresh_state(layout).last_refresh_at;
+    // 信任表读取失败按「未配置」处理：状态命令不能因信任表损坏而报错。
+    let has_trust_anchor = crate::engine::runtime::package::trusted_keys(layout)
+        .map(|keys| !keys.is_empty())
+        .unwrap_or(false);
+
+    RuntimePackStatusDto {
+        engine_version,
+        font_version,
+        update_available,
+        latest_engine_version,
+        last_checked_at,
+        has_trust_anchor,
+    }
+}
+
 fn fail(message: &str) -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::RuntimeMissing, message)
 }

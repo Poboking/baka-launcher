@@ -73,6 +73,8 @@ pub fn run() {
             host::commands::launcher_runtime_remove,
             host::commands::launcher_runtime_keys,
             host::commands::launcher_runtime_add_key,
+            host::commands::launcher_runtime_pack_state,
+            host::commands::launcher_runtime_pack_refresh,
             host::commands::launcher_app_close,
             host::commands::launcher_app_show,
             host::commands::launcher_workshop_sources,
