@@ -8,6 +8,8 @@
  * 生产构建里 `import.meta.env.DEV` 是字面 false，这段代码整块被摇掉。
  */
 
+import pkg from '../../package.json';
+
 const ISO = '2026-12-09T14:43:00.000Z';
 
 /**
@@ -339,7 +341,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     executables: [{ id: 'emuera', file: 'Emuera.exe', arch: 'x64', recommended: true }],
     catalogEntryId: null,
   }),
-  launcher_app_info: () => ({ version: '0.1.0', platform: 'win32' }),
+  launcher_app_info: () => ({ version: pkg.version, platform: 'win32' }),
   /** 清单夹具：故意让 eraThe World 有两个条目，在线安装的「选版本」分支才有东西可点。 */
   launcher_catalog_touhou: () => ({
     source: 'https://erag.eu.org/touhou/',
@@ -413,8 +415,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     else if (action === 'toggle_maximize') frameState = { ...frameState, maximized: !frameState.maximized };
     return frameState;
   },
-  /** 关于页读版本号：真宿主由 app 插件提供，假宿主给一个和 package.json 对得上的数。 */
-  'plugin:app|version': () => '0.1.4',
+  /** 关于页读版本号：真宿主由 app 插件提供，假宿主直接取 package.json 真源。 */
+  'plugin:app|version': () => pkg.version,
   /**
    * 打开外部链接：假宿主只把地址记进 calls（`mock calls` 里查得到点没点对），
    * 真开一个浏览器标签页会打断预览流程——何况这里根本没装浏览器。
