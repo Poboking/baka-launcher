@@ -348,6 +348,7 @@
     "sessionEmpty": "这次运行没有输出",
     "gameLog": "游戏日志",
     "live": "实时",
+    "interrupted": "已中断",
     "jumpLatest": "回到最新",
     "exported": "日志已导出到 {path}",
     "pages": "输出 {count} 路",

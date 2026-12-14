@@ -19,7 +19,7 @@ use serde_json::json;
 
 use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredInstance};
-use super::{unix_ms, LauncherHost, EVENT_LOG};
+use super::{iso_now, unix_ms, LauncherHost, EVENT_LOG};
 use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 
 /// 事件合并阈值（契约常量）。
@@ -321,6 +321,56 @@ pub fn finish_session(
     session.stdout_bytes = stdout_bytes;
     session.stderr_bytes = stderr_bytes;
     store::write_json(&path, &session)
+}
+
+/// 启动恢复：闭合上一任进程被强杀/异常退出时没来得及收尾的会话。
+///
+/// 风险：强杀启动器时监视线程随进程消失，会话 JSON 永远 `ended_at=null`，
+/// 重启后日志页会把它当「实时」会话显示（幽灵运行中）。recover 只在单实例
+/// Primary 的 setup 阶段运行，此时没有任何游戏进程（Secondary 直接退出），
+/// 所以所有未闭合会话都属于死掉的上一任。退出码保持 `null`：界面据此显示
+/// 「已中断」，与正常退出（必有退出码）区分。
+pub fn recover_open_sessions(layout: &LauncherLayout) -> usize {
+    let instances_dir = layout.instances_dir();
+    let Ok(entries) = std::fs::read_dir(&instances_dir) else {
+        return 0;
+    };
+    let mut closed = 0usize;
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().to_string();
+        if !entry.path().is_dir() || !paths::valid_instance_id(&id) {
+            continue;
+        }
+        let Ok(dir) = layout.logs_dir(&id) else { continue };
+        let Ok(files) = std::fs::read_dir(&dir) else { continue };
+        for file in files.flatten() {
+            let path = file.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(Some(mut session)) = store::read_json::<LogSessionDto>(&path, "日志会话") else {
+                continue;
+            };
+            if session.ended_at.is_some() {
+                continue;
+            }
+            session.ended_at = Some(iso_now());
+            // 泵线程随强杀消失，字节计数停在 0；用落盘日志文件大小补齐台账。
+            for (suffix, counter) in [
+                ("stdout", &mut session.stdout_bytes),
+                ("stderr", &mut session.stderr_bytes),
+            ] {
+                let log_path = dir.join(format!("{}.{suffix}.log", session.id));
+                if let Ok(meta) = std::fs::metadata(&log_path) {
+                    *counter = meta.len();
+                }
+            }
+            if store::write_json(&path, &session).is_ok() {
+                closed += 1;
+            }
+        }
+    }
+    closed
 }
 
 /// 某实例的全部会话（按开始时间倒序；损坏的会话文件跳过并在宿主日志出声）。

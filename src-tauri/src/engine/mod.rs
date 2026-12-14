@@ -282,6 +282,12 @@ impl LauncherHost {
             }
             store::save_registry(&self.layout, &mut registry)?;
         }
+        // 强杀/异常退出时监视线程来不及收尾日志会话：启动时把 ended_at=null 的
+        // 会话闭合，否则日志页会把死会话当「实时」显示。
+        let closed_sessions = logs::recover_open_sessions(&self.layout);
+        if closed_sessions > 0 {
+            eprintln!("[launcher] 启动恢复：闭合未结束日志会话 {closed_sessions} 个");
+        }
         // 启动 GC 走后台闸：清暂存要遍历 install/、games/、instances/，
         // 放在首帧前会把"打开启动器"拖成一次扫盘（§13 启动预算）。
         let layout = self.layout.clone();

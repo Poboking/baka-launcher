@@ -243,6 +243,9 @@ export default function LogsPanel({
                 >
                   <span>{formatDate(session.startedAt)}</span>
                   {session.endedAt === null && <span className="pill state-running">{copy.logs.live}</span>}
+                  {session.endedAt !== null && session.exitCode === null && (
+                    <span className="pill state-incomplete">{copy.logs.interrupted}</span>
+                  )}
                   <span className="muted mono">
                     {formatBytes(session.stdoutBytes + session.stderrBytes)}
                   </span>

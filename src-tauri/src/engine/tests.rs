@@ -1858,6 +1858,35 @@ fn log_pump_keeps_non_utf8_bytes_and_session_totals() {
 }
 
 #[test]
+fn recover_open_sessions_closes_orphaned_sessions() {
+    // 风险：强杀启动器后会话 JSON 永远 endedAt=null，重启后日志页仍显示「实时」幽灵药丸。
+    let app = TestDir::new("logrecover");
+    let host = test_host(app.path()).0;
+    host.layout.ensure_instance_dirs("id-rec").unwrap();
+    super::logs::begin_session(&host.layout, "id-rec", "sess-open", "2026-01-01T00:00:00Z").unwrap();
+    super::logs::begin_session(&host.layout, "id-rec", "sess-done", "2026-01-01T00:00:00Z").unwrap();
+    super::logs::finish_session(
+        &host.layout,
+        "id-rec",
+        "sess-done",
+        "2026-01-01T00:01:00Z",
+        Some(0),
+        3,
+        0,
+    )
+    .unwrap();
+
+    let closed = super::logs::recover_open_sessions(&host.layout);
+    assert_eq!(closed, 1, "只闭合未结束的那一个");
+    let sessions = super::logs::sessions(&host.layout, "id-rec").unwrap();
+    let open = sessions.iter().find(|s| s.id == "sess-open").unwrap();
+    assert!(open.ended_at.is_some(), "未闭合会话必须补结束时间");
+    assert_eq!(open.exit_code, None, "强杀中断没有退出码，界面据此显示已中断");
+    let done = sessions.iter().find(|s| s.id == "sess-done").unwrap();
+    assert_eq!(done.exit_code, Some(0), "正常会话不得被恢复逻辑改写");
+}
+
+#[test]
 fn trust_missing_or_changed_is_repaired_on_start() {
     let app = TestDir::new("trustauto");
     let witness = TestDir::new("trustauto-witness");
