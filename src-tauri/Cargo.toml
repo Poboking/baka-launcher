@@ -51,6 +51,7 @@ tempfile = "3"
 ed25519-dalek = "2.1"
 hex = "0.4"
 tauri-plugin-process = "2"
+minisign-verify = "0.3.2"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
