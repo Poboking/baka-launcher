@@ -11,6 +11,7 @@
 #[cfg(windows)]
 mod imp {
     use std::os::windows::io::AsRawHandle;
+    use std::path::{Path, PathBuf};
 
     use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{
@@ -18,11 +19,12 @@ mod imp {
         WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
+        TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, PROCESSENTRY32W, THREADENTRY32,
     };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, OpenThread, ResumeThread, TerminateProcess,
-        WaitForSingleObject,
+        GetProcessTimes, OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,
+        TerminateProcess, WaitForSingleObject,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowThreadProcessId, IsWindowVisible, PostMessageW, WM_CLOSE,
@@ -73,6 +75,85 @@ mod imp {
             }
             Some(((creation.dwHighDateTime as u64) << 32) | creation.dwLowDateTime as u64)
         }
+    }
+
+    /// 系统进程快照里的一条：pid + 可执行文件全路径。
+    ///
+    /// 为什么必须是全路径而不是 `szExeFile` 进程名：游戏 exe 可以被复制成任意名字，
+    /// 闸门要认的是"这个进程的镜像是不是某个已登记实例的 exe 副本"。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RunningProcess {
+        pub pid: u32,
+        pub image_path: PathBuf,
+    }
+
+    /// 枚举系统中所有能读到全路径的进程。
+    ///
+    /// 读不到路径的进程（权限不足 / 系统空闲进程 / 受保护进程）逐条跳过，不 panic、
+    /// 不阻塞；只有快照本身创建失败才返回 `Err`，调用方按 fail-open 记日志后当空列表。
+    pub fn list_running_processes() -> Result<Vec<RunningProcess>, String> {
+        let mut out = Vec::new();
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+                return Err(format!("CreateToolhelp32Snapshot err={}", GetLastError()));
+            }
+            let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            let mut more = Process32FirstW(snapshot, &mut entry);
+            while more != 0 {
+                if let Some(process) = query_process_image(entry.th32ProcessID) {
+                    out.push(process);
+                }
+                more = Process32NextW(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+        }
+        Ok(out)
+    }
+
+    /// 打开进程并取镜像全路径；任何一步失败都返回 `None`（调用方跳过该进程）。
+    fn query_process_image(pid: u32) -> Option<RunningProcess> {
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return None;
+            }
+            let mut buffer = [0u16; 1024];
+            let mut size = buffer.len() as u32;
+            let ok = QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut size);
+            CloseHandle(handle);
+            if ok == 0 || size == 0 {
+                return None;
+            }
+            let image = String::from_utf16_lossy(&buffer[..size as usize]);
+            if image.is_empty() {
+                return None;
+            }
+            Some(RunningProcess {
+                pid,
+                image_path: PathBuf::from(image),
+            })
+        }
+    }
+
+    /// 两个 exe 路径是否指向同一文件：Windows 下做大小写不敏感、`\\?\` 前缀与
+    /// 正斜杠归一。路径语义是平台事实，只允许落在 `platform/`。
+    pub fn same_image_path(a: &Path, b: &Path) -> bool {
+        normalize_image_path(a) == normalize_image_path(b)
+    }
+
+    fn normalize_image_path(path: &Path) -> String {
+        let raw = path.to_string_lossy();
+        // `\\?\UNC\server\share` → `\\server\share`；`\\?\C:\...` → `C:\...`。
+        let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+            format!(r"\\{rest}")
+        } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
+            rest.to_string()
+        } else {
+            raw.into_owned()
+        };
+        stripped.replace('/', "\\").to_ascii_lowercase()
     }
 
     /// 强制结束单个进程（只给"挂进 Job 之前失败"的兜底用）。
@@ -244,12 +325,31 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
+    use std::path::{Path, PathBuf};
+
     /// 非 Windows 没有窗口概念（命令层在 `platform_gate` 就返回了，这里只为编译同形）。
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
     #[allow(dead_code)]
     pub struct CloseReport {
         pub windows: u32,
         pub posted: u32,
+    }
+
+    /// 平台无关的进程快照形状；非 Windows 不枚举，恒为空列表。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct RunningProcess {
+        pub pid: u32,
+        pub image_path: PathBuf,
+    }
+
+    /// 非 Windows 暂无进程枚举实现：返回空列表，引擎侧 fail-open 到原有行为。
+    pub fn list_running_processes() -> Result<Vec<RunningProcess>, String> {
+        Ok(Vec::new())
+    }
+
+    /// 非 Windows 路径大小写敏感，按原样比较（枚举恒空，生产路径不会真正命中）。
+    pub fn same_image_path(a: &Path, b: &Path) -> bool {
+        a == b
     }
 
     #[allow(dead_code)]
@@ -294,3 +394,29 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// 风险：Windows 路径大小写、`\\?\` 前缀、正斜杠差异会让同一个 exe 被当成两个路径，
+    /// 外部进程闸门因此漏拦。
+    #[test]
+    fn image_path_compare_normalizes_windows_forms() {
+        let canonical = Path::new(r"D:\Games\eraTW\Overlay\eraTW.exe");
+        assert!(same_image_path(
+            canonical,
+            Path::new(r"d:/games/eratw/overlay/eratw.exe")
+        ));
+        assert!(same_image_path(
+            canonical,
+            Path::new(r"\\?\D:\Games\eraTW\Overlay\eraTW.exe")
+        ));
+        assert!(!same_image_path(
+            canonical,
+            Path::new(r"D:\Games\eraTW\Overlay\other.exe")
+        ));
+    }
+}
