@@ -105,6 +105,12 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   /** 简介展开到哪个条目。跟着选中走：换一条就该重新收起。 */
   const [brief, setBrief] = useState<string | null>(null);
 
+  // 选中换了 = 简介的立场换了。不收起的话，展开着的那段会留在上一行（或同组的旧变体）上，
+  // 玩家看到的是"我选了 B，展开的却是 A 的介绍"。
+  useEffect(() => {
+    setBrief(null);
+  }, [picked]);
+
   const { all } = useTasks();
   const task = useMemo<TaskDto | null>(
     () => (taskId ? (all.find((item) => item.id === taskId) ?? null) : null),
@@ -327,27 +333,18 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                     {text && (
                       <span className={open ? 'install-desc is-open' : 'install-desc'}>{text}</span>
                     )}
-                    {text.length > BRIEF_CLAMP && (
-                      <span
-                        className="install-more"
-                        role="button"
-                        tabIndex={0}
-                        onClick={(event) => {
-                          // 行本身是选择器：展开简介不该顺手改选中项。
-                          event.stopPropagation();
-                          setBrief(open ? null : lead.id);
-                        }}
-                        onKeyDown={(event) => {
-                          if (event.key !== 'Enter' && event.key !== ' ') return;
-                          event.preventDefault();
-                          event.stopPropagation();
-                          setBrief(open ? null : lead.id);
-                        }}
-                      >
-                        {open ? copy.install.less : copy.install.more}
-                      </span>
-                    )}
                   </button>
+                  {/* 展开开关放在行外：行本身是选择器，套一层按钮在里面既不是合法 HTML，
+                      也会让「点开简介」和「选中这条」糊成同一个动作。 */}
+                  {text.length > BRIEF_CLAMP && (
+                    <button
+                      type="button"
+                      className="install-more"
+                      onClick={() => setBrief(open ? null : lead.id)}
+                    >
+                      {open ? copy.install.less : copy.install.more}
+                    </button>
+                  )}
                   {expanded && (
                     <div className="install-variants">
                       {item.entries.map((candidate) => (

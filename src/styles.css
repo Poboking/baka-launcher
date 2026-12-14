@@ -2349,18 +2349,26 @@ body {
   -webkit-line-clamp: unset;
 }
 
-/* 展开开关放在行内但不进简介盒：塞进去会被 clamp 一起裁掉。 */
+/* 展开开关贴在行外侧下方：不挤进行内的两行简介盒（那里会被 clamp 一起裁掉）。 */
 .install-more {
-  grid-column: 1 / -1;
+  align-self: start;
   justify-self: start;
+  margin: calc(var(--space-2) * -1) 0 0 var(--space-6);
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--color-text-secondary);
+  font: inherit;
   font-size: var(--text-xs);
   text-decoration: underline;
   cursor: pointer;
 }
 
-.install-row.is-chosen .install-desc,
-.install-row.is-chosen .install-more {
+.install-more:hover {
+  color: var(--color-text-primary);
+}
+
+.install-row.is-chosen .install-desc {
   color: color-mix(in srgb, var(--color-on-accent) 78%, transparent);
 }
 
