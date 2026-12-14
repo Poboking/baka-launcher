@@ -237,6 +237,7 @@ Emuera 的 `emuera.config` 只认 exe 同目录，所以隔离必须是完整根
 4. 写 lockfile，`overlay.staging` 原子换成 `overlay/`。
 5. 存档根不参与内容替换；`savePolicy=overlay` 时切基座会把旧根里的存档目录原样搬进新暂存，再换根。
 6. 从本地目录导入默认带源目录的 `sav/`（`includeSaves`，缺省 true）：**复制**进 `overlay/sav/`，绝不硬链接——`sav/` 是 Emuera 唯一原地覆盖写的目录（§1.4）。基座始终不含存档；工坊安装不采纳包内存档。
+7. 本地目录导入基座时的源树排除是**刻意口径**（`base::skipped_relative`）：任意深度的 `logs/tmp/staging/backups/.git/.svn` 目录段、任意 `.log` 文件、符号链接/设备文件不进不可变基座；存档根由 `skip_roots` 排除后经第 6 条复制回 overlay。被排除的都是运行时产物，游戏在可写 overlay 中重建（如 Emuera 的 `emuera.log`）；若游戏把必需数据放进 `.log` 或上述目录名，需在游戏适配器侧显式处理，不放宽全局规则。
 
 建实例 IPC 目标 ≤300 ms：命令只落 `state=preparing` 并返回任务，基座导入与硬链接在后台任务完成。后台物化同卷 16k 文件约 6–7 s（24 线程，Defender 开启）；跨卷按数据量回退复制。启动不复制。
 

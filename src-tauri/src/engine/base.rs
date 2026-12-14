@@ -19,6 +19,22 @@ pub fn new_base_id() -> String {
     format!("base_{}", super::new_instance_id())
 }
 
+/// 基座导入的源树排除口径：刻意跳过运行时产物，不是漏遍历。
+///
+/// 基座是不可变、跨实例共享的可复现文件树，只收游戏本体数据。以下条目不进基座：
+/// - 任意深度名为 `logs`/`tmp`/`staging`/`backups`/`.git`/`.svn` 的目录段（运行日志、
+///   临时/暂存、备份与 VCS 元数据）；
+/// - 任意 `.log` 扩展名文件（Emuera 的 `emuera.log` 等运行日志，游戏启动时在可写
+///   overlay 里重建，不该冻结进共享基座）。
+///
+/// 此外 `copy_tree` 只收普通文件：符号链接/设备文件不进基座，保证基座是可复现的
+/// 普通文件树。存档根（如 `sav/`）由调用方经 `skip_roots` 排除，再由
+/// `overlay::adopt_save_roots` 以**副本**形式带回 overlay，不走这里的扩展名规则。
+///
+/// 玩家不受影响：被排除的都是可再生产物，首次启动会在 overlay 内重建（如 `emuera.log`）。
+/// 边界：若某游戏把**必需数据**放进 `.log` 文件或上述名字的目录，这条形状启发式会误排；
+/// 首发 eraTW 全树唯一 `.log` 是运行日志 `emuera.log`（30055 B），无此情况。接入新游戏
+/// 若命中，应在 `games/<id>/` 侧显式处理，而不是放宽全局规则。
 fn skipped_relative(rel: &Path) -> bool {
     for component in rel.components() {
         let name = component.as_os_str().to_string_lossy().to_ascii_lowercase();
