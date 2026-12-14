@@ -22,7 +22,7 @@ use super::sched::{self, Lane, Priority};
 use super::store;
 use super::{base, download, install, overlay, process, trust};
 use super::{iso_now, LauncherHost, EVENT_TASK};
-use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{internal, LauncherErrorDto, LauncherResult};
 
 /// 任务进度（`LauncherTask.progress` 同形）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -196,10 +196,22 @@ fn run_install(
             .map(|path| path.is_file())
             .unwrap_or(false);
         if !target_ok {
-            let probed = install::probe_executable(&root).ok_or_else(|| {
-                LauncherErrorDto::new(ErrorCode::ExecutableInvalid, "安装包中没有找到游戏程序")
-                    .detail(root.display().to_string())
-            })?;
+            // 作者自带 .NET 壳启动器时，包里没有 `emuera*.exe`：不由玩家去凑 EOL 运行时，
+            // 直接注入我们缓存的那份通用引擎（壳文件原样留着，只是不再当启动目标）。
+            let probed = match install::probe_executable(&root) {
+                Some(relative) => relative,
+                None => {
+                    dto.progress = Some(TaskProgressDto {
+                        done: 0,
+                        total: 0,
+                        unit: "files".to_string(),
+                        message: "正在准备内置运行时".to_string(),
+                        message_key: "installEngine".to_string(),
+                    });
+                    emit_task(&host, &dto);
+                    crate::engine::runtime_pack::inject(&host.layout, &root, &cancel)?
+                }
+            };
             profile.executable.relative_path = probed;
         }
 

@@ -53,8 +53,8 @@ const GITHUB_GAMES: &[(&str, &str, &str)] = &[
 ];
 
 /// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓；
-/// v4 = 三个世界观分页 + 语言标签。
-const CATALOG_REVISION: u32 = 5;
+/// v4 = 三个世界观分页 + 语言标签；v6 = 内置运行时兜底，四条 .NET 壳包重新上架。
+const CATALOG_REVISION: u32 = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -441,17 +441,11 @@ fn snake_entries() -> Vec<CatalogEntryDto> {
 
 /// 2026-12-14 全清单逐包下载实测后剔除的条目：装了也开不起来，比不给还糟。
 ///
-/// - `gg-era-maou-redux`：Electron 壳，仓库里没有任何 ERB/CSV。
-/// - 其余四条自带的是 .NET 8 自编译引擎，机器上没有对应运行时，
-///   启动只弹「You must install or update .NET to run this application」。
-///   换成通用 Emuera 能跑（已实测），但那要随包分发引擎，先按「宁可不出，也不给打不开的包」处理。
-const UNPLAYABLE_IDS: &[&str] = &[
-    "gg-era-maou-redux",
-    "gg-eraidle",
-    "gg-eramakaipasture",
-    "gg-erar2r",
-    "gg-era-dac",
-];
+/// - `gg-era-maou-redux`：Electron 壳，仓库里没有任何 ERB/CSV —— 没有引擎可以救。
+/// - 另外四条曾因自带 .NET 自编译启动器被剔除，现在由 `engine::runtime_pack`
+///   注入通用 Emuera 兜底（`eraidle` / `erar2r` / `era-dac` 已实测能进标题页），
+///   所以重新上架。
+const UNPLAYABLE_IDS: &[&str] = &["gg-era-maou-redux"];
 
 fn drop_unplayable(entries: &mut Vec<CatalogEntryDto>) {
     entries.retain(|entry| !UNPLAYABLE_IDS.contains(&entry.id.as_str()));
@@ -947,19 +941,19 @@ mod tests {
         );
     }
 
-    // 风险：实测不可玩的条目（没有 ERB 的 Electron 壳、只认 .NET 8 的自编译引擎）
-    // 又漏回清单里，玩家下完只得到一句「You must install .NET」或一片空白。
+    // 风险：实测不可玩的条目（没有 ERB 的 Electron 壳）又漏回清单里，玩家下完只得到
+    // 一片空白；反过来把「自带 .NET 壳、但能靠内置运行时救活」的条目误剔，则白丢内容。
     #[test]
     fn unplayable_entries_are_dropped_from_catalog() {
         let mut entries = vec![
-            test_entry("gg-eraidle"),
-            test_entry("eratohot"),
             test_entry("gg-era-maou-redux"),
+            test_entry("eratohot"),
+            test_entry("gg-eraidle"),
             test_entry("eratw-snake-full"),
         ];
         drop_unplayable(&mut entries);
         let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, vec!["eratohot", "eratw-snake-full"]);
+        assert_eq!(ids, vec!["eratohot", "gg-eraidle", "eratw-snake-full"]);
     }
 
     fn test_entry(id: &str) -> CatalogEntryDto {
