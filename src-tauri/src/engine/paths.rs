@@ -425,6 +425,23 @@ impl LauncherLayout {
             .join(format!("{base_id}.bin")))
     }
 
+    /// overlay 运行根校验热缓存：按实例 id 隔离（同一基座的不同实例 overlay 各自独立）。
+    /// 不写进实例目录，实例删除时缓存随 cache 目录清理；缓存丢失只让下次校验重算。
+    pub fn overlay_verify_cache_file(&self, instance_id: &str) -> LauncherResult<PathBuf> {
+        if !valid_component(instance_id) {
+            return Err(escape(
+                "实例 id 形状非法",
+                format!("sourceId={instance_id}"),
+            ));
+        }
+        Ok(self
+            .root
+            .join(CACHE_DIR)
+            .join(VERIFY_CACHE_DIR)
+            .join("overlay")
+            .join(format!("{instance_id}.bin")))
+    }
+
     /// 实例的实际运行根。只允许由实例 id 拼，不接受包/用户路径。
     pub fn overlay_dir(&self, id: &str) -> LauncherResult<PathBuf> {
         Ok(self.instance_root(id)?.join(OVERLAY_SUBDIR))

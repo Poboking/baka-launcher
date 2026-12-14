@@ -110,7 +110,7 @@ impl VerifyCache {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FindingKind {
     Missing,
@@ -400,8 +400,26 @@ impl Manifest {
 
     /// 全量只读校验：不读缓存、不重算信任，任何同尺寸/mtime 篡改都会被哈希抓到。
     pub fn verify(&self, root: &Path) -> Result<Vec<Finding>, ManifestError> {
-        self.verify_with_cache(root, None)
+        self.verify_inner(root, None, true)
             .map(|(findings, _)| findings)
+    }
+
+    /// 只校验清单内条目（缺失/尺寸/哈希），忽略运行根里的额外文件。
+    ///
+    /// overlay 运行根合法地带着 `sav/`、`logs/`、`compiled/`、Mod 等清单外文件，
+    /// 用它校验实例实际运行目录时不能把这些当成 Extra 异常。
+    pub fn verify_expected(&self, root: &Path) -> Result<Vec<Finding>, ManifestError> {
+        self.verify_inner(root, None, false)
+            .map(|(findings, _)| findings)
+    }
+
+    /// 带热缓存的 expected-only 校验：overlay 运行根的快速校验用，缓存按清单 identity 失效。
+    pub fn verify_expected_with_cache(
+        &self,
+        root: &Path,
+        cache: Option<&VerifyCache>,
+    ) -> Result<(Vec<Finding>, VerifyCache), ManifestError> {
+        self.verify_inner(root, cache, false)
     }
 
     /// 带热缓存的只读校验：size + mtime 未变的文件不重读，直接视为通过。
@@ -411,6 +429,15 @@ impl Manifest {
         &self,
         root: &Path,
         cache: Option<&VerifyCache>,
+    ) -> Result<(Vec<Finding>, VerifyCache), ManifestError> {
+        self.verify_inner(root, cache, true)
+    }
+
+    fn verify_inner(
+        &self,
+        root: &Path,
+        cache: Option<&VerifyCache>,
+        include_extra: bool,
     ) -> Result<(Vec<Finding>, VerifyCache), ManifestError> {
         let actual = collect_files(root)?;
         let actual_map: BTreeMap<String, &ActualFile> = actual
@@ -496,14 +523,16 @@ impl Manifest {
                 next.entries.insert(path, entry);
             }
         }
-        for path in actual_map.keys() {
-            if !expected.contains_key(path) {
-                findings.push(Finding {
-                    kind: FindingKind::Extra,
-                    path: path.clone(),
-                    expected: None,
-                    actual: None,
-                });
+        if include_extra {
+            for path in actual_map.keys() {
+                if !expected.contains_key(path) {
+                    findings.push(Finding {
+                        kind: FindingKind::Extra,
+                        path: path.clone(),
+                        expected: None,
+                        actual: None,
+                    });
+                }
             }
         }
         findings.sort_by(|a, b| a.path.cmp(&b.path).then(a.kind.cmp(&b.kind)));
@@ -586,6 +615,27 @@ mod tests {
         assert!(kinds.contains(&(FindingKind::Missing, "CSV/b.csv")));
         assert!(kinds.contains(&(FindingKind::SizeChanged, "emuera.config")));
         assert!(kinds.contains(&(FindingKind::Extra, "extra.txt")));
+    }
+
+    #[test]
+    fn verify_expected_ignores_extra_but_keeps_drift() {
+        // 风险：overlay 运行根带着存档/日志等清单外文件，被误报 Extra；或反过来漏报清单内篡改。
+        let dir = TempTree::new();
+        let manifest = Manifest::build(dir.path()).unwrap();
+        std::fs::remove_file(dir.path().join("ERB").join("main.ERB")).unwrap();
+        std::fs::write(dir.path().join("emuera.config"), b"changed").unwrap();
+        std::fs::create_dir_all(dir.path().join("sav")).unwrap();
+        std::fs::write(dir.path().join("sav").join("save.dat"), b"player-save").unwrap();
+
+        let findings = manifest.verify_expected(dir.path()).unwrap();
+        let kinds: Vec<(FindingKind, &str)> =
+            findings.iter().map(|f| (f.kind, f.path.as_str())).collect();
+        assert!(kinds.contains(&(FindingKind::Missing, "ERB/main.ERB")));
+        assert!(kinds.contains(&(FindingKind::SizeChanged, "emuera.config")));
+        assert!(
+            !kinds.iter().any(|(kind, _)| *kind == FindingKind::Extra),
+            "清单外的存档等合法额外文件不得报 Extra"
+        );
     }
 
     #[test]

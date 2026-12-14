@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
-use crate::core::manifest::{Manifest, VerifyCache};
+use crate::core::manifest::{FindingKind, Manifest, VerifyCache};
 use crate::engine::request::{CreateInstanceRequest, LaunchProfileDto};
 use crate::engine::store::{self, StoredExecutable, StoredInstance};
 use crate::engine::{base, iso_now, new_instance_id, paths, process, tasks, trust, LauncherHost};
@@ -672,7 +672,7 @@ fn verify_instance_mode(
     })?;
     let files_dir = layout.base_files_dir(&instance.game_id, &base_id)?;
     let cache_path = layout.base_verify_cache_file(&instance.game_id, &base_id)?;
-    let (findings, next_cache) = if deep {
+    let (mut findings, next_cache) = if deep {
         let findings = manifest.verify(&files_dir).map_err(|err| {
             internal("校验基座失败")
                 .detail(format!("{}：{err}", files_dir.display()))
@@ -703,6 +703,54 @@ fn verify_instance_mode(
             }
         }
     }
+
+    // overlay 实例的实际运行根是 overlay/：替换式篡改（先删硬链再写独立文件）不会动只读
+    // 基座，只扫基座会漏报。对 overlay 只校验清单内条目，合法的存档/日志/编译产物/Mod
+    // 等清单外文件不报 Extra；与基座 findings 按 (kind,path) 去重（写穿篡改两边都报）。
+    // 快速校验走 overlay 专属热缓存（按实例 id），深校验全量哈希。
+    if instance.isolation == "overlay" {
+        let overlay_root = layout.overlay_dir(&instance.id)?;
+        if overlay_root.is_dir() {
+            let overlay_findings = if deep {
+                manifest.verify_expected(&overlay_root).map_err(|err| {
+                    internal("校验实例运行目录失败")
+                        .detail(format!("{}：{err}", overlay_root.display()))
+                })?
+            } else {
+                let overlay_cache_path = layout.overlay_verify_cache_file(&instance.id)?;
+                let overlay_cache = std::fs::read(&overlay_cache_path)
+                    .ok()
+                    .and_then(|bytes| VerifyCache::decode(&bytes).ok());
+                let (overlay_findings, next_overlay_cache) = manifest
+                    .verify_expected_with_cache(&overlay_root, overlay_cache.as_ref())
+                    .map_err(|err| {
+                        internal("校验实例运行目录失败")
+                            .detail(format!("{}：{err}", overlay_root.display()))
+                    })?;
+                if let Ok(bytes) = next_overlay_cache.encode() {
+                    if let Err(err) = store::atomic_write(&overlay_cache_path, &bytes) {
+                        eprintln!(
+                            "[launcher] 写 overlay 校验缓存失败：path={} err={}",
+                            overlay_cache_path.display(),
+                            err.message
+                        );
+                    }
+                }
+                overlay_findings
+            };
+            let mut seen: std::collections::HashSet<(FindingKind, String)> = findings
+                .iter()
+                .map(|f| (f.kind, f.path.clone()))
+                .collect();
+            for finding in overlay_findings {
+                if seen.insert((finding.kind, finding.path.clone())) {
+                    findings.push(finding);
+                }
+            }
+            findings.sort_by(|a, b| a.path.cmp(&b.path));
+        }
+    }
+
     let identity = manifest.identity();
     let identity_matches = base.identity.is_empty() || base.identity == identity;
     Ok(VerifyDto {
