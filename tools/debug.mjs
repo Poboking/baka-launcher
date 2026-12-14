@@ -463,6 +463,13 @@ function devQuery(source) {
   if (typeof source.theme === 'string' && source.theme) query.set('theme', source.theme);
   if (typeof source.frame === 'string' && source.frame) query.set('frame', source.frame);
   if (typeof source.route === 'string' && source.route && source.route !== 'library') query.set('route', source.route);
+  /**
+   * `--q=auth=stamp`：给页面里那些"只有一处用到"的试验开关留的口子。
+   * 每加一个试验就往这里塞一行硬编码，过两周就没人记得它还在生效。
+   */
+  if (typeof source.q === 'string' && source.q) {
+    for (const [key, value] of new URLSearchParams(source.q)) query.set(key, value);
+  }
   return query.toString();
 }
 
