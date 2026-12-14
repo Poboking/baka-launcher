@@ -62,6 +62,15 @@ interface LibraryState {
 
 const libraryStore = createStore<LibraryState>({ items: [], loaded: false, error: null });
 
+/**
+ * 操作失败的错误面（右下角那张常驻的纸）与「库列表读不出来」是**两个**状态。
+ *
+ * 合成一个字段就会出这种事故：任务失败 → 弹错误面 → 同一条事件顺手刷一次库 →
+ * `applyLibrary` 把 `error` 抹成 null → 玩家只看见一张闪过去的红纸。列表读失败
+ * 则属于库页自己的空态（那里就地给重试），也不该被拿去当全局错误面。
+ */
+const errorStore = createStore<{ error: LauncherError | null }>({ error: null });
+
 function applyLibrary(items: InstanceDto[]) {
   libraryStore.set({ items, loaded: true, error: null });
 }
@@ -89,7 +98,12 @@ async function pullLibrary() {
 }
 
 export function reportError(error: LauncherError | null) {
-  libraryStore.set({ ...libraryStore.get(), error });
+  errorStore.set({ error });
+}
+
+/** 常驻错误面。只写在 `reportError` 里，只有玩家按「关闭」能清。 */
+export function useErrorNotice(): LauncherError | null {
+  return useSyncExternalStore(errorStore.subscribe, () => errorStore.get().error);
 }
 
 /** 任何 catch 到的值 → 一次错误面（宿主抛的是 `LauncherErrorDto`，字符串也能兜）。 */
@@ -282,28 +296,34 @@ export async function bootstrap() {
   const { listen } = await import('@tauri-apps/api/event').catch(() => ({ listen: null }));
 
   if (listen) {
-    await Promise.all([
-      listen<SeqPayload>('baka:launcher-instance', (event) => {
-        acceptEvent(event.payload?.seq, () => void pullLibrary());
-      }),
-      listen<ProcessEvent>('baka:launcher-process', (event) => {
-        const status = event.payload?.status;
-        if (status) acceptEvent(event.payload?.seq, () => patchProcess(status));
-      }),
-      listen<TaskEvent>('baka:launcher-task', (event) => {
-        const task = event.payload?.task;
-        if (!task) return;
-        acceptEvent(event.payload?.seq, () => {
-          upsertTask(task);
-          if (task.state === 'failed' && task.error) {
-            reportError(task.error);
-          }
-          if (task.state === 'succeeded' || task.state === 'failed' || task.state === 'cancelled') {
-            void pullLibrary();
-          }
-        });
-      }),
-    ]);
+    try {
+      await Promise.all([
+        listen<SeqPayload>('baka:launcher-instance', (event) => {
+          acceptEvent(event.payload?.seq, () => void pullLibrary());
+        }),
+        listen<ProcessEvent>('baka:launcher-process', (event) => {
+          const status = event.payload?.status;
+          if (status) acceptEvent(event.payload?.seq, () => patchProcess(status));
+        }),
+        listen<TaskEvent>('baka:launcher-task', (event) => {
+          const task = event.payload?.task;
+          if (!task) return;
+          acceptEvent(event.payload?.seq, () => {
+            upsertTask(task);
+            if (task.state === 'failed' && task.error) {
+              reportError(task.error);
+            }
+            if (task.state === 'succeeded' || task.state === 'failed' || task.state === 'cancelled') {
+              void pullLibrary();
+            }
+          });
+        }),
+      ]);
+    } catch {
+      // 事件桥挂不上（插件没注册、老宿主）不是致命错：快照仍在，聚焦对账也在。
+      // 但**不能**让它把后面的快照一起带走：那会把 `synced` 永远停在 false，
+      // 此后每个事件都进缓冲区，界面只能靠一次聚焦才对回来。
+    }
   }
 
   try {

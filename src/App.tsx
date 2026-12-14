@@ -15,7 +15,7 @@ import type { UIEvent as ReactUIEvent } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { copy, errorHeadline, f } from './copy';
 import { process as processApi } from './api/client';
-import { bootstrap, reportError, useLibrary, useTasks } from './store/launcher';
+import { bootstrap, reportError, useErrorNotice, useLibrary, useTasks } from './store/launcher';
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
 import Notices from './components/Notices';
@@ -61,7 +61,7 @@ export type Route =
   | { kind: 'settings' };
 
 export function ErrorNotice() {
-  const { error } = useLibrary();
+  const error = useErrorNotice();
   if (!error) return null;
   return (
     <div className="notice" role="alert">
@@ -295,13 +295,19 @@ export default function App() {
     void (async () => {
       const { listen } = await import('@tauri-apps/api/event').catch(() => ({ listen: null }));
       if (!listen || !alive) return;
-      unlisten = await listen<{ count: number }>('baka:launcher-close', async (event) => {
-        const count = event.payload?.count ?? 0;
-        // 关窗会连带结束游戏进程：这是不可逆的那一类，确认键该是实心红。
-        if (await askConfirm(f(copy.dialog.closeRunning, { count }), { danger: true })) {
-          await processApi.close().catch(() => undefined);
-        }
-      });
+      try {
+        unlisten = await listen<{ count: number }>('baka:launcher-close', async (event) => {
+          const count = event.payload?.count ?? 0;
+          // 关窗会连带结束游戏进程：这是不可逆的那一类，确认键该是实心红。
+          if (await askConfirm(f(copy.dialog.closeRunning, { count }), { danger: true })) {
+            await processApi.close().catch(() => undefined);
+          }
+        });
+      } catch {
+        // 事件插件没注册/宿主没这条通道：关窗就退回宿主的默认行为，不该抛到控制台。
+      }
+      // 组件已经卸载才拿到解绑函数：当场解掉，别留一条挂在全局的监听。
+      if (!alive) unlisten?.();
     })();
     return () => {
       alive = false;

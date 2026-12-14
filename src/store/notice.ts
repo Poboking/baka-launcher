@@ -91,11 +91,34 @@ export function notify(tone: NoticeTone, text: string) {
   if (!trimmed) return;
   const current = store.get().items;
   // 同一条文案再来一次 = 玩家又做了一遍同样的事，必须再弹一次。
-  // 去掉旧的（它的超时回调找不到 id 就自然失效），换成新的。
-  const kept = current.filter((item) => item.text !== trimmed);
+  // 旧的那条连同它的计时器一起收走：留着计时器等于给一次替换多挂一颗定时炸弹，
+  // 到点回调一个已经不存在的 id（白跑一次 setState + 一次全树通知）。
+  const kept: Notice[] = [];
+  for (const item of current) {
+    if (item.text !== trimmed) {
+      kept.push(item);
+      continue;
+    }
+    const timer = timers.get(item.id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timers.delete(item.id);
+    }
+  }
   const id = ++seq;
   // 最多摞三条：再多就盖住页面了，玩家也读不过来。
-  store.set({ items: [...kept, { id, tone, text: trimmed }].slice(-3) });
+  const next = [...kept, { id, tone, text: trimmed }];
+  const items = next.slice(-3);
+  // 被挤出去的那条，连同它的计时器一起收走：留着的定时器到点会回调一个已不在列表里的 id，
+  // `dismissNotice` 于是白跑一次 setState + 一次全树通知。
+  for (const item of next.slice(0, next.length - items.length)) {
+    const timer = timers.get(item.id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timers.delete(item.id);
+    }
+  }
+  store.set({ items });
   schedule(id, trimmed);
 }
 
