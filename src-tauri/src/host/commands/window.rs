@@ -14,7 +14,13 @@ use super::*;
 pub async fn launcher_window_ready(
     app: tauri::AppHandle,
     background: Option<String>,
+    state: State<'_, Arc<LauncherHost>>,
 ) -> LauncherResult<()> {
+    // 首帧已提交、窗口即将显示：后台 Io 通道跑一次前端资源自更新检查。
+    // 只更新 current.json 指针（下次启动生效），不阻塞 show、不 reload、不退出。
+    crate::engine::assets_autoupdate::spawn_background_check(
+        state.inner().layout.root().to_path_buf(),
+    );
     use tauri::Manager;
     if let Some(window) = app.get_webview_window("main") {
         // 底色与 show 同一条命令：两次 IPC 之间窗口可能已经被合成，先露出来的就是旧底色。
