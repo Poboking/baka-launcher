@@ -42,10 +42,18 @@ pub struct PlatformManifest {
 }
 
 impl UpdateManifest {
-    /// 选 Windows x86_64 条目；缺精确键时退到任意 `windows*` 键（兼容改名 / 架构后缀）。
+    /// 选 Windows 条目。
+    ///
+    /// 优先级：tauri 规范键 `windows-x86_64`（发布脚本只校验它，CI 由 NSIS 产物生成）
+    /// → 显式 NSIS 后缀 `windows-x86_64-nsis`（本仓只打 NSIS 包）→ 任意 `windows*` 键兜底。
+    /// 精确键缺失时不能直接按 BTreeMap 字典序回退：`windows-x86_64-msi` 会排在
+    /// `windows-x86_64-nsis` 前面，把 MSI 当 NSIS 安装包下载（安装器只按 NSIS `/S` 拉起）。
     pub fn windows_platform(&self) -> Option<(&str, &PlatformManifest)> {
         if let Some(platform) = self.platforms.get("windows-x86_64") {
             return Some(("windows-x86_64", platform));
+        }
+        if let Some(platform) = self.platforms.get("windows-x86_64-nsis") {
+            return Some(("windows-x86_64-nsis", platform));
         }
         self.platforms
             .iter()
@@ -177,6 +185,36 @@ mod tests {
         assert_eq!(key, "windows-x86_64");
         assert_eq!(platform.url, "https://example.com/a.exe");
         assert_eq!(platform.signature.as_deref(), Some("abc"));
+    }
+
+    /// 风险：精确 `windows-x86_64` 缺失时，回退不能按 BTreeMap 字典序把 `-msi` 排在
+    /// `-nsis` 前面——本仓只发 NSIS，下成 MSI 后 `spawn_installer` 的 `/S` 静默参数不适用。
+    #[test]
+    fn fallback_prefers_nsis_suffix_over_lexicographic_windows_keys() {
+        let parsed: UpdateManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.2.0",
+            "platforms": {
+                "windows-x86_64-msi": { "url": "https://example.com/setup.msi", "signature": "m" },
+                "windows-x86_64-nsis": { "url": "https://example.com/setup.exe", "signature": "n" }
+            }
+        }))
+        .expect("测试清单可解析");
+        let (key, platform) = parsed.windows_platform().expect("有 Windows 条目");
+        assert_eq!(key, "windows-x86_64-nsis");
+        assert_eq!(platform.url, "https://example.com/setup.exe");
+
+        // 精确规范键存在时永远优先：线上 v0.1.1 两键同 URL，发布脚本校验的就是这个键。
+        let with_base: UpdateManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.2.0",
+            "platforms": {
+                "windows-x86_64": { "url": "https://example.com/base.exe", "signature": "b" },
+                "windows-x86_64-nsis": { "url": "https://example.com/nsis.exe", "signature": "n" }
+            }
+        }))
+        .expect("测试清单可解析");
+        let (key, platform) = with_base.windows_platform().expect("有 Windows 条目");
+        assert_eq!(key, "windows-x86_64");
+        assert_eq!(platform.url, "https://example.com/base.exe");
     }
 
     #[test]
