@@ -106,16 +106,26 @@ jobs:
           # gh 按 tag 定位草稿并以 --clobber 覆盖同名资产，--repo 显式指定避免依赖工作目录推断。
           gh release upload $env:GITHUB_REF_NAME latest.json --clobber --repo $env:GITHUB_REPOSITORY
 
-      # ── 前端资源热更包 web-assets-<version>.zip 注入位置（待签名打包切片落地后启用）──────────
-      # 位置：本步骤之后、job 末尾；仅 tag 发布执行（与上一步同条件 startsWith(github.ref,'refs/tags/')）。
-      # 首次真推 v* tag 时按顺序盯日志：
-      #   1) `Pack web assets` 与 `web-assets-<version>.zip` 摘要（version/files/bytes/treeHash/signer）
-      #   2) 打包器自检通过（raw ed25519 签名 / 树哈希 / 逐文件 BLAKE3 / 条目集合）
-      #   3) `gh release upload ... web-assets-<version>.zip --clobber` 成功
-      #   4) 既有 updater 清单：`清单已处理并写入` 与 `gh release upload latest.json --clobber`
-      # 密钥结论：资源包签名是 raw ed25519（assets-manifest.sig 为 64 字节原始签名；客户端信任锚
-      #   webview-assets/trusted-keys.json 的 publicKey 为 32 字节 hex）。TAURI_SIGNING_PRIVATE_KEY 是
-      #   rsign/minisign 加密容器（updater 专用、带密码、签名为 74 字节 ED 容器），格式不通用、不能复用；
-      #   必须新增 repo secret BAKA_ASSETS_SIGNING_KEY（64hex ed25519 种子）与 variable BAKA_ASSETS_SIGNER（信任 key id）。
-      # 未配置二者时该步骤 `exit 0` 跳过、不阻断发版。本地离线预检（不写盘、不需密钥）：
-      #   node scripts/pack-web-assets.mjs --check
+      # 前端资源热更包：pnpm build 后用 pack-assets 产出 raw ed25519 签名的 flat zip 并上传 Release。
+      # 资源包签名与 updater 的 rsign/minisign 加密容器密钥不通用，必须单独配置：
+      #   secret   BAKA_ASSETS_SIGNING_KEY = 64hex ed25519 种子
+      #   variable BAKA_ASSETS_SIGNER      = 信任 key id（对应客户端 trusted-keys.json 的 id）
+      # 二者缺一即 skip 且 exit 0，不阻断发版；仅 tag 发布执行（与上一步同条件）。
+      - name: Pack and upload web assets
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BAKA_ASSETS_SIGNING_KEY: ${{ secrets.BAKA_ASSETS_SIGNING_KEY }}
+          BAKA_ASSETS_SIGNER: ${{ vars.BAKA_ASSETS_SIGNER }}
+        run: |
+          if (-not $env:BAKA_ASSETS_SIGNING_KEY -or -not $env:BAKA_ASSETS_SIGNER) {
+            Write-Host 'skip: 未配置 BAKA_ASSETS_SIGNING_KEY 或 BAKA_ASSETS_SIGNER，跳过前端资源包签名上传'
+            exit 0
+          }
+          pnpm build
+          $version = $env:GITHUB_REF_NAME -replace '^v', ''
+          cargo run --release --manifest-path src-tauri/Cargo.toml --bin pack-assets -- --dist dist --version $version --out dist-assets --key $env:BAKA_ASSETS_SIGNING_KEY --signer $env:BAKA_ASSETS_SIGNER
+          $zip = Get-ChildItem -Path 'dist-assets' -Filter 'web-assets-*.zip' -File | Select-Object -First 1
+          if (-not $zip) { Write-Error 'pack-assets 未产出 web-assets-*.zip'; exit 1 }
+          gh release upload $env:GITHUB_REF_NAME $zip.FullName --clobber --repo $env:GITHUB_REPOSITORY
