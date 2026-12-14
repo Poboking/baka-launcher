@@ -484,7 +484,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 | 场景 | 上限 |
 |---|---|
-| 冷启动可交互 | 400 ms P95（P50 250 ms），不联网、不扫盘 |
+| 冷启动可交互 | 墙钟受 WebView2 原生初始化支配（w48 实测 spawn→可交互中位 2.47 s，窗口 build 约 1.30 s，Rust bootstrap 约 60 ms）；预算只约束自有代码段：Rust bootstrap（入口→窗口 build 前）≤100 ms、渲染器侧（timeOrigin→首帧握手）≤700 ms，WebView2 原生初始化与系统合成只报墙钟；不联网、不扫盘 |
 | 实例库首屏 | JS 启动后 120 ms；200 实例 60 fps |
 | 点击启动 → CreateProcess 调用 | 应用侧 60 ms；Windows 280–375 ms 单列 |
 | 安装 91 MB | 100 Mbps ≤12 s；1 Gbps ≤5 s；CPU 侧 ≤1.2 s |
@@ -497,9 +497,9 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 | Kotera 冷启动 | ≤1.5 s；热 ≤1 s |
 | 常驻内存 | ≤200 MB；空闲 CPU <0.5% |
 
-- **自更新只查不装**（2026-12-11 裁定）：首帧之后 90 s 静默查一次、24 小时最多一次、失败静默；查到新版本只点一颗红点，下载与安装仍要玩家点。冷启动路径本身依旧零网络——"不联网"约束的是到窗口可交互的那 400 ms，不是启动之后永远不碰网。
+- **自更新只查不装**（2026-12-11 裁定）：首帧之后 90 s 静默查一次、24 小时最多一次、失败静默；查到新版本只点一颗红点，下载与安装仍要玩家点。冷启动路径本身依旧零网络——"不联网"约束的是到窗口可交互的启动段，不是启动之后永远不碰网。
 
-测量：`tracing` span + `BAKA_PERF=1` JSON；criterion 基准；`tools/perf.ps1` 冷启动 20 次取 P50/P95。预算不设 CI 门禁，按发布前读数验收。
+测量：`BAKA_PERF=1` 启动分段（Rust `[perf] rust` 与前端 `[perf] fe` 行经既有 stderr 输出，`tools/perf-startup.mjs` 采集墙钟与 IPC）；criterion 基准；`tools/perf.ps1` 冷启动 20 次取 P50/P95。预算不设 CI 门禁，按发布前读数验收。
 
 包体口径（`pnpm build` 2026-12-11 晚，单主包曾压到 249.79 / 250 KB 贴顶）：按校验和可分性拆，不按目录拆。`vendor-react` 217.89 KB（gzip 67.61）、主包 30.65 KB（gzip 11.54）、`vendor-tauri` 4.61、`vendor` 3.61、`tone`/`format` 合计 0.92，首屏 JS 合计 **257.7 KB / gzip 83.2 KB**，剩余量给业务代码而不是给 React。判据是"改一行业务代码不能让 React 那份缓存失效"，不是"总数越小越好"——总量受框架本身支配，压总量只能靠少写功能。
 
