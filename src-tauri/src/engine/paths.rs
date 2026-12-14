@@ -49,6 +49,9 @@ pub const PROJECT_STAGING_DIR: &str = "project-staging";
 /// 在线安装暂存（`launcher/install/{taskId}/`）：下载包与解压源都在这里，
 /// 基座提交后由 overlay 任务整个删掉；失败/取消也删，不产生半个实例。
 pub const INSTALL_DIR: &str = "install";
+/// 自更新安装包归档根（`launcher/updates/{version}/`）：留档供回滚，状态文件同级。
+pub const UPDATES_DIR: &str = "updates";
+pub const UPDATE_STATE_FILE: &str = "update-state.json";
 
 pub const GAME_SUBDIR: &str = "game";
 pub const LOGS_SUBDIR: &str = "logs";
@@ -334,6 +337,7 @@ impl LauncherLayout {
             self.project_staging_root(),
             self.install_root(),
             self.workshop_dir(),
+            self.updates_dir(),
         ] {
             std::fs::create_dir_all(&dir)
                 .map_err(|e| crate::core::error::io_failure("创建启动器目录", &dir, &e))?;
@@ -470,6 +474,24 @@ impl LauncherLayout {
             return Err(escape("安装任务 id 形状非法", format!("taskId={task_id}")));
         }
         Ok(self.install_root().join(task_id))
+    }
+
+    /// 自更新归档根：`updates/`（安装包按版本留档，回滚从这里取）。
+    pub fn updates_dir(&self) -> PathBuf {
+        self.root.join(UPDATES_DIR)
+    }
+
+    /// 自更新状态文件：`updates/update-state.json`（跳过版本 / 源记忆 / 清单缓存 / 归档台账）。
+    pub fn update_state_file(&self) -> PathBuf {
+        self.updates_dir().join(UPDATE_STATE_FILE)
+    }
+
+    /// 某个版本的归档目录：`updates/{version}/`（version 先过单段名字闸）。
+    pub fn update_version_dir(&self, version: &str) -> LauncherResult<PathBuf> {
+        if !valid_component(version) {
+            return Err(escape("更新版本号形状非法", format!("version={version}")));
+        }
+        Ok(self.updates_dir().join(version))
     }
 
     /// 实例根。**id 必须先过形状闸**——这是"用户输入不参与拼路径"的唯一执行点。

@@ -38,6 +38,7 @@ pub mod store;
 pub mod tasks;
 pub mod transaction;
 pub mod trust;
+pub mod update;
 pub mod workshop;
 
 #[cfg(test)]
@@ -178,6 +179,8 @@ pub struct LauncherHost {
     pub games: Arc<dyn GameCatalog>,
     /// 进程容器工厂：Engine 只认端口，不知道 Job Object。
     pub containment: Arc<dyn ContainmentFactory>,
+    /// 启动器自更新状态机（多源拉取 / 下载 / 验签 / 安装闸门 / 回滚）。
+    pub update: Arc<update::UpdateManager>,
 }
 
 impl LauncherHost {
@@ -203,6 +206,7 @@ impl LauncherHost {
         games: Arc<dyn GameCatalog>,
         containment: Arc<dyn ContainmentFactory>,
     ) -> Arc<Self> {
+        let update = update::UpdateManager::new(layout.clone(), emit.clone());
         Arc::new(Self {
             layout,
             emit,
@@ -214,6 +218,7 @@ impl LauncherHost {
             catalog_refresh: Arc::new(AtomicBool::new(false)),
             games,
             containment,
+            update,
         })
     }
 

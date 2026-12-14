@@ -1,0 +1,857 @@
+//! 启动器自更新后端：多源清单拉取、可取消/可续传下载、keyring 验签、
+//! 安装前运行实例闸门、版本跳过与归档回滚。
+//!
+//! 边界：
+//! - 本模块在 `engine` 层，不认识 Tauri 命令面；命令适配在 `host/commands/update.rs`；
+//! - 不写死任何游戏名，也不接受任意目标路径：安装包只落 `layout.updates_dir()`；
+//! - 安装 / 回滚前必须过 `prepare_install` / `prepare_rollback` 的 live 实例闸门，
+//!   有 running/starting/stopping 实例时返回稳定码 `update.blocked_running`，绝不杀进程；
+//! - 下载完成后必须经 keyring 验签才进 `ready`，没有「验不过也装」的旁路。
+
+pub mod keyring;
+pub mod manifest;
+pub mod store;
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::core::error::{internal, LauncherErrorDto, LauncherResult};
+use crate::engine::download;
+use crate::engine::paths::LauncherLayout;
+use crate::engine::process::{self, ProcessStatusDto};
+use crate::engine::{unix_ms, EmitFn, LauncherHost};
+
+use keyring::UpdateKeyring;
+use manifest::{compare_versions, decide, OfferDecision, UpdateManifest};
+use store::{ArchivedPackage, UpdateStoreData};
+
+/// 前端事件名，payload 与 [`UpdateStateDto`] 同形。
+pub const EVENT_UPDATE: &str = "baka:update";
+
+/// 官方清单地址（tauri updater 同款）。
+const MANIFEST_URL: &str =
+    "https://github.com/Poboking/baka-launcher/releases/latest/download/latest.json";
+/// 境内镜像前缀表：拼在原始 URL 前；新增镜像只改这张表。
+const MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];
+/// 单源请求超时；多源竞速总预算。
+const SOURCE_TIMEOUT: Duration = Duration::from_secs(5);
+const RACE_BUDGET: Duration = Duration::from_secs(10);
+/// 下载进度事件节流（约 10 Hz）。
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
+
+/* ------------------------------- DTO ------------------------------- */
+
+/// `launcher_update_check` 返回；phase 取值 current / available / blocked。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateCheckDto {
+    pub phase: String,
+    pub current_version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<LauncherErrorDto>,
+}
+
+/// `launcher_update_state` / 下载 / 取消 / 跳过 / 安装 / 回滚返回，也是事件 payload。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateStateDto {
+    pub phase: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub received: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_version: Option<String>,
+    pub can_rollback: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<LauncherErrorDto>,
+}
+
+impl Default for UpdateStateDto {
+    fn default() -> Self {
+        Self {
+            phase: "idle".to_string(),
+            version: None,
+            received: 0,
+            total: None,
+            percent: None,
+            skip_version: None,
+            can_rollback: false,
+            source: None,
+            error: None,
+        }
+    }
+}
+
+/* ------------------------------- 管理器 ------------------------------- */
+
+struct Inner {
+    state: UpdateStateDto,
+    current_version: String,
+    /// 本次待下载的清单（check 判定 available 后缓存）。
+    available: Option<UpdateManifest>,
+    available_source: Option<String>,
+    store: UpdateStoreData,
+    downloading: bool,
+    last_progress_emit: Instant,
+}
+
+/// 自更新状态机：进程内单例，由 `LauncherHost` 持有。
+pub struct UpdateManager {
+    layout: LauncherLayout,
+    emit: EmitFn,
+    keyring: UpdateKeyring,
+    inner: Mutex<Inner>,
+    /// 当前下载任务的取消标记（`engine::download` 在块边界轮询）。
+    cancel: AtomicBool,
+}
+
+impl UpdateManager {
+    pub fn new(layout: LauncherLayout, emit: EmitFn) -> Arc<Self> {
+        let store = store::load(&layout).unwrap_or_else(|err| {
+            eprintln!("[launcher] 更新状态读取失败，按空态启动：{}", err.message);
+            UpdateStoreData::fresh()
+        });
+        let can_rollback = compute_can_rollback(&layout, &store, "");
+        let state = UpdateStateDto {
+            skip_version: store.skip_version.clone(),
+            can_rollback,
+            ..UpdateStateDto::default()
+        };
+        Arc::new(Self {
+            layout,
+            emit,
+            keyring: UpdateKeyring::builtin(),
+            inner: Mutex::new(Inner {
+                state,
+                current_version: String::new(),
+                available: None,
+                available_source: None,
+                store,
+                downloading: false,
+                last_progress_emit: Instant::now(),
+            }),
+            cancel: AtomicBool::new(false),
+        })
+    }
+
+    /// 启动时由 bootstrap 写入 `app.package_info().version`，不写死常量。
+    pub fn set_current_version(&self, version: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.current_version = version.to_string();
+        inner.state.can_rollback =
+            compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
+    }
+
+    pub fn snapshot(&self) -> UpdateStateDto {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut dto = inner.state.clone();
+        dto.skip_version = inner.store.skip_version.clone();
+        dto.can_rollback = compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
+        dto
+    }
+
+    fn emit_state(&self) {
+        let dto = self.snapshot();
+        if let Ok(value) = serde_json::to_value(&dto) {
+            (self.emit)(EVENT_UPDATE, value);
+        }
+    }
+
+    /* ------------------------------- 检查 ------------------------------- */
+
+    pub async fn check(
+        &self,
+        force: bool,
+        current_version: &str,
+    ) -> LauncherResult<UpdateCheckDto> {
+        self.set_current_version(current_version);
+        let now = unix_ms();
+
+        // 1) 非 force 且缓存新鲜：直接用缓存，冷启动不敲网。
+        let cached = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if !force && store::manifest_cache_fresh(&inner.store, now) {
+                inner
+                    .store
+                    .manifest
+                    .clone()
+                    .zip(inner.store.last_source.clone())
+            } else {
+                None
+            }
+        };
+
+        let fetched = if let Some((manifest, source)) = cached {
+            Ok((manifest, source))
+        } else {
+            let last_source = {
+                let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner.store.last_source.clone()
+            };
+            match fetch_manifest_race(last_source.as_deref()).await {
+                Ok(hit) => Ok(hit),
+                Err(network_err) => {
+                    // 网络全挂：有过期缓存就兜底离线判定；没有就结构化 blocked + error。
+                    let stale = {
+                        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        inner
+                            .store
+                            .manifest
+                            .clone()
+                            .zip(inner.store.last_source.clone())
+                    };
+                    match stale {
+                        Some((manifest, source)) => {
+                            eprintln!(
+                                "[launcher] 更新源全部失败，使用过期缓存：{}",
+                                network_err.message
+                            );
+                            Ok((manifest, source))
+                        }
+                        None => {
+                            return Ok(UpdateCheckDto {
+                                phase: "blocked".to_string(),
+                                current_version: current_version.to_string(),
+                                version: None,
+                                notes: None,
+                                source: None,
+                                error: Some(network_err),
+                            });
+                        }
+                    }
+                }
+            }
+        };
+
+        let (manifest, source) = fetched?;
+        let cohort_id = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let cohort = store::ensure_cohort_id(&mut inner.store);
+            inner.store.last_source = Some(source.clone());
+            inner.store.last_check_at = Some(now as u64);
+            inner.store.manifest = Some(manifest.clone());
+            inner.store.manifest_fetched_at = Some(now as u64);
+            if let Err(err) = store::save(&self.layout, &inner.store) {
+                eprintln!("[launcher] 更新状态落盘失败：{}", err.message);
+            }
+            cohort
+        };
+
+        let decision = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            decide(
+                &manifest,
+                current_version,
+                &cohort_id,
+                inner.store.skip_version.as_deref(),
+            )
+        };
+
+        let phase = match decision {
+            OfferDecision::Available => "available",
+            OfferDecision::Current => "current",
+            OfferDecision::Blocked => "blocked",
+        };
+
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.state.version = Some(manifest.version.clone());
+            inner.state.source = Some(source.clone());
+            inner.state.skip_version = inner.store.skip_version.clone();
+            inner.state.can_rollback =
+                compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
+            if !inner.downloading {
+                match decision {
+                    OfferDecision::Available => {
+                        inner.available = Some(manifest.clone());
+                        inner.available_source = Some(source.clone());
+                        if matches!(inner.state.phase.as_str(), "idle" | "failed") {
+                            inner.state.phase = "idle".to_string();
+                            inner.state.error = None;
+                        }
+                    }
+                    OfferDecision::Current | OfferDecision::Blocked => {
+                        inner.available = None;
+                    }
+                }
+            }
+        }
+        self.emit_state();
+
+        Ok(UpdateCheckDto {
+            phase: phase.to_string(),
+            current_version: current_version.to_string(),
+            version: Some(manifest.version),
+            notes: manifest.notes,
+            source: Some(source),
+            error: None,
+        })
+    }
+
+    /* ------------------------------- 下载 ------------------------------- */
+
+    /// 开始 / 继续下载；已在下载或已 ready 时幂等返回当前状态。
+    pub fn start_download(self: &Arc<Self>) -> LauncherResult<UpdateStateDto> {
+        let target = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.downloading {
+                return Ok(inner.state.clone());
+            }
+            if inner.state.phase == "ready" {
+                if let Some(version) = inner.state.version.clone() {
+                    if let Some(pkg) = inner.store.archived.get(&version) {
+                        if pkg.verified
+                            && self
+                                .layout
+                                .update_version_dir(&version)
+                                .map(|dir| dir.join(&pkg.file).is_file())
+                                .unwrap_or(false)
+                        {
+                            return Ok(inner.state.clone());
+                        }
+                    }
+                }
+            }
+            let manifest = inner
+                .available
+                .clone()
+                .or_else(|| inner.store.manifest.clone())
+                .ok_or_else(|| internal("没有可下载的更新清单"))?;
+            let (_, platform) = manifest
+                .windows_platform()
+                .ok_or_else(|| internal("清单缺少 Windows 平台条目"))?;
+            let version = manifest.version.clone();
+            let dir = self.layout.update_version_dir(&version)?;
+            std::fs::create_dir_all(&dir)
+                .map_err(|err| crate::core::error::io_failure("创建更新目录", &dir, &err))?;
+            let file_name = safe_file_name(&platform.url);
+            let dest = dir.join(&file_name);
+            if dest.exists() {
+                let verified = inner
+                    .store
+                    .archived
+                    .get(&version)
+                    .map(|pkg| pkg.verified)
+                    .unwrap_or(false);
+                if verified {
+                    inner.state.phase = "ready".to_string();
+                    inner.state.version = Some(version.clone());
+                    inner.state.can_rollback =
+                        compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
+                    return Ok(inner.state.clone());
+                }
+                // 未验签的残留包不能续用：删掉重下（.part 由 downloader 自己管理）。
+                let _ = std::fs::remove_file(&dest);
+                let _ = std::fs::remove_file(dest.with_extension("part"));
+            }
+            self.cancel.store(false, Ordering::SeqCst);
+            inner.downloading = true;
+            inner.state.phase = "downloading".to_string();
+            inner.state.version = Some(version.clone());
+            inner.state.received = 0;
+            inner.state.total = None;
+            inner.state.percent = None;
+            inner.state.error = None;
+            inner.state.source = inner
+                .available_source
+                .clone()
+                .or_else(|| inner.store.last_source.clone());
+            (
+                version,
+                platform.url.clone(),
+                platform.signature.clone(),
+                dest,
+            )
+        };
+
+        let (version, url, signature, dest) = target;
+        let manager = self.clone();
+        tauri::async_runtime::spawn(async move {
+            manager.run_download(version, url, signature, dest).await;
+        });
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    async fn run_download(
+        self: Arc<Self>,
+        version: String,
+        url: String,
+        signature: Option<String>,
+        dest: PathBuf,
+    ) {
+        let client = match crate::engine::install::client() {
+            Ok(client) => client,
+            Err(err) => {
+                self.fail_download(&version, err);
+                return;
+            }
+        };
+        let progress = {
+            let manager = self.clone();
+            move |done: u64, total: u64| manager.on_progress(done, total)
+        };
+        let result = download::download(&client, &url, &dest, None, &self.cancel, &progress).await;
+
+        match result {
+            Ok(report) => {
+                self.set_phase("verifying", Some(&version), None, None);
+                let bytes = match std::fs::read(&dest) {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        self.fail_download(
+                            &version,
+                            crate::core::error::io_failure("读取安装包", &dest, &err),
+                        );
+                        return;
+                    }
+                };
+                let signature = signature.unwrap_or_default();
+                match self.keyring.verify(&bytes, &signature) {
+                    Ok(signer) => {
+                        let size = bytes.len() as u64;
+                        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        inner.store.archived.insert(
+                            version.clone(),
+                            ArchivedPackage {
+                                file: dest
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| "setup.exe".to_string()),
+                                signature: Some(signature),
+                                verified: true,
+                                size,
+                                downloaded_at: unix_ms() as u64,
+                            },
+                        );
+                        if let Err(err) = store::save(&self.layout, &inner.store) {
+                            eprintln!("[launcher] 更新归档台账落盘失败：{}", err.message);
+                        }
+                        inner.downloading = false;
+                        inner.state.phase = "ready".to_string();
+                        inner.state.version = Some(version.clone());
+                        inner.state.received = size;
+                        inner.state.total = Some(size);
+                        inner.state.percent = Some(100);
+                        inner.state.error = None;
+                        inner.state.can_rollback = compute_can_rollback(
+                            &self.layout,
+                            &inner.store,
+                            &inner.current_version,
+                        );
+                        drop(inner);
+                        self.emit_state();
+                        eprintln!(
+                            "[launcher] 更新包验签通过（signer={signer}，version={version}）"
+                        );
+                    }
+                    Err(err) => {
+                        // 验签失败：文件留在盘上供排查，但 verified=false，安装闸门必拒。
+                        self.fail_download(&version, err);
+                    }
+                }
+                let _ = report;
+            }
+            Err(err) => {
+                if err.code == "LAUNCHER_TASK_CANCELLED" {
+                    let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    inner.downloading = false;
+                    inner.state.phase = "idle".to_string();
+                    inner.state.error = None;
+                    drop(inner);
+                    self.emit_state();
+                } else {
+                    self.fail_download(&version, err);
+                }
+            }
+        }
+    }
+
+    fn fail_download(&self, version: &str, error: LauncherErrorDto) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.downloading = false;
+        inner.state.phase = "failed".to_string();
+        inner.state.version = Some(version.to_string());
+        inner.state.error = Some(error);
+        drop(inner);
+        self.emit_state();
+    }
+
+    fn set_phase(
+        &self,
+        phase: &str,
+        version: Option<&str>,
+        received: Option<u64>,
+        total: Option<u64>,
+    ) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.state.phase = phase.to_string();
+        if let Some(version) = version {
+            inner.state.version = Some(version.to_string());
+        }
+        if let Some(received) = received {
+            inner.state.received = received;
+        }
+        if let Some(total) = total {
+            inner.state.total = Some(total);
+        }
+        drop(inner);
+        self.emit_state();
+    }
+
+    fn on_progress(&self, done: u64, total: u64) {
+        let should_emit = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.state.received = done;
+            if total > 0 {
+                inner.state.total = Some(total);
+                inner.state.percent = Some(((done as u128 * 100 / total as u128) as u32).min(100));
+            }
+            let now = Instant::now();
+            let due = now.duration_since(inner.last_progress_emit) >= PROGRESS_EMIT_INTERVAL;
+            if due {
+                inner.last_progress_emit = now;
+            }
+            due
+        };
+        if should_emit {
+            self.emit_state();
+        }
+    }
+
+    pub fn cancel(&self) -> UpdateStateDto {
+        self.cancel.store(true, Ordering::SeqCst);
+        self.emit_state();
+        self.snapshot()
+    }
+
+    /* ------------------------------- 跳过 ------------------------------- */
+
+    pub fn skip(&self, version: String) -> LauncherResult<UpdateStateDto> {
+        if !valid_version_token(&version) {
+            return Err(internal("版本号形状非法").detail(version));
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.store.skip_version = Some(version.clone());
+        if let Err(err) = store::save(&self.layout, &inner.store) {
+            return Err(err);
+        }
+        inner.state.skip_version = Some(version.clone());
+        if !inner.downloading
+            && inner
+                .available
+                .as_ref()
+                .map(|manifest| manifest.version == version)
+                .unwrap_or(false)
+        {
+            inner.available = None;
+            inner.state.phase = "idle".to_string();
+            inner.state.version = None;
+            inner.state.percent = None;
+            inner.state.error = None;
+        }
+        drop(inner);
+        self.emit_state();
+        Ok(self.snapshot())
+    }
+
+    /* ------------------------------- 安装 / 回滚 ------------------------------- */
+
+    /// 安装前闸门：有 live 实例（running/starting/stopping）一律拒绝，返回稳定码。
+    /// 绝不在有游戏进程时退出 / 杀进程。
+    pub fn prepare_install(&self, host: &LauncherHost) -> LauncherResult<PathBuf> {
+        let live = live_instance_count(&process::list(host));
+        if live > 0 {
+            return Err(blocked_running_error(live));
+        }
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.state.phase != "ready" {
+            return Err(internal("更新包尚未下载完成或未通过验签，不能安装"));
+        }
+        let version = inner
+            .state
+            .version
+            .clone()
+            .ok_or_else(|| internal("缺少待安装版本号"))?;
+        let pkg = inner
+            .store
+            .archived
+            .get(&version)
+            .filter(|pkg| pkg.verified)
+            .ok_or_else(|| internal("安装包未通过验签，不能安装"))?;
+        let path = self.layout.update_version_dir(&version)?.join(&pkg.file);
+        if !path.is_file() {
+            return Err(internal("安装包文件缺失").detail(path.display().to_string()));
+        }
+        Ok(path)
+    }
+
+    /// 回滚到上一版：同样先过 live 闸门，再选已归档、已验签、非当前版本的最高版本。
+    pub fn prepare_rollback(&self, host: &LauncherHost) -> LauncherResult<PathBuf> {
+        let live = live_instance_count(&process::list(host));
+        if live > 0 {
+            return Err(blocked_running_error(live));
+        }
+        let candidate = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let current = inner.current_version.clone();
+            inner
+                .store
+                .archived
+                .iter()
+                .filter(|(version, pkg)| {
+                    pkg.verified && version.as_str() != current.as_str() && {
+                        self.layout
+                            .update_version_dir(version)
+                            .map(|dir| dir.join(&pkg.file).is_file())
+                            .unwrap_or(false)
+                    }
+                })
+                .max_by(|(a, _), (b, _)| compare_versions(a, b))
+                .map(|(version, pkg)| (version.clone(), pkg.clone()))
+        };
+        let Some((version, pkg)) = candidate else {
+            return Err(internal("没有可回滚的已归档版本"));
+        };
+        let path = self.layout.update_version_dir(&version)?.join(&pkg.file);
+        let bytes = std::fs::read(&path)
+            .map_err(|err| crate::core::error::io_failure("读取回滚安装包", &path, &err))?;
+        // 回滚前复验：归档后文件被替换 / 损坏也不能装。
+        self.keyring
+            .verify(&bytes, pkg.signature.as_deref().unwrap_or(""))?;
+        Ok(path)
+    }
+}
+
+/* ------------------------------- 纯函数 / 辅助 ------------------------------- */
+
+/// live 实例数：running / starting / stopping 都算（starting/stopping 随时会变成 running）。
+pub fn live_instance_count(statuses: &[ProcessStatusDto]) -> usize {
+    statuses
+        .iter()
+        .filter(|status| matches!(status.state.as_str(), "running" | "starting" | "stopping"))
+        .count()
+}
+
+/// 安装闸门错误：稳定 code `update.blocked_running`，前端按 code 取文案。
+pub fn blocked_running_error(count: usize) -> LauncherErrorDto {
+    LauncherErrorDto {
+        code: "update.blocked_running".to_string(),
+        message: "update.blocked_running".to_string(),
+        detail: Some(format!("liveInstances={count}")),
+        retryable: false,
+    }
+}
+
+fn compute_can_rollback(layout: &LauncherLayout, store: &UpdateStoreData, current: &str) -> bool {
+    store.archived.iter().any(|(version, pkg)| {
+        pkg.verified
+            && version.as_str() != current
+            && layout
+                .update_version_dir(version)
+                .map(|dir| dir.join(&pkg.file).is_file())
+                .unwrap_or(false)
+    })
+}
+
+fn valid_version_token(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= 64
+        && !raw.contains('/')
+        && !raw.contains('\\')
+        && !raw.contains('\0')
+        && !raw.contains("..")
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+'))
+}
+
+/// 从下载 URL 取安全文件名：先 percent-decode，再只留字母数字与 `.-_`，其余替换为 `_`；
+/// 无扩展名给默认名。
+fn safe_file_name(url: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let raw = path.rsplit('/').next().unwrap_or("");
+    let decoded = percent_decode(raw);
+    let cleaned: String = decoded
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches('.').to_string();
+    if cleaned.is_empty() || !cleaned.contains('.') {
+        "setup.exe".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// 最小 percent-decode（`%20` → 空格）；非法转义原样保留，不引入 url crate。
+fn percent_decode(input: &str) -> String {
+    fn hex_value(byte: u8) -> Option<u8> {
+        match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            b'A'..=b'F' => Some(byte - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && hex_value(bytes[index + 1]).is_some()
+            && hex_value(bytes[index + 2]).is_some()
+        {
+            let high = hex_value(bytes[index + 1]).unwrap_or(0);
+            let low = hex_value(bytes[index + 2]).unwrap_or(0);
+            out.push(high * 16 + low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn candidate_urls(last_source: Option<&str>) -> Vec<String> {
+    let mut urls = vec![MANIFEST_URL.to_string()];
+    for prefix in MIRROR_PREFIXES {
+        urls.push(format!("{prefix}{MANIFEST_URL}"));
+    }
+    if let Some(last) = last_source {
+        if let Some(position) = urls.iter().position(|url| url == last) {
+            let hit = urls.remove(position);
+            urls.insert(0, hit);
+        }
+    }
+    urls
+}
+
+async fn fetch_manifest_race(
+    last_source: Option<&str>,
+) -> LauncherResult<(UpdateManifest, String)> {
+    let client = reqwest::Client::builder()
+        .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
+        .timeout(SOURCE_TIMEOUT)
+        .build()
+        .map_err(|err| internal("创建更新清单客户端失败").detail(err.to_string()))?;
+    let urls = candidate_urls(last_source);
+    let mut futures: Vec<
+        Pin<Box<dyn Future<Output = LauncherResult<(UpdateManifest, String)>> + Send>>,
+    > = Vec::new();
+    for url in urls {
+        let client = client.clone();
+        futures.push(Box::pin(async move { fetch_manifest(&client, &url).await }));
+    }
+    let raced = tokio::time::timeout(RACE_BUDGET, futures_util::future::select_ok(futures)).await;
+    match raced {
+        Ok(Ok((hit, _remaining))) => Ok(hit),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err(internal("更新源竞速总超时（10s）")),
+    }
+}
+
+async fn fetch_manifest(
+    client: &reqwest::Client,
+    url: &str,
+) -> LauncherResult<(UpdateManifest, String)> {
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| internal("更新清单拉取失败").detail(format!("{url}：{err}")))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(internal("更新清单拉取失败").detail(format!("{url} 返回 HTTP {status}")));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|err| internal("更新清单读取失败").detail(err.to_string()))?;
+    let manifest: UpdateManifest = serde_json::from_slice(&bytes)
+        .map_err(|err| internal("更新清单解析失败").detail(format!("{url}：{err}")))?;
+    if manifest.version.is_empty() || manifest.windows_platform().is_none() {
+        return Err(internal("更新清单缺少版本号或 Windows 平台条目").detail(url.to_string()));
+    }
+    Ok((manifest, url.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn status(state: &str) -> ProcessStatusDto {
+        ProcessStatusDto {
+            instance_id: "inst-1".to_string(),
+            state: state.to_string(),
+            pid: None,
+            session_id: None,
+            started_at: None,
+            elapsed_ms: 0,
+            exit_code: None,
+            exit_reason: None,
+            last_error: None,
+        }
+    }
+
+    /// 风险：有游戏实例在跑时 install 被放行，更新器退出进程会连带杀掉游戏。
+    #[test]
+    fn install_gate_counts_live_states_only() {
+        let statuses = vec![
+            status("running"),
+            status("starting"),
+            status("stopping"),
+            status("exited"),
+            status("idle"),
+            status("crashed"),
+        ];
+        assert_eq!(live_instance_count(&statuses), 3);
+        let err = blocked_running_error(3);
+        assert_eq!(err.code, "update.blocked_running");
+        assert!(!err.retryable);
+    }
+
+    #[test]
+    fn safe_file_name_sanitizes_url() {
+        assert_eq!(
+            safe_file_name("https://example.com/dl/Baka%20Launcher_0.2.0_x64-setup.exe?x=1"),
+            "Baka_Launcher_0.2.0_x64-setup.exe"
+        );
+        assert_eq!(safe_file_name("https://example.com/dl/"), "setup.exe");
+    }
+
+    #[test]
+    fn candidate_urls_put_last_hit_first() {
+        let last = format!("https://ghfast.top/{MANIFEST_URL}");
+        let urls = candidate_urls(Some(&last));
+        assert_eq!(urls[0], last);
+        assert!(urls.iter().any(|u| u.starts_with("https://github.com/")));
+        assert!(urls.iter().any(|u| u.starts_with("https://gh-proxy.com/")));
+    }
+}
