@@ -730,21 +730,7 @@ impl UpdateManager {
         let candidate = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let current = inner.current_version.clone();
-            let selected = inner
-                .store
-                .archived
-                .iter()
-                .filter(|(version, pkg)| {
-                    pkg.verified && version.as_str() != current.as_str() && {
-                        self.layout
-                            .update_version_dir(version)
-                            .map(|dir| dir.join(&pkg.file).is_file())
-                            .unwrap_or(false)
-                    }
-                })
-                .max_by(|(a, _), (b, _)| compare_versions(a, b))
-                .map(|(version, pkg)| (version.clone(), pkg.clone()));
-            match selected {
+            match select_rollback_candidate(&self.layout, &inner.store, &current) {
                 Some(candidate) => candidate,
                 None => {
                     // 无候选是玩家可理解的终态（无归档 / 未验签 / 无历史版 / 文件缺失），
@@ -858,8 +844,48 @@ pub fn rollback_unavailable_error(reason: &str) -> LauncherErrorDto {
     }
 }
 
-/// 回滚无候选时的机器可读原因（只进技术详情）；判定口径与 `prepare_rollback` 的候选过滤一致。
-/// 优先级：无归档 → 非当前归档未验签 → 只有当前版本 → 已验签非当前条目文件缺失。
+/// 待安装目标版本：清单声明的本次更新版本。该版本的归档是「待装包」，
+/// 不是历史回滚目标；与运行中 `current` 一样排除出回滚候选，避免玩家点回滚装回待装包本身。
+fn pending_install_version(store: &UpdateStoreData) -> Option<&str> {
+    store.manifest.as_ref().map(|manifest| manifest.version.as_str())
+}
+
+/// 回滚候选统一口径：已验签、非当前运行版、非本次待安装目标版、归档文件在盘。
+fn is_rollback_candidate(
+    layout: &LauncherLayout,
+    store: &UpdateStoreData,
+    version: &str,
+    pkg: &ArchivedPackage,
+    current: &str,
+) -> bool {
+    if !pkg.verified || version == current {
+        return false;
+    }
+    if pending_install_version(store).is_some_and(|pending| pending == version) {
+        return false;
+    }
+    layout
+        .update_version_dir(version)
+        .map(|dir| dir.join(&pkg.file).is_file())
+        .unwrap_or(false)
+}
+
+/// 选出可回滚的最高历史版本；`None` 表示没有合格候选（当前版 / 待装包都不算历史版本）。
+fn select_rollback_candidate(
+    layout: &LauncherLayout,
+    store: &UpdateStoreData,
+    current: &str,
+) -> Option<(String, ArchivedPackage)> {
+    store
+        .archived
+        .iter()
+        .filter(|(version, pkg)| is_rollback_candidate(layout, store, version, pkg, current))
+        .max_by(|(a, _), (b, _)| compare_versions(a, b))
+        .map(|(version, pkg)| (version.clone(), pkg.clone()))
+}
+
+/// 回滚无候选时的机器可读原因（只进技术详情）；判定口径与 [`select_rollback_candidate`] 一致。
+/// 优先级：无归档 → 没有历史版本（只剩当前版 / 待装包）→ 历史归档未验签 → 历史归档文件缺失。
 fn rollback_unavailable_reason(
     layout: &LauncherLayout,
     store: &UpdateStoreData,
@@ -868,23 +894,20 @@ fn rollback_unavailable_reason(
     if store.archived.is_empty() {
         return "no_archive";
     }
-    if store
+    let pending = pending_install_version(store);
+    let history: Vec<(&String, &ArchivedPackage)> = store
         .archived
         .iter()
-        .any(|(version, pkg)| version.as_str() != current && !pkg.verified)
-    {
-        return "unverified";
-    }
-    let has_other_version = store
-        .archived
-        .iter()
-        .any(|(version, _)| version.as_str() != current);
-    if !has_other_version {
+        .filter(|(version, _)| version.as_str() != current && pending != Some(version.as_str()))
+        .collect();
+    if history.is_empty() {
         return "no_previous_version";
     }
-    let missing_verified_file = store.archived.iter().any(|(version, pkg)| {
-        version.as_str() != current
-            && pkg.verified
+    if history.iter().any(|(_, pkg)| !pkg.verified) {
+        return "unverified";
+    }
+    let missing_verified_file = history.iter().any(|(version, pkg)| {
+        pkg.verified
             && !layout
                 .update_version_dir(version)
                 .map(|dir| dir.join(&pkg.file).is_file())
@@ -893,19 +916,12 @@ fn rollback_unavailable_reason(
     if missing_verified_file {
         return "archive_file_missing";
     }
-    // 理论不可达：非当前已验签条目文件都在时候选必非空；兜底归为文件缺失。
+    // 理论不可达：历史已验签条目文件都在时候选必非空；兜底归为文件缺失。
     "archive_file_missing"
 }
 
 fn compute_can_rollback(layout: &LauncherLayout, store: &UpdateStoreData, current: &str) -> bool {
-    store.archived.iter().any(|(version, pkg)| {
-        pkg.verified
-            && version.as_str() != current
-            && layout
-                .update_version_dir(version)
-                .map(|dir| dir.join(&pkg.file).is_file())
-                .unwrap_or(false)
-    })
+    select_rollback_candidate(layout, store, current).is_some()
 }
 
 fn valid_version_token(raw: &str) -> bool {
@@ -1254,5 +1270,67 @@ mod tests {
         assert!(current.snapshot().version.is_none());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 风险：回滚候选把「刚下载完、待安装的同版本包」也算作上一版，
+    /// 玩家点回滚会装回那个待装包本身，而不是真正的历史版本。
+    #[test]
+    fn rollback_candidate_excludes_pending_install_archive() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-rollback-pending-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+
+        let mut store = UpdateStoreData::fresh();
+        store.manifest = Some(manifest_for_test("0.2.0", Some(100)));
+
+        // 待安装包 0.2.0：已验签、文件在盘、版本高于当前，但它是清单目标，必须排除。
+        let pending_dir = layout.update_version_dir("0.2.0").unwrap();
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        std::fs::write(pending_dir.join("setup-0.2.0.exe"), b"pending").unwrap();
+        store.archived.insert(
+            "0.2.0".to_string(),
+            ArchivedPackage {
+                file: "setup-0.2.0.exe".to_string(),
+                signature: Some("sig".to_string()),
+                verified: true,
+                size: 7,
+                downloaded_at: 1,
+            },
+        );
+
+        // 真正的历史版本 0.1.5。
+        let old_dir = layout.update_version_dir("0.1.5").unwrap();
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(old_dir.join("setup-0.1.5.exe"), b"old").unwrap();
+        store.archived.insert(
+            "0.1.5".to_string(),
+            ArchivedPackage {
+                file: "setup-0.1.5.exe".to_string(),
+                signature: Some("sig".to_string()),
+                verified: true,
+                size: 3,
+                downloaded_at: 1,
+            },
+        );
+
+        let selected = select_rollback_candidate(&layout, &store, "0.1.6")
+            .expect("存在历史版本 0.1.5 时应选出候选");
+        assert_eq!(selected.0, "0.1.5", "待装包 0.2.0 不得成为回滚目标");
+        assert!(compute_can_rollback(&layout, &store, "0.1.6"));
+
+        // 只剩待装包、没有历史版时不得判定可回滚：这正是旧实现误判的场景。
+        let mut only_pending = store.clone();
+        only_pending.archived.remove("0.1.5");
+        assert!(select_rollback_candidate(&layout, &only_pending, "0.1.6").is_none());
+        assert!(!compute_can_rollback(&layout, &only_pending, "0.1.6"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
