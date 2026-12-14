@@ -48,7 +48,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
 const REPO = path.resolve(path.dirname(SELF), '..');
@@ -96,7 +96,7 @@ function argv() {
   return out;
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * 读会话：`prefer` 是 'web' | 'shell'。
@@ -137,7 +137,7 @@ function writeSession(value) {
   fs.writeFileSync(file, JSON.stringify(value, null, 2));
 }
 
-async function cdpTargets(port) {
+export async function cdpTargets(port) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(1500) });
     return await res.json();
@@ -147,7 +147,7 @@ async function cdpTargets(port) {
 }
 
 /** `match` 命中 url / title / label 任一段即可：多窗口时用它指定挂哪个。 */
-async function pageTarget(port, match) {
+export async function pageTarget(port, match) {
   const list = await cdpTargets(port);
   if (!list) return null;
   const pages = list.filter((t) => t.type === 'page');
@@ -164,7 +164,7 @@ async function pageTarget(port, match) {
 }
 
 /** 一次 CDP 连接：请求/响应按 id 配对，页面事件丢进 events（只留最近 200 条）。 */
-async function connect(port, match) {
+export async function connect(port, match) {
   const target = await pageTarget(port, match);
   if (!target) throw new Error(`CDP 上没有${match ? `匹配「${match}」的` : ''}页面（127.0.0.1:${port}）——先跑 run/serve`);
   const ws = new WebSocket(target.webSocketDebuggerUrl);
@@ -224,7 +224,7 @@ function viewportOverride() {
   }
 }
 
-async function withPage(port, fn, match) {
+export async function withPage(port, fn, match) {
   // `--target=xxx` 是全局的：遮罩那类第二个窗口只要在命令行上点名一次，
   // 后面 eval/shot/click/film 就全落到它身上，不必每个子命令各记一遍。
   const page = await connect(port, match ?? TARGET_FILTER);
@@ -271,7 +271,7 @@ function evalError(res) {
  * 所以：先不带 returnByValue 拿 RemoteObject，是 promise 就 awaitPromise，是对象就
  * 过一遍 JSON 往返，标量原样返回。
  */
-async function evaluate(page, expression, { awaitPromise = true } = {}) {
+export async function evaluate(page, expression, { awaitPromise = true } = {}) {
   const probe = await page.send('Runtime.evaluate', { expression, userGesture: true });
   const fail = evalError(probe);
   if (fail) throw fail;
@@ -430,7 +430,7 @@ function portOwners(port) {
 }
 
 /** 连同子进程一起收（vite 自己会拉起 esbuild 子进程，只 kill 父进程会留孤儿）。 */
-function killPid(pid) {
+export function killPid(pid) {
   if (!pid) return;
   const args = process.platform === 'win32' ? ['/PID', String(pid), '/T', '/F'] : ['-TERM', String(pid)];
   spawnSync(process.platform === 'win32' ? 'taskkill' : 'kill', args, { stdio: 'ignore' });
@@ -819,7 +819,7 @@ async function waitMount(port, ms) {
   return false;
 }
 
-function alivePid(pid) {
+export function alivePid(pid) {
   try {
     process.kill(pid, 0);
     return true;
@@ -1633,19 +1633,25 @@ const routes = {
   log: () => cmdLog(flags, rest[0]),
 };
 
-if (!cmd || cmd === 'help' || cmd === '-h') {
-  console.log(fs.readFileSync(SELF, 'utf8').split('*/')[0].replace(/^\/\*\*?/, ''));
-  process.exit(0);
-}
+// 被 perf-startup.mjs 等脚本 import 时只复用 CDP 客户端，不执行 CLI 路由；
+// 只有直接 `node tools/debug.mjs <cmd>` 才进入下面的分发。
+const isMainModule = process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url;
 
-if (!routes[cmd]) {
-  console.error(`不认识的子命令：${cmd}`);
-  process.exit(1);
-}
+if (isMainModule) {
+  if (!cmd || cmd === 'help' || cmd === '-h') {
+    console.log(fs.readFileSync(SELF, 'utf8').split('*/')[0].replace(/^\/\*\*?/, ''));
+    process.exit(0);
+  }
 
-routes[cmd]()
-  .then((code) => process.exit(code ?? 0))
-  .catch((err) => {
-    console.error(err?.message || String(err));
+  if (!routes[cmd]) {
+    console.error(`不认识的子命令：${cmd}`);
     process.exit(1);
-  });
+  }
+
+  routes[cmd]()
+    .then((code) => process.exit(code ?? 0))
+    .catch((err) => {
+      console.error(err?.message || String(err));
+      process.exit(1);
+    });
+}
