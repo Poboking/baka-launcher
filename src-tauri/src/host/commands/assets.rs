@@ -37,16 +37,26 @@ pub async fn launcher_assets_state(
 #[tauri::command]
 pub async fn launcher_assets_apply(
     state: State<'_, Arc<LauncherHost>>,
-    package_path: String,
-) -> LauncherResult<InstallReport> {
+) -> LauncherResult<Option<InstallReport>> {
+    // 本地资源包只能由原生对话框选入：选文件与安装在同一命令内完成，
+    // 前端拿不到任意路径入口（AGENTS §1.5）。玩家取消选择时返回 None。
+    let Some(picked) = rfd::AsyncFileDialog::new()
+        .set_title("选择本地资源包")
+        .add_filter("ZIP 压缩包", &["zip"])
+        .pick_file()
+        .await
+    else {
+        return Ok(None);
+    };
+    let package_path = picked.path().to_path_buf();
     let root = state.inner().layout.root().to_path_buf();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let keys = assets::load_trusted_keys(&root)?;
-        assets::install_package(&root, std::path::Path::new(&package_path), &keys)
+        assets::install_package(&root, &package_path, &keys)
     })
     .await
     .map_err(|e| internal("安装前端资源失败").detail(e.to_string()))?;
-    result
+    Ok(Some(result?))
 }
 
 #[tauri::command]

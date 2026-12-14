@@ -714,3 +714,12 @@ export interface AssetsState {
   /** 已下载待重启生效的版本；null 表示没有待重启更新。 */
   pendingVersion: string | null;
 }
+
+/** `launcher_assets_apply` 回执：本地资源包安装结果。 */
+export interface InstallReport {
+  version: string;
+  signer: string;
+  files: number;
+  bytes: number;
+  previousVersion: string | null;
+}

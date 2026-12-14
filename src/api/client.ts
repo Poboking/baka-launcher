@@ -43,6 +43,7 @@ import type {
   WindowState,
   GenieMeta,
   GenieOutcome,
+  InstallReport,
   RuntimePackState,
 } from './types';
 
@@ -123,6 +124,8 @@ export const runtimePack = {
 export const assets = {
   /** 本地只读状态：当前版本与「已下载待重启生效」版本。不联网、不触发写。 */
   state: () => call<AssetsState>('launcher_assets_state'),
+  /** 原生对话框选本地签名资源包并在同一命令内安装；玩家取消选择时返回 null。 */
+  importLocal: () => call<InstallReport | null>('launcher_assets_apply'),
 };
 
 /* -------------------------------- 进程 -------------------------------- */

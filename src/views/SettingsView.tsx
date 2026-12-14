@@ -161,6 +161,28 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
   const pendingAssetsVersion = assetsState?.pendingVersion ?? null;
   const currentAssetsVersion = assetsState?.currentVersion ?? null;
 
+  /** 手动导入本地签名资源包：选文件与安装都在 Rust 命令内，前端不持有路径。 */
+  const [assetsBusy, setAssetsBusy] = useState(false);
+  const [assetsError, setAssetsError] = useState<{
+    code?: string;
+    message?: string;
+    detail?: string | null;
+  } | null>(null);
+
+  const importAssets = async () => {
+    setAssetsBusy(true);
+    setAssetsError(null);
+    try {
+      const report = await assetsApi.importLocal();
+      if (!report) return; // 玩家在原生对话框里取消
+      setAssetsState(await assetsApi.state());
+    } catch (raw) {
+      setAssetsError(normalizePackError(raw));
+    } finally {
+      setAssetsBusy(false);
+    }
+  };
+
   const pick = (id: ThemeId, origin: Element | null) => select(id, origin);
 
   /** 浏览器打开。插件不可用（浏览器回路、或能力被拒）时退到 window.open，不让按钮变死键。 */
@@ -336,11 +358,21 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
         </div>
       </section>
 
-      {/* 界面资源：后台热更成功后下次启动才生效；这里只给一行版本与重启提示，不做操作。 */}
+      {/* 界面资源：后台热更成功后下次启动才生效；手动导入走原生对话框选包，失败就地可见。 */}
       <section className="panel">
         <div className="panel-head">
           <h2 className="panel-title">{copy.assetsPack.title}</h2>
           <span className="panel-note">{copy.assetsPack.note}</span>
+          <div className="panel-actions">
+            <button
+              type="button"
+              className="button compact ghost assets-import-btn"
+              onClick={() => void importAssets()}
+              disabled={assetsBusy}
+            >
+              {assetsBusy ? copy.assetsPack.importing : copy.assetsPack.import}
+            </button>
+          </div>
         </div>
         <div className="panel-body">
           <div className="fact-line">
@@ -352,6 +384,15 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               <span className="muted">{copy.assetsPack.unchecked}</span>
             )}
           </div>
+          {assetsError && (
+            <>
+              <p className="update-line bad">{errorHeadline(assetsError)}</p>
+              <details className="detail">
+                <summary>{copy.misc.details}</summary>
+                <pre>{errorDetail(assetsError)}</pre>
+              </details>
+            </>
+          )}
         </div>
       </section>
 
