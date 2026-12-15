@@ -60,7 +60,13 @@ pub async fn launcher_instance_get(
                 }
             };
         if !exists {
-            warnings.push("可执行文件不存在（启动会被拦下）".to_string());
+            // overlay 启动时会静默补内置引擎（process.rs），不能对玩家说「会被拦下」；
+            // 其余隔离形态不补位，缺失即启动闸拒绝（LAUNCHER_EXECUTABLE_INVALID）。
+            if instance.isolation == "overlay" {
+                warnings.push("游戏程序缺失，启动时将自动补全运行时。".to_string());
+            } else {
+                warnings.push("可执行文件不存在，启动会被拦下。".to_string());
+            }
         }
         let trusted = match (&instance.executable_trust, &digest) {
             (Some(trust), Some(digest)) => trust.sha256 == digest.sha256,
