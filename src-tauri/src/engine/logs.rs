@@ -136,33 +136,60 @@ pub(crate) fn decode_text(bytes: &[u8], hint: Option<&str>) -> String {
     }
 }
 
+/// 无声明编码时，尝试把字节当 UTF-8 解码，只修补**页首/页尾**被切点或截断撕开的
+/// 多字节残片；内部仍有非法字节（GBK/SJIS 混合编码、坏字节）时返回 `None`，交给
+/// GB18030 回退。
+///
+/// 为什么必须同时修页尾：日志在进程运行中被持续追加，尾读瞬间文件可能正停在半个
+/// 多字节字符上（或游戏崩溃截断）。旧实现只修页首，页尾残片会让 strict UTF-8 失败后
+/// 整页回退 GB18030，玩家看到整页乱码而不是一个替换符。
+fn decode_utf8_edges(bytes: &[u8]) -> Option<String> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => return Some(text.to_string()),
+        Err(err) => {
+            // 页尾是未完成序列（追加写一半 / 崩溃截断）：valid_up_to 之前是合法 UTF-8，
+            // 残片只替换为一个 U+FFFD。注意 error_len=None 才是“末尾没长齐”，
+            // 内部非法字节（GBK/SJIS）是 Some，不能在这里误修。
+            if err.error_len().is_none() {
+                let up = err.valid_up_to();
+                if let Ok(prefix) = std::str::from_utf8(&bytes[..up]) {
+                    let mut out = prefix.to_string();
+                    out.push('\u{FFFD}');
+                    return Some(out);
+                }
+            }
+        }
+    }
+    // 页首残片（尾读切点落在多字节字符中间）：跳过 1–3 个页首字节后剩余必须是合法 UTF-8。
+    for head in 1..=3usize {
+        if head >= bytes.len() {
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(&bytes[head..]) {
+            let mut out = String::from("\u{FFFD}");
+            out.push_str(text);
+            return Some(out);
+        }
+    }
+    None
+}
+
 /// 尾部页解码：切点由 `len - max_bytes` 决定，可能落在多字节字符中间。
 ///
 /// 无显式编码时先严格 UTF-8；若只是**页首**残缺了 1–3 个 UTF-8 续字节，跳过残片后
 /// 剩余部分仍是合法 UTF-8——不能因为页首半个字符就把整页回退 GB18030（那样整页乱码）。
+/// **页尾**残片（追加写一半 / 崩溃截断）同样只替换为一个替换符，保留前面的 UTF-8 正文。
 /// 真非法字节（混合编码 / 坏字节）仍走 GB18030 回退，坏字节替换符，不抛错、不吞行。
 pub(crate) fn decode_tail(bytes: &[u8], hint: Option<&str>) -> String {
     if let Some(encoding) = encoding_of(hint) {
         let (text, _, _) = encoding.decode(bytes);
         return text.into_owned();
     }
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_string(),
-        Err(_) => {
-            for skip in 1..=3 {
-                if skip >= bytes.len() {
-                    break;
-                }
-                if let Ok(text) = std::str::from_utf8(&bytes[skip..]) {
-                    let mut out = String::from("\u{FFFD}");
-                    out.push_str(text);
-                    return out;
-                }
-            }
-            let (text, _, _) = encoding_rs::GB18030.decode(bytes);
-            text.into_owned()
-        }
+    if let Some(text) = decode_utf8_edges(bytes) {
+        return text;
     }
+    let (text, _, _) = encoding_rs::GB18030.decode(bytes);
+    text.into_owned()
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -781,7 +808,7 @@ fn emit_chunk(
 
 #[cfg(test)]
 mod tests {
-    use super::cap_tail_text;
+    use super::{cap_tail_text, decode_tail, read_tail};
 
     // 风险：GBK 解码膨胀后按字节硬切会落在多字节字符中间，panic 或产出乱码；
     // 截断必须保留尾部（最新日志）并落在字符边界。
@@ -797,5 +824,49 @@ mod tests {
         let (same, flagged) = cap_tail_text("短文本".to_string(), 1024);
         assert_eq!(same, "短文本");
         assert!(!flagged);
+    }
+
+    // 风险：文件尾停在半个 UTF-8 字符（运行中追加写一半 / 游戏崩溃截断）时，strict UTF-8
+    // 失败后整页回退 GB18030，玩家看到整页乱码；尾端残片应只替换为一个 U+FFFD，前缀保持 UTF-8。
+    #[test]
+    fn decode_tail_repairs_trailing_incomplete_utf8_instead_of_gbk_fallback() {
+        let mut bytes = "中文日志\n".as_bytes().to_vec();
+        bytes.extend_from_slice(&[0xF0, 0x9F, 0x98]); // 截断的 😀（缺第 4 字节）
+        let text = decode_tail(&bytes, None);
+        assert_eq!(text, "中文日志\n\u{FFFD}");
+        assert!(text.is_char_boundary(text.len()));
+    }
+
+    // 风险：页首切点落在多字节字符中间时，不能因页首残片把整页回退 GB18030。
+    #[test]
+    fn decode_tail_repairs_head_fragment() {
+        let full = "中文日志".as_bytes();
+        let cut = &full[1..]; // 丢掉首字节，页首是残片
+        let text = decode_tail(cut, None);
+        assert!(text.starts_with('\u{FFFD}'));
+        assert!(text.contains("文日志"));
+    }
+
+    // 风险：真 GBK 字节（内部非法 UTF-8）不能被边缘修补误判成 UTF-8，仍走 GB18030 回退。
+    #[test]
+    fn decode_tail_keeps_gbk_fallback_for_internal_invalid_bytes() {
+        let gbk = b"\xc4\xe3\xba\xc3"; // “你好”的 GBK 字节
+        assert_eq!(decode_tail(gbk, None), "你好");
+    }
+
+    // 声明编码优先：Shift-JIS 声明下按 CP932 解码，不被 UTF-8 探测干扰。
+    #[test]
+    fn decode_tail_uses_declared_shift_jis() {
+        let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("日本語ログ");
+        assert_eq!(decode_tail(&sjis, Some("shift_jis")), "日本語ログ");
+    }
+
+    // 风险：日志文件被删 / 会话轮转后读旧会话，read_tail 必须返回空而不是报错。
+    #[test]
+    fn read_tail_missing_file_returns_empty_not_error() {
+        let path = std::env::temp_dir().join(format!("w73-missing-{}.log", std::process::id()));
+        let (bytes, truncated) = read_tail(&path, 65536).expect("缺失文件按空尾读处理");
+        assert!(bytes.is_empty());
+        assert!(!truncated);
     }
 }
