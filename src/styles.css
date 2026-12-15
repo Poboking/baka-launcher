@@ -2334,6 +2334,10 @@ body {
   font-size: var(--text-sm);
 }
 
+/* 增量挂载的哨兵：本身没有高度，只当 IntersectionObserver 的靶子。 */
+.install-sentinel {
+  height: 1px;
+}
 .install-list {
   display: flex;
   flex-direction: column;

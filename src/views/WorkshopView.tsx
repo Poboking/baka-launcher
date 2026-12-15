@@ -306,6 +306,31 @@ const VISIBLE_STEP = 60;
 /** 边打边查的防抖窗口。索引在本地、一次查询是毫秒级，180 ms 只用来压住连打。 */
 const SEARCH_DEBOUNCE_MS = 180;
 
+/**
+ * 工坊页上一次的投影（模块级，跨挂载存活）。
+ *
+ * 工坊的数据全在本地索引里，但取它要两次 IPC（源列表 + 当前源的包），中间那几十毫秒
+ * 页面是空的 —— 玩家读到的就是"进工坊先卡一下"。这里把上次的源、上次选中的源、
+ * 每个源上次的结果都留着：进页面立刻画出来，同时后台照常对一次；对完不一样才换。
+ *
+ * 只缓存**只读投影**，不缓存忙闲与错误：那些必须现场重新判定。
+ */
+const paint: {
+  sources: WorkshopSource[];
+  activeId: string;
+  packages: Map<string, WorkshopPackage[]>;
+} = { sources: [], activeId: '', packages: new Map() };
+
+function remember(key: 'sources' | 'activeId', value: WorkshopSource[] | string) {
+  if (key === 'sources') paint.sources = value as WorkshopSource[];
+  else paint.activeId = value as string;
+}
+
+function rememberPackages(sourceId: string, list: WorkshopPackage[]) {
+  if (!sourceId) return;
+  paint.packages.set(sourceId, list);
+}
+
 /** 根错误面「打开工坊」的跳转意图：nonce 保证每次点击都重新应用一次。 */
 export interface WorkshopIntent {
   nonce: number;
@@ -326,10 +351,14 @@ export default function WorkshopView({
   onIntentConsumed?: (nonce: number) => void;
 }) {
   const { items: instances } = useLibrary();
-  const [sources, setSources] = useState<WorkshopSource[]>([]);
-  const [activeId, setActiveId] = useState<string>('');
+  // 上一次的投影：进页面先画它，后台再对一次（stale-while-revalidate）。
+  // 没有它时每次进工坊都是"空白 → 取源 → 再取包"两跳，看着像卡了两下。
+  const [sources, setSources] = useState<WorkshopSource[]>(paint.sources);
+  const [activeId, setActiveId] = useState<string>(paint.activeId);
   const [adding, setAdding] = useState(false);
-  const [packages, setPackages] = useState<WorkshopPackage[] | null>(null);
+  const [packages, setPackages] = useState<WorkshopPackage[] | null>(
+    paint.packages.get(paint.activeId) ?? null,
+  );
   const [query, setQuery] = useState('');
   const [instanceId, setInstanceId] = useState('');
   const [installed, setInstalled] = useState<InstalledContent[]>([]);
@@ -387,6 +416,7 @@ export default function WorkshopView({
   const loadSources = useCallback(async () => {
     const list = await shopApi.sources();
     setSources(list);
+    remember('sources', list);
     return list;
   }, []);
 
@@ -397,8 +427,11 @@ export default function WorkshopView({
       try {
         await loadSources();
         setActiveId(sourceId);
+        remember('activeId', sourceId);
         await shopApi.sync(sourceId);
-        setPackages(await shopApi.search(sourceId, ''));
+        const fresh = await shopApi.search(sourceId, '');
+        rememberPackages(sourceId, fresh);
+        setPackages(fresh);
         await loadSources();
       } catch (raw) {
         reportFrom(raw);
@@ -412,7 +445,9 @@ export default function WorkshopView({
       try {
         const list = await shopApi.sources();
         setSources(list);
-        if (list.length > 0) setActiveId(list[0].id);
+        remember('sources', list);
+        if (list.length > 0 && !paint.activeId) remember('activeId', list[0].id);
+        if (list.length > 0) setActiveId((current) => current || list[0].id);
       } catch (raw) {
         reportFrom(raw);
       }
@@ -466,6 +501,7 @@ export default function WorkshopView({
         const found = await shopApi.search(sourceId, text);
         // 已经被更新的一次覆盖：这条结果属于上一个关键词，落到屏幕上就是错的结果。
         if (seq !== searchSeq.current) return;
+        rememberPackages(sourceId, found);
         setPackages(found);
       } catch (raw) {
         if (seq === searchSeq.current) reportFrom(raw);
@@ -492,6 +528,8 @@ export default function WorkshopView({
     }
     const delay = lastSource.current === active.id ? SEARCH_DEBOUNCE_MS : 0;
     lastSource.current = active.id;
+    // 切回一个看过的源：先画上次的结果，再等这次查询覆盖它。
+    setPackages((current) => current ?? paint.packages.get(active.id) ?? null);
     window.clearTimeout(searchTimer.current);
     searchTimer.current = window.setTimeout(
       () => void runSearch(active.id, query),
@@ -531,7 +569,10 @@ export default function WorkshopView({
   useEffect(() => {
     if (!intent) return;
     if (intent.instanceId) setInstanceId(intent.instanceId);
-    if (intent.sourceId) setActiveId(intent.sourceId);
+    if (intent.sourceId) {
+      setActiveId(intent.sourceId);
+      remember('activeId', intent.sourceId);
+    }
     if (intent.query !== undefined) setQuery(intent.query);
     onIntentConsumed?.(intent.nonce);
   }, [intent, onIntentConsumed]);
@@ -560,7 +601,9 @@ export default function WorkshopView({
       await shopApi.removeSource(active.id);
       const list = await shopApi.sources();
       setSources(list);
+      remember('sources', list);
       setActiveId(list[0]?.id ?? '');
+      remember('activeId', list[0]?.id ?? '');
       setPackages(null);
     } catch (raw) {
       reportFrom(raw);
@@ -779,7 +822,10 @@ export default function WorkshopView({
               type="button"
               className={source.id === active?.id ? 'seg is-active' : 'seg'}
               aria-pressed={source.id === active?.id}
-              onClick={() => setActiveId(source.id)}
+              onClick={() => {
+                    setActiveId(source.id);
+                    remember('activeId', source.id);
+                  }}
             >
               {source.name}
             </button>

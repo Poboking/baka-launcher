@@ -8,7 +8,7 @@
  *
  * 关掉对话框不等于取消：任务照跑，「任务」图标上的红点会一直亮到它结束。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { catalog, changelog as changelogApi, tasks as taskApi } from '../../api/client';
 import type { CatalogEntry, CatalogLang, CatalogPage, TaskDto } from '../../api/types';
@@ -22,6 +22,9 @@ import ChangelogDialog from './ChangelogDialog';
 
 /** 安装渠道：发布树，或跟着开发分支。 */
 type Channel = 'stable' | 'dev';
+
+/** 清单一次挂多少行。40 行 ≈ 一屏半，首帧开销与"一屏就该看到的东西"取平衡。 */
+const INSTALL_STEP = 40;
 
 /** 一条游戏 = 一个名字；它名下每个条目是一个可选版本。 */
 interface Group {
@@ -180,6 +183,37 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     const key = query.trim().toLowerCase();
     return key ? groups.filter((item) => item.name.toLowerCase().includes(key)) : groups;
   }, [groups, query]);
+
+  /**
+   * 清单条目已经上百：一次全挂进 DOM 会让打开面板那一帧明显发顿。
+   *
+   * 这里做**增量挂载**而不是固定行高虚拟化：行高不固定（简介可展开、变体行数不定），
+   * 固定高度窗口会把滚动条长度算错，玩家滚到一半会看到列表"跳"一下——那比慢更糟。
+   * 先挂 40 行，滚到底再续 40 行；滚动条长度始终与真实内容一致。
+   */
+  const [limit, setLimit] = useState(INSTALL_STEP);
+  useEffect(() => {
+    setLimit(INSTALL_STEP);
+  }, [query, page]);
+  const windowed = useMemo(() => shown.slice(0, limit), [shown, limit]);
+  const more = shown.length > windowed.length;
+  const sentinel = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!more) return;
+    const node = sentinel.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    // 提前 200 px 续：玩家看不到"我已经到底了，还得再滚一下"的那一瞬。
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((item) => item.isIntersecting)) {
+          setLimit((current) => current + INSTALL_STEP);
+        }
+      },
+      { rootMargin: '200px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [more, windowed.length]);
 
   const entry = useMemo(() => {
     if (!picked) return null;
@@ -341,7 +375,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
           )}
 
           <ul className="install-list">
-            {shown.map((item) => {
+            {windowed.map((item) => {
               const chosen = item.entries.some((candidate) => candidate.id === picked);
               const expanded = openGroup === item.name;
               // 组行的简介跟着所选变体说话：没挑就是这个组里的第一个版本。
@@ -430,6 +464,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
               );
             })}
           </ul>
+          {more && <div ref={sentinel} className="install-sentinel" aria-hidden="true" />}
 
           {/* 渠道：只有真的另开了一条开发分支的条目才出现。
               没有开发通道而摆两个按钮，就是给玩家一个假选择。 */}
