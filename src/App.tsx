@@ -602,11 +602,10 @@ export default function App() {
             <button
               className="topbar-back"
               onClick={() => navigate({ kind: 'library' })}
-              aria-label={copy.actions.back}
-              data-tip={copy.actions.back}
-              data-tip-pos="bottom"
+              aria-label={f(copy.actions.backTo, { target: copy.nav.library })}
             >
               <IconBack />
+              <span className="topbar-back-label">{copy.nav.library}</span>
             </button>
           )}
           <h1

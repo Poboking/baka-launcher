@@ -398,25 +398,43 @@ body {
   box-shadow: 0 var(--lift) 0 var(--color-ink);
 }
 
+/* 返回键是顶栏的第一件东西，整颗长在内容列上：chip 左边缘 = 标题/卡片的左边缘。
+   以前它靠 -34px 的负 margin 挂到这条竖线左边的留白里，可 28px 的 gutter 装不下
+   26 + 16，窗口窄于 1332 时它整颗压到图标栏上，紧贴它的焦点环还跨过栏的左边界。
+   竖向对齐没有第二种做法：要么标题离开内容列，要么这个控件离开。给控件带上目的地
+   （「‹ 库」）之后，标题的右移读作"返回 + 标题"这一行，而不是对不齐。 */
 .topbar-back {
-  display: grid;
-  place-items: center;
-  width: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
   height: 26px;
-  /* 返回键整颗挂在标题左侧的留白里：它占了 26 + 16 的宽度，若照常参与排版，
-     会把标题推离内容列的竖线——那正是宽屏下"标题和内容对不齐"的第二半。 */
-  margin-left: calc((26px + var(--space-4)) * -1);
-  padding: 0;
+  padding: 0 10px 0 8px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--color-text-tertiary);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
   cursor: pointer;
+  transition:
+    color var(--dur-1) var(--ease-ui),
+    background var(--dur-1) var(--ease-ui);
 }
 
 .topbar-back:hover {
   color: var(--color-text-primary);
   background: var(--color-surface-raised);
+}
+
+/* 焦点环往里收：顶栏是窗口的第一行，外扩的环会跨过图标栏的 1px 边线。 */
+.topbar-back:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+.topbar-back-label {
+  line-height: 1;
 }
 
 .topbar-title {
@@ -705,6 +723,10 @@ body {
   color: var(--color-text-primary);
   font: inherit;
   cursor: pointer;
+  /* 按钮里的字不换行：flex 里按钮是会被压的，而中文的 min-content 就只有**一个汉字**，
+     于是「刷新」能被压成两行、撑破 30px 的 compact 高度——越是窄窗口越先烂。
+     不换行之后 min-content 就是整个词，压不动了。 */
+  white-space: nowrap;
   transition:
     transform var(--dur-1) var(--ease-out),
     box-shadow var(--dur-1) var(--ease-out),

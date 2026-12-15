@@ -504,6 +504,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 - **定位是东方社区的一份子，不是厂商公告**（2026-12-11 裁定）：`copy.meta.tone` 从"官方、正式"改为"简洁、清楚、不摆架子"，`app.tagline` 为「东方 era 系启动器」。趣味只准出现在**用户动作那一拍**（按下启动、装完收尾），静息态仍是零动画、零装饰；不做整站皮肤、不做常驻粒子、不做毛玻璃堆叠。这条只放开"动作反馈可以俏皮"，不放开"页面可以吵"。
 - 启动窗口 `visible:false`，双 rAF 后调宿主命令 `launcher_window_ready` show，Rust 1 s 兜底；show 不走 `@tauri-apps/api/window`（那 16 KB 不值得进主包）；先读磁盘缓存，不等网络。
 - **无边框窗口 + 自绘标题栏**（2026-12-11 裁定）：`decorations:false`，标题栏与窗口按钮全部由 UI 画。动作只有 `launcher_window_action`（`minimize|toggle_maximize|close|toggle_fullscreen`），状态只有 `launcher_window_state`，前端仍不引 `@tauri-apps/api/window`；命令返回**目标形态**而非回读（Win32 异步生效），UI 靠 `resize` 去抖 120 ms 校正。`close` 走 `window.close()`，复用"有游戏在跑先问"的 `CloseRequested` 拦截。拖动/双击最大化靠 `data-tauri-drag-region`（HTCAPTION）。已知代价：没有 Win11 悬停"贴靠布局"浮层（Aero Snap 拖边、Win+方向仍在）；不可见 resize 边框保留（`GetWindowRect` 比 client 大 16×9），DWM 圆角与投影保留。
+- **返回键长在内容列上，不外挂到留白**（2026-12-15 修复）：详情页的返回键曾经靠 `margin-left: -34px` 挂到"标题左边缘"这条竖线左侧的留白里，为的是让标题始终对齐卡片列。可那条留白只有 28px（`--space-14`），装不下 26px 的键加 8px 间距：窗口窄于 1332 时按键整颗压到图标栏上，紧贴它的焦点环还跨过栏的 1px 边线。竖向对齐在几何上只有两种解——标题离开内容列，或控件离开那条竖线；选后者：返回键变成可点的「‹ 库」，左边缘与标题、卡片同列，标题的右移读作"返回 + 标题"这一行而不是对不齐。配套纪律：按钮一律 `white-space: nowrap`——flex 里中文的 `min-content` 只有一个汉字，`刷新` 这类两字按钮能被压成两行、撑破 30px 的 `compact` 高度。
 
 ---
 
