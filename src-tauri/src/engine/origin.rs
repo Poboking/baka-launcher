@@ -215,11 +215,39 @@ fn path_of(instance_dir: &Path) -> PathBuf {
     instance_dir.join(ORIGIN_FILE)
 }
 
-/// 读取并在内存中迁移来源记录；文件缺失/损坏返回 `None`（调用方按无来源处理）。
+/// 宽容读取（缺失 / 损坏 / 未来版本都收敛为 `None`），仅供测试与旧契约断言；
+/// 生产检查路径一律走 [`read_checked`]，未来版本必须显式拒绝、不得静默当无来源。
+#[cfg(test)]
 pub fn read(instance_dir: &Path) -> Option<OriginDto> {
-    let text = std::fs::read_to_string(path_of(instance_dir)).ok()?;
-    let dto: OriginDto = serde_json::from_str(&text).ok()?;
-    Some(migrate(dto))
+    read_checked(instance_dir).ok().flatten()
+}
+
+/// 读取来源记录：缺失 / 损坏 = `Ok(None)`（来源是辅助旁注，损坏按无来源降级）；
+/// 版本高于本机 = `Err(SCHEMA_UNSUPPORTED)`，调用方不得据此推断或回填覆盖。
+pub fn read_checked(instance_dir: &Path) -> LauncherResult<Option<OriginDto>> {
+    let path = path_of(instance_dir);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(crate::core::error::io_failure("读取来源记录", &path, &err)),
+    };
+    let dto: OriginDto = match serde_json::from_str(&text) {
+        Ok(dto) => dto,
+        Err(_) => return Ok(None),
+    };
+    if dto.schema_version > ORIGIN_SCHEMA {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::SchemaUnsupported,
+            "实例来源记录版本高于本应用支持的版本，请升级应用",
+        )
+        .detail(format!(
+            "{}：schemaVersion={}（本机支持 {}）",
+            path.display(),
+            dto.schema_version,
+            ORIGIN_SCHEMA
+        )));
+    }
+    Ok(Some(migrate(dto)))
 }
 
 /// 幂等迁移：旧文件缺 `confidence` 时按 `inferred` 处理，保留全部已有字段；
@@ -528,8 +556,11 @@ pub fn backfill_from_evidence(
     evidence: &InstanceEvidence,
     page: &CatalogPageDto,
 ) -> Option<OriginDto> {
-    if let Some(existing) = read(instance_dir) {
-        return Some(existing);
+    match read_checked(instance_dir) {
+        Ok(Some(existing)) => return Some(existing),
+        Ok(None) => {}
+        // 未来版本：不推断、不写回，避免把更高版本来源记录降级覆盖；由检查路径显式报错。
+        Err(_) => return None,
     }
     let matched = infer_entry(evidence, page)?;
     let dto = OriginDto::inferred(&matched.entry, evidence, matched.signals);
@@ -711,9 +742,9 @@ pub fn check_one(
         Err(err) => return failed_dto(instance, &err.message),
     };
 
-    let origin = match read(&instance_dir) {
-        Some(origin) => origin,
-        None => {
+    let origin = match read_checked(&instance_dir) {
+        Ok(Some(origin)) => origin,
+        Ok(None) => {
             let Some(page) = page else {
                 return unknown_dto(base, REASON_CATALOG_UNAVAILABLE, ACTION_REFRESH_CATALOG);
             };
@@ -723,6 +754,8 @@ pub fn check_one(
                 None => return unknown_dto(base, REASON_NO_SOURCE, ACTION_SPECIFY_SOURCE),
             }
         }
+        // 未来版本来源记录：收敛为 unknown（带技术细节），绝不推断覆盖。
+        Err(err) => return failed_dto(instance, &err.message),
     };
 
     evaluate_origin(base, &origin, page)
@@ -1150,6 +1183,37 @@ mod tests {
         assert_eq!(reread.confidence.as_deref(), Some(CONF_INFERRED));
         assert_eq!(reread.entry_name, "老条目");
         assert_eq!(reread.parts.len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：未来版本 origin.json 被当当前记录评估，或被事后推断回填降级覆盖。
+    #[test]
+    fn future_origin_is_rejected_and_never_backfilled_over() {
+        let dir = temp_dir("future");
+        let future = r#"{"schemaVersion":99,"entryId":"e1","entryName":"未来来源","parts":[],"installedAt":"2026-01-01T00:00:00Z"}"#;
+        std::fs::write(path_of(&dir), future).unwrap();
+
+        let err = read_checked(&dir).expect_err("未来来源必须拒绝");
+        assert_eq!(err.code, ErrorCode::SchemaUnsupported.as_str());
+        // 宽容包装 read 仍返回 None（旧契约）；生产检查路径走 read_checked。
+        assert!(read(&dir).is_none());
+
+        // 即使证据足以推断，回填也不得覆盖未来文件。
+        let catalog_entry = entry(
+            vec![part(
+                "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/archive/main/eratw-sub-modding-main.zip",
+                Some("111"),
+                None,
+            )],
+            Some("https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/archive/main/eratw-sub-modding-main.zip"),
+            None,
+        );
+        let catalog_page = page(vec![catalog_entry]);
+        let result = backfill_from_evidence(&dir, &evidence(), &catalog_page);
+        assert!(result.is_none(), "未来来源不得被推断回填覆盖");
+        let raw = std::fs::read_to_string(path_of(&dir)).unwrap();
+        assert!(raw.contains("\"schemaVersion\":99"), "未来 origin.json 原文必须保留");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
