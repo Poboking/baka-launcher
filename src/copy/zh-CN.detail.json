@@ -54,7 +54,7 @@
     "stopFirst": "先停止游戏。",
     "trusted": "与登记一致",
     "untrusted": "未登记",
-    "trustChanged": "游戏程序在创建后变过，启动会被拦下。",
+    "trustChanged": "游戏程序已变更。",
     "basesEmpty": "没有其他版本。",
     "baseSwitching": "正在切换版本",
     "duplicated": "已复制为「{name}」",
