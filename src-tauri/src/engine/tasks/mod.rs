@@ -103,10 +103,19 @@ fn record_history(host: &LauncherHost, task: &TaskDto) {
         return;
     }
     let path = history_path(&host.layout);
-    let mut items = super::store::read_json::<Vec<TaskDto>>(&path, "任务历史")
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    // 读不出旧账本（损坏 / 非法 JSON）时绝不能用空表覆盖：那会把全部历史一次性抹掉。
+    // 本次终态任务只是历史记录，跳过落盘不影响任务本身成功。
+    let mut items = match super::store::read_json::<Vec<TaskDto>>(&path, "任务历史") {
+        Ok(Some(items)) => items,
+        Ok(None) => Vec::new(),
+        Err(err) => {
+            eprintln!(
+                "[launcher] 任务历史无法读取，跳过本次记录以免覆盖原文件：{}",
+                err.message
+            );
+            return;
+        }
+    };
     items.retain(|item| item.id != task.id);
     items.push(task.clone());
     items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
@@ -118,10 +127,17 @@ fn record_history(host: &LauncherHost, task: &TaskDto) {
 }
 
 /// 启动时把上轮的终态任务接回任务中心（不动 `queued`/`running`）。
+///
+/// 历史是辅助账本：文件缺失按空态；损坏时不载入但必须留日志，不能静默当成「从无历史」。
 pub fn load_history(host: &LauncherHost) {
     let path = history_path(&host.layout);
-    let Ok(Some(items)) = super::store::read_json::<Vec<TaskDto>>(&path, "任务历史") else {
-        return;
+    let items = match super::store::read_json::<Vec<TaskDto>>(&path, "任务历史") {
+        Ok(Some(items)) => items,
+        Ok(None) => return,
+        Err(err) => {
+            eprintln!("[launcher] 任务历史读取失败，本次不载入：{}", err.message);
+            return;
+        }
     };
     let mut tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
     for dto in items {
@@ -470,4 +486,52 @@ pub fn cancel_task(host: &LauncherHost, mut dto: TaskDto, message: &str) -> Task
     dto.result = None;
     store_task(host, dto.clone());
     dto
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::tests::TestDir;
+    use std::sync::Arc;
+
+    fn terminal_task(id: &str) -> TaskDto {
+        TaskDto {
+            id: id.to_string(),
+            kind: "copy".to_string(),
+            instance_id: None,
+            state: "succeeded".to_string(),
+            progress: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            started_at: None,
+            ended_at: Some("2026-01-01T00:00:01Z".to_string()),
+            error: None,
+            result: None,
+            cancellable: false,
+            intent: None,
+        }
+    }
+
+    /// 风险：task-history.json 损坏时 record_history 用空表覆盖，全部历史被静默抹掉。
+    #[test]
+    fn corrupted_history_is_never_overwritten_by_record() {
+        let app = TestDir::new("tasks-history-corrupt");
+        let data = app.join("data");
+        std::fs::create_dir_all(&data).expect("建数据根");
+        crate::games::register_drivers();
+        let host = LauncherHost::new(
+            &data,
+            Arc::new(|_: &str, _: serde_json::Value| {}),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        );
+        let path = history_path(&host.layout);
+        std::fs::create_dir_all(path.parent().unwrap()).expect("建目录");
+        std::fs::write(&path, b"{ broken json").expect("写损坏历史");
+        let before = std::fs::read(&path).expect("读回");
+
+        record_history(&host, &terminal_task("task-new-1"));
+
+        let after = std::fs::read(&path).expect("读回");
+        assert_eq!(before, after, "损坏账本必须原样保留，不得被空表或新记录覆盖");
+    }
 }
