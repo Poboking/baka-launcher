@@ -98,12 +98,24 @@ pub struct SaveRootStateDto {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveListingDto {
+    /// 当前页条目（文件列表分页，单次 IPC ≤256 KB）。
     pub entries: Vec<SaveEntryDto>,
     pub roots: Vec<SaveRootStateDto>,
     pub warnings: Vec<String>,
     /// 源目录里还躺着的存档数（`0` = 没什么可取的，UI 不显示那个动作）。
     pub source_pending: u64,
+    /// 全部条目数（分页前）。
+    pub total: u64,
+    pub offset: u64,
+    pub limit: u64,
+    pub has_more: bool,
+    /// 全部条目字节和（分页前，供工具栏汇总）。
+    pub total_bytes: u64,
 }
+
+/// 存档文件列表默认页大小：200 条 × 约 110 B ≈ 22 KB，远在 256 KB 预算内。
+const SAVE_LIST_DEFAULT_LIMIT: u64 = 200;
+const SAVE_LIST_MAX_LIMIT: u64 = 1000;
 
 /// `launcher_save_adopt_source` 的返回：搬了几个、跳过几个、搬之前留的备份。
 #[derive(Debug, Clone, Serialize)]
@@ -534,6 +546,16 @@ fn write_zip(dest: &Path, entries: &[(String, PathBuf)]) -> LauncherResult<u64> 
 /* ------------------------------- 列表 ------------------------------- */
 
 pub fn list(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<SaveListingDto> {
+    list_paged(host, instance_id, None, None)
+}
+
+/// 分页存档列表（IPC 命令入口；`list` 为不分页的内部/测试入口）。
+pub fn list_paged(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    offset: Option<u64>,
+    limit: Option<u64>,
+) -> LauncherResult<SaveListingDto> {
     let layout = host.layout.clone();
     let instance = store::load_instance(&layout, instance_id)?;
     let mut warnings: Vec<String> = Vec::new();
@@ -568,11 +590,28 @@ pub fn list(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<SaveL
         }
     }
     entries.sort_by(|a, b| a.root_id.cmp(&b.root_id).then_with(|| a.path.cmp(&b.path)));
+    let total = entries.len() as u64;
+    let total_bytes = entries.iter().map(|entry| entry.bytes).sum();
+    let limit = limit
+        .unwrap_or(SAVE_LIST_DEFAULT_LIMIT)
+        .clamp(1, SAVE_LIST_MAX_LIMIT);
+    let offset = offset.unwrap_or(0).min(total);
+    let page_end = (offset + limit).min(total);
+    let page: Vec<SaveEntryDto> = entries
+        .into_iter()
+        .skip(offset as usize)
+        .take((page_end - offset) as usize)
+        .collect();
     Ok(SaveListingDto {
-        entries,
+        entries: page,
         roots,
         warnings,
         source_pending: plan_source_changes(host, &instance)?.1.len() as u64,
+        total,
+        offset,
+        limit,
+        has_more: page_end < total,
+        total_bytes,
     })
 }
 

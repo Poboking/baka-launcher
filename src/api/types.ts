@@ -377,6 +377,13 @@ export interface SaveListing {
   warnings: string[];
   /** 源目录里还躺着的存档数；0 表示没有可取回的，UI 不显示这个动作。 */
   sourcePending: number;
+  /** 分页前全部条目数。 */
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
+  /** 分页前全部条目字节和。 */
+  totalBytes: number;
 }
 
 export interface SourceAdopt {

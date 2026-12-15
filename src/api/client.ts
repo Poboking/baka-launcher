@@ -195,7 +195,8 @@ export const content = {
 /* --------------------------------- 存档 --------------------------------- */
 
 export const saves = {
-  list: (instanceId: string) => call<SaveListing>('launcher_save_list', { instanceId }),
+  list: (instanceId: string, offset = 0, limit = 200) =>
+    call<SaveListing>('launcher_save_list', { instanceId, offset, limit }),
   backups: (instanceId: string) => call<SaveBackup[]>('launcher_save_backups', { instanceId }),
   adoptSource: (instanceId: string) =>
     call<SourceAdopt>('launcher_save_adopt_source', { instanceId }),

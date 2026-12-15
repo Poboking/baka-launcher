@@ -170,7 +170,9 @@ export default function SavesPanel({
   };
 
   const entries = listing?.entries ?? [];
-  const totalBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+  // 工具栏汇总用后端分页前的 totalBytes；当前页条目只用于渲染列表。
+  const totalBytes =
+    listing?.totalBytes ?? entries.reduce((sum, entry) => sum + entry.bytes, 0);
   if (listing === null) {
     // 读失败 ≠ 没有存档。前者要给重试，后者才配一句「没有存档」。
     return (
@@ -221,7 +223,8 @@ export default function SavesPanel({
           </button>
         )}
         <span className="muted">
-          {f(savesCopy.entries, { count: entries.length })} · {formatBytes(totalBytes)}
+          {f(savesCopy.entries, { count: listing?.total ?? entries.length })} ·{' '}
+          {formatBytes(totalBytes)}
         </span>
         {running && <span className="muted">{detailCopy.stopFirst}</span>}
       </div>
@@ -240,7 +243,7 @@ export default function SavesPanel({
 
       {entries.length > 0 && (
         <ul className={entries.length > 60 ? 'rows long' : 'rows'}>
-          {entries.slice(0, 200).map((entry) => (
+          {entries.map((entry) => (
             <li key={`${entry.rootId}/${entry.path}`} className="row-item">
               <div className="row-main">
                 <div className="row-title">
@@ -253,11 +256,11 @@ export default function SavesPanel({
               </div>
             </li>
           ))}
-          {entries.length > 200 && (
+          {listing.hasMore && (
             <li className="row-item">
               <div className="row-sub">
                 <span>
-                  {f(savesCopy.filesMore, { shown: 200, total: entries.length })}
+                  {f(savesCopy.filesMore, { shown: entries.length, total: listing.total })}
                 </span>
               </div>
             </li>

@@ -9,10 +9,12 @@ use crate::engine::saves;
 pub async fn launcher_save_list(
     state: HostState<'_>,
     instance_id: String,
+    offset: Option<u64>,
+    limit: Option<u64>,
 ) -> LauncherResult<SaveListingDto> {
     let host = state.inner().clone();
     block("launcher_save_list", move || {
-        saves::list(&host, &instance_id)
+        saves::list_paged(&host, &instance_id, offset, limit)
     })
     .await
 }
