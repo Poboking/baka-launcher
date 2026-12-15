@@ -75,7 +75,15 @@ fn test_host(app_data: &Path) -> (Arc<LauncherHost>, Arc<Mutex<Vec<(String, Valu
     let emit: EmitFn = Arc::new(move |event: &str, payload: Value| {
         writer.lock().unwrap().push((event.to_string(), payload));
     });
-    (LauncherHost::new(app_data, emit, crate::games::registry(), crate::platform::job::containment()), sink)
+    (
+        LauncherHost::new(
+            app_data,
+            emit,
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        ),
+        sink,
+    )
 }
 
 fn wait_until(mut cond: impl FnMut() -> bool, timeout: Duration) -> bool {
@@ -531,12 +539,18 @@ fn registry_drops_entries_whose_directory_is_gone() {
     make_launch_instance(&host, "id-gone", "sleep", &witness.path().join("w")).unwrap();
 
     std::fs::remove_dir_all(host.layout.instance_root("id-gone").unwrap()).unwrap();
-    assert!(store::load_all_instances(&host.layout).is_err(), "前置：不摘除就该报错");
+    assert!(
+        store::load_all_instances(&host.layout).is_err(),
+        "前置：不摘除就该报错"
+    );
 
     assert_eq!(store::reconcile_registry(&host.layout).unwrap(), 0);
     assert!(store::load_all_instances(&host.layout).unwrap().is_empty());
     assert!(
-        store::load_registry(&host.layout).unwrap().instances.is_empty(),
+        store::load_registry(&host.layout)
+            .unwrap()
+            .instances
+            .is_empty(),
         "悬空条目必须摘掉"
     );
 }
@@ -679,7 +693,8 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
+    let created =
+        crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let instance_id = created.instance.instance.id.clone();
     assert!(created.task.is_some(), "overlay 创建必须返回后台任务");
     assert!(wait_until(
@@ -744,7 +759,8 @@ fn overlay_create_keeps_source_read_only_and_saves_out_of_base() {
     );
 
     std::fs::remove_file(base_files.join("ERB").join("main.ERB")).unwrap();
-    let broken = crate::engine::instance::verify_instance(&host, &instance.id).expect("校验损坏基座");
+    let broken =
+        crate::engine::instance::verify_instance(&host, &instance.id).expect("校验损坏基座");
     assert!(!broken.ok);
     assert!(broken
         .findings
@@ -896,14 +912,18 @@ fn task_dismiss_removes_terminal_persists_and_rejects_running() {
         .id;
     crate::engine::tasks::dismiss(&host, &done_id).unwrap();
     assert!(
-        crate::engine::tasks::list(&host).iter().all(|task| task.id != done_id),
+        crate::engine::tasks::list(&host)
+            .iter()
+            .all(|task| task.id != done_id),
         "终态任务必须从任务表摘除"
     );
 
     let (host2, _) = test_host(app.path());
     crate::engine::tasks::load_history(&host2);
     assert!(
-        crate::engine::tasks::list(&host2).iter().all(|task| task.id != done_id),
+        crate::engine::tasks::list(&host2)
+            .iter()
+            .all(|task| task.id != done_id),
         "关闭必须落盘，重启后不该复活"
     );
 
@@ -994,7 +1014,8 @@ fn overlay_copies_top_level_config_so_game_writes_stay_local() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
+    let created =
+        crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let instance_id = created.instance.instance.id.clone();
     assert!(wait_until(
         || store::load_instance(&host.layout, &instance_id)
@@ -1140,7 +1161,8 @@ fn adopt_source_saves_writes_instance_copy_and_never_touches_source() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
+    let created =
+        crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let instance_id = created.instance.instance.id.clone();
     assert!(wait_until(
         || store::load_instance(&host.layout, &instance_id)
@@ -1164,11 +1186,18 @@ fn adopt_source_saves_writes_instance_copy_and_never_touches_source() {
     );
 
     // 幂等：源没变过就不再写，也不再造备份。
-    let before = crate::engine::saves::backups(&host, &instance_id).unwrap().len();
+    let before = crate::engine::saves::backups(&host, &instance_id)
+        .unwrap()
+        .len();
     let again = crate::engine::saves::adopt_source_saves(&host, &instance_id).unwrap();
     assert_eq!(again.adopted, 0);
     assert_eq!(again.skipped, 1);
-    assert_eq!(crate::engine::saves::backups(&host, &instance_id).unwrap().len(), before);
+    assert_eq!(
+        crate::engine::saves::backups(&host, &instance_id)
+            .unwrap()
+            .len(),
+        before
+    );
 
     // 实例那份必须能独立写：写它不能改到源目录（覆盖前已 unlink）。
     std::fs::write(overlay.join("sav").join("slot1.dat"), b"played").unwrap();
@@ -1226,7 +1255,8 @@ fn overlay_duplicate_carries_instance_own_files() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
+    let created =
+        crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let id = created.instance.instance.id.clone();
     assert!(wait_until(
         || store::load_instance(&host.layout, &id)
@@ -1252,10 +1282,7 @@ fn overlay_duplicate_carries_instance_own_files() {
 
     let dup = crate::engine::instance::duplicate_instance(&host, &id, Some("副本".into()))
         .expect("复制 overlay 实例");
-    let dup_overlay = host
-        .layout
-        .overlay_dir(&dup.instance.instance.id)
-        .unwrap();
+    let dup_overlay = host.layout.overlay_dir(&dup.instance.instance.id).unwrap();
     assert_eq!(
         std::fs::read(dup_overlay.join("ERB").join("EXTRA.ERB")).unwrap(),
         b"extra mod",
@@ -1328,7 +1355,8 @@ fn duplicate_cancel_discards_copy_and_keeps_base() {
         content_roots: Vec::new(),
         warnings: Vec::new(),
     };
-    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
+    let created =
+        crate::engine::instance::create_instance(&host, request, profile).expect("建实例");
     let id = created.instance.instance.id.clone();
     assert!(wait_until(
         || store::load_instance(&host.layout, &id)
@@ -1367,7 +1395,10 @@ fn duplicate_cancel_discards_copy_and_keeps_base() {
             .is_dir(),
         "基座是跟源实例共用的只读目录，不能被副本取消删掉"
     );
-    assert_eq!(store::load_instance(&host.layout, &id).unwrap().state, "ready");
+    assert_eq!(
+        store::load_instance(&host.layout, &id).unwrap().state,
+        "ready"
+    );
 }
 
 #[test]
@@ -1381,7 +1412,8 @@ fn interrupted_preparing_is_marked_incomplete() {
     instance.state = "preparing".to_string();
     store::save_instance(&host.layout, &instance).unwrap();
 
-    let err = crate::engine::instance::remove_instance(&host, "id-recover", true, false).unwrap_err();
+    let err =
+        crate::engine::instance::remove_instance(&host, "id-recover", true, false).unwrap_err();
     assert_eq!(err.code, "LAUNCHER_INSTANCE_BUSY");
 
     host.recover_interrupted().unwrap();
@@ -1453,7 +1485,6 @@ fn approvals_are_granular_and_persisted() {
 
 #[test]
 fn log_page_marks_truncation_and_keeps_raw_bytes() {
-
     let app = TestDir::new("logpage");
     let host = test_host(app.path()).0;
     host.layout.ensure_instance_dirs("id-log").unwrap();
@@ -1506,8 +1537,18 @@ fn log_tail_aligns_utf8_boundary_instead_of_falling_back_to_gbk() {
     let app = TestDir::new("log-utf8-cut");
     let host = test_host(app.path()).0;
     host.layout.ensure_instance_dirs("id-log-utf8").unwrap();
-    super::logs::begin_session(&host.layout, "id-log-utf8", "sess-u", "2026-01-01T00:00:00Z").unwrap();
-    let path = host.layout.logs_dir("id-log-utf8").unwrap().join("sess-u.stdout.log");
+    super::logs::begin_session(
+        &host.layout,
+        "id-log-utf8",
+        "sess-u",
+        "2026-01-01T00:00:00Z",
+    )
+    .unwrap();
+    let path = host
+        .layout
+        .logs_dir("id-log-utf8")
+        .unwrap()
+        .join("sess-u.stdout.log");
     let mut content = b"abc".to_vec();
     content.extend("中文".repeat(100).as_bytes());
     std::fs::write(&path, &content).unwrap();
@@ -1689,10 +1730,16 @@ fn emuera_driver_prepares_cwd_at_game_root() {
     };
 
     let driver = crate::games::era::EmueraDriver;
-    assert!(driver.probe(&ctx).iter().all(|issue| issue.code != "save-root-missing"));
+    assert!(driver
+        .probe(&ctx)
+        .iter()
+        .all(|issue| issue.code != "save-root-missing"));
     let spec = driver.prepare(&ctx).expect("驱动必须给出启动描述");
     assert_eq!(spec.cwd, dir.path());
-    assert_eq!(spec.program, dir.path().join("Emuera_LazyLoadingV3.0_x64.exe"));
+    assert_eq!(
+        spec.program,
+        dir.path().join("Emuera_LazyLoadingV3.0_x64.exe")
+    );
     assert!(spec.kill_tree_on_close);
 }
 
@@ -1790,7 +1837,6 @@ fn start_stop_lifecycle_clears_lock_and_marks_user_stop() {
 
 #[test]
 fn log_pump_keeps_non_utf8_bytes_and_session_totals() {
-
     let app = TestDir::new("logs");
     let witness = TestDir::new("logs-witness");
     let (host, events) = test_host(app.path());
@@ -1864,8 +1910,10 @@ fn recover_open_sessions_closes_orphaned_sessions() {
     let app = TestDir::new("logrecover");
     let host = test_host(app.path()).0;
     host.layout.ensure_instance_dirs("id-rec").unwrap();
-    super::logs::begin_session(&host.layout, "id-rec", "sess-open", "2026-01-01T00:00:00Z").unwrap();
-    super::logs::begin_session(&host.layout, "id-rec", "sess-done", "2026-01-01T00:00:00Z").unwrap();
+    super::logs::begin_session(&host.layout, "id-rec", "sess-open", "2026-01-01T00:00:00Z")
+        .unwrap();
+    super::logs::begin_session(&host.layout, "id-rec", "sess-done", "2026-01-01T00:00:00Z")
+        .unwrap();
     super::logs::finish_session(
         &host.layout,
         "id-rec",
@@ -1882,7 +1930,10 @@ fn recover_open_sessions_closes_orphaned_sessions() {
     let sessions = super::logs::sessions(&host.layout, "id-rec").unwrap();
     let open = sessions.iter().find(|s| s.id == "sess-open").unwrap();
     assert!(open.ended_at.is_some(), "未闭合会话必须补结束时间");
-    assert_eq!(open.exit_code, None, "强杀中断没有退出码，界面据此显示已中断");
+    assert_eq!(
+        open.exit_code, None,
+        "强杀中断没有退出码，界面据此显示已中断"
+    );
     let done = sessions.iter().find(|s| s.id == "sess-done").unwrap();
     assert_eq!(done.exit_code, Some(0), "正常会话不得被恢复逻辑改写");
 }
@@ -2378,7 +2429,10 @@ fn repair_refuses_an_instance_that_is_not_incomplete() {
     let creation = crate::engine::instance::create_instance(&host, request, profile).unwrap();
     let id = creation.instance.instance.id.clone();
     let err = super::rollback::repair_incomplete(&host, &id, None).expect_err("ready 实例不许重修");
-    assert_eq!(err.code, crate::core::error::ErrorCode::InstanceNotReady.as_str());
+    assert_eq!(
+        err.code,
+        crate::core::error::ErrorCode::InstanceNotReady.as_str()
+    );
     assert_eq!(
         store::load_instance(&host.layout, &id).unwrap().state,
         "ready",
@@ -2548,7 +2602,10 @@ fn remove_instance_emits_scanning_stage_and_ends_at_full_progress() {
         .last()
         .copied()
         .expect("删除过程必须报过文件进度");
-    assert!(total > 0 && done == total, "终态进度必须是 100%：{done}/{total}");
+    assert!(
+        total > 0 && done == total,
+        "终态进度必须是 100%：{done}/{total}"
+    );
 }
 
 #[test]
@@ -2751,7 +2808,8 @@ fn smoke_real_eratw_launch() {
         warnings: Vec::new(),
     };
 
-    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例失败");
+    let created =
+        crate::engine::instance::create_instance(&host, request, profile).expect("建实例失败");
     let id = created.instance.instance.id.clone();
     assert!(created.task.is_some(), "overlay 创建必须返回后台任务");
     assert!(
@@ -2866,7 +2924,8 @@ fn smoke_real_eratw_content_pack() {
         content_roots: vec![content_root("erb", "ERB"), content_root("csv", "CSV")],
         warnings: Vec::new(),
     };
-    let created = crate::engine::instance::create_instance(&host, request, profile).expect("建实例失败");
+    let created =
+        crate::engine::instance::create_instance(&host, request, profile).expect("建实例失败");
     let id = created.instance.instance.id.clone();
     assert!(
         wait_until(
@@ -2926,7 +2985,11 @@ fn smoke_real_eratw_content_pack() {
     // 3. 预检 → 应用：新鲜 overlay 不应与基座冲突
     let plan = super::content::plan(&host, &id, &archive.to_string_lossy(), None).expect("预检");
     assert_eq!(plan.manifest.files.len(), 2, "{plan:?}");
-    assert!(plan.conflicts.is_empty(), "新鲜实例不该有冲突：{:?}", plan.conflicts);
+    assert!(
+        plan.conflicts.is_empty(),
+        "新鲜实例不该有冲突：{:?}",
+        plan.conflicts
+    );
     let applied = super::content::apply(&host, &plan.plan_id, None).expect("应用失败");
     assert_eq!(applied.state, "succeeded", "{applied:?}");
 
@@ -2938,7 +3001,11 @@ fn smoke_real_eratw_content_pack() {
         std::fs::read(root.join("ERB").join("BAKA_SMOKE.ERB")).expect("overlay 落盘"),
         b"PRINTL BAKA-SMOKE\n"
     );
-    assert!(root.join("ERB").join("sub").join("BAKA_SMOKE_2.ERB").is_file());
+    assert!(root
+        .join("ERB")
+        .join("sub")
+        .join("BAKA_SMOKE_2.ERB")
+        .is_file());
     assert!(
         !source.join("ERB").join("BAKA_SMOKE.ERB").exists(),
         "内容包写穿了基座"
@@ -2960,7 +3027,10 @@ fn smoke_real_eratw_content_pack() {
     assert_eq!(started.state, "running", "{started:?}");
     std::thread::sleep(Duration::from_secs(4));
     let stopped = super::process::stop_blocking(&host, &id, false, Some(5000)).expect("停止失败");
-    eprintln!("停止读数：{} reason={:?}", stopped.state, stopped.exit_reason);
+    eprintln!(
+        "停止读数：{} reason={:?}",
+        stopped.state, stopped.exit_reason
+    );
     assert!(!host.running_map().contains_key(&id), "进程表没有清空");
 
     // 5. 停用 / 启用：撤下与重放都必须可逆，且不碰基座
@@ -2980,10 +3050,19 @@ fn smoke_real_eratw_content_pack() {
     // 6. 卸载：文件、包目录、ownership 全清
     let removed = super::content::uninstall(&host, &id, "baka.smoke", None).expect("卸载失败");
     assert_eq!(removed.state, "succeeded", "{removed:?}");
-    assert!(!root.join("ERB").join("BAKA_SMOKE.ERB").exists(), "卸载残留");
-    assert!(!root.join("ERB").join("sub").join("BAKA_SMOKE_2.ERB").exists());
     assert!(
-        super::content::list(&host, &id).expect("列内容包").is_empty(),
+        !root.join("ERB").join("BAKA_SMOKE.ERB").exists(),
+        "卸载残留"
+    );
+    assert!(!root
+        .join("ERB")
+        .join("sub")
+        .join("BAKA_SMOKE_2.ERB")
+        .exists());
+    assert!(
+        super::content::list(&host, &id)
+            .expect("列内容包")
+            .is_empty(),
         "包记录未清"
     );
 
@@ -3055,10 +3134,7 @@ fn progress_events_are_throttled_to_10hz() {
     // 合并不能把进度彻底吞掉：过了合并窗口必须再发一次。
     std::thread::sleep(Duration::from_millis(130));
     super::tasks::report_progress(&host, &mut handle.dto, 50, 50, "完成");
-    assert!(
-        count(&events) > burst,
-        "过了合并窗口仍不广播，进度条会卡住"
-    );
+    assert!(count(&events) > burst, "过了合并窗口仍不广播，进度条会卡住");
 }
 
 fn zip_with_game() -> Vec<u8> {
@@ -3158,6 +3234,8 @@ fn catalog_install_downloads_and_creates_ready_instance() {
         parts: Vec::new(),
         lang: None,
         dev: None,
+        flags: Vec::new(),
+        dead_reason: None,
     };
     let request = crate::engine::request::CreateInstanceRequest {
         name: String::new(),
@@ -3284,6 +3362,8 @@ fn multi_part_install_merges_assets_into_resources() {
         ],
         lang: None,
         dev: None,
+        flags: Vec::new(),
+        dead_reason: None,
     };
     let request = crate::engine::request::CreateInstanceRequest {
         name: String::new(),
@@ -3352,7 +3432,6 @@ fn multi_part_install_merges_assets_into_resources() {
     assert!(settled, "安装暂存没有被清理");
 }
 
-
 /// 风险：注入兜底引擎时把游戏自带的引擎换掉 —— `EraSQN.exe` / `eraQueenA+.exe` 这类
 /// 改名引擎就是被这一条坑过的：包里明明有引擎，启动的却是外来的那份。
 #[test]
@@ -3366,5 +3445,8 @@ fn inject_keeps_game_own_engine() {
 
     let name = super::runtime_pack::inject_silent(&host.layout, &root).expect("注入必须成功");
     assert_eq!(name, "EraSQN.exe", "自带引擎优先");
-    assert!(!root.join("Emuera.exe").exists(), "不该再往游戏根塞第二份引擎");
+    assert!(
+        !root.join("Emuera.exe").exists(),
+        "不该再往游戏根塞第二份引擎"
+    );
 }

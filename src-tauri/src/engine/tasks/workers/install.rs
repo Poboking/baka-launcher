@@ -45,7 +45,15 @@ pub fn enqueue_install(
     let task_id = task.id.clone();
     // 安装是下载 + 解压 + 物化一条龙：走 Install 闸（上限 1），不与第二份安装抢磁盘。
     match sched::submit(Lane::Install, Priority::UserVisible, move || {
-        run_install(host_worker, task_id, entry, request, profile, cancel, channel)
+        run_install(
+            host_worker,
+            task_id,
+            entry,
+            request,
+            profile,
+            cancel,
+            channel,
+        )
     }) {
         Ok(()) => task,
         Err(err) => fail(host, task, err),
@@ -160,7 +168,9 @@ fn run_install(
                     &progress,
                 ))?;
             }
-            base_bytes += std::fs::metadata(&archive).map(|meta| meta.len()).unwrap_or(0);
+            base_bytes += std::fs::metadata(&archive)
+                .map(|meta| meta.len())
+                .unwrap_or(0);
             if cancel.load(Ordering::SeqCst) {
                 return Err(cancelled());
             }
@@ -314,6 +324,17 @@ fn run_install(
             }));
             store_task(&host, dto);
         }
-        Err(err) => finish_install_error(&host, dto, err, &cancel, Some(&staging)),
+        Err(err) => {
+            // 上游把包删了（404/410）是**不会自愈**的事实：记进死链台账，库页立刻能标「已失效」，
+            // 免得玩家对同一条目反复重试。其它错误不记账——断网、限流都会自己好。
+            if err.code == crate::core::error::ErrorCode::SourceGone.as_str() {
+                let _ = crate::engine::catalog::mark_dead(
+                    &host.layout,
+                    &entry.id,
+                    err.detail.as_deref().unwrap_or("下载地址已不存在"),
+                );
+            }
+            finish_install_error(&host, dto, err, &cancel, Some(&staging))
+        }
     }
 }

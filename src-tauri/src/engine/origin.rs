@@ -116,7 +116,10 @@ impl OriginDto {
             parts: fingerprints_of(entry),
             installed_at,
             confidence: Some(CONF_RECORDED.to_string()),
-            source_url: entry.download_url.clone().or_else(|| entry.commit_url.clone()),
+            source_url: entry
+                .download_url
+                .clone()
+                .or_else(|| entry.commit_url.clone()),
             evidence: vec!["install-recorded".to_string()],
             inferred_at: None,
             manual_at: None,
@@ -131,7 +134,11 @@ impl OriginDto {
     }
 
     /// 老实例事后推断出的来源（`confidence = inferred`）。
-    pub fn inferred(entry: &CatalogEntryDto, evidence: &InstanceEvidence, signals: Vec<String>) -> Self {
+    pub fn inferred(
+        entry: &CatalogEntryDto,
+        evidence: &InstanceEvidence,
+        signals: Vec<String>,
+    ) -> Self {
         Self {
             schema_version: ORIGIN_SCHEMA,
             entry_id: entry.id.clone(),
@@ -343,10 +350,41 @@ fn verdict_state(origin: &OriginDto, entry: &CatalogEntryDto) -> &'static str {
 /* ------------------------------- 来源推断 ------------------------------- */
 
 const STOP_WORDS: &[&str] = &[
-    "http", "https", "www", "com", "org", "net", "io", "github", "gitgud", "codeload",
-    "archive", "zip", "refs", "heads", "main", "master", "dev", "develop", "stable",
-    "latest", "download", "api", "v4", "projects", "group", "groups", "repository",
-    "tree", "commits", "raw", "blob", "release", "releases", "tag", "tags",
+    "http",
+    "https",
+    "www",
+    "com",
+    "org",
+    "net",
+    "io",
+    "github",
+    "gitgud",
+    "codeload",
+    "archive",
+    "zip",
+    "refs",
+    "heads",
+    "main",
+    "master",
+    "dev",
+    "develop",
+    "stable",
+    "latest",
+    "download",
+    "api",
+    "v4",
+    "projects",
+    "group",
+    "groups",
+    "repository",
+    "tree",
+    "commits",
+    "raw",
+    "blob",
+    "release",
+    "releases",
+    "tag",
+    "tags",
 ];
 
 fn tokenize(s: &str) -> Vec<String> {
@@ -431,7 +469,8 @@ fn date_days(s: &str) -> Option<i64> {
 
 /// 清单条目更新时间是否落在实例安装时间附近（前 60 天 ~ 后 7 天）。
 fn time_near_install(created_at: &str, updated_at: Option<&str>) -> bool {
-    let (Some(created), Some(updated)) = (date_days(created_at), updated_at.and_then(date_days)) else {
+    let (Some(created), Some(updated)) = (date_days(created_at), updated_at.and_then(date_days))
+    else {
         return false;
     };
     let diff = created - updated;
@@ -440,7 +479,10 @@ fn time_near_install(created_at: &str, updated_at: Option<&str>) -> bool {
 
 /// 对单个清单条目打分；只有命中强信号（定义 id / URL 核心名 / 文件名 / 条目 id）
 /// 才返回候选，避免纯 token 重叠制造假精度。
-fn score_entry(evidence: &InstanceEvidence, entry: &CatalogEntryDto) -> Option<(u32, Vec<&'static str>)> {
+fn score_entry(
+    evidence: &InstanceEvidence,
+    entry: &CatalogEntryDto,
+) -> Option<(u32, Vec<&'static str>)> {
     let mut score = 0u32;
     let mut signals: Vec<&'static str> = Vec::new();
 
@@ -521,7 +563,10 @@ pub fn infer_entry(evidence: &InstanceEvidence, page: &CatalogPageDto) -> Option
     let mut best: Option<(u32, CatalogEntryDto, Vec<String>)> = None;
     for entry in &page.entries {
         if let Some((score, signals)) = score_entry(evidence, entry) {
-            if best.as_ref().map_or(true, |(best_score, _, _)| score > *best_score) {
+            if best
+                .as_ref()
+                .map_or(true, |(best_score, _, _)| score > *best_score)
+            {
                 best = Some((
                     score,
                     entry.clone(),
@@ -608,7 +653,11 @@ pub fn backfill_from_evidence(
 
 /// 玩家手动指定来源（清单条目 id 或 http(s) 链接），写入 `confidence = manual`。
 /// 手动记录优先级最高，后续推断/批量检查都不会覆盖它。
-pub fn set_manual(host: &LauncherHost, instance_id: &str, source: &str) -> LauncherResult<OriginDto> {
+pub fn set_manual(
+    host: &LauncherHost,
+    instance_id: &str,
+    source: &str,
+) -> LauncherResult<OriginDto> {
     let instance = store::load_instance(&host.layout, instance_id)?;
     let instance_dir = host.layout.instance_root(instance_id)?;
     let source = source.trim();
@@ -617,7 +666,8 @@ pub fn set_manual(host: &LauncherHost, instance_id: &str, source: &str) -> Launc
     }
 
     // 清单读取走既有公开接口（缓存优先，不强制联网）；失败时仍允许 URL 形态。
-    let page = tauri::async_runtime::block_on(crate::engine::catalog::page(&host.layout, false)).ok();
+    let page =
+        tauri::async_runtime::block_on(crate::engine::catalog::page(&host.layout, false)).ok();
 
     let dto = if let Some(entry) = page
         .as_ref()
@@ -625,7 +675,10 @@ pub fn set_manual(host: &LauncherHost, instance_id: &str, source: &str) -> Launc
     {
         let mut dto = OriginDto::of(entry, instance.created_at.clone());
         dto.confidence = Some(CONF_MANUAL.to_string());
-        dto.source_url = entry.download_url.clone().or_else(|| entry.commit_url.clone());
+        dto.source_url = entry
+            .download_url
+            .clone()
+            .or_else(|| entry.commit_url.clone());
         dto.evidence = vec!["manual".to_string(), "catalog-entry".to_string()];
         dto.manual_at = Some(crate::engine::iso_now());
         dto
@@ -757,7 +810,11 @@ fn evaluate_origin(
     };
 
     if !origin.entry_id.is_empty() {
-        match page.entries.iter().find(|entry| entry.id == origin.entry_id) {
+        match page
+            .entries
+            .iter()
+            .find(|entry| entry.id == origin.entry_id)
+        {
             Some(entry) => {
                 if let Some((reason, action)) = apply_entry(&mut dto, origin, entry) {
                     return unknown_dto(dto, reason, action);
@@ -870,8 +927,9 @@ where
                 if cancel.load(Ordering::SeqCst) {
                     return None;
                 }
-                let dto = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(instance)))
-                    .unwrap_or_else(|_| failed_dto(instance, "check-failed"));
+                let dto =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(instance)))
+                        .unwrap_or_else(|_| failed_dto(instance, "check-failed"));
                 let finished = done.fetch_add(1, Ordering::SeqCst) + 1;
                 progress(finished, total);
                 Some(dto)
@@ -882,7 +940,9 @@ where
 }
 
 /// 逐个加载实例清单：单个实例 manifest 损坏只跳过并记录，不拖垮整批。
-fn load_instances_isolated(layout: &crate::engine::LauncherLayout) -> LauncherResult<Vec<StoredInstance>> {
+fn load_instances_isolated(
+    layout: &crate::engine::LauncherLayout,
+) -> LauncherResult<Vec<StoredInstance>> {
     let registry = store::load_registry(layout)?;
     let mut instances = Vec::with_capacity(registry.instances.len());
     for entry in &registry.instances {
@@ -922,7 +982,11 @@ fn read_check_cache(layout: &crate::engine::LauncherLayout) -> Option<UpdateCach
     serde_json::from_slice(&raw).ok()
 }
 
-fn write_check_cache(layout: &crate::engine::LauncherLayout, checked_at: &str, results: &[InstanceUpdateDto]) {
+fn write_check_cache(
+    layout: &crate::engine::LauncherLayout,
+    checked_at: &str,
+    results: &[InstanceUpdateDto],
+) {
     let path = check_cache_path(layout);
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
@@ -970,7 +1034,8 @@ pub fn check_all(
 
     let instances = load_instances_isolated(&host.layout)?;
     // 清单读取失败不致命：以空清单继续，各实例会落到 catalog-unavailable。
-    let page = tauri::async_runtime::block_on(crate::engine::catalog::page(&host.layout, false)).ok();
+    let page =
+        tauri::async_runtime::block_on(crate::engine::catalog::page(&host.layout, false)).ok();
 
     let host_ref = host;
     let page_ref = page.as_ref();
@@ -1034,7 +1099,11 @@ mod tests {
         }
     }
 
-    fn entry(parts: Vec<CatalogPartDto>, download: Option<&str>, commit: Option<&str>) -> CatalogEntryDto {
+    fn entry(
+        parts: Vec<CatalogPartDto>,
+        download: Option<&str>,
+        commit: Option<&str>,
+    ) -> CatalogEntryDto {
         CatalogEntryDto {
             id: "eratw-snake-full".to_string(),
             name: "eraTW 画蛇添足".to_string(),
@@ -1050,6 +1119,8 @@ mod tests {
             parts,
             lang: None,
             dev: None,
+            flags: Vec::new(),
+            dead_reason: None,
         }
     }
 
@@ -1144,8 +1215,8 @@ mod tests {
         );
         let catalog_page = page(vec![catalog_entry]);
 
-        let result = backfill_from_evidence(&dir, &evidence(), &catalog_page)
-            .expect("已有记录应直接返回");
+        let result =
+            backfill_from_evidence(&dir, &evidence(), &catalog_page).expect("已有记录应直接返回");
         assert_eq!(result.entry_id, "manual-entry");
         assert_eq!(result.confidence.as_deref(), Some(CONF_MANUAL));
         let on_disk = read(&dir).expect("手动记录仍在");
@@ -1195,7 +1266,11 @@ mod tests {
     // 风险：批量检查中一个实例 panic/失败会拖垮整批，其余实例没有结论。
     #[test]
     fn batch_check_single_failure_does_not_pollute_others() {
-        let instances = vec![sample_instance("a"), sample_instance("b"), sample_instance("c")];
+        let instances = vec![
+            sample_instance("a"),
+            sample_instance("b"),
+            sample_instance("c"),
+        ];
         let cancel = AtomicBool::new(false);
         let progress = |_done: u64, _total: u64| {};
         let results = batch_collect(&instances, &cancel, &progress, |instance| {
@@ -1287,7 +1362,10 @@ mod tests {
         let result = backfill_from_evidence(&dir, &evidence(), &catalog_page);
         assert!(result.is_none(), "未来来源不得被推断回填覆盖");
         let raw = std::fs::read_to_string(path_of(&dir)).unwrap();
-        assert!(raw.contains("\"schemaVersion\":99"), "未来 origin.json 原文必须保留");
+        assert!(
+            raw.contains("\"schemaVersion\":99"),
+            "未来 origin.json 原文必须保留"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1351,11 +1429,7 @@ mod tests {
         )
         .with_channel(crate::engine::catalog::CHANNEL_DEV);
 
-        let dto = evaluate_origin(
-            sample_dto("i-dev"),
-            &dev_origin,
-            Some(&catalog_page),
-        );
+        let dto = evaluate_origin(sample_dto("i-dev"), &dev_origin, Some(&catalog_page));
         assert_eq!(dto.state, LATEST, "装的就是开发分支 HEAD，不能说有新版本");
         assert!(dto.evidence.iter().any(|code| code == "dev-channel"));
 
@@ -1368,11 +1442,7 @@ mod tests {
             }),
             ..dev_entry
         };
-        let dto = evaluate_origin(
-            sample_dto("i-dev"),
-            &dev_origin,
-            Some(&page(vec![moved])),
-        );
+        let dto = evaluate_origin(sample_dto("i-dev"), &dev_origin, Some(&page(vec![moved])));
         assert_eq!(dto.state, UPDATE_AVAILABLE);
         assert_eq!(dto.latest_updated_at.as_deref(), Some("2026-12-15"));
     }

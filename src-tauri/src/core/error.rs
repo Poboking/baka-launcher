@@ -53,6 +53,12 @@ pub enum ErrorCode {
     /// 2026-12-14 新增：安装失败后按意图重试时，这一档原先借 `ARCHIVE_INVALID`，
     /// 玩家看到"安装包无效"会去怀疑下载，实际是他的清单里没有这条可装了。
     CatalogMissing,
+    /// 清单条目的下载地址已经不存在（HTTP 404 / 410）。
+    ///
+    /// 2026-12-15 新增：这条原先落 `Internal`，玩家看到「操作未能完成」+ 一串 URL，
+    /// 而真相是**上游删了包**——他无论如何重试都不会成功。单列一档，界面才能给
+    /// 「已失效」标签并停止再劝他重试。
+    SourceGone,
     Internal,
 }
 
@@ -82,6 +88,7 @@ impl ErrorCode {
             Self::PlatformUnsupported => "LAUNCHER_PLATFORM_UNSUPPORTED",
             Self::WorkshopIndexStale => "LAUNCHER_WORKSHOP_INDEX_STALE",
             Self::CatalogMissing => "LAUNCHER_CATALOG_MISSING",
+            Self::SourceGone => "LAUNCHER_SOURCE_GONE",
             Self::Internal => "LAUNCHER_INTERNAL",
         }
     }

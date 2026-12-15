@@ -1,25 +1,74 @@
-//! 外部安装包下载：单流 + Range 断点续传 + SHA-1 来源核对。
+//! 外部安装包下载：分段并发 + Range 断点续传 + SHA-1 来源核对。
 //!
-//! 只负责"URL → 本地文件"，不碰解压与实例。三条不变量：
+//! 只负责"URL → 本地文件"，不碰解压与实例。五条不变量：
 //! - `.part` 只有完整校验通过才改名成目标文件；失败/取消都留不下目标文件；
+//! - 每一段落的字节数就是这一段真实的进度，不靠内存记账（进程被杀也不会多算）；
 //! - 断点只在服务端明确返回 `206` 且起点一致时接受，否则从头写；
+//! - 段尾端点由总长算出，拼装前逐段核对长度，长度不符直接失败，不拼一个"差不多"的包；
 //! - 哈希不符的文件移入 `.bad` 隔离，不静默删除，也不继续安装。
+//!
+//! 为什么要分段：`cdn.erag.eu.org` 与 `gitgud.io` 对大陆直连有**单连接**限速
+//! （实测 134 KB/s / 89 KB/s，多连接聚合能到 724 / 276 KB/s）。瓶颈在每条连接上，
+//! 不拆段就只能干等。反过来，源站忽略 Range（`codeload.github.com` 就是，chunked
+//! 且不认 Range）时一律退回单流：硬拆只会拼出错位的包。
+//!
+//! 分段不是无限开：一次下载只有一条路径在跑（安装闸上限 1），并发就是段数本身，
+//! 段数封顶 [`MAX_SEGMENTS`]，别把公益源站打崩。
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Instant;
 
-use futures_util::StreamExt;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 
 use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 
+/// 小于这个总长不值得拆段：握手开销会吃掉收益。
+const SEGMENT_MIN_BYTES: u64 = 8 << 20;
+/// 默认段数。实测 8 段并不稳定优于 6 段，而多出来的连接全压在公益源站上。
+const DEFAULT_SEGMENTS: usize = 4;
+/// 段数硬上限。一次下载只有一条路径在跑，所以它同时也是本进程对单个源的最大并发。
+const MAX_SEGMENTS: usize = 6;
+/// 超过这个总长才用满段数：大包对连接数的边际收益更明显。
+const LARGE_FILE_BYTES: u64 = 96 << 20;
+/// 进度合并窗口：与 `DESIGN.md` §13 的 10 Hz 一致，段数再多也不放大事件量。
+const PROGRESS_INTERVAL_MS: u64 = 100;
+/// 断点信封版本。0 = 旧版单流（只有一个 `.part`），2 = 分段。
+const META_SCHEMA: u32 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Segment {
+    start: u64,
+    /// 含尾端点。`None` = 总长还没从响应里拿到，此时只可能是唯一的一段。
+    #[serde(default)]
+    end: Option<u64>,
+}
+
+impl Segment {
+    fn len(&self) -> Option<u64> {
+        self.end.map(|end| end.saturating_sub(self.start) + 1)
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ResumeMeta {
+    /// 旧版没有这个字段，反序列化成 0。
+    #[serde(default)]
+    schema: u32,
     etag: Option<String>,
     last_modified: Option<String>,
     total: Option<u64>,
+    #[serde(default)]
+    segments: Vec<Segment>,
+    /// 源在 206 之后又对后续段回 200（忽略 Range）：记一笔，之后直接单流，不再折腾。
+    #[serde(default)]
+    single_stream: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +85,15 @@ fn meta_path(part: &Path) -> PathBuf {
     part.with_file_name(format!("{name}.json"))
 }
 
+/// 第 `index` 段的落盘文件：`<name>.part.s<index>`。
+fn segment_path(part: &Path, index: usize) -> PathBuf {
+    let name = part
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "download.part".to_string());
+    part.with_file_name(format!("{name}.s{index}"))
+}
+
 fn read_meta(path: &Path) -> ResumeMeta {
     std::fs::read(path)
         .ok()
@@ -48,6 +106,24 @@ fn write_meta(path: &Path, meta: &ResumeMeta) -> LauncherResult<()> {
         .map_err(|err| internal("写入断点信息失败").detail(err.to_string()))?;
     std::fs::write(path, bytes)
         .map_err(|err| crate::core::error::io_failure("写入断点信息", path, &err))
+}
+
+/// 段文件已有的字节数。**这就是这一段的真实进度**：不预分配、不写空洞，
+/// 进程被杀时文件长度只可能少、不可能多。
+///
+/// 长度超过该段应有的字节数说明文件被外力动过（或上一版拼装残留），整段丢弃重下。
+fn segment_present(path: &Path, expected: Option<u64>) -> u64 {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return 0;
+    };
+    let len = meta.len();
+    match expected {
+        Some(cap) if len > cap => {
+            let _ = std::fs::remove_file(path);
+            0
+        }
+        _ => len,
+    }
 }
 
 fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
@@ -83,8 +159,25 @@ fn quarantine(part: &Path) -> PathBuf {
     bad
 }
 
+/// 清掉所有段文件（换源重来、源不支持分段时用）。
+fn clear_segments(part: &Path) {
+    for index in 0..MAX_SEGMENTS {
+        let _ = std::fs::remove_file(segment_path(part, index));
+    }
+}
+
+/// 404 / 410 = 上游把包删了：重试永远不会成功，单列一档让界面能标「已失效」。
 fn status_error(url: &str, status: reqwest::StatusCode) -> LauncherErrorDto {
-    internal("下载失败").detail(format!("{url} 返回 HTTP {status}"))
+    let gone = status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE;
+    let dto = if gone {
+        crate::core::error::LauncherErrorDto::new(
+            crate::core::error::ErrorCode::SourceGone,
+            "来源已失效",
+        )
+    } else {
+        internal("下载失败")
+    };
+    dto.detail(format!("{url} 返回 HTTP {status}"))
 }
 
 /// 内存读取的流式累计错误：与落盘的 [`download`] 区分，这里响应体只进内存。
@@ -180,11 +273,15 @@ impl AttemptFailure {
     }
 
     fn transient(error: LauncherErrorDto) -> Self {
-        Self {
-            error,
-            retry: true,
-        }
+        Self { error, retry: true }
     }
+}
+
+/// 单个段的数据流失败。`RangeIgnored` 单独一支：它不代表这一趟白跑，而是
+/// "这个源不支持分段"，调用方要清盘改单流，不能把它当成普通错误重试。
+enum FetchError {
+    Failure(AttemptFailure),
+    RangeIgnored,
 }
 
 /// 弱网重试上限（含首次）：4 次足够跨过一次镜像抖动，又不让玩家干等。
@@ -229,10 +326,316 @@ async fn sleep_unless_cancelled(
     }
 }
 
+/// 把总长切成若干段。段数同时受"每段至少 [`SEGMENT_MIN_BYTES`]"与 [`MAX_SEGMENTS`] 约束：
+/// 一个 12 MiB 的包拆 4 段只是在给源站加连接数。
+fn plan_segments(total: u64) -> Vec<Segment> {
+    let wanted = if total >= LARGE_FILE_BYTES {
+        MAX_SEGMENTS
+    } else {
+        DEFAULT_SEGMENTS
+    };
+    let count = wanted
+        .min((total / SEGMENT_MIN_BYTES).max(1) as usize)
+        .max(1);
+    if count <= 1 {
+        return vec![Segment {
+            start: 0,
+            end: Some(total.saturating_sub(1)),
+        }];
+    }
+    let chunk = total.div_ceil(count as u64);
+    let mut segments = Vec::with_capacity(count);
+    let mut start = 0u64;
+    while start < total {
+        let end = (start + chunk - 1).min(total - 1);
+        segments.push(Segment {
+            start,
+            end: Some(end),
+        });
+        start = end + 1;
+    }
+    segments
+}
+
+/// 进度聚合：多个段共用一个计数器，10 Hz 合并后才回调。
+///
+/// 回调由调用方注入，可能是 UI；段数变化不能放大事件量，否则进度条会自己打自己。
+struct ProgressSink<'a> {
+    done: AtomicU64,
+    total: AtomicU64,
+    last_emit_ms: AtomicU64,
+    clock: Instant,
+    callback: &'a (dyn Fn(u64, u64) + Send + Sync),
+}
+
+impl<'a> ProgressSink<'a> {
+    fn new(total: u64, callback: &'a (dyn Fn(u64, u64) + Send + Sync)) -> Self {
+        Self {
+            done: AtomicU64::new(0),
+            total: AtomicU64::new(total),
+            last_emit_ms: AtomicU64::new(0),
+            clock: Instant::now(),
+            callback,
+        }
+    }
+
+    fn set_total(&self, total: u64) {
+        self.total.store(total, Ordering::Relaxed);
+    }
+
+    fn add(&self, bytes: u64) {
+        let done = self.done.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        self.emit_if_due(done);
+    }
+
+    fn emit_if_due(&self, done: u64) {
+        let now = self.clock.elapsed().as_millis() as u64;
+        let last = self.last_emit_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < PROGRESS_INTERVAL_MS {
+            return;
+        }
+        if self
+            .last_emit_ms
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            (self.callback)(done, self.total.load(Ordering::Relaxed));
+        }
+    }
+
+    fn force(&self) {
+        (self.callback)(
+            self.done.load(Ordering::Relaxed),
+            self.total.load(Ordering::Relaxed),
+        );
+    }
+}
+
+/// 收一段的响应体、按 `limit` 截断落盘。
+///
+/// `limit` 为 `None` 表示"读到 EOF"（源没给总长，例如 chunked 的 codeload）：
+/// 这种情形不存在"没收满"，不能按缺字节判失败。
+async fn drain_body(
+    response: reqwest::Response,
+    path: &Path,
+    limit: Option<u64>,
+    sink: &ProgressSink<'_>,
+    cancel: &AtomicBool,
+    abort: &AtomicBool,
+) -> Result<(), AttemptFailure> {
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .map_err(|err| {
+            AttemptFailure::fatal(crate::core::error::io_failure("打开分段文件", path, &err))
+        })?;
+    let mut remaining = limit;
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AttemptFailure::fatal(cancelled()));
+        }
+        if abort.load(Ordering::SeqCst) {
+            // 兄弟段先失败了：这里安静收场，由兄弟段带回真正的错误。
+            return Err(AttemptFailure::fatal(
+                internal("另一段已失败").with_retryable(true),
+            ));
+        }
+        let chunk = chunk.map_err(|err| {
+            AttemptFailure::transient(internal("下载中断").detail(err.to_string()))
+        })?;
+        let take = match remaining {
+            Some(rest) if (chunk.len() as u64) > rest => &chunk[..rest as usize],
+            _ => &chunk[..],
+        };
+        std::io::Write::write_all(&mut file, take).map_err(|err| {
+            AttemptFailure::fatal(crate::core::error::io_failure("写入下载文件", path, &err))
+        })?;
+        sink.add(take.len() as u64);
+        if let Some(rest) = remaining {
+            let left = rest - take.len() as u64;
+            remaining = Some(left);
+            if left == 0 {
+                // 本段已满：响应体剩下的字节不归这一段，直接丢掉连接里还在路上的部分。
+                break;
+            }
+        }
+    }
+    if let Some(left) = remaining {
+        if left > 0 {
+            return Err(AttemptFailure::transient(
+                internal("下载中断").detail(format!("这一段还缺 {left} 字节")),
+            ));
+        }
+    }
+    std::io::Write::flush(&mut file).map_err(|err| {
+        AttemptFailure::fatal(crate::core::error::io_failure("刷新下载文件", path, &err))
+    })?;
+    Ok(())
+}
+
+/// 拉取一个尾段（第 1..n 段）。头段复用首份响应，不走这里。
+#[allow(clippy::too_many_arguments)]
+async fn fetch_segment(
+    client: &reqwest::Client,
+    url: &str,
+    part: &Path,
+    index: usize,
+    segment: &Segment,
+    from: u64,
+    etag: Option<&str>,
+    expect_total: Option<u64>,
+    sink: &ProgressSink<'_>,
+    cancel: &AtomicBool,
+    abort: &AtomicBool,
+) -> Result<(), FetchError> {
+    if abort.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let Some(end) = segment.end else {
+        return Err(FetchError::Failure(AttemptFailure::fatal(
+            internal("分段缺少尾端点").detail(format!("第 {index} 段")),
+        )));
+    };
+    let mut request = client
+        .get(url)
+        .header(reqwest::header::RANGE, format!("bytes={from}-{end}"));
+    if from > segment.start {
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_RANGE, etag);
+        }
+    }
+    let response = request.send().await.map_err(|err| {
+        FetchError::Failure(AttemptFailure::transient(
+            internal("下载中断").detail(err.to_string()),
+        ))
+    })?;
+    match response.status() {
+        reqwest::StatusCode::PARTIAL_CONTENT => {
+            let (start, total) = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_content_range)
+                .ok_or_else(|| {
+                    FetchError::Failure(AttemptFailure::fatal(
+                        internal("分段响应缺少 Content-Range").detail(format!("第 {index} 段")),
+                    ))
+                })?;
+            if start != from {
+                return Err(FetchError::Failure(AttemptFailure::transient(
+                    internal("断点位置与源不一致，已重新开始").with_retryable(true),
+                )));
+            }
+            if let (Some(expected), Some(actual)) = (expect_total, total) {
+                if expected != actual {
+                    return Err(FetchError::Failure(AttemptFailure::transient(
+                        internal("安装包在下载过程中变化了").with_retryable(true),
+                    )));
+                }
+            }
+            let path = segment_path(part, index);
+            drain_body(response, &path, Some(end - from + 1), sink, cancel, abort)
+                .await
+                .map_err(FetchError::Failure)
+        }
+        // 源不认 Range：整包从 0 开始发过来，这一段拿不到自己要的区间。
+        reqwest::StatusCode::OK => Err(FetchError::RangeIgnored),
+        status => Err(FetchError::Failure(classify_status(url, status))),
+    }
+}
+
+fn classify_status(url: &str, status: reqwest::StatusCode) -> AttemptFailure {
+    if status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || status.is_server_error()
+    {
+        // 源在抖动（限流 / 过载 / 网关抽风）：退避后重试，不把"再来一次"甩给玩家。
+        AttemptFailure::transient(status_error(url, status))
+    } else {
+        AttemptFailure::fatal(status_error(url, status))
+    }
+}
+
+fn accepts_ranges(response: &reqwest::Response) -> bool {
+    response
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.trim().eq_ignore_ascii_case("bytes"))
+        .unwrap_or(false)
+}
+
+/// 旧版只留一个 `.part` 的形态认成第 0 段：升级不该丢掉已经下好的几十 MB。
+///
+/// 只认"单段"的遗留；多段 meta 旁边若躺着 `.part`，那只能是上一轮拼装完没提交的
+/// 半成品，来源不可信，直接删——重下比赌一次强。
+fn adopt_legacy_part(part: &Path, meta: &mut ResumeMeta) {
+    if !part.exists() {
+        return;
+    }
+    let first = segment_path(part, 0);
+    if meta.segments.len() > 1 {
+        let _ = std::fs::remove_file(part);
+        return;
+    }
+    if first.exists() {
+        let _ = std::fs::remove_file(part);
+        return;
+    }
+    if std::fs::rename(part, &first).is_err() {
+        return;
+    }
+    if meta.segments.is_empty() {
+        meta.schema = META_SCHEMA;
+        meta.segments = vec![Segment {
+            start: 0,
+            end: meta.total.map(|total| total.saturating_sub(1)),
+        }];
+    }
+}
+
+/// 把各段按序拼成 `.part`。单段直接改名，不做一次多余的整包拷贝。
+///
+/// 拼装前逐段核对长度：条目没有 SHA-1 时（wiki 大量条目如此），错位的包只会
+/// 在玩家点"启动"时炸成一句看不懂的话，那比下载失败难查得多。
+fn assemble(part: &Path, segments: &[Segment]) -> LauncherResult<()> {
+    for (index, segment) in segments.iter().enumerate() {
+        let path = segment_path(part, index);
+        let len = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        if let Some(expected) = segment.len() {
+            if len != expected {
+                return Err(internal("分段数据不完整")
+                    .detail(format!("第 {index} 段 {len}/{expected} 字节")));
+            }
+        }
+    }
+    if segments.len() == 1 {
+        let _ = std::fs::remove_file(part);
+        std::fs::rename(segment_path(part, 0), part)
+            .map_err(|err| crate::core::error::io_failure("提交下载文件", part, &err))?;
+        return Ok(());
+    }
+    let mut out = std::fs::File::create(part)
+        .map_err(|err| crate::core::error::io_failure("创建下载文件", part, &err))?;
+    for index in 0..segments.len() {
+        let path = segment_path(part, index);
+        let mut source = std::fs::File::open(&path)
+            .map_err(|err| crate::core::error::io_failure("打开分段文件", &path, &err))?;
+        std::io::copy(&mut source, &mut out)
+            .map_err(|err| crate::core::error::io_failure("拼接分段文件", part, &err))?;
+    }
+    std::io::Write::flush(&mut out)
+        .map_err(|err| crate::core::error::io_failure("刷新下载文件", part, &err))?;
+    drop(out);
+    clear_segments(part);
+    Ok(())
+}
+
 /// 下载 `url` 到 `dest`；`dest` 的父目录必须已存在。
 ///
 /// 对外只有这一层：**自动重试是行为的一部分**，调用方不需要再包一层。每次重试都
-/// 从 `.part` 续传，所以"重试"与"断点续传"是同一条路径，不存在两套代码。
+/// 从各段已落盘的字节续传，所以"重试"与"断点续传"是同一条路径，不存在两套代码。
 pub async fn download(
     client: &reqwest::Client,
     url: &str,
@@ -268,6 +671,8 @@ pub async fn download(
     }
 }
 
+type FetchFuture<'a> = Pin<Box<dyn Future<Output = Result<(), FetchError>> + Send + 'a>>;
+
 async fn attempt_download(
     client: &reqwest::Client,
     url: &str,
@@ -278,115 +683,277 @@ async fn attempt_download(
 ) -> Result<DownloadReport, AttemptFailure> {
     let part = dest.with_extension("part");
     let meta_file = meta_path(&part);
-    let mut resumed_from = std::fs::metadata(&part).map(|meta| meta.len()).unwrap_or(0);
     let mut meta = read_meta(&meta_file);
+    adopt_legacy_part(&part, &mut meta);
 
-    let mut request = client.get(url);
-    if resumed_from > 0 {
-        request = request.header(reqwest::header::RANGE, format!("bytes={resumed_from}-"));
-        if let Some(etag) = meta.etag.as_deref() {
-            request = request.header(reqwest::header::IF_RANGE, etag);
-        }
+    let fresh = meta.segments.is_empty();
+    if fresh {
+        meta.schema = META_SCHEMA;
+        meta.segments = vec![Segment {
+            start: 0,
+            end: None,
+        }];
+        // 上一次尝试留下的段文件（meta 已丢）不能混进这一次。
+        clear_segments(&part);
     }
-    let response = request.send().await.map_err(|err| {
-        AttemptFailure::transient(internal("下载失败").detail(err.to_string()))
-    })?;
-    let status = response.status();
 
-    let mut file = if status == reqwest::StatusCode::PARTIAL_CONTENT {
-        let (start, total) = response
-            .headers()
-            .get(reqwest::header::CONTENT_RANGE)
-            .and_then(|value| value.to_str().ok())
-            .and_then(parse_content_range)
-            .ok_or_else(|| {
-                AttemptFailure::fatal(
-                    internal("断点响应缺少 Content-Range").detail(url.to_string()),
-                )
-            })?;
-        if start != resumed_from {
-            let _ = std::fs::remove_file(&part);
-            let _ = std::fs::remove_file(&meta_file);
-            return Err(AttemptFailure::transient(
-                internal("断点位置与源不一致，已重新开始").with_retryable(true),
-            ));
+    let mut present: Vec<u64> = meta
+        .segments
+        .iter()
+        .enumerate()
+        .map(|(index, segment)| segment_present(&segment_path(&part, index), segment.len()))
+        .collect();
+    let resumed_from: u64 = present.iter().sum();
+
+    let sink = ProgressSink::new(meta.total.unwrap_or(0), progress);
+    if resumed_from > 0 {
+        sink.add(resumed_from);
+        sink.force();
+    }
+
+    // 还有没下完的段吗？全部齐了就跳过网络，直接拼装校验（上一轮可能死在提交前）。
+    let head: Option<usize> = meta
+        .segments
+        .iter()
+        .enumerate()
+        .find(|(index, segment)| {
+            segment
+                .len()
+                .map(|len| present[*index] < len)
+                .unwrap_or(true)
+        })
+        .map(|(index, _)| index);
+
+    let abort = AtomicBool::new(false);
+
+    if let Some(head_index) = head {
+        // 首份请求只索取头段的剩余区间：既拿数据，又顺手验证源站的断点口径。
+        let from = meta.segments[head_index].start + present[head_index];
+        let mut request = client.get(url);
+        let wants_range = from > 0 || meta.segments[head_index].end.is_some();
+        if wants_range {
+            let range = match meta.segments[head_index].end {
+                Some(end) => format!("bytes={from}-{end}"),
+                None => format!("bytes={from}-"),
+            };
+            request = request.header(reqwest::header::RANGE, range);
         }
-        meta.total = total.or(meta.total);
-        meta.etag = response
-            .headers()
-            .get(reqwest::header::ETAG)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
-            .or(meta.etag);
-        meta.last_modified = response
-            .headers()
-            .get(reqwest::header::LAST_MODIFIED)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_string)
-            .or(meta.last_modified);
-        write_meta(&meta_file, &meta).map_err(AttemptFailure::fatal)?;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&part)
-            .map_err(|err| {
-                AttemptFailure::fatal(crate::core::error::io_failure("打开断点文件", &part, &err))
-            })?
-    } else if status == reqwest::StatusCode::OK {
-        resumed_from = 0;
-        meta = ResumeMeta {
-            etag: response
+        if from > meta.segments[head_index].start {
+            if let Some(etag) = meta.etag.as_deref() {
+                request = request.header(reqwest::header::IF_RANGE, etag);
+            }
+        }
+
+        let response = request.send().await.map_err(|err| {
+            AttemptFailure::transient(internal("下载失败").detail(err.to_string()))
+        })?;
+        let status = response.status();
+        let ranged = status == reqwest::StatusCode::PARTIAL_CONTENT;
+        let advertised = accepts_ranges(&response);
+
+        // 这份响应正在服务第几段。206 续传时必须还是刚才点的那一段，
+        // 否则会把 A 段的数据写进 B 段——那是最难查的一类坏包。
+        let mut served = head_index;
+
+        if ranged {
+            let (start, total) = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(parse_content_range)
+                .ok_or_else(|| {
+                    AttemptFailure::fatal(
+                        internal("断点响应缺少 Content-Range").detail(url.to_string()),
+                    )
+                })?;
+            if start != from {
+                let _ = std::fs::remove_file(segment_path(&part, head_index));
+                return Err(AttemptFailure::transient(
+                    internal("断点位置与源不一致，已重新开始").with_retryable(true),
+                ));
+            }
+            if let (Some(expected), Some(actual)) = (meta.total, total) {
+                if expected != actual {
+                    clear_segments(&part);
+                    return Err(AttemptFailure::transient(
+                        internal("安装包在下载过程中变化了").with_retryable(true),
+                    ));
+                }
+            }
+            if let Some(total) = total.or(meta.total) {
+                meta.total = Some(total);
+            }
+            meta.etag = response
                 .headers()
                 .get(reqwest::header::ETAG)
                 .and_then(|value| value.to_str().ok())
-                .map(str::to_string),
-            last_modified: response
+                .map(str::to_string)
+                .or(meta.etag);
+            meta.last_modified = response
                 .headers()
                 .get(reqwest::header::LAST_MODIFIED)
                 .and_then(|value| value.to_str().ok())
-                .map(str::to_string),
-            total: response.content_length(),
-        };
-        write_meta(&meta_file, &meta).map_err(AttemptFailure::fatal)?;
-        std::fs::File::create(&part).map_err(|err| {
-            AttemptFailure::fatal(crate::core::error::io_failure("创建下载文件", &part, &err))
-        })?
-    } else if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && resumed_from > 0 {
-        let _ = std::fs::remove_file(&part);
-        let _ = std::fs::remove_file(&meta_file);
-        return Err(AttemptFailure::transient(
-            internal("断点已失效，已重新开始").with_retryable(true),
-        ));
-    } else if status == reqwest::StatusCode::REQUEST_TIMEOUT
-        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || status.is_server_error()
-    {
-        // 源在抖动（限流 / 过载 / 网关抽风）：退避后重试，不把"再来一次"甩给玩家。
-        return Err(AttemptFailure::transient(status_error(url, status)));
-    } else {
-        return Err(AttemptFailure::fatal(status_error(url, status)));
-    };
-
-    let total = meta.total.unwrap_or(0);
-    let mut done = resumed_from;
-    progress(done, total);
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(AttemptFailure::fatal(cancelled()));
+                .map(str::to_string)
+                .or(meta.last_modified);
+        } else if status == reqwest::StatusCode::OK {
+            // 源忽略了 Range（或本来就是从头要的）：从头写。已下的字节作废，
+            // 但这次尝试不必重来——响应体就在手上。
+            if wants_range {
+                meta.single_stream = true;
+            }
+            clear_segments(&part);
+            let total = response.content_length().or(meta.total);
+            meta.total = total;
+            meta.segments = vec![Segment {
+                start: 0,
+                end: total.map(|total| total.saturating_sub(1)),
+            }];
+            meta.etag = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            meta.last_modified = response
+                .headers()
+                .get(reqwest::header::LAST_MODIFIED)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string);
+            present = vec![0];
+            served = 0;
+        } else if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
+            && meta.segments[head_index].start + present[head_index] > 0
+        {
+            clear_segments(&part);
+            return Err(AttemptFailure::transient(
+                internal("断点已失效，已重新开始").with_retryable(true),
+            ));
+        } else {
+            return Err(classify_status(url, status));
         }
-        let chunk = chunk.map_err(|err| {
-            AttemptFailure::transient(internal("下载中断").detail(err.to_string()))
-        })?;
-        std::io::Write::write_all(&mut file, &chunk).map_err(|err| {
-            AttemptFailure::fatal(crate::core::error::io_failure("写入下载文件", &part, &err))
-        })?;
-        done += chunk.len() as u64;
-        progress(done, total);
+
+        // 总长到手后才能定段尾。能拆则拆：源明确支持 Range，且这个包值得拆。
+        if let Some(total) = meta.total {
+            sink.set_total(total);
+            let splittable = !meta.single_stream
+                && served == 0
+                && meta.segments.len() == 1
+                && (ranged || advertised)
+                && total >= SEGMENT_MIN_BYTES.saturating_mul(2);
+            if splittable {
+                let planned = plan_segments(total);
+                // 已下的字节得装得进新的第 0 段；装不下就别拆，硬拆等于把进度扔掉。
+                let fits = planned.len() > 1
+                    && planned[0]
+                        .len()
+                        .map(|len| present[0] < len)
+                        .unwrap_or(false);
+                if fits {
+                    meta.segments = planned;
+                    served = 0;
+                }
+            }
+            for segment in meta.segments.iter_mut() {
+                if segment.end.is_none() {
+                    segment.end = Some(total.saturating_sub(1));
+                }
+            }
+        }
+
+        meta.schema = META_SCHEMA;
+        write_meta(&meta_file, &meta).map_err(AttemptFailure::fatal)?;
+        // 段文件先落地（空文件即可），后面一律 append 写。
+        for index in 0..meta.segments.len() {
+            let path = segment_path(&part, index);
+            if !path.exists() {
+                std::fs::File::create(&path).map_err(|err| {
+                    AttemptFailure::fatal(crate::core::error::io_failure(
+                        "创建分段文件",
+                        &path,
+                        &err,
+                    ))
+                })?;
+            }
+        }
+        present = meta
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| segment_present(&segment_path(&part, index), segment.len()))
+            .collect();
+
+        let head_limit = meta.segments[served]
+            .len()
+            .map(|len| len.saturating_sub(present[served]));
+
+        // 快照：下面要在并发里读段表，而失败分支会改 `meta.segments`。
+        let head_path = segment_path(&part, served);
+        let etag = meta.etag.clone();
+        let total = meta.total;
+        let segments = meta.segments.clone();
+
+        let mut running: FuturesUnordered<FetchFuture<'_>> = FuturesUnordered::new();
+        running.push(Box::pin(async {
+            drain_body(response, &head_path, head_limit, &sink, cancel, &abort)
+                .await
+                .map_err(FetchError::Failure)
+        }) as FetchFuture<'_>);
+
+        for (index, segment) in segments.iter().enumerate() {
+            if index == served {
+                continue;
+            }
+            if segment
+                .len()
+                .map(|len| present[index] >= len)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let from = segment.start + present[index];
+            running.push(Box::pin(fetch_segment(
+                client,
+                url,
+                &part,
+                index,
+                segment,
+                from,
+                etag.as_deref(),
+                total,
+                &sink,
+                cancel,
+                &abort,
+            )));
+        }
+
+        while let Some(result) = running.next().await {
+            match result {
+                Ok(()) => {}
+                Err(FetchError::RangeIgnored) => {
+                    // 头段 206、尾段 200：源站口径不一致（多见于中间套了反代）。
+                    // 认栽，改单流重来，并把这件事记进 meta，下一次不再试分段。
+                    abort.store(true, Ordering::SeqCst);
+                    while running.next().await.is_some() {}
+                    clear_segments(&part);
+                    meta.single_stream = true;
+                    meta.segments = vec![Segment {
+                        start: 0,
+                        end: meta.total.map(|total| total.saturating_sub(1)),
+                    }];
+                    write_meta(&meta_file, &meta).map_err(AttemptFailure::fatal)?;
+                    return Err(AttemptFailure::transient(
+                        internal("源不支持分段，已改为单流").with_retryable(true),
+                    ));
+                }
+                Err(FetchError::Failure(failure)) => {
+                    abort.store(true, Ordering::SeqCst);
+                    while running.next().await.is_some() {}
+                    return Err(failure);
+                }
+            }
+        }
     }
-    std::io::Write::flush(&mut file).map_err(|err| {
-        AttemptFailure::fatal(crate::core::error::io_failure("刷新下载文件", &part, &err))
-    })?;
-    drop(file);
+
+    assemble(&part, &meta.segments).map_err(AttemptFailure::fatal)?;
 
     if let Some(expected) = expected_sha1 {
         let actual = sha1_file(&part).map_err(AttemptFailure::fatal)?;
@@ -401,12 +968,17 @@ async fn attempt_download(
         }
     }
 
+    let bytes = std::fs::metadata(&part)
+        .map(|meta| meta.len())
+        .unwrap_or(resumed_from);
     std::fs::rename(&part, dest).map_err(|err| {
         AttemptFailure::fatal(crate::core::error::io_failure("提交下载文件", dest, &err))
     })?;
     let _ = std::fs::remove_file(&meta_file);
+    clear_segments(&part);
+    sink.force();
     Ok(DownloadReport {
-        bytes: done,
+        bytes,
         resumed_from,
     })
 }
@@ -415,8 +987,9 @@ async fn attempt_download(
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::sync::mpsc;
+    use std::sync::{Arc, Mutex};
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -435,13 +1008,18 @@ mod tests {
         (0..96 * 1024).map(|i| (i % 251) as u8).collect()
     }
 
+    /// 够被拆段的大包：16 MiB = 两段 × 8 MiB。
+    fn big_body() -> Vec<u8> {
+        (0..16 * 1024 * 1024).map(|i| (i % 251) as u8).collect()
+    }
+
     fn sha1(body: &[u8]) -> String {
         let mut hasher = Sha1::new();
         hasher.update(body);
         format!("{:x}", hasher.finalize())
     }
 
-    fn read_request(socket: &mut std::net::TcpStream) -> String {
+    fn read_request(socket: &mut TcpStream) -> String {
         let mut raw = Vec::new();
         let mut buffer = [0u8; 4096];
         loop {
@@ -543,6 +1121,7 @@ mod tests {
             etag: Some("\"v1\"".to_string()),
             last_modified: None,
             total: Some(body.len() as u64),
+            ..Default::default()
         };
         std::fs::write(meta_path(&part), serde_json::to_vec(&meta).unwrap()).unwrap();
 
@@ -606,6 +1185,24 @@ mod tests {
         assert_eq!(parse_content_range("bytes 10-19/20"), Some((10, Some(20))));
         assert_eq!(parse_content_range("bytes 10-19/*"), Some((10, None)));
         assert_eq!(parse_content_range("items 10-19/20"), None);
+    }
+
+    #[test]
+    fn plans_segments_by_size() {
+        // 12 MiB 只配 1 段：8 MiB 的下限在那儿摆着。
+        assert_eq!(plan_segments(12 << 20).len(), 1);
+        // 16 MiB 正好两段。
+        assert_eq!(plan_segments(16 << 20).len(), 2);
+        // 91.7 MB 这种量级用默认段数。
+        assert_eq!(plan_segments(91_781_309).len(), DEFAULT_SEGMENTS);
+        // 大包才用满上限，且段数与总长吻合、首尾相接不留缝。
+        let large = plan_segments(802 << 20);
+        assert_eq!(large.len(), MAX_SEGMENTS);
+        assert_eq!(large[0].start, 0);
+        assert_eq!(large[large.len() - 1].end, Some((802 << 20) - 1));
+        for pair in large.windows(2) {
+            assert_eq!(pair[0].end.unwrap() + 1, pair[1].start);
+        }
     }
 
     /// 脚本化源：按顺序为每次连接给出预设响应，用来观察客户端到底重试了几次、带没带 Range。
@@ -676,7 +1273,11 @@ mod tests {
         }
     }
 
-    fn scripted(listener: TcpListener, body: Vec<u8>, replies: Vec<Reply>) -> mpsc::Receiver<String> {
+    fn scripted(
+        listener: TcpListener,
+        body: Vec<u8>,
+        replies: Vec<Reply>,
+    ) -> mpsc::Receiver<String> {
         let (seen_tx, seen_rx) = mpsc::channel();
         std::thread::spawn(move || serve_script(listener, body, replies, seen_tx));
         seen_rx
@@ -735,7 +1336,9 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert_eq!(err.code, "LAUNCHER_INTERNAL");
+        // 404/410 现在单列一档 `SOURCE_GONE`（"上游删了包"），不再混进 `INTERNAL`：
+        // 界面要拿它点亮「已失效」标签，玩家才知道重试没有意义。这条测的仍是"别重试"。
+        assert_eq!(err.code, "LAUNCHER_SOURCE_GONE");
         assert!(err.detail.unwrap_or_default().contains("404"));
         assert_eq!(seen_rx.try_iter().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
@@ -818,7 +1421,8 @@ mod tests {
             let (mut socket, _) = listener.accept().unwrap();
             let mut buf = [0u8; 4096];
             let _ = socket.read(&mut buf);
-            let head = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            let head =
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
             let _ = socket.write_all(head);
             let chunk = vec![b'a'; 4096];
             // 有限 200 KiB body：服务端写完即退出，不依赖客户端断开检测。
@@ -846,5 +1450,288 @@ mod tests {
         );
 
         server.join().unwrap();
+    }
+
+    /* -------------------- 并发源的测试夹具 -------------------- */
+
+    /// 能同时招待多条连接的源：分段下载天然是多连接，单线程 accept 的夹具会自锁。
+    struct RangeServer {
+        addr: SocketAddr,
+        stop: Arc<AtomicBool>,
+        requests: Arc<Mutex<Vec<String>>>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl RangeServer {
+        fn start(body: Vec<u8>, honour_range: bool, advertise: bool) -> Self {
+            Self::with_delay(body, honour_range, advertise, None)
+        }
+
+        fn slow(body: Vec<u8>, delay: std::time::Duration) -> Self {
+            Self::with_delay(body, true, true, Some(delay))
+        }
+
+        fn with_delay(
+            body: Vec<u8>,
+            honour_range: bool,
+            advertise: bool,
+            delay: Option<std::time::Duration>,
+        ) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let requests: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let body = Arc::new(body);
+            let stop_flag = stop.clone();
+            let seen = requests.clone();
+            let handle = std::thread::spawn(move || {
+                for incoming in listener.incoming() {
+                    if stop_flag.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Ok(mut socket) = incoming else { break };
+                    let body = body.clone();
+                    let seen = seen.clone();
+                    std::thread::spawn(move || {
+                        let request = read_request(&mut socket);
+                        seen.lock().unwrap().push(request.clone());
+                        let range = parse_request_range(&request);
+                        let total = body.len();
+                        let (status, start, end) = match range {
+                            Some((start, None)) if honour_range && start < total => {
+                                ("206 Partial Content", start, total - 1)
+                            }
+                            Some((start, Some(end))) if honour_range && start < total => {
+                                ("206 Partial Content", start, end.min(total - 1))
+                            }
+                            _ => ("200 OK", 0, total - 1),
+                        };
+                        let payload = &body[start..=end];
+                        let mut header = format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n",
+                            payload.len()
+                        );
+                        if advertise {
+                            header.push_str("Accept-Ranges: bytes\r\n");
+                        }
+                        if start > 0 || end + 1 < total {
+                            header.push_str(&format!(
+                                "Content-Range: bytes {start}-{end}/{total}\r\n"
+                            ));
+                        }
+                        header.push_str("\r\n");
+                        if socket.write_all(header.as_bytes()).is_err() {
+                            return;
+                        }
+                        match delay {
+                            None => {
+                                let _ = socket.write_all(payload);
+                            }
+                            Some(delay) => {
+                                for window in payload.chunks(64 * 1024) {
+                                    if socket.write_all(window).is_err() {
+                                        return;
+                                    }
+                                    std::thread::sleep(delay);
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            Self {
+                addr,
+                stop,
+                requests,
+                handle: Some(handle),
+            }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn ranges(&self) -> Vec<String> {
+            self.requests()
+                .into_iter()
+                .filter_map(|request| {
+                    request
+                        .lines()
+                        .find(|line| line.to_ascii_lowercase().starts_with("range:"))
+                        .map(|line| line.trim().to_ascii_lowercase())
+                })
+                .collect()
+        }
+    }
+
+    impl Drop for RangeServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            // 叫醒阻塞在 accept 上的夹具线程，让它看到 stop。
+            let _ = TcpStream::connect(self.addr);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    fn parse_request_range(request: &str) -> Option<(usize, Option<usize>)> {
+        let lowered = request.to_ascii_lowercase();
+        let value = lowered
+            .lines()
+            .find_map(|line| line.strip_prefix("range: bytes="))?
+            .trim()
+            .to_string();
+        let (start, end) = value.split_once('-')?;
+        let start = start.trim().parse().ok()?;
+        let end = match end.trim() {
+            "" => None,
+            end => Some(end.parse().ok()?),
+        };
+        Some((start, end))
+    }
+
+    /// 风险：分段拼接错位。wiki 大量条目没有 SHA-1，错位的包会被当成好的装进去，
+    /// 玩家点启动才炸成一句看不懂的话。
+    #[tokio::test]
+    async fn parallel_segments_reassemble_in_order() {
+        let dir = temp_dir("segments");
+        let dest = dir.join("big.zip");
+        let body = big_body();
+        let server = RangeServer::start(body.clone(), true, true);
+
+        let report = download(
+            &client(),
+            &format!("http://{}/big.zip", server.addr),
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        let written = std::fs::read(&dest).unwrap();
+        assert_eq!(written.len(), body.len());
+        assert!(written == body, "分段拼接后必须逐字节一致");
+        // 头段复用首份 200 响应，尾段才是独立的 Range 请求；拼装顺序由内容本身兜住。
+        assert!(
+            !server.ranges().is_empty(),
+            "16 MiB 的包应拆段，实际请求：{:?}",
+            server.requests()
+        );
+        assert_eq!(report.bytes, body.len() as u64);
+        assert!(!dest.with_extension("part").exists(), "拼完不该留下 .part");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：源忽略 Range（`codeload.github.com` 就是这样）时把 200 的整包当成某一段写进去，
+    /// 拼出来的长度不对却被当成成功。
+    #[tokio::test]
+    async fn ignored_range_falls_back_to_single_stream() {
+        let dir = temp_dir("range-ignored");
+        let dest = dir.join("big.zip");
+        let body = big_body();
+        let digest = sha1(&body);
+        // 广告 Accept-Ranges 却不认 Range：中间套了一层反代的典型症状。
+        let server = RangeServer::start(body.clone(), false, true);
+
+        let report = download(
+            &client(),
+            &format!("http://{}/big.zip", server.addr),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(report.bytes, body.len() as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：续传按"总长 - 已下"算起点，把已完成段重复写或跳过一段——
+    /// 前者白烧流量，后者拼出坏包。
+    #[tokio::test]
+    async fn resumes_only_the_missing_tail_of_a_segment() {
+        let dir = temp_dir("resume-segment");
+        let dest = dir.join("big.zip");
+        let body = big_body();
+        let digest = sha1(&body);
+        let part = dest.with_extension("part");
+        let half = body.len() / 2;
+        let (first_start, first_end) = (0u64, half as u64 - 1);
+        let (second_start, second_end) = (half as u64, body.len() as u64 - 1);
+        std::fs::write(segment_path(&part, 0), &body[..half]).unwrap();
+        std::fs::write(segment_path(&part, 1), &body[half..half + half / 2]).unwrap();
+        let meta = ResumeMeta {
+            schema: META_SCHEMA,
+            etag: Some("\"v1\"".to_string()),
+            last_modified: None,
+            total: Some(body.len() as u64),
+            segments: vec![
+                Segment {
+                    start: first_start,
+                    end: Some(first_end),
+                },
+                Segment {
+                    start: second_start,
+                    end: Some(second_end),
+                },
+            ],
+            single_stream: false,
+        };
+        std::fs::write(meta_path(&part), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let server = RangeServer::start(body.clone(), true, true);
+
+        let report = download(
+            &client(),
+            &format!("http://{}/big.zip", server.addr),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        let from = (half + half / 2) as u64;
+        let ranges = server.ranges();
+        assert_eq!(ranges.len(), 1, "只该补第二段缺的尾巴：{ranges:?}");
+        assert_eq!(ranges[0], format!("range: bytes={from}-{}", body.len() - 1));
+        assert_eq!(report.resumed_from, from);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：取消后留下目标文件——下次启动拿半个包去装，报一个看不出所以然的错。
+    #[tokio::test]
+    async fn cancel_leaves_no_target_file() {
+        let dir = temp_dir("cancel");
+        let dest = dir.join("big.zip");
+        let body = big_body();
+        let server = RangeServer::slow(body, std::time::Duration::from_millis(2));
+        let cancel = AtomicBool::new(false);
+
+        let err = download(
+            &client(),
+            &format!("http://{}/big.zip", server.addr),
+            &dest,
+            None,
+            &cancel,
+            &|done, _| {
+                if done > 0 {
+                    cancel.store(true, Ordering::SeqCst);
+                }
+            },
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.code, "LAUNCHER_TASK_CANCELLED");
+        assert!(!dest.exists(), "取消不能留下目标文件");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

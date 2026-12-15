@@ -57,17 +57,56 @@ const GITGUD_EXTRA_GROUPS: &[u32] = &[8167, 157913, 67163];
 
 /// GitHub 上能直接跑的整合仓（仓库根就有 emuera exe、ERB/CSV 齐全）。
 /// 归档走 codeload：和 gitgud 的 `/-/archive/` 一样是现成 zip，不用 API 鉴权。
+///
+/// 2026-12-15 追加四仓：`eraBEMANI`（本体分支，自带 Emuera.NET 1824+v24）、
+/// `eraTW_Self_Pregnancy` 与 `eratw-with-llm`（两个 eratw mod，根目录各自带 skia 壳）、
+/// `eraMegaten_KR`（韩文版，根带 Emuera1824+v8.1）。判据仍是"根层有引擎 + 有 ERB/CSV"，
+/// 不看仓库描述 —— 描述说能跑不算数。
 const GITHUB_GAMES: &[(&str, &str, &str)] = &[
     ("syf097/ErArk", "main", "Era 明日方舟"),
-    ("fubuki11/era-Koumakan-protoNTR-Flow", "main", "era 红魔馆 protoNTR·Flow"),
+    (
+        "fubuki11/era-Koumakan-protoNTR-Flow",
+        "main",
+        "era 红魔馆 protoNTR·Flow",
+    ),
     ("DeusSeuca/eratohok", "main", "eratohoK 中文版"),
+    ("CatQOh/eraBEMANI", "本体", "eraBEMANI"),
+    (
+        "minus010001/eraTW_Self_Pregnancy",
+        "master-1",
+        "eraTW 自孕版",
+    ),
+    ("01BreadGuy10/eratw-with-llm", "main", "eraTW LLM 版"),
+    ("cobaltmist/eraMegaten_KR", "main", "eraMegaten 韩文版"),
 ];
 
 /// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓；
 /// v4 = 三个世界观分页 + 语言标签；v6 = 内置运行时兜底，四条 .NET 壳包重新上架；
 /// v7 = 蛇版钉 commit（地址不再随分支漂移）+ 简介与真实更新时间；
-/// v8 = 蛇版带开发通道（develop HEAD），老缓存失效一次才会出现「开发版」。
-const CATALOG_REVISION: u32 = 8;
+/// v8 = 蛇版带开发通道（develop HEAD），老缓存失效一次才会出现「开发版」；
+/// v9 = 四个 GitHub 整合仓（eraBEMANI / eraTW 两个 mod / eraMegaten 韩文版）+ 已失效标签。
+const CATALOG_REVISION: u32 = 9;
+
+/// 条目的健康标签。目前只有一种：**已失效**——下载地址已经不存在（上游删包、仓库改名、
+/// 作者清空 Release）。它不进清单正文，由 `catalog/dead.json` 台账叠加（见 [`mark_dead`]），
+/// 因为"失效"是玩家这边观测到的事实，刷新清单不该把它抹掉。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EntryFlag {
+    Dead,
+}
+
+/// 死链台账：`entryId → { reason, at }`。单独一份文件，清单缓存整页替换时不受影响。
+const DEAD_FILE: &str = "dead.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DeadRecord {
+    /// 人话原因（HTTP 状态与地址），只用于提示。
+    reason: String,
+    /// 记下来的时刻（ISO），用于将来做"多久没再验证"的过期。
+    at: String,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +133,12 @@ pub struct CatalogEntryDto {
     /// 要么条目本来就跟分支 HEAD 走（再给一个「抢先体验」开关等于给玩家一个假选择）。
     #[serde(default)]
     pub dev: Option<DevChannelDto>,
+    /// 健康标签（`dead` = 已失效）。老缓存没有这个字段，`default` 兜住 = 正常。
+    #[serde(default)]
+    pub flags: Vec<EntryFlag>,
+    /// 失效原因（HTTP 状态 + 地址）。不参与判定，界面只用来写提示。
+    #[serde(default)]
+    pub dead_reason: Option<String>,
 }
 
 /// 一个条目的开发通道：开发分支 + 最近一次刷新时取到的 HEAD。
@@ -151,7 +196,64 @@ fn fail(message: impl Into<String>) -> LauncherErrorDto {
 }
 
 fn cache_path(layout: &LauncherLayout) -> PathBuf {
-    layout.root().join("catalog").join(format!("{CACHE_NAME}.json"))
+    layout
+        .root()
+        .join("catalog")
+        .join(format!("{CACHE_NAME}.json"))
+}
+
+fn dead_file(layout: &LauncherLayout) -> PathBuf {
+    layout.root().join("catalog").join(DEAD_FILE)
+}
+
+fn read_dead(layout: &LauncherLayout) -> std::collections::BTreeMap<String, DeadRecord> {
+    super::store::read_json(&dead_file(layout), "死链台账")
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// 记一条「已失效」。同一个 id 重复记只更新原因：台账是事实，不是事件流。
+///
+/// 只在**确定的**失效上调用（HTTP 404 / 410）。断网、限流、超时都会自己好，
+/// 记进来反而会让一次网络抖动永久污名化一个条目。
+pub fn mark_dead(layout: &LauncherLayout, entry_id: &str, reason: &str) -> LauncherResult<()> {
+    let mut ledger = read_dead(layout);
+    ledger.insert(
+        entry_id.to_string(),
+        DeadRecord {
+            reason: reason.to_string(),
+            at: super::iso_now(),
+        },
+    );
+    super::store::write_json(&dead_file(layout), &ledger)
+}
+
+/// 把台账叠到清单上：清单正文一个字不动，只补 `flags` / `deadReason`。
+///
+/// 读台账失败（文件损坏）就当没有台账——标错一条"已失效"比不标更糟。
+fn decorate(layout: &LauncherLayout, page: CatalogPageDto) -> CatalogPageDto {
+    let ledger = read_dead(layout);
+    let mut page = page;
+    apply_ledger(&mut page, &ledger);
+    page
+}
+
+fn apply_ledger(
+    page: &mut CatalogPageDto,
+    ledger: &std::collections::BTreeMap<String, DeadRecord>,
+) {
+    if ledger.is_empty() {
+        return;
+    }
+    for entry in &mut page.entries {
+        if let Some(record) = ledger.get(&entry.id) {
+            if !entry.flags.contains(&EntryFlag::Dead) {
+                entry.flags.push(EntryFlag::Dead);
+            }
+            entry.dead_reason = Some(record.reason.clone());
+        }
+    }
 }
 
 /// 落盘缓存信封：把「写入时间 + 持久化版本」和清单正文包在一起。
@@ -190,10 +292,7 @@ fn read_cache(layout: &LauncherLayout) -> Option<CachedCatalog> {
             cached_at: envelope.cached_at,
         },
         // 旧缓存无版本号/写入时间：按迁移规则视为时间 0（过期但可用），不丢弃正文。
-        CacheFile::Legacy(page) => CachedCatalog {
-            page,
-            cached_at: 0,
-        },
+        CacheFile::Legacy(page) => CachedCatalog { page, cached_at: 0 },
     };
     // 清单内容来源 revision 太旧（加了新来源）仍按无缓存处理，强制当场更新一次；
     // 这与持久化信封版本是两回事，不影响旧缓存正文的迁移保留。
@@ -209,7 +308,8 @@ fn write_cache(layout: &LauncherLayout, page: &CatalogPageDto) -> LauncherResult
         cached_at: super::unix_ms() as u64,
         page: page.clone(),
     };
-    let bytes = serde_json::to_vec_pretty(&envelope).map_err(|e| fail(format!("序列化 catalog 失败：{e}")))?;
+    let bytes = serde_json::to_vec_pretty(&envelope)
+        .map_err(|e| fail(format!("序列化 catalog 失败：{e}")))?;
     // 同目录临时文件写完再原子替换：并发刷新或写盘失败都不会把旧缓存截成半截（AGENTS §7）。
     static WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
     let file_name = path
@@ -293,15 +393,14 @@ fn slug(raw: &str) -> String {
 /// 分支逐字一致 —— GitLab 两种写法都实测 200。
 fn gitgud_archive(path: &str, branch: &str) -> Option<String> {
     let path_ok = !path.is_empty()
-        && path.chars().all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')
-        })
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
         && !path
             .split('/')
             .any(|segment| segment.is_empty() || segment == "." || segment == "..");
-    let branch_ok = !branch.is_empty()
-        && !branch.trim().is_empty()
-        && !branch.contains(['?', '#', '%', '\\']);
+    let branch_ok =
+        !branch.is_empty() && !branch.trim().is_empty() && !branch.contains(['?', '#', '%', '\\']);
     if !path_ok || !branch_ok {
         return None;
     }
@@ -373,6 +472,8 @@ impl GitgudProject {
             parts: Vec::new(),
             lang: None,
             dev: None,
+            flags: Vec::new(),
+            dead_reason: None,
         })
     }
 }
@@ -422,7 +523,9 @@ fn is_engine(name: &str) -> bool {
 /// 只认引擎不够：eraMegaten 这类仓把 ERB 塞在 `Data/` 里，从仓库根启动 Emuera 找不到
 /// 脚本，装了也是一开就退。宁可不收，也不让玩家下载几百 MB 换一个打不开的游戏。
 fn has_engine_and_erb(items: &[(String, bool)]) -> bool {
-    let engine = items.iter().any(|(name, is_dir)| !*is_dir && is_engine(name));
+    let engine = items
+        .iter()
+        .any(|(name, is_dir)| !*is_dir && is_engine(name));
     let erb = items
         .iter()
         .any(|(name, is_dir)| *is_dir && name.eq_ignore_ascii_case("erb"));
@@ -546,7 +649,9 @@ fn snake_variant(
     // 钉了 commit 就用 commit，没钉到（离线/接口挂了）退回分支归档：地址仍然可用，
     // 只是这次清单不承诺"内容固定"。
     let code_url = match heads.code.as_ref() {
-        Some(head) => gitgud_archive(SNAKE_CODE_PROJECT, &head.sha).unwrap_or_else(|| SNAKE_CODE.to_string()),
+        Some(head) => {
+            gitgud_archive(SNAKE_CODE_PROJECT, &head.sha).unwrap_or_else(|| SNAKE_CODE.to_string())
+        }
         None => SNAKE_CODE.to_string(),
     };
     CatalogEntryDto {
@@ -564,9 +669,7 @@ fn snake_variant(
             .map(|head| head.day.clone()),
         download_url: None,
         sha1: None,
-        commit_url: Some(
-            "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding".to_string(),
-        ),
+        commit_url: Some("https://gitgud.io/era-games-zh/touhou/eratw-sub-modding".to_string()),
         parts: vec![
             CatalogPartDto {
                 url: code_url,
@@ -589,6 +692,8 @@ fn snake_variant(
             head_sha: Some(head.sha.clone()),
             head_day: Some(head.day.clone()),
         }),
+        flags: Vec::new(),
+        dead_reason: None,
     }
 }
 
@@ -651,11 +756,7 @@ async fn snake_heads(client: reqwest::Client) -> SnakeHeads {
     }
 }
 
-async fn gitgud_head(
-    client: &reqwest::Client,
-    project: &str,
-    branch: &str,
-) -> Option<SnakeHead> {
+async fn gitgud_head(client: &reqwest::Client, project: &str, branch: &str) -> Option<SnakeHead> {
     // 项目路径进 API 前必须整段转义（`/` 是路径分隔符）。
     let encoded = project.replace('/', "%2F");
     let url = format!(
@@ -664,7 +765,10 @@ async fn gitgud_head(
     let body = get_text(client, &url).await?;
     let root: serde_json::Value = serde_json::from_str(&body).ok()?;
     let first = root.as_array()?.first()?;
-    head_from(first.get("id")?.as_str()?, first.get("committed_date")?.as_str()?)
+    head_from(
+        first.get("id")?.as_str()?,
+        first.get("committed_date")?.as_str()?,
+    )
 }
 
 /// GitHub 取 HEAD 走 atom 而不是 REST API：api.github.com 有 60 次/小时的匿名限额，
@@ -684,7 +788,11 @@ fn atom_head(body: &str) -> Option<SnakeHead> {
         .chars()
         .take_while(|c| c.is_ascii_hexdigit())
         .collect();
-    let stamp = entry.split("<updated>").nth(1)?.split("</updated>").next()?;
+    let stamp = entry
+        .split("<updated>")
+        .nth(1)?
+        .split("</updated>")
+        .next()?;
     head_from(&sha, stamp.trim())
 }
 
@@ -721,7 +829,6 @@ const UNPLAYABLE_IDS: &[&str] = &["gg-era-maou-redux"];
 fn drop_unplayable(entries: &mut Vec<CatalogEntryDto>) {
     entries.retain(|entry| !UNPLAYABLE_IDS.contains(&entry.id.as_str()));
 }
-
 
 /// 从清单里取一条**可安装**的条目：命令面只认 `entryId`，地址与 SHA-1 都从这份
 /// 缓存清单里取（§1.5）。缺下载地址在这里当场拒，别等任务跑到工作线程才发现。
@@ -764,7 +871,12 @@ pub fn sha_in_url(url: &str) -> Option<String> {
 }
 
 /// 开发分支此刻的 HEAD；GitLab 走 commit 列表、GitHub 走 atom（同 `github_head`）。
-async fn head_of(client: &reqwest::Client, provider: &str, repo: &str, branch: &str) -> Option<SnakeHead> {
+async fn head_of(
+    client: &reqwest::Client,
+    provider: &str,
+    repo: &str,
+    branch: &str,
+) -> Option<SnakeHead> {
     match provider {
         "gitlab" => gitgud_head(client, repo, branch).await,
         "github" => github_head(client, repo, branch).await,
@@ -849,7 +961,10 @@ fn pin_dev(
 
 fn id_of(name: &str, file: Option<&str>, index: usize, series: &str) -> String {
     let from_file = file
-        .and_then(|file| file.strip_suffix(".zip").or_else(|| file.strip_suffix(".ZIP")))
+        .and_then(|file| {
+            file.strip_suffix(".zip")
+                .or_else(|| file.strip_suffix(".ZIP"))
+        })
         .map(slug)
         .filter(|id| !id.is_empty());
     let from_name = slug(name);
@@ -881,7 +996,8 @@ fn download_in(button: Option<scraper::ElementRef<'_>>) -> Option<String> {
 fn sha1_in(button: Option<scraper::ElementRef<'_>>) -> Option<String> {
     let title = button?.attr("title")?;
     let raw = title.trim().strip_prefix("sha1:")?.trim();
-    (raw.len() == 40 && raw.chars().all(|c| c.is_ascii_hexdigit())).then(|| raw.to_ascii_lowercase())
+    (raw.len() == 40 && raw.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| raw.to_ascii_lowercase())
 }
 
 /// 解析 wiki 页面。字段缺失不抛错，进 `warnings`。
@@ -911,11 +1027,10 @@ fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
         let file_name = text_of(node, &file_sel);
         let download_url = download_in(node.select(&button_sel).next());
         let sha1 = sha1_in(node.select(&button_sel).next());
-        let meta_text = text_of(node, &Selector::parse("div.era-game-meta").unwrap())
-            .unwrap_or_default();
-        let updated_at = text_of(node, &update_sel).map(|text| {
-            text.trim_start_matches("最后更新于").trim().to_string()
-        });
+        let meta_text =
+            text_of(node, &Selector::parse("div.era-game-meta").unwrap()).unwrap_or_default();
+        let updated_at = text_of(node, &update_sel)
+            .map(|text| text.trim_start_matches("最后更新于").trim().to_string());
         let commit_url = node
             .select(&link_sel)
             .filter_map(|link| link.attr("href"))
@@ -963,6 +1078,8 @@ fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
             parts: Vec::new(),
             lang: None,
             dev: None,
+            flags: Vec::new(),
+            dead_reason: None,
         });
     }
 
@@ -973,7 +1090,7 @@ fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
     Ok(CatalogPageDto {
         source: SOURCE.to_string(),
         series: series.to_string(),
-        fetched_at: super::iso_now(),
+        fetched_at: crate::engine::iso_now(),
         etag: None,
         entries,
         warnings,
@@ -986,6 +1103,11 @@ fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
 /// - 否则有任何可用缓存就直接返回（**不**做 TTL 后台刷新——安装解析不该被后台网络打断）；
 /// - 无缓存才前台抓取（首次冷启动必须有清单才能安装）。
 pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<CatalogPageDto> {
+    let page = page_unwrapped(layout, force).await?;
+    Ok(decorate(layout, page))
+}
+
+async fn page_unwrapped(layout: &LauncherLayout, force: bool) -> LauncherResult<CatalogPageDto> {
     let cached = read_cache(layout);
     if !force {
         if let Some(cached) = cached {
@@ -1010,6 +1132,16 @@ async fn foreground_refresh(layout: &LauncherLayout) -> LauncherResult<CatalogPa
 ///
 /// `in_flight` 去重：同一时刻只允许一个后台刷新，避免反复打开界面并发打远端。
 pub async fn load_for_ui(
+    layout: &LauncherLayout,
+    force: bool,
+    emit: Option<EmitFn>,
+    in_flight: Arc<AtomicBool>,
+) -> LauncherResult<CatalogPageDto> {
+    let page = load_for_ui_unwrapped(layout, force, emit, in_flight).await?;
+    Ok(decorate(layout, page))
+}
+
+async fn load_for_ui_unwrapped(
     layout: &LauncherLayout,
     force: bool,
     emit: Option<EmitFn>,
@@ -1073,7 +1205,10 @@ async fn fetch_remote() -> LauncherResult<CatalogPageDto> {
         }
     }
     if wiki_ok == 0 {
-        return Err(fail(format!("三个世界观分页都没取到：{}", warnings.join("；"))));
+        return Err(fail(format!(
+            "三个世界观分页都没取到：{}",
+            warnings.join("；")
+        )));
     }
 
     // era 宇宙群组是**软失败**：wiki 拿到就够用，组里挂了不该整页报错。
@@ -1100,7 +1235,7 @@ async fn fetch_remote() -> LauncherResult<CatalogPageDto> {
     Ok(CatalogPageDto {
         source: SOURCE.to_string(),
         series: "zh".to_string(),
-        fetched_at: super::iso_now(),
+        fetched_at: crate::engine::iso_now(),
         etag: None,
         entries: unique,
         warnings,
@@ -1149,10 +1284,14 @@ fn settle_background(
 ) {
     // 抓取失败走 Err 分支、不写盘；写盘失败也落到错误分支，旧缓存不被清空。
     let outcome: LauncherResult<(String, usize)> = match result {
-        Ok(page) => write_cache(layout, page).map(|_| (page.fetched_at.clone(), page.entries.len())),
+        Ok(page) => {
+            write_cache(layout, page).map(|_| (page.fetched_at.clone(), page.entries.len()))
+        }
         Err(err) => Err(err.clone()),
     };
-    let Some(emit) = emit else { return; };
+    let Some(emit) = emit else {
+        return;
+    };
     match outcome {
         Ok((fetched_at, count)) => emit(
             super::EVENT_CATALOG,
@@ -1227,10 +1366,7 @@ async fn fetch_gitgud(client: &reqwest::Client) -> Result<Vec<CatalogEntryDto>, 
     Ok(out)
 }
 
-async fn gitgud_group_body(
-    client: &reqwest::Client,
-    group: u32,
-) -> Result<String, String> {
+async fn gitgud_group_body(client: &reqwest::Client, group: u32) -> Result<String, String> {
     let url = format!(
         "{GITGUD_ROOT}/api/v4/groups/{group}/projects?include_subgroups=true&per_page=100&order_by=last_activity_at"
     );
@@ -1243,6 +1379,21 @@ async fn gitgud_group_body(
             BoundedReadError::Connect(err) => format!("取 era 宇宙索引失败：{err}"),
         })?;
     String::from_utf8(bytes).map_err(|err| format!("读取 era 宇宙索引失败：{err}"))
+}
+
+/// codeload 的路径段只认 ASCII：分支名里有中文（`eraBEMANI` 的 `本体`）时直接拼进 URL
+/// 会被 reqwest 拒掉。逐字节百分号编码，非 ASCII 才动，其它原样保留。
+fn encode_ref(branch: &str) -> String {
+    let mut out = String::with_capacity(branch.len() + 8);
+    for byte in branch.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'/') {
+            out.push(*byte as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{byte:02X}"));
+        }
+    }
+    out
 }
 
 fn github_entries() -> Vec<CatalogEntryDto> {
@@ -1260,13 +1411,16 @@ fn github_entries() -> Vec<CatalogEntryDto> {
                 size: None,
                 updated_at: None,
                 download_url: Some(format!(
-                    "https://codeload.github.com/{repo}/zip/refs/heads/{branch}"
+                    "https://codeload.github.com/{repo}/zip/refs/heads/{}",
+                    encode_ref(branch)
                 )),
                 sha1: None,
                 commit_url: Some(format!("https://github.com/{repo}")),
                 parts: Vec::new(),
                 lang: None,
                 dev: None,
+                flags: Vec::new(),
+                dead_reason: None,
             })
         })
         .collect()
@@ -1335,7 +1489,11 @@ fn classify_lang(counts: &ScriptCounts) -> Option<LangTag> {
 fn apply_lang(entries: &mut [CatalogEntryDto]) {
     let table = lang_table();
     for entry in entries {
-        entry.lang = table.entries.get(&entry.id).copied().and_then(|c| classify_lang(&c));
+        entry.lang = table
+            .entries
+            .get(&entry.id)
+            .copied()
+            .and_then(|c| classify_lang(&c));
     }
 }
 
@@ -1364,12 +1522,19 @@ mod tests {
             .expect("eraThe World 必须在清单里");
         assert_eq!(game.file_name.as_deref(), Some("eraTheWorld.zip"));
         assert_eq!(game.size.as_deref(), Some("88 MB"));
-        assert_eq!(game.sha1.as_deref(), Some("c575bdbb2a9b9997f03e08f6e9b3072b52840bd5"));
+        assert_eq!(
+            game.sha1.as_deref(),
+            Some("c575bdbb2a9b9997f03e08f6e9b3072b52840bd5")
+        );
         assert_eq!(
             game.download_url.as_deref(),
             Some("https://cdn.erag.eu.org/eraTheWorld.zip")
         );
-        assert!(game.commit_url.as_deref().unwrap_or("").contains("37cb45cf"));
+        assert!(game
+            .commit_url
+            .as_deref()
+            .unwrap_or("")
+            .contains("37cb45cf"));
         assert_eq!(game.updated_at.as_deref(), Some("2022-08-24 13:42:25"));
     }
 
@@ -1413,9 +1578,11 @@ mod tests {
             Some("https://gitgud.io/era-games-zh/touhou/eratohoK/-/archive/master/eratohoK-master.zip")
         );
         assert_eq!(k.updated_at.as_deref(), Some("2026-11-28"));
-        assert!(entries
-            .iter()
-            .any(|e| e.download_url.as_deref().unwrap_or("").ends_with("/erafl-main.zip")));
+        assert!(entries.iter().any(|e| e
+            .download_url
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("/erafl-main.zip")));
     }
 
     // 风险：蛇版两个变体的部件顺序/落点错了，素材会解到游戏根、把代码树搅乱；
@@ -1425,22 +1592,22 @@ mod tests {
         let entries = snake_entries(&SnakeHeads::default());
         assert_eq!(entries.len(), 2, "只留全量素材与轻量立绘两种");
         for entry in &entries {
-            assert_eq!(entry.name, "eraTW 画蛇添足", "两个变体靠 name 分组，必须同名");
+            assert_eq!(
+                entry.name, "eraTW 画蛇添足",
+                "两个变体靠 name 分组，必须同名"
+            );
             assert_eq!(entry.parts.len(), 2, "每个变体都必须自带代码库与素材库");
             assert_eq!(entry.parts[0].url, SNAKE_CODE, "代码包必须排第一");
             assert!(entry.parts[0].into.is_none(), "代码包落在游戏根");
-            assert!(entry.parts[1].into.is_some(), "素材包落子目录，不能糊在根上");
+            assert!(
+                entry.parts[1].into.is_some(),
+                "素材包落子目录，不能糊在根上"
+            );
             assert!(entry.download_url.is_none(), "多部件条目不再用单包地址");
         }
-        let full = entries
-            .iter()
-            .find(|e| e.id == "eratw-snake-full")
-            .unwrap();
+        let full = entries.iter().find(|e| e.id == "eratw-snake-full").unwrap();
         assert_eq!(full.parts[1].into.as_deref(), Some("resources"));
-        let lite = entries
-            .iter()
-            .find(|e| e.id == "eratw-snake-lite")
-            .unwrap();
+        let lite = entries.iter().find(|e| e.id == "eratw-snake-lite").unwrap();
         assert_eq!(
             lite.parts[1].into.as_deref(),
             Some("resources/BGI"),
@@ -1464,20 +1631,35 @@ mod tests {
         };
         let entries = snake_entries(&heads);
         let full = entries.iter().find(|e| e.id == "eratw-snake-full").unwrap();
-        assert_eq!(full.parts[1].url, SNAKE_ASSETS_FULL, "素材包没 HEAD 时回落分支归档");
-        assert_eq!(full.updated_at.as_deref(), Some("2026-12-01"), "更新日期取 commit 日期");
+        assert_eq!(
+            full.parts[1].url, SNAKE_ASSETS_FULL,
+            "素材包没 HEAD 时回落分支归档"
+        );
+        assert_eq!(
+            full.updated_at.as_deref(),
+            Some("2026-12-01"),
+            "更新日期取 commit 日期"
+        );
         for entry in &entries {
             assert!(
-                entry.parts[0].url.contains(&sha) && entry.parts[0].url.ends_with(&format!("eratw-sub-modding-{sha}.zip")),
+                entry.parts[0].url.contains(&sha)
+                    && entry.parts[0]
+                        .url
+                        .ends_with(&format!("eratw-sub-modding-{sha}.zip")),
                 "代码包地址必须钉到 commit"
             );
             assert!(!entry.description.is_empty(), "安装页要显示简介，不能留空");
         }
         assert!(
-            snake_entries(&SnakeHeads::default())[0].updated_at.is_none(),
+            snake_entries(&SnakeHeads::default())[0]
+                .updated_at
+                .is_none(),
             "一支 HEAD 都没取到时不编造更新时间"
         );
-        assert!(head_from("abc", "2026-12-01T00:00:00Z").is_none(), "短 sha 不能拼地址");
+        assert!(
+            head_from("abc", "2026-12-01T00:00:00Z").is_none(),
+            "短 sha 不能拼地址"
+        );
         // 走 atom 而不是 REST：api.github.com 的匿名限额会把 lite 那一支的 pin 静默丢掉。
         let feed = r#"<feed><entry><id>tag:github.com,2008:Grit::Commit/9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293</id><updated>2026-11-17T07:12:00Z</updated></entry><entry><id>tag:github.com,2008:Grit::Commit/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</id><updated>2026-11-10T00:00:00Z</updated></entry></feed>"#;
         let head = atom_head(feed).expect("第一条 entry 要能解出来");
@@ -1516,6 +1698,8 @@ mod tests {
             parts: Vec::new(),
             lang: None,
             dev: None,
+            flags: Vec::new(),
+            dead_reason: None,
         }
     }
 
@@ -1544,12 +1728,30 @@ mod tests {
         );
     }
 
+    // 风险：分支名带中文（`eraBEMANI` 的 `本体`）时把原字符直接拼进 codeload URL ——
+    // reqwest 拒发非法 URL，条目永远停在「下载失败」，玩家看不出是地址编错了。
+    #[test]
+    fn cjk_branch_is_percent_encoded_in_codeload_url() {
+        let entry = github_entries()
+            .into_iter()
+            .find(|e| e.name == "eraBEMANI")
+            .expect("eraBEMANI 必须在清单里");
+        // 版本标签是给人读的：编码只许出现在地址里。
+        assert_eq!(entry.version.as_deref(), Some("本体"));
+        let url = entry.download_url.as_deref().unwrap_or_default();
+        assert!(url.ends_with("/%E6%9C%AC%E4%BD%93"), "{url}");
+        assert!(!url.contains("本体"), "地址里不许出现原始多字节字符：{url}");
+    }
+
     // 风险：GitHub 整合仓的 codeload 地址拼错，条目点下去 404。
     #[test]
     fn github_entries_use_codeload_archives() {
         let entries = github_entries();
         assert_eq!(entries.len(), GITHUB_GAMES.len());
-        let ark = entries.iter().find(|e| e.name.contains("明日方舟")).unwrap();
+        let ark = entries
+            .iter()
+            .find(|e| e.name.contains("明日方舟"))
+            .unwrap();
         assert_eq!(ark.id, "gh-erark");
         assert_eq!(
             ark.download_url.as_deref(),
@@ -1590,7 +1792,10 @@ mod tests {
         });
         let full = entry.iter().find(|e| e.id == "eratw-snake-full").unwrap();
         assert_eq!(
-            full.dev.as_ref().and_then(|dev| dev.head_day.clone()).as_deref(),
+            full.dev
+                .as_ref()
+                .and_then(|dev| dev.head_day.clone())
+                .as_deref(),
             Some("2026-12-14"),
             "清单里要带上开发分支的日期，界面才有得显示"
         );
@@ -1735,6 +1940,8 @@ mod tests {
                 parts: Vec::new(),
                 lang: None,
                 dev: None,
+                flags: Vec::new(),
+                dead_reason: None,
             },
             CatalogEntryDto {
                 id: "no-such-game".into(),
@@ -1751,6 +1958,8 @@ mod tests {
                 parts: Vec::new(),
                 lang: None,
                 dev: None,
+                flags: Vec::new(),
+                dead_reason: None,
             },
         ];
         apply_lang(&mut entries);
@@ -1768,9 +1977,19 @@ mod tests {
 
         let first = tauri::async_runtime::block_on(page(&layout, true)).expect("抓取 wiki");
         // wiki 16 条 + 画蛇添足 3 变体 + 群组其余仓（≥60）+ 追加组 + GitHub 整合仓。
-        assert!(first.entries.len() > 95, "合并后条目数 {}", first.entries.len());
-        assert!(first.entries.iter().any(|entry| entry.name == "eraThe World"));
-        assert!(first.entries.iter().any(|entry| entry.id == "eratw-snake-full"));
+        assert!(
+            first.entries.len() > 95,
+            "合并后条目数 {}",
+            first.entries.len()
+        );
+        assert!(first
+            .entries
+            .iter()
+            .any(|entry| entry.name == "eraThe World"));
+        assert!(first
+            .entries
+            .iter()
+            .any(|entry| entry.id == "eratw-snake-full"));
         let snake = first
             .entries
             .iter()
@@ -1790,11 +2009,7 @@ mod tests {
             .entries
             .iter()
             .any(|entry| entry.id.starts_with("gh-")));
-        eprintln!(
-            "条目 {}，警告 {:?}",
-            first.entries.len(),
-            first.warnings
-        );
+        eprintln!("条目 {}，警告 {:?}", first.entries.len(), first.warnings);
         for entry in first
             .entries
             .iter()
@@ -1814,7 +2029,8 @@ mod tests {
 
     fn temp_layout(tag: &str) -> LauncherLayout {
         let n = TTL_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!("baka-catalog-ttl-{}-{tag}-{n}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("baka-catalog-ttl-{}-{tag}-{n}", std::process::id()));
         LauncherLayout::new(&dir)
     }
 
@@ -1857,8 +2073,14 @@ mod tests {
             plan_for(Some(&stale), false, 1_000 + u128::from(CACHE_TTL_MS)),
             LoadPlan::Stale
         ));
-        assert!(matches!(plan_for(Some(&fresh), true, 1_000), LoadPlan::Foreground), "force 跳过 TTL 走前台");
-        assert!(matches!(plan_for(None, false, 1_000), LoadPlan::Foreground), "无缓存必须前台抓取");
+        assert!(
+            matches!(plan_for(Some(&fresh), true, 1_000), LoadPlan::Foreground),
+            "force 跳过 TTL 走前台"
+        );
+        assert!(
+            matches!(plan_for(None, false, 1_000), LoadPlan::Foreground),
+            "无缓存必须前台抓取"
+        );
     }
 
     // 风险：后台刷新失败若清空/覆盖缓存，玩家会看到空列表或报错弹窗；失败必须保留旧文件并标 stale。
@@ -1873,7 +2095,10 @@ mod tests {
         // 落盘必须是带 schemaVersion/cachedAt 的信封，正文嵌在 page 里。
         let envelope: serde_json::Value =
             serde_json::from_slice(&std::fs::read(cache_path(&layout)).unwrap()).unwrap();
-        assert_eq!(envelope["schemaVersion"], serde_json::json!(CACHE_SCHEMA_VERSION));
+        assert_eq!(
+            envelope["schemaVersion"],
+            serde_json::json!(CACHE_SCHEMA_VERSION)
+        );
         assert!(envelope["cachedAt"].as_u64().unwrap() > 0);
         assert!(envelope["page"]["entries"].is_array());
         let before = std::fs::read(cache_path(&layout)).unwrap();
@@ -1897,7 +2122,10 @@ mod tests {
         assert_eq!(recorded[0].0, crate::engine::EVENT_CATALOG);
         assert_eq!(recorded[0].1["stale"], serde_json::json!(true));
         assert_eq!(recorded[0].1["ok"], serde_json::json!(false));
-        assert_eq!(recorded[0].1["errorCode"], serde_json::json!("LAUNCHER_INTERNAL"));
+        assert_eq!(
+            recorded[0].1["errorCode"],
+            serde_json::json!("LAUNCHER_INTERNAL")
+        );
         assert_eq!(recorded[0].1["error"], serde_json::json!("模拟抓取失败"));
 
         let _ = std::fs::remove_dir_all(layout.root());
@@ -1920,16 +2148,74 @@ mod tests {
                 "parts": [], "lang": null
             }]
         });
-        std::fs::write(cache_path(&layout), serde_json::to_vec_pretty(&legacy_json).unwrap()).unwrap();
+        std::fs::write(
+            cache_path(&layout),
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
 
         let cached = read_cache(&layout).expect("旧缓存必须仍能读出，不能清空");
         assert_eq!(cached.cached_at, 0, "无写入时间按 0 处理 → 必然过期");
         assert_eq!(cached.page.entries.len(), 1);
         assert_eq!(cached.page.entries[0].id, "eratheworld");
-        assert!(!cache_is_fresh(cached.cached_at, crate::engine::unix_ms()), "旧缓存视为过期");
+        assert!(
+            !cache_is_fresh(cached.cached_at, crate::engine::unix_ms()),
+            "旧缓存视为过期"
+        );
 
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
-}
+    /// 风险：死链台账只在某一次装载里叠上，下一次打开清单就丢 —— 玩家仍看到「可装」，
+    /// 点下去再吃一次 404，然后永远不知道自己该放弃这条。
+    #[test]
+    fn dead_ledger_is_applied_on_every_load() {
+        let dir = crate::engine::tests::TestDir::new("catalog-dead");
+        let layout = LauncherLayout::new(dir.path());
+        assert!(read_dead(&layout).is_empty(), "新布局不该有台账");
 
+        mark_dead(
+            &layout,
+            "gg-eraidle",
+            "https://example.com/x.zip 返回 HTTP 404",
+        )
+        .expect("记台账");
+
+        let page = CatalogPageDto {
+            source: SOURCE.to_string(),
+            series: "touhou".to_string(),
+            fetched_at: crate::engine::iso_now(),
+            etag: None,
+            entries: vec![test_entry("gg-eraidle"), test_entry("eratohot")],
+            warnings: Vec::new(),
+            revision: CATALOG_REVISION,
+        };
+        let page = decorate(&layout, page);
+        let dead = &page.entries[0];
+        assert!(dead.flags.contains(&EntryFlag::Dead), "{dead:?}");
+        assert!(
+            dead.dead_reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("404"),
+            "{dead:?}"
+        );
+        assert!(page.entries[1].flags.is_empty(), "别的条目不该被牵连");
+
+        // 序列化形状是前端判据：`flags: ["dead"]` 才点亮标签。
+        let text = serde_json::to_string(&page).expect("序列化");
+        assert!(text.contains("\"dead\""), "{text}");
+    }
+
+    /// 风险：老缓存（没有 `flags` 字段）被当成结构不符整页丢弃 —— 升级后玩家打开清单是空的。
+    #[test]
+    fn legacy_cache_without_flags_still_parses() {
+        let text = r#"{"source":"https://erag.eu.org","series":"touhou","fetchedAt":"x","etag":null,
+            "entries":[{"id":"a","name":"A","version":null,"author":null,"description":"",
+            "fileName":null,"size":null,"updatedAt":null,"downloadUrl":null,"sha1":null,
+            "commitUrl":null}],"warnings":[],"revision":8}"#;
+        let page: CatalogPageDto = serde_json::from_str(text).expect("老缓存必须能读");
+        assert!(page.entries[0].flags.is_empty());
+        assert!(page.entries[0].dead_reason.is_none());
+    }
+}
