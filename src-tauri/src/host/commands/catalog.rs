@@ -35,18 +35,79 @@ pub async fn launcher_catalog_touhou(
 /// `launcher_catalog_install`：把清单条目变成在线安装任务。
 ///
 /// 只接受清单里的 `entryId`，不接受前端拼出来的下载地址；URL/SHA-1 都从缓存清单取。
+///
+/// `channel` 为 `dev` 时，这里现场把开发分支 HEAD 取回来、把代码包重新钉到那颗 commit
+/// （见 `catalog::resolve_channel`），所以安装任务的地址与清单缓存无关，仍由这一侧决定。
 #[tauri::command]
 pub async fn launcher_catalog_install(
     state: HostState<'_>,
     entry_id: String,
     request: CreateInstanceRequest,
     profile: LaunchProfileDto,
+    channel: Option<String>,
 ) -> LauncherResult<TaskDto> {
     let host = state.inner().clone();
     catalog::ensure_root(&host.layout)?;
     let page = catalog::page(&host.layout, false).await?;
     let entry = catalog::entry_of(&page, &entry_id)?;
-    Ok(tasks::enqueue_install(&host, entry, request, profile))
+    let channel = channel.unwrap_or_else(|| catalog::CHANNEL_STABLE.to_string());
+    let entry = catalog::resolve_channel(&entry, &channel).await?;
+    if channel == catalog::CHANNEL_DEV {
+        blog!(
+            "[catalog] 开发版安装：{} branch={} sha={:?}",
+            entry.id,
+            entry.dev.as_ref().map(|dev| dev.branch.as_str()).unwrap_or("-"),
+            entry.dev.as_ref().and_then(|dev| dev.head_sha.clone())
+        );
+    }
+    Ok(tasks::enqueue_install(&host, entry, request, profile, channel))
+}
+
+/// `launcher_changelog_entry`：一页仓库更新汇报（首发只有蛇版）。
+///
+/// `instanceId` 给了就带上「已装的 commit」，汇报里能算出落后几条；`force` 跳过
+/// 15 分钟缓存重新拉。没登记来源的条目直接拒绝，不给空页 —— 空页会被读成「作者停更了」。
+#[tauri::command]
+pub async fn launcher_changelog_entry(
+    state: HostState<'_>,
+    entry_id: String,
+    instance_id: Option<String>,
+    force: Option<bool>,
+) -> LauncherResult<crate::engine::changelog::ChangelogDto> {
+    let host = state.inner().clone();
+    let page = catalog::page(&host.layout, false).await.ok();
+    let entry_name = page
+        .as_ref()
+        .and_then(|page| page.entries.iter().find(|entry| entry.id == entry_id))
+        .map(|entry| entry.name.clone());
+    let installed_sha = match instance_id.as_deref() {
+        Some(id) => block("launcher_changelog_entry", {
+            let layout = host.layout.clone();
+            let id = id.to_string();
+            move || {
+                let instance = store::load_instance(&layout, &id)?;
+                let dir = layout.instance_root(&instance.id)?;
+                Ok(origin::read_checked(&dir)?
+                    .and_then(|origin| origin::sha_of_parts(&origin.parts)))
+            }
+        })
+        .await?,
+        None => None,
+    };
+    crate::engine::changelog::report(
+        &host.layout,
+        &entry_id,
+        entry_name,
+        installed_sha,
+        force.unwrap_or(false),
+    )
+    .await
+}
+
+/// `launcher_changelog_sources`：哪些清单条目有更新汇报（界面据此决定是否显示入口）。
+#[tauri::command]
+pub fn launcher_changelog_sources() -> Vec<&'static str> {
+    crate::engine::changelog::supported_entries()
 }
 
 /// `launcher_instance_check_update` 的结论。
@@ -145,11 +206,18 @@ pub async fn launcher_task_retry(
     catalog::ensure_root(&host.layout)?;
     let page = catalog::page(&host.layout, false).await?;
     let entry = catalog::entry_of(&page, &intent.entry_id)?;
+    // 重试按原渠道：开发版失败后掉包成稳定版，玩家会以为自己在测新版本。
+    let channel = intent
+        .channel
+        .clone()
+        .unwrap_or_else(|| catalog::CHANNEL_STABLE.to_string());
+    let entry = catalog::resolve_channel(&entry, &channel).await?;
     Ok(tasks::enqueue_install(
         &host,
         entry,
         intent.request,
         intent.profile,
+        channel,
     ))
 }
 

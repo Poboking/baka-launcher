@@ -106,6 +106,8 @@ pub fn run() {
             host::commands::launcher_pick_source_root,
             host::commands::launcher_catalog_touhou,
             host::commands::launcher_catalog_install,
+            host::commands::launcher_changelog_sources,
+            host::commands::launcher_changelog_entry,
             host::commands::launcher_instance_check_update,
             host::commands::launcher_instance_set_origin,
             host::commands::launcher_instance_check_all,

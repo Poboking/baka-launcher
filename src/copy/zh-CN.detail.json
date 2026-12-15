@@ -122,12 +122,15 @@
       "refreshCatalog": "刷新清单",
       "refreshing": "正在刷新…",
       "retryCheck": "重试",
+      "changelog": "更新汇报",
+      "changelogHint": "看开发分支上改了什么。",
       "reason": {
         "no-source-evidence": "没有找到来源记录。",
         "catalog-entry-gone": "清单里已经没有这个游戏。",
         "manual-source-unmatched": "手动指定的来源与清单条目对不上。",
         "catalog-unavailable": "清单暂时取不到。",
-        "check-failed": "检查失败，请重试。"
+        "check-failed": "检查失败，请重试。",
+        "dev-head-missing": "开发分支暂时取不到，稍后再试。"
       },
       "action": {
         "specify-source": "指定来源",

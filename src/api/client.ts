@@ -4,6 +4,7 @@ import type {
   AssetsState,
   BaseVersion,
   CatalogPage,
+  Changelog,
   ContentPlan,
   CreateInstanceRequest,
   Diagnosis,
@@ -258,8 +259,13 @@ export const games = {
 
 export const catalog = {
   touhou: (force = false) => call<CatalogPage>('launcher_catalog_touhou', { force }),
-  install: (entryId: string, request: CreateInstanceRequest, profile: LaunchProfile) =>
-    call<TaskDto>('launcher_catalog_install', { entryId, request, profile }),
+  /** `channel = 'dev'` 时宿主现场取开发分支 HEAD，并把代码包钉到那颗 commit。 */
+  install: (
+    entryId: string,
+    request: CreateInstanceRequest,
+    profile: LaunchProfile,
+    channel: 'stable' | 'dev' = 'stable',
+  ) => call<TaskDto>('launcher_catalog_install', { entryId, request, profile, channel }),
   /** 这个实例相对清单是不是最新。默认用缓存清单，`force` 才联网。 */
   checkUpdate: (instanceId: string, force = false) =>
     call<UpdateCheckDto>('launcher_instance_check_update', { instanceId, force }),
@@ -269,6 +275,14 @@ export const catalog = {
   /** 玩家手动指定来源：清单条目 id 或 http(s) 链接，写入 `confidence = manual`。 */
   setOrigin: (instanceId: string, source: string) =>
     call<OriginDto>('launcher_instance_set_origin', { instanceId, source }),
+};
+
+export const changelog = {
+  /** 哪些条目有更新汇报（一次拿全，界面据此决定是否显示入口）。 */
+  sources: () => call<string[]>('launcher_changelog_sources'),
+  /** 一页更新汇报；给了 `instanceId` 就会带上「已装的 commit」算落后几条。 */
+  entry: (entryId: string, instanceId?: string, force = false) =>
+    call<Changelog>('launcher_changelog_entry', { entryId, instanceId, force }),
 };
 
 /* -------------------------------- 数据目录 ------------------------------- */

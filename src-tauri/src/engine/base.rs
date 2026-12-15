@@ -149,10 +149,32 @@ pub fn import_into(
     skip_roots: &[PathBuf],
     now: &str,
 ) -> LauncherResult<BaseInstall> {
-    import_into_with_cancel(layout, game_id, base_id, source, skip_roots, now, |_, _| {}, None)
+    import_into_with_cancel(
+        layout,
+        game_id,
+        base_id,
+        source,
+        skip_roots,
+        now,
+        |_, _| {},
+        None,
+        None,
+    )
+}
+
+/// 建基座时写进 `base.json` 的来源标签：在线安装才知道自己装的是哪条渠道、哪颗 commit。
+///
+/// 外部导入一律 `None`（那就是 `import`），不做猜测 —— 猜错的渠道会让玩家在
+/// 「切换版本」里看到一份谎称自己跟着开发分支的稳定包。
+#[derive(Debug, Clone, Default)]
+pub struct BaseStamp {
+    pub url: Option<String>,
+    pub channel: String,
+    pub sha: Option<String>,
 }
 
 /// 带字节进度（0..total）的导入，可带取消旗；回调在复制线程池里调用，必须轻量且可重入。
+#[allow(clippy::too_many_arguments)]
 pub fn import_into_with_cancel<F>(
     layout: &LauncherLayout,
     game_id: &str,
@@ -162,6 +184,7 @@ pub fn import_into_with_cancel<F>(
     now: &str,
     progress: F,
     cancel: Option<&AtomicBool>,
+    stamp: Option<&BaseStamp>,
 ) -> LauncherResult<BaseInstall>
 where
     F: Fn(u64, u64) + Sync,
@@ -224,8 +247,15 @@ where
     }
 
     let root = format!("games/{game_id}/{base_id}/files");
-    let base =
+    let mut base =
         BaseInstall::imported(base_id, game_id, root, now).with_identity(manifest.identity());
+    if let Some(stamp) = stamp {
+        base.source = crate::core::base::BaseSource::catalog(
+            stamp.url.clone(),
+            &stamp.channel,
+            stamp.sha.clone(),
+        );
+    }
     if let Err(err) = store::save_base(layout, &base) {
         let _ = std::fs::remove_dir_all(&base_dir);
         return Err(err);

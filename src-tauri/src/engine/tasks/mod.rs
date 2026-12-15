@@ -57,6 +57,9 @@ pub struct TaskIntentDto {
     pub label: String,
     pub request: CreateInstanceRequest,
     pub profile: LaunchProfileDto,
+    /// `stable` / `dev`。缺省 = 稳定版（老任务记录没有这一格）。
+    #[serde(default)]
+    pub channel: Option<String>,
 }
 
 /// 任务（`LauncherTask` 同形）。

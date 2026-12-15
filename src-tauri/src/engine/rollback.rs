@@ -27,6 +27,10 @@ pub struct BaseVersionDto {
     pub identity: String,
     pub current: bool,
     pub used_by: usize,
+    /// `stable` / `dev`：这一份基座装的是发布树还是开发分支。
+    pub channel: String,
+    /// 装的时候钉住的 commit（分支归档才有）；界面显示前 8 位。
+    pub sha: Option<String>,
 }
 
 fn base_dirs(layout: &LauncherLayout, game_id: &str) -> Vec<PathBuf> {
@@ -69,6 +73,12 @@ pub fn list_bases(
                 .filter(|item| item.base_id.as_deref() == Some(base_id.as_str()))
                 .count(),
             id: base.id,
+            channel: base
+                .source
+                .channel
+                .clone()
+                .unwrap_or_else(|| crate::engine::catalog::CHANNEL_STABLE.to_string()),
+            sha: base.source.sha.clone(),
             version: base.version,
             created_at: base.created_at,
             identity: base.identity,

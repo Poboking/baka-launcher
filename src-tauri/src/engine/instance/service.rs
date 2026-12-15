@@ -202,6 +202,7 @@ fn create_overlay_instance(
         skip,
         adopt_saves,
         None,
+        None,
     );
     Ok(CreationDto {
         instance: instance_dto(&host.layout, &instance)?,

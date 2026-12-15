@@ -9,6 +9,7 @@ pub fn enqueue_overlay(
     skip_roots: Vec<PathBuf>,
     adopt_saves: bool,
     cleanup_staging: Option<PathBuf>,
+    stamp: Option<base::BaseStamp>,
 ) -> TaskDto {
     let task = TaskDto {
         id: new_task_id(host),
@@ -52,6 +53,7 @@ pub fn enqueue_overlay(
             adopt_saves,
             cancel,
             cleanup_staging,
+            stamp,
         )
     })
 }
@@ -72,6 +74,7 @@ fn run_overlay(
     adopt_saves: bool,
     cancel: Arc<AtomicBool>,
     cleanup_staging: Option<PathBuf>,
+    stamp: Option<base::BaseStamp>,
 ) {
     let _lease = crate::engine::lease::shared(&host.layout);
     let mut dto = {
@@ -134,6 +137,7 @@ fn run_overlay(
             &iso_now(),
             progress,
             Some(&cancel),
+            stamp.as_ref(),
         )?;
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(

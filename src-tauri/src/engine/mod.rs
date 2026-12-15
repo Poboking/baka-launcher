@@ -15,6 +15,7 @@ pub mod assets;
 pub mod assets_autoupdate;
 pub mod base;
 pub mod catalog;
+pub mod changelog;
 pub mod content;
 pub mod display;
 pub mod download;

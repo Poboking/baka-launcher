@@ -5,7 +5,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { library as libraryApi, catalog as catalogApi, process as processApi, tasks as taskApi } from '../api/client';
+import { library as libraryApi, catalog as catalogApi, changelog as changelogApi, process as processApi, tasks as taskApi } from '../api/client';
 import type {
   BaseVersion,
   DiskUsage,
@@ -39,6 +39,7 @@ import {
 } from '../store/launcher';
 import { applySingleCheck, initInstanceUpdates } from '../store/instanceUpdates';
 import ContentPanel from './instance/ContentPanel';
+import ChangelogDialog from './library/ChangelogDialog';
 import LogsPanel from './instance/LogsPanel';
 import SavesPanel from './instance/SavesPanel';
 
@@ -109,6 +110,9 @@ export default function InstanceView({
   const [sourceBusy, setSourceBusy] = useState(false);
   /** 刷新清单动作进行中（refresh-catalog）。 */
   const [catalogBusy, setCatalogBusy] = useState(false);
+  /** 更新汇报面板：只对有登记来源的条目出现（蛇版），其余条目不给死入口。 */
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportSources, setReportSources] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   /** 哪个长操作在跑：按钮上要写清楚，别让界面看起来像卡死。 */
   const [pending, setPending] = useState<'restore' | 'duplicate' | null>(null);
@@ -172,6 +176,21 @@ export default function InstanceView({
   // 直开详情页（开发期路由）时库页未挂载，这里也确保批量事件监听已挂上；幂等。
   useEffect(() => {
     initInstanceUpdates();
+  }, []);
+
+  // 哪些条目有更新汇报是静态事实（一次 IPC），失败就当没有：这是可选入口，
+  // 拿不到来源列表不该在详情页上炸一条错误。
+  useEffect(() => {
+    let alive = true;
+    void changelogApi
+      .sources()
+      .then((ids) => {
+        if (alive) setReportSources(ids);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
   }, []);
 
   // 占用单独取：它要遍历实例目录，不该把详情页首帧一起拖住。
@@ -954,6 +973,16 @@ export default function InstanceView({
                         <span className="muted">{detailCopy.origin.inferredHint}</span>
                       </div>
                     )}
+                    {/* 更新汇报只在有登记来源的条目上出现：一份读不到日志的入口，
+                        点下去只会得到一句「没有更新汇报」，不如不给。 */}
+                    {updateCheck.entryId && reportSources.includes(updateCheck.entryId) && (
+                      <div className="row panel-row">
+                        <button className="button compact ghost" onClick={() => setReportOpen(true)}>
+                          {detailCopy.origin.changelog}
+                        </button>
+                        <span className="muted">{detailCopy.origin.changelogHint}</span>
+                      </div>
+                    )}
                     {updateCheck.state === 'unknown' && (
                       <div className="row panel-row">
                         {originActionCode === 'specify-source' && !sourceEditing && (
@@ -1106,6 +1135,12 @@ export default function InstanceView({
                 >
                   <span>{f(copy.misc.version, { version: base.version })}</span>
                   <small>
+                    {/* 渠道 + commit：玩家从「版本」里挑回来的时候，靠这两格认出
+                        哪一份是抢先体验版 —— 只写日期分不出稳定版和开发版。 */}
+                    {base.channel === 'dev' && (
+                      <span className="channel-pill is-dev">{copy.install.channel.dev}</span>
+                    )}
+                    {base.sha && <span className="mono">{base.sha.slice(0, 8)}</span>}
                     <span>{formatDate(base.createdAt)}</span>
                     {base.current && <span>{copy.dialog.currentVersion}</span>}
                     {base.usedBy > 1 && (
@@ -1120,6 +1155,14 @@ export default function InstanceView({
             {copy.actions.cancel}
           </button>
         </Modal>
+      )}
+      {reportOpen && updateCheck?.entryId && (
+        <ChangelogDialog
+          entryId={updateCheck.entryId}
+          entryName={updateCheck.entryName ?? undefined}
+          instanceId={instanceId}
+          onClose={() => setReportOpen(false)}
+        />
       )}
       {ask.node}
     </div>

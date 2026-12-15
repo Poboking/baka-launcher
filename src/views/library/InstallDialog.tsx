@@ -10,14 +10,18 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { catalog, tasks as taskApi } from '../../api/client';
+import { catalog, changelog as changelogApi, tasks as taskApi } from '../../api/client';
 import type { CatalogEntry, CatalogLang, CatalogPage, TaskDto } from '../../api/types';
 import Modal from '../../components/Modal';
 import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
 import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../../lib/era';
-import { formatBytes } from '../../lib/format';
+import { formatBytes, formatDate } from '../../lib/format';
 import { refreshLibrary, refreshTasks, reportError, reportFrom, useTasks } from '../../store/launcher';
+import ChangelogDialog from './ChangelogDialog';
+
+/** 安装渠道：发布树，或跟着开发分支。 */
+type Channel = 'stable' | 'dev';
 
 /** 一条游戏 = 一个名字；它名下每个条目是一个可选版本。 */
 interface Group {
@@ -102,6 +106,11 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   /** 简介展开到哪个条目。跟着选中走：换一条就该重新收起。 */
   const [brief, setBrief] = useState<string | null>(null);
+  /** 渠道：只对带 `dev` 的条目有效；换条目会跟着回落到稳定版（见下）。 */
+  const [channel, setChannel] = useState<Channel>('stable');
+  /** 更新汇报面板：只在有登记来源的条目上出现。 */
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportSources, setReportSources] = useState<string[]>([]);
 
   // 选中换了 = 简介的立场换了。不收起的话，展开着的那段会留在上一行（或同组的旧变体）上，
   // 玩家看到的是"我选了 B，展开的却是 A 的介绍"。
@@ -132,6 +141,20 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     void load();
   }, [load]);
 
+  // 有更新汇报的条目是静态事实：一次 IPC 拿全，失败就当没有（这是可选入口）。
+  useEffect(() => {
+    let alive = true;
+    void changelogApi
+      .sources()
+      .then((ids) => {
+        if (alive) setReportSources(ids);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   // 装成了就让库页对回来：对话框自己不给「启动」，那条路归实例卡。
   const settled = task?.state === 'succeeded';
   useEffect(() => {
@@ -152,6 +175,16 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     }
     return null;
   }, [groups, picked]);
+
+  /** 这一条有没有开发通道。没有就是没有，不拿「稳定版」冒充一个选项。 */
+  const dev = entry?.dev ?? null;
+  const canReport = entry !== null && reportSources.includes(entry.id);
+
+  // 换到没有开发分支的条目上，渠道必须回落到稳定版：否则「开始」会带着一个
+  // 上一次的选择去找宿主，而那条根本解析不出开发版。
+  useEffect(() => {
+    if (!dev) setChannel('stable');
+  }, [dev]);
 
   const choose = (item: Group) => {
     if (item.entries.length === 1) {
@@ -180,6 +213,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
         entry.id,
         eraRequest(entry.name, '', candidate.id, def.runtimeId),
         eraProfile(def, candidate.id, candidate.file),
+        channel,
       );
       setTaskId(task.id);
       await refreshTasks();
@@ -375,6 +409,61 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             })}
           </ul>
 
+          {/* 渠道：只有真的另开了一条开发分支的条目才出现。
+              没有开发通道而摆两个按钮，就是给玩家一个假选择。 */}
+          {entry && dev && (
+            <div className="channel-pick">
+              <div className="channel-head">
+                <span className="channel-label">{copy.install.channel.label}</span>
+                <span className="muted">{copy.install.channel.hint}</span>
+                {canReport && (
+                  <button
+                    className="button ghost tiny channel-report"
+                    onClick={() => setReportOpen(true)}
+                  >
+                    {copy.install.channel.changelog}
+                  </button>
+                )}
+              </div>
+              <div className="channel-options" role="radiogroup" aria-label={copy.install.channel.label}>
+                <button
+                  role="radio"
+                  aria-checked={channel === 'stable'}
+                  className={channel === 'stable' ? 'channel-option is-chosen' : 'channel-option'}
+                  onClick={() => setChannel('stable')}
+                >
+                  <span className="channel-name">{copy.install.channel.stable}</span>
+                  <span className="channel-note">
+                    {entry.updatedAt
+                      ? f(copy.install.channel.stableHint, {
+                          day: formatDate(entry.updatedAt),
+                        })
+                      : copy.install.channel.stableNoDay}
+                  </span>
+                </button>
+                <button
+                  role="radio"
+                  aria-checked={channel === 'dev'}
+                  className={channel === 'dev' ? 'channel-option is-chosen is-dev' : 'channel-option'}
+                  onClick={() => setChannel('dev')}
+                >
+                  <span className="channel-name">
+                    {copy.install.channel.dev}
+                    <span className="channel-pill is-dev">{dev.branch}</span>
+                  </span>
+                  <span className="channel-note">
+                    {dev.headDay
+                      ? f(copy.install.channel.devHint, { day: formatDate(dev.headDay) })
+                      : copy.install.channel.devNoDay}
+                  </span>
+                </button>
+              </div>
+              {channel === 'dev' && (
+                <p className="channel-warn">{copy.install.channel.devWarn}</p>
+              )}
+            </div>
+          )}
+
           <div className="install-foot">
             <span className="install-note">{copy.install.otherVersions}</span>
             <div className="install-actions">
@@ -397,6 +486,9 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
         <div className="install-progress">
           <span className="install-name">
             {entry ? [entry.name, entry.version].filter(Boolean).join(' · ') : copy.install.title}
+            {channel === 'dev' && (
+              <span className="channel-pill is-dev">{copy.install.channel.dev}</span>
+            )}
           </span>
           <span className="install-meta">
             {settled
@@ -467,6 +559,23 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             )}
           </div>
         </div>
+      )}
+    {/* 汇报面板：底部主动作是把渠道切到开发版，不是立刻开装 ——
+          玩家看完「改了什么」之后还要在安装页确认一次，别让一次点击跨两层。 */}
+      {reportOpen && entry && (
+        <ChangelogDialog
+          entryId={entry.id}
+          entryName={entry.name}
+          onClose={() => setReportOpen(false)}
+          onInstallDev={
+            dev
+              ? () => {
+                  setChannel('dev');
+                  setReportOpen(false);
+                }
+              : undefined
+          }
+        />
       )}
     </Modal>
   );

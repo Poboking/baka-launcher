@@ -15,6 +15,15 @@ pub struct BaseSource {
     pub kind: String,
     #[serde(default)]
     pub url: Option<String>,
+    /// `stable` / `dev`：在线安装记下自己装的是哪条渠道。
+    ///
+    /// 这一位必须在基座里而不是只在实例里 —— 基座是玩家在「版本」里挑来切去的那一层，
+    /// 切回稳定版时他得看得出哪一份是抢先体验版。外部导入没有这个概念（`None`）。
+    #[serde(default)]
+    pub channel: Option<String>,
+    /// 装的时候钉住的那颗 commit（分支归档才有）。开发版靠它认「我装的是哪一天的」。
+    #[serde(default)]
+    pub sha: Option<String>,
 }
 
 impl BaseSource {
@@ -22,6 +31,18 @@ impl BaseSource {
         Self {
             kind: default_source_kind(),
             url: None,
+            channel: None,
+            sha: None,
+        }
+    }
+
+    /// 在线安装的来源标签：渠道 + commit 一起记，缺一个都不算「知道自己是哪一版」。
+    pub fn catalog(url: Option<String>, channel: &str, sha: Option<String>) -> Self {
+        Self {
+            kind: "catalog".to_string(),
+            url,
+            channel: Some(channel.to_string()),
+            sha,
         }
     }
 }

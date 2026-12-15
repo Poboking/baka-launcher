@@ -65,8 +65,9 @@ const GITHUB_GAMES: &[(&str, &str, &str)] = &[
 
 /// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓；
 /// v4 = 三个世界观分页 + 语言标签；v6 = 内置运行时兜底，四条 .NET 壳包重新上架；
-/// v7 = 蛇版钉 commit（地址不再随分支漂移）+ 简介与真实更新时间。
-const CATALOG_REVISION: u32 = 7;
+/// v7 = 蛇版钉 commit（地址不再随分支漂移）+ 简介与真实更新时间；
+/// v8 = 蛇版带开发通道（develop HEAD），老缓存失效一次才会出现「开发版」。
+const CATALOG_REVISION: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,6 +90,29 @@ pub struct CatalogEntryDto {
     /// 打印文本的语言。`None` = 样品不够，界面不标（不猜）。
     #[serde(default)]
     pub lang: Option<LangTag>,
+    /// 仓库直链条目的开发分支。`None` = 没有独立开发通道 —— 要么是 wiki 发布包，
+    /// 要么条目本来就跟分支 HEAD 走（再给一个「抢先体验」开关等于给玩家一个假选择）。
+    #[serde(default)]
+    pub dev: Option<DevChannelDto>,
+}
+
+/// 一个条目的开发通道：开发分支 + 最近一次刷新时取到的 HEAD。
+///
+/// 界面只在 `dev` 存在时提供「开发版」；装的时候用 `resolve_channel` 现场重取 HEAD，
+/// 所以玩家点下去拿到的是**这一刻**的开发分支，而不是 6 小时前清单里的那个 commit。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevChannelDto {
+    /// `gitlab` / `github`：只影响归档地址怎么拼。
+    pub provider: String,
+    /// 仓库路径（GitLab `group/sub/repo`，GitHub `owner/repo`）。
+    pub repo: String,
+    pub branch: String,
+    /// 清单刷新时取到的 HEAD；取不到就是 `None`（界面只说「开发分支」，不编日期）。
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    #[serde(default)]
+    pub head_day: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -348,6 +372,7 @@ impl GitgudProject {
             commit_url: Some(self.web.clone()),
             parts: Vec::new(),
             lang: None,
+            dev: None,
         })
     }
 }
@@ -483,6 +508,9 @@ struct SnakeHeads {
     code: Option<SnakeHead>,
     full: Option<SnakeHead>,
     lite: Option<SnakeHead>,
+    /// 开发分支（`develop`）的 HEAD。蛇版的稳定包钉在 `main`，玩家想抢先体验的
+    /// 就是这一支 —— 它每天都在动，所以只能在装的那一刻现取。
+    dev: Option<SnakeHead>,
 }
 
 #[derive(Debug, Clone)]
@@ -494,6 +522,8 @@ struct SnakeHead {
 
 const SNAKE_CODE_PROJECT: &str = "era-games-zh/touhou/eratw-sub-modding";
 const SNAKE_CODE_BRANCH: &str = "main";
+/// 蛇版的开发分支：`main` 是发布用的稳定树，`develop` 是作者每天在推的那一支。
+const SNAKE_DEV_BRANCH: &str = "develop";
 const SNAKE_FULL_PROJECT: &str = "dominare/eratw-resources";
 const SNAKE_FULL_BRANCH: &str = "resources-clean";
 const SNAKE_LITE_REPO: &str = "Paradox-Phenomenon/eratw-sub-modding-BGI_Resource";
@@ -549,6 +579,13 @@ fn snake_variant(
             },
         ],
         lang: None,
+        dev: heads.dev.as_ref().map(|head| DevChannelDto {
+            provider: "gitlab".to_string(),
+            repo: SNAKE_CODE_PROJECT.to_string(),
+            branch: SNAKE_DEV_BRANCH.to_string(),
+            head_sha: Some(head.sha.clone()),
+            head_day: Some(head.day.clone()),
+        }),
     }
 }
 
@@ -596,12 +633,19 @@ fn github_archive(repo: &str, sha: &str) -> String {
     format!("https://codeload.github.com/{repo}/zip/{sha}")
 }
 
-/// 三支上游各取一次 HEAD。任何一支取不到都不影响出清单：那一支退回分支归档。
+/// 四支上游各取一次 HEAD（代码 / 全量素材 / BGI 素材 / 开发分支）。任何一支取不到
+/// 都不影响出清单：稳定包退回分支归档，开发通道缺席（界面就不给那个开关）。
 async fn snake_heads(client: reqwest::Client) -> SnakeHeads {
     let code = gitgud_head(&client, SNAKE_CODE_PROJECT, SNAKE_CODE_BRANCH).await;
     let full = gitgud_head(&client, SNAKE_FULL_PROJECT, SNAKE_FULL_BRANCH).await;
     let lite = github_head(&client, SNAKE_LITE_REPO, SNAKE_LITE_BRANCH).await;
-    SnakeHeads { code, full, lite }
+    let dev = gitgud_head(&client, SNAKE_CODE_PROJECT, SNAKE_DEV_BRANCH).await;
+    SnakeHeads {
+        code,
+        full,
+        lite,
+        dev,
+    }
 }
 
 async fn gitgud_head(
@@ -715,6 +759,93 @@ pub fn entry_of(page: &CatalogPageDto, entry_id: &str) -> LauncherResult<Catalog
         );
     }
     Ok(entry)
+}
+
+/* ------------------------------ 安装渠道 ------------------------------ */
+
+/// 安装渠道。`stable` 就是条目本身；`dev` 是仓库的开发分支。
+pub const CHANNEL_STABLE: &str = "stable";
+pub const CHANNEL_DEV: &str = "dev";
+
+/// 归档地址里的 commit：GitLab `/-/archive/<sha>/`、GitHub `/zip/<sha>`，两种都是
+/// 40 位十六进制。取不到就是分支归档（那一条不承诺内容固定）。
+pub fn sha_in_url(url: &str) -> Option<String> {
+    url.split(|c: char| !c.is_ascii_hexdigit())
+        .find(|token| token.len() == 40 && token.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|token| token.to_ascii_lowercase())
+}
+
+/// 开发分支此刻的 HEAD；GitLab 走 commit 列表、GitHub 走 atom（同 `github_head`）。
+async fn head_of(client: &reqwest::Client, provider: &str, repo: &str, branch: &str) -> Option<SnakeHead> {
+    match provider {
+        "gitlab" => gitgud_head(client, repo, branch).await,
+        "github" => github_head(client, repo, branch).await,
+        _ => None,
+    }
+}
+
+/// 把条目解析成具体一次的安装：`stable` 原样返回，`dev` 把代码包重新钉到开发分支 HEAD。
+///
+/// 为什么装的时候还要再取一次 HEAD：清单有 6 小时 TTL，而开发分支按天在动。玩家点
+/// 「抢先体验」的那一刻想要的显然是**此刻**的那一版，不是早上的。
+///
+/// 取不到不猜：退回清单里记着的那颗 commit（它一定存在），连那颗都没有就报错 ——
+/// 静默装成稳定版是最坏的结果（玩家以为装了新版，玩到的却是旧的）。
+pub async fn resolve_channel(
+    entry: &CatalogEntryDto,
+    channel: &str,
+) -> LauncherResult<CatalogEntryDto> {
+    if channel != CHANNEL_DEV {
+        return Ok(entry.clone());
+    }
+    let dev = entry.dev.clone().ok_or_else(|| {
+        LauncherErrorDto::new(ErrorCode::CatalogMissing, "这个条目没有开发版")
+            .detail(format!("entryId={} branch=missing", entry.id))
+            .with_retryable(false)
+    })?;
+    let client = client()?;
+    let fresh = head_of(&client, &dev.provider, &dev.repo, &dev.branch).await;
+    let head = fresh.or_else(|| {
+        dev.head_sha.clone().map(|sha| SnakeHead {
+            sha,
+            day: dev.head_day.clone().unwrap_or_default(),
+        })
+    });
+    let Some(head) = head else {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "暂时取不到开发版的最新提交")
+                .detail(format!("repo={} branch={}", dev.repo, dev.branch))
+                .with_retryable(true),
+        );
+    };
+    let code_url = match dev.provider.as_str() {
+        "gitlab" => gitgud_archive(&dev.repo, &head.sha),
+        _ => Some(github_archive(&dev.repo, &head.sha)),
+    }
+    .ok_or_else(|| {
+        LauncherErrorDto::new(ErrorCode::Internal, "开发版地址拼不出来")
+            .detail(format!("repo={} sha={}", dev.repo, head.sha))
+    })?;
+
+    let mut resolved = entry.clone();
+    // 只换代码包：素材库跟游戏代码不是一个节奏（839 MB 的立绘不会因为一个修 bug 的
+    // commit 变一次），每次都为它重取 HEAD 等于让玩家多下一遍。
+    match resolved.parts.iter_mut().find(|part| part.into.is_none()) {
+        Some(part) => part.url = code_url.clone(),
+        None => {
+            resolved.download_url = Some(code_url.clone());
+            resolved.sha1 = None;
+        }
+    }
+    resolved.dev = Some(DevChannelDto {
+        head_sha: Some(head.sha.clone()),
+        head_day: (!head.day.is_empty()).then(|| head.day.clone()),
+        ..dev
+    });
+    if let Some(day) = resolved.dev.as_ref().and_then(|dev| dev.head_day.clone()) {
+        resolved.updated_at = Some(day);
+    }
+    Ok(resolved)
 }
 
 fn id_of(name: &str, file: Option<&str>, index: usize, series: &str) -> String {
@@ -832,6 +963,7 @@ fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
             commit_url,
             parts: Vec::new(),
             lang: None,
+            dev: None,
         });
     }
 
@@ -906,16 +1038,21 @@ pub async fn load_for_ui(
     }
 }
 
-/// 实际联网抓取并合并清单（不读缓存、不写缓存）；落盘由调用方负责。
-async fn fetch_remote() -> LauncherResult<CatalogPageDto> {
+/// 清单/仓库接口共用的客户端（20 秒超时；rustls provider 进程内只安一次）。
+pub(crate) fn client() -> LauncherResult<reqwest::Client> {
     // `reqwest` 的 rustls 后端不带默认 provider，进程内只安一次。
     #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代。
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
+    reqwest::Client::builder()
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
         .timeout(std::time::Duration::from_secs(20))
         .build()
-        .map_err(|e| fail(format!("创建 HTTP 客户端失败：{e}")))?;
+        .map_err(|e| fail(format!("创建 HTTP 客户端失败：{e}")))
+}
+
+/// 实际联网抓取并合并清单（不读缓存、不写缓存）；落盘由调用方负责。
+async fn fetch_remote() -> LauncherResult<CatalogPageDto> {
+    let client = client()?;
 
     // 画蛇添足排最前：它是东方这边玩家最常指名要的那个版本，且 wiki 里没有。
     // 三支 HEAD 与三页 wiki 并行取：钉 commit 不该把「取清单」从 3 秒拖成 5 秒。
@@ -1130,6 +1267,7 @@ fn github_entries() -> Vec<CatalogEntryDto> {
                 commit_url: Some(format!("https://github.com/{repo}")),
                 parts: Vec::new(),
                 lang: None,
+                dev: None,
             })
         })
         .collect()
@@ -1323,6 +1461,7 @@ mod tests {
             }),
             full: None,
             lite: None,
+            dev: None,
         };
         let entries = snake_entries(&heads);
         let full = entries.iter().find(|e| e.id == "eratw-snake-full").unwrap();
@@ -1377,6 +1516,7 @@ mod tests {
             commit_url: None,
             parts: Vec::new(),
             lang: None,
+            dev: None,
         }
     }
 
@@ -1525,6 +1665,7 @@ mod tests {
                 commit_url: None,
                 parts: Vec::new(),
                 lang: None,
+                dev: None,
             },
             CatalogEntryDto {
                 id: "no-such-game".into(),
@@ -1540,6 +1681,7 @@ mod tests {
                 commit_url: None,
                 parts: Vec::new(),
                 lang: None,
+                dev: None,
             },
         ];
         apply_lang(&mut entries);

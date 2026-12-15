@@ -404,7 +404,42 @@
     "done": "装好了，回库页就能启动。",
     "doneFailed": "没装成。",
     "noRuntime": "没有可用的运行时，先在内容里装好 Emuera。",
-    "cancelled": "已取消。"
+    "cancelled": "已取消。",
+    "channel": {
+      "label": "版本渠道",
+      "hint": "开发版装进独立基座，随时可以切回稳定版。",
+      "stable": "稳定版",
+      "stableHint": "发布版 · {day}",
+      "stableNoDay": "发布版",
+      "dev": "开发版",
+      "devHint": "开发分支 · 最新 {day}",
+      "devNoDay": "开发分支 · 随时在变",
+      "devWarn": "开发版跟着作者每天提交的进度走，可能有未修完的问题。装坏不用重下：在「切换版本」里换回来就行。",
+      "changelog": "更新汇报"
+    }
+  },
+  "changelog": {
+    "title": "更新汇报",
+    "loading": "正在读取更新日志",
+    "head": "最新 {day}",
+    "browse": "在浏览器查看",
+    "latest": "已是最新。",
+    "behind": "你装的 {short} 之后有 {count} 条新改动。",
+    "behindMany": "你装的 {short} 之后至少 {count} 条新改动。",
+    "never": "还没装过，下面是开发分支最近的改动。",
+    "empty": "开发分支最近只有维护性提交。",
+    "muted": "另有 {count} 条维护性提交（文档、构建、模板）。",
+    "refresh": "重新拉取",
+    "installDev": "改用开发版安装",
+    "openCommit": "在浏览器打开提交 {sha}",
+    "source": "来源为上游仓库的提交记录。",
+    "repo": "{repo}",
+    "kind": {
+      "feature": "新增",
+      "fix": "修复",
+      "polish": "调整",
+      "other": "其他"
+    }
   },
   "confirm": {
     "restore": "恢复到上次正常状态？当前内容改动将被撤销。"

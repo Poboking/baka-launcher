@@ -174,6 +174,22 @@ export interface CatalogEntry {
   parts?: CatalogPart[];
   /** 打印文本的语言；null/缺省 = 没探到足够样品，不标。 */
   lang?: CatalogLang | null;
+  /** 开发通道；null/缺省 = 这个条目没有独立开发分支，界面不提供「抢先体验」。 */
+  dev?: DevChannel | null;
+}
+
+/**
+ * 条目的开发通道：跟着仓库的开发分支出新版本。
+ *
+ * `headSha` 是清单刷新那一刻的 HEAD（列表上显示日期用）；真正安装时宿主会重新取一次，
+ * 所以界面上写的日期只是「上次看到」，不是承诺。
+ */
+export interface DevChannel {
+  provider: string;
+  repo: string;
+  branch: string;
+  headSha: string | null;
+  headDay: string | null;
 }
 
 /** 汉化三档按「日文残留在多少行」分，其余是原语种。 */
@@ -205,6 +221,46 @@ export interface BaseVersion {
   identity: string;
   current: boolean;
   usedBy: number;
+  /** `stable` / `dev`。 */
+  channel?: 'stable' | 'dev';
+  /** 装的时候钉住的 commit；界面显示前 8 位。 */
+  sha?: string | null;
+}
+
+/** 一条改动（`kind` 是稳定码，文案在 copy）。 */
+export interface ChangelogItem {
+  sha: string;
+  short: string;
+  kind: 'feature' | 'fix' | 'polish' | 'other';
+  scope: string | null;
+  text: string;
+  day: string;
+  url: string;
+  /** 维护性提交：不进列表，只计数。 */
+  meta: boolean;
+}
+
+/** 一页仓库更新汇报。 */
+export interface Changelog {
+  schemaVersion: number;
+  entryId: string;
+  entryName: string | null;
+  provider: string;
+  repo: string;
+  branch: string;
+  sourceUrl: string;
+  headSha: string | null;
+  headDay: string | null;
+  /** 这个实例装的是哪颗 commit；null = 没装过 / 来源记录里没有 commit。 */
+  installedSha: string | null;
+  /** 已装 commit 之后的新提交条数。 */
+  behind: number;
+  /** 已装 commit 不在最近这批里，`behind` 只是下限。 */
+  truncated: boolean;
+  /** 被折叠的维护性提交条数。 */
+  muted: number;
+  items: ChangelogItem[];
+  fetchedAt: string;
 }
 
 export interface RestorePoint {

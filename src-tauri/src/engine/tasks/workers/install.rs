@@ -5,6 +5,7 @@ pub fn enqueue_install(
     entry: CatalogEntryDto,
     request: crate::engine::request::CreateInstanceRequest,
     profile: crate::engine::request::LaunchProfileDto,
+    channel: String,
 ) -> TaskDto {
     let task = TaskDto {
         id: new_task_id(host),
@@ -19,12 +20,14 @@ pub fn enqueue_install(
         result: None,
         cancellable: true,
         // 失败后要能原样重来：参数在登记这一刻定死，之后清单怎么变都不影响这一次重试。
+        // 渠道也钉进意图里 —— 开发版失败后重试成稳定版，是在玩家不知道的情况下掉包。
         intent: Some(TaskIntentDto {
             kind: "catalogInstall".to_string(),
             entry_id: entry.id.clone(),
             label: entry.name.clone(),
             request: request.clone(),
             profile: profile.clone(),
+            channel: Some(channel.clone()),
         }),
     };
     let cancel = Arc::new(AtomicBool::new(false));
@@ -42,7 +45,7 @@ pub fn enqueue_install(
     let task_id = task.id.clone();
     // 安装是下载 + 解压 + 物化一条龙：走 Install 闸（上限 1），不与第二份安装抢磁盘。
     match sched::submit(Lane::Install, Priority::UserVisible, move || {
-        run_install(host_worker, task_id, entry, request, profile, cancel)
+        run_install(host_worker, task_id, entry, request, profile, cancel, channel)
     }) {
         Ok(()) => task,
         Err(err) => fail(host, task, err),
@@ -57,6 +60,7 @@ fn run_install(
     request: crate::engine::request::CreateInstanceRequest,
     mut profile: crate::engine::request::LaunchProfileDto,
     cancel: Arc<AtomicBool>,
+    channel: String,
 ) {
     // 装包全程持共享租约：清理/迁移此时拿不到独占，不会把这里正在写的暂存删掉。
     let _lease = crate::engine::lease::shared(&host.layout);
@@ -298,6 +302,19 @@ fn run_install(
             // 工坊包里的存档不属于玩家，安装时一律不采纳。
             false,
             Some(staging.clone()),
+            Some(base::BaseStamp {
+                url: entry.download_url.clone(),
+                channel: channel.clone(),
+                sha: crate::engine::catalog::sha_in_url(
+                    &entry
+                        .parts
+                        .iter()
+                        .find(|part| part.into.is_none())
+                        .map(|part| part.url.clone())
+                        .or_else(|| entry.download_url.clone())
+                        .unwrap_or_default(),
+                ),
+            }),
         );
         Ok((instance.id, overlay.id))
     })();
@@ -307,7 +324,7 @@ fn run_install(
             // 记下这一版从哪条清单条目、哪几个包来：没有它，「检查更新」只能猜。
             // 写不进也照样算安装成功（见 `origin::write` 的注）。
             if let Ok(instance_dir) = host.layout.instance_root(&instance_id) {
-                let _ = crate::engine::origin::record(&instance_dir, &entry);
+                let _ = crate::engine::origin::record(&instance_dir, &entry, &channel);
             }
             dto.state = "succeeded".to_string();
             dto.ended_at = Some(iso_now());
