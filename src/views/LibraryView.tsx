@@ -350,12 +350,15 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     <div className="view">
       <header className="view-head">
         <span className="view-sub">{f(copy.library.count, { count: items.length })}</span>
-        <div className="view-head-actions">
-          <BatchCheckButton />
-          <Suspense fallback={<div className="view-actions" />}>
-            <LibraryActions variant="header" />
-          </Suspense>
-        </div>
+        {/* 空库时头部操作与空态身体的主操作重复（两颗「在线安装」）；空态身体已给全入口，头部只在有实例时出现。 */}
+        {items.length > 0 && (
+          <div className="view-head-actions">
+            <BatchCheckButton />
+            <Suspense fallback={<div className="view-actions" />}>
+              <LibraryActions variant="header" />
+            </Suspense>
+          </div>
+        )}
       </header>
 
       {crowded && (
