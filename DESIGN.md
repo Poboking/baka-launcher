@@ -211,9 +211,9 @@ resolve → fetch → verify → stage(extract) → flatten → probe → manife
 ```
 
 - 全程写 `launcher/install/<taskId>/`，与最终目录同卷；基座提交后由 overlay 任务整个删除。
-- 下载：**按源能力自适应分段**，默认 4 段、大包 6 段、每段不少于 8 MiB；段各自落 `<name>.part.s<i>`，拼装后才叫 `.part`。
-  依据（2026-12-15 实测，大陆直连）：`cdn.erag.eu.org` 91.7 MB 单流 134 KB/s、多连接 724 KB/s；`gitgud.io` 素材包 802 MB 单流 89 KB/s、多连接 276 KB/s——瓶颈在**每条连接**上。
-  只在源声明 `Accept-Ranges: bytes` 或已拿到 206 时拆段；源忽略 Range（`codeload.github.com` 是 chunked 且不认 Range）退回单流，并把这件事记进 `.part.json`，之后不再试探。
+- 下载：**按源能力自适应分段**，段数 = 总长 / 2 MiB（夹在 1..=6），≥4 MiB 才拆；段各自落 `<name>.part.s<i>`，拼装后才叫 `.part`。
+  依据（2026-12-15 实测，大陆直连）：`cdn.erag.eu.org` 91.7 MB 单流 134 KB/s；`gitgud.io` 的 `eratw-sub-modding` 归档 94 MB 单流 79 KB/s，1/2/4/6 条连接 **79/151/346/434 KB/s**，近乎线性——瓶颈在**每条连接**上，段小一点就能多开一条。同站 `eratohoK` 归档 89 MB 单流却有 8 MB/s（生成链路快，且不认 Range），所以段数与收益只能按响应现场判断，不能按域名预设。
+  只在源声明 `Accept-Ranges: bytes` 或已拿到 206 时拆段；源忽略 Range（`codeload.github.com` 是 chunked 且不认 Range、`gitgud` 部分归档同样回 200）退回单流，并把这件事记进 `.part.json`，之后不再试探。
 - 断点：`.part.json`（schema 2：ETag/Last-Modified/总长/段表）；**每段落盘长度就是该段的真实进度**，不预分配、不写空洞——进程被杀只会少算、不会多算。源变化或 206 起点不符则从头重下；拼装前逐段核对长度，长度不符直接失败，不拼一个"差不多"的包。
 - 超时口径：只约束建连（15 s）与两次读之间的停顿（45 s），**不设整请求总时限**——91.7 MB 在 134 KB/s 下要 11 分钟，总时限一到就会把一个正在推进的下载掐掉。
 - 解压：游戏发行包普遍带 `dir/` 条目，由安装器自己的逃逸闸 + 条目数/深度/解压字节硬上限解包；内容包仍走 `archive_guard` 的严格文件条目契约。

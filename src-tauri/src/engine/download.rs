@@ -27,14 +27,14 @@ use sha1::{Digest, Sha1};
 
 use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 
-/// 小于这个总长不值得拆段：握手开销会吃掉收益。
-const SEGMENT_MIN_BYTES: u64 = 8 << 20;
-/// 默认段数。实测 8 段并不稳定优于 6 段，而多出来的连接全压在公益源站上。
-const DEFAULT_SEGMENTS: usize = 4;
+/// 每段的目标字节数，同时也是"值不值得拆"的门槛。
+///
+/// 定在 2 MiB 是量出来的：同一个 gitgud 归档上，1/2/4/6 条连接分别是 79/151/346/434 KB/s，
+/// 几乎线性——瓶颈在**每条连接**上，段小一点就能多开一条，收益远比段少时稳。
+/// 以前的 8 MiB 让 10 MB 的包完全不拆，等于放着 4 倍不用。
+const SEGMENT_TARGET_BYTES: u64 = 2 << 20;
 /// 段数硬上限。一次下载只有一条路径在跑，所以它同时也是本进程对单个源的最大并发。
 const MAX_SEGMENTS: usize = 6;
-/// 超过这个总长才用满段数：大包对连接数的边际收益更明显。
-const LARGE_FILE_BYTES: u64 = 96 << 20;
 /// 进度合并窗口：与 `DESIGN.md` §13 的 10 Hz 一致，段数再多也不放大事件量。
 const PROGRESS_INTERVAL_MS: u64 = 100;
 /// 断点信封版本。0 = 旧版单流（只有一个 `.part`），2 = 分段。
@@ -326,17 +326,12 @@ async fn sleep_unless_cancelled(
     }
 }
 
-/// 把总长切成若干段。段数同时受"每段至少 [`SEGMENT_MIN_BYTES`]"与 [`MAX_SEGMENTS`] 约束：
-/// 一个 12 MiB 的包拆 4 段只是在给源站加连接数。
+/// 把总长切成若干段：段数 = 总长 / [`SEGMENT_TARGET_BYTES`]，夹在 1..=[`MAX_SEGMENTS`]。
+///
+/// 不设"小包不拆"的例外——4 MiB 的包拆两段也是两倍。唯一的下界是别切出比 1 MiB
+/// 还碎的段（那点时间全花在握手上）。
 fn plan_segments(total: u64) -> Vec<Segment> {
-    let wanted = if total >= LARGE_FILE_BYTES {
-        MAX_SEGMENTS
-    } else {
-        DEFAULT_SEGMENTS
-    };
-    let count = wanted
-        .min((total / SEGMENT_MIN_BYTES).max(1) as usize)
-        .max(1);
+    let count = (total / SEGMENT_TARGET_BYTES).clamp(1, MAX_SEGMENTS as u64) as usize;
     if count <= 1 {
         return vec![Segment {
             start: 0,
@@ -838,7 +833,7 @@ async fn attempt_download(
                 && served == 0
                 && meta.segments.len() == 1
                 && (ranged || advertised)
-                && total >= SEGMENT_MIN_BYTES.saturating_mul(2);
+                && total >= SEGMENT_TARGET_BYTES.saturating_mul(2);
             if splittable {
                 let planned = plan_segments(total);
                 // 已下的字节得装得进新的第 0 段；装不下就别拆，硬拆等于把进度扔掉。
@@ -1189,13 +1184,13 @@ mod tests {
 
     #[test]
     fn plans_segments_by_size() {
-        // 12 MiB 只配 1 段：8 MiB 的下限在那儿摆着。
-        assert_eq!(plan_segments(12 << 20).len(), 1);
-        // 16 MiB 正好两段。
-        assert_eq!(plan_segments(16 << 20).len(), 2);
-        // 91.7 MB 这种量级用默认段数。
-        assert_eq!(plan_segments(91_781_309).len(), DEFAULT_SEGMENTS);
-        // 大包才用满上限，且段数与总长吻合、首尾相接不留缝。
+        // 段数跟着总长走：每 2 MiB 一条连接，最多 6 条。
+        assert_eq!(plan_segments(1 << 20).len(), 1);
+        assert_eq!(plan_segments(4 << 20).len(), 2);
+        assert_eq!(plan_segments(12 << 20).len(), MAX_SEGMENTS);
+        // 91.7 MB 与 802 MB 都是 6 段——上限就是"对单个源最多开几条连接"。
+        assert_eq!(plan_segments(91_781_309).len(), MAX_SEGMENTS);
+        // 段与段首尾相接不留缝，末段必须恰好收到最后一个字节。
         let large = plan_segments(802 << 20);
         assert_eq!(large.len(), MAX_SEGMENTS);
         assert_eq!(large[0].start, 0);
@@ -1639,6 +1634,53 @@ mod tests {
         let report = download(
             &client(),
             &format!("http://{}/big.zip", server.addr),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(report.bytes, body.len() as u64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：源不声明总长（`codeload.github.com` 就是 chunked、无 Content-Length、
+    /// 无 Accept-Ranges）。这种源既不能拆段也不能按"缺多少字节"判失败——旧写法在
+    /// 收尾时按剩余量判定，会把一个正常读完的流报成"下载中断"，然后无限重试。
+    #[tokio::test]
+    async fn chunked_source_without_length_stays_single_stream() {
+        let dir = temp_dir("chunked");
+        let dest = dir.join("big.zip");
+        let body = big_body();
+        let digest = sha1(&body);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = body.clone();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            assert!(
+                !request.to_ascii_lowercase().contains("range:"),
+                "没有总长的源不该被索取区间：{request}"
+            );
+            let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nETag: \"c1\"\r\nConnection: close\r\n\r\n";
+            socket.write_all(head.as_bytes()).unwrap();
+            for window in served.chunks(64 * 1024) {
+                socket
+                    .write_all(format!("{:x}\r\n", window.len()).as_bytes())
+                    .unwrap();
+                socket.write_all(window).unwrap();
+                socket.write_all(b"\r\n").unwrap();
+            }
+            socket.write_all(b"0\r\n\r\n").unwrap();
+        });
+
+        let report = download(
+            &client(),
+            &format!("http://{addr}/big.zip"),
             &dest,
             Some(&digest),
             &AtomicBool::new(false),
