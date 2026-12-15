@@ -176,7 +176,14 @@ export interface CatalogEntry {
   lang?: CatalogLang | null;
   /** 开发通道；null/缺省 = 这个条目没有独立开发分支，界面不提供「抢先体验」。 */
   dev?: DevChannel | null;
+  /** 健康标签；目前只有 `dead`（上游删了包）。缺省 = 正常，老缓存不带这个字段。 */
+  flags?: EntryFlag[];
+  /** 失效原因（HTTP 状态 + 地址），只用于提示。 */
+  deadReason?: string | null;
 }
+
+/** 条目健康标签：`dead` = 下载地址已不存在（404 / 410），重试不会成功。 */
+export type EntryFlag = 'dead';
 
 /**
  * 条目的开发通道：跟着仓库的开发分支出新版本。

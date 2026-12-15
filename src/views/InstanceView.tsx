@@ -194,38 +194,61 @@ export default function InstanceView({
   }, []);
 
   // 占用单独取：它要遍历实例目录，不该把详情页首帧一起拖住。
+  // 再晚一拍（空闲时）才发：进页面那一帧只留「详情」这一件必须的事，
+  // 扫描目录的 IPC 与它的回包解析别和首帧抢主线程。
   useEffect(() => {
     if (gone) return;
     let alive = true;
     setUsage(null);
-    void libraryApi
-      .usage(instanceId)
-      .then((value) => {
-        if (alive) setUsage(value);
-      })
-      .catch(() => {
-        if (alive) setUsage(null);
-      });
+    const run = () => {
+      if (!alive) return;
+      void libraryApi
+        .usage(instanceId)
+        .then((value) => {
+          if (alive) setUsage(value);
+        })
+        .catch(() => {
+          if (alive) setUsage(null);
+        });
+    };
+    const idle: (cb: () => void) => number =
+      typeof window.requestIdleCallback === 'function'
+        ? (cb) => window.requestIdleCallback(cb, { timeout: 800 })
+        : (cb) => window.setTimeout(cb, 120);
+    const handle = idle(run);
     return () => {
       alive = false;
+      if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(handle);
+      else window.clearTimeout(handle);
     };
   }, [instanceId, revision, gone]);
 
   // 显示设置跟着实例与任务走：修复、装包、换版本都会改 `emuera.config`。
+  // 与占用同理：它读一次配置文件就够，不该在首帧上和「详情」并肩排队。
   useEffect(() => {
     if (gone) return;
     let alive = true;
-    void libraryApi
-      .display(instanceId)
-      .then((value) => {
-        if (alive) setDisplay(value);
-      })
-      .catch(() => {
-        // 读不到就不亮面板：显示设置不是必须项，不能因此把概览页变成错误面。
-        if (alive) setDisplay(null);
-      });
+    const run = () => {
+      if (!alive) return;
+      void libraryApi
+        .display(instanceId)
+        .then((value) => {
+          if (alive) setDisplay(value);
+        })
+        .catch(() => {
+          // 读不到就不亮面板：显示设置不是必须项，不能因此把概览页变成错误面。
+          if (alive) setDisplay(null);
+        });
+    };
+    const idle: (cb: () => void) => number =
+      typeof window.requestIdleCallback === 'function'
+        ? (cb) => window.requestIdleCallback(cb, { timeout: 800 })
+        : (cb) => window.setTimeout(cb, 120);
+    const handle = idle(run);
     return () => {
       alive = false;
+      if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(handle);
+      else window.clearTimeout(handle);
     };
   }, [instanceId, revision, gone]);
 

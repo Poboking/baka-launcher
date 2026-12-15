@@ -5,12 +5,17 @@
  * - 安装页（还没装）：看「我要是装了开发版，会拿到什么」；
  * - 实例页（装过了）：看「我落后几条」，`behind` 由宿主拿已装 commit 算。
  *
- * 三条界面纪律：
+ * 迭代口径（尼尔森十条里真正管用的那几条）：
  * - **先说结论，再列明细**：落后几条在前，改动列表在后；列表按类型分组，不按时间。
+ * - **默认只给「新的」**：装过开发版时默认只看落后段，全部提交要自己点开 ——
+ *   40 条里 38 条是旧的，把它们一起铺出来等于把 2 条真信息埋掉。
  * - **维护性提交不占位**：docs/chore 只报一个计数，玩家真正关心的是「改了哪些行为」。
+ * - **状态永远可见**：拉取时给骨架，重拉时保留上一页并只说「正在更新」——
+ *   把已有内容清成一句"正在读取"，等于让玩家以为刚才看的东西没了。
  * - **每条都能点开**：玩家不信摘要时，一步就能到上游提交页自己看。
+ * - **失败可重试**：错误行旁边就是重试键，不用关掉面板再点进来。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 
 import { changelog as changelogApi } from '../../api/client';
 import type { Changelog, ChangelogItem } from '../../api/types';
@@ -31,10 +36,25 @@ async function openExternal(url: string) {
 }
 
 /**
+ * 「3 天前」比「12-12」好读：这一页要回答的是"有多新"，不是"哪一天"。
+ * 超过一周就退回日期 —— 那时候精确日子才是玩家要的坐标。
+ */
+function relativeDay(day: string, today: string): string {
+  const ms = Date.parse(`${day}T00:00:00Z`);
+  const now = Date.parse(`${today}T00:00:00Z`);
+  if (Number.isNaN(ms) || Number.isNaN(now)) return day.slice(5);
+  const diff = Math.round((now - ms) / 86_400_000);
+  if (diff <= 0) return copy.changelog.today;
+  if (diff === 1) return copy.changelog.yesterday;
+  if (diff <= 7) return f(copy.changelog.daysAgo, { count: diff });
+  return day.slice(5);
+}
+
+/**
  * 一行改动：类型已经在分组标题上说过一遍，这里只留 scope、正文和日期。
  * 整行是一个按钮 —— 玩家不信摘要时，一步就能到上游提交页。
  */
-function Row({ item }: { item: ChangelogItem }) {
+function Row({ item, today }: { item: ChangelogItem; today: string }) {
   return (
     <li className="changelog-row">
       <button
@@ -46,9 +66,20 @@ function Row({ item }: { item: ChangelogItem }) {
           {item.scope && <span className="changelog-scope">{item.scope}</span>}
           {item.text}
         </span>
-        <span className="changelog-when mono">{item.day.slice(5)}</span>
+        <span className="changelog-when mono">{relativeDay(item.day, today)}</span>
       </button>
     </li>
+  );
+}
+
+/** 加载骨架：三行等宽条，形状与真列表一致，免得内容到位时整页跳一下。 */
+function Skeleton() {
+  return (
+    <div className="changelog-groups" aria-hidden="true">
+      {[0, 1, 2].map((index) => (
+        <div key={index} className="changelog-skel" />
+      ))}
+    </div>
   );
 }
 
@@ -70,6 +101,8 @@ export default function ChangelogDialog({
   const [report, setReport] = useState<Changelog | null>(null);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<string | null>(null);
+  /** `only` = 只看已装版本之后的新提交（默认）；`all` = 全部。 */
+  const [range, setRange] = useState<'only' | 'all'>('only');
 
   const load = useCallback(
     async (force: boolean) => {
@@ -92,10 +125,26 @@ export default function ChangelogDialog({
   }, [load]);
 
   const name = entryName ?? report?.entryName ?? entryId;
+  /** 能不能切「只看新增」：落后数为 0 或算不出（跨分支、太久没更新）时没有"新增段"。 */
+  const canNarrow = Boolean(report && report.behind > 0 && !report.truncated);
+  const today = new Date().toISOString().slice(0, 10);
+
+  /** 只留已装 commit 之后的那些条目；`behind` 就是它的长度（宿主按同一批提交算的）。 */
+  const visible = useMemo(() => {
+    const items = report?.items ?? [];
+    if (!canNarrow || range === 'all') return items;
+    return items.slice(0, report?.behind ?? 0);
+  }, [report, canNarrow, range]);
+
   const groups = KIND_ORDER.map((kind) => ({
     kind,
-    items: (report?.items ?? []).filter((item) => !item.meta && item.kind === kind),
+    items: visible.filter((item) => !item.meta && item.kind === kind),
   })).filter((group) => group.items.length > 0);
+
+  const muted = useMemo(
+    () => visible.filter((item) => item.meta).length,
+    [visible],
+  );
 
   return (
     <Modal wide label={copy.changelog.title} onClose={onClose} className="changelog-dialog">
@@ -113,7 +162,9 @@ export default function ChangelogDialog({
         <div className="changelog-meta">
           <span className="channel-pill is-dev mono">{report.branch}</span>
           {report.headDay && (
-            <span className="muted">{f(copy.changelog.head, { day: report.headDay.slice(5) })}</span>
+            <span className="muted">
+              {f(copy.changelog.head, { day: relativeDay(report.headDay, today) })}
+            </span>
           )}
           <button
             className="button ghost tiny"
@@ -124,11 +175,15 @@ export default function ChangelogDialog({
         </div>
       )}
 
-      {loading && !report && <p className="install-note">{copy.changelog.loading}</p>}
+      {/* 首屏没有旧内容时才占位：有旧内容就让旧内容站着，重拉只在工具条上说一句。 */}
+      {loading && !report && <Skeleton />}
 
       {failure && !report && (
-        <div className="warn-line" title={failure}>
+        <div className="warn-line">
           <span>{copy.changelog.failed}</span>
+          <button className="button tiny ghost" onClick={() => void load(true)}>
+            {copy.actions.retry}
+          </button>
         </div>
       )}
 
@@ -155,8 +210,34 @@ export default function ChangelogDialog({
             )}
           </p>
 
+          {/* 区间开关：只在真有"新增段"时出现。没有选择的地方不给开关。 */}
+          {canNarrow && (
+            <div className="changelog-toolbar">
+              <div className="segmented">
+                <button
+                  type="button"
+                  className={range === 'only' ? 'seg is-active' : 'seg'}
+                  aria-pressed={range === 'only'}
+                  onClick={() => setRange('only')}
+                >
+                  {f(copy.changelog.rangeNew, { count: report.behind })}
+                </button>
+                <button
+                  type="button"
+                  className={range === 'all' ? 'seg is-active' : 'seg'}
+                  aria-pressed={range === 'all'}
+                  onClick={() => setRange('all')}
+                >
+                  {f(copy.changelog.rangeAll, { count: report.items.length })}
+                </button>
+              </div>
+            </div>
+          )}
+
           {groups.length === 0 ? (
-            <p className="install-note">{copy.changelog.empty}</p>
+            <p className="install-note">
+              {range === 'only' && canNarrow ? copy.changelog.emptyNew : copy.changelog.empty}
+            </p>
           ) : (
             <div className="changelog-groups">
               {groups.map((group) => (
@@ -169,7 +250,7 @@ export default function ChangelogDialog({
                   </h3>
                   <ul className="changelog-list">
                     {group.items.map((item) => (
-                      <Row key={item.sha} item={item} />
+                      <Row key={item.sha} item={item} today={today} />
                     ))}
                   </ul>
                 </section>
@@ -177,21 +258,21 @@ export default function ChangelogDialog({
             </div>
           )}
 
-          {report.muted > 0 && (
-            <p className="install-note">{f(copy.changelog.muted, { count: report.muted })}</p>
+          {muted > 0 && (
+            <p className="install-note">{f(copy.changelog.muted, { count: muted })}</p>
           )}
         </>
       )}
 
       <div className="install-foot">
         <span className="install-note">
-          {report
-            ? f(copy.changelog.repo, { repo: report.repo })
+          {report && !loading
+            ? f(copy.changelog.fetchedAt, { time: report.fetchedAt.slice(5, 16).replace('T', ' ') })
             : copy.changelog.source}
         </span>
         <div className="install-actions">
           <button className="button ghost" disabled={loading} onClick={() => void load(true)}>
-            {loading ? copy.changelog.loading : copy.changelog.refresh}
+            {loading ? copy.changelog.refreshing : copy.changelog.refresh}
           </button>
           {onInstallDev && (
             <button className="button primary" onClick={onInstallDev}>

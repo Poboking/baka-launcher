@@ -32,6 +32,16 @@ const LIFT_CONFIG = { ...JELLY_CONFIG, precision: 0.3 };
 /** 硬兜底：这时候残余不足 1 px，一律收场（正常路径 366 ms 自己就停了）。 */
 const HARD_LAND = 420;
 
+/**
+ * 超过这个高度就不做缩放，只抬起 + 淡入。
+ *
+ * 缩放一页 1000 px 以上、文字排满的面，每一帧都要把整层重新栅格化一次
+ * （合成器只能缩已有纹理，字会先糊再锐）。真机上读到的就是"换页那一下有点顿"，
+ * 而且字在 366 ms 里是虚的。矮页面缩放区小、代价可接受，果冻感留着；
+ * 长页面退成"抬起来再落下"，位移走合成器，一帧都不用重画。
+ */
+const SCALE_MAX_HEIGHT = 900;
+
 function calm(): boolean {
   try {
     return matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -40,15 +50,26 @@ function calm(): boolean {
   }
 }
 
+function screenHeight(): number {
+  try {
+    return window.innerHeight || 900;
+  } catch {
+    return 900;
+  }
+}
+
 export function jelly(el: HTMLElement | null): () => void {
   if (!el || calm()) return () => undefined;
 
-  const sx = new SpringValue(1.048);
-  const sy = new SpringValue(0.87);
-  const lift = new SpringValue(8);
+  const shelf = el.scrollHeight <= SCALE_MAX_HEIGHT + screenHeight() * 0.35;
+  const sx = new SpringValue(shelf ? 1.048 : 1);
+  const sy = new SpringValue(shelf ? 0.87 : 1);
+  const lift = new SpringValue(shelf ? 8 : 10);
 
   const apply = () => {
-    el.style.transform = `translate3d(0, ${lift.get().toFixed(2)}px, 0) scale(${sx.get().toFixed(4)}, ${sy.get().toFixed(4)})`;
+    el.style.transform = shelf
+      ? `translate3d(0, ${lift.get().toFixed(2)}px, 0) scale(${sx.get().toFixed(4)}, ${sy.get().toFixed(4)})`
+      : `translate3d(0, ${lift.get().toFixed(2)}px, 0)`;
   };
 
   let stop = false;

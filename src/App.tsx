@@ -369,6 +369,46 @@ export default function App() {
     void refreshUpdateState();
   }, []);
 
+  /**
+   * 空闲时把另外四页的代码块取下来。
+   *
+   * 不预取的话，第一次点进某一页要现场下载 + 解析 chunk：玩家先看到骨架，
+   * 下一帧才换成内容，读起来就是"页面出现时卡一下"。这段开销本来就要付，
+   * 挪到首帧之后没人等的时刻付，切页就只剩一次 React 挂载。
+   *
+   * 顺序照导航顺序：玩家最可能先点实例，再点任务，最后才进设置。
+   * 一条 `requestIdleCallback` 一个视图，不在同一个空闲帧里抢主线程。
+   */
+  useEffect(() => {
+    const queue = [
+      () => import('./views/InstanceView'),
+      () => import('./views/TasksView'),
+      () => import('./views/WorkshopView'),
+      () => import('./views/SettingsView'),
+    ];
+    const idle: (cb: () => void) => number =
+      typeof window.requestIdleCallback === 'function'
+        ? (cb) => window.requestIdleCallback(cb, { timeout: 2500 })
+        : (cb) => window.setTimeout(cb, 300);
+    let cancelled = false;
+    let handle = 0;
+    const step = () => {
+      const next = queue.shift();
+      if (cancelled || !next) return;
+      void next()
+        .catch(() => undefined) // 预取失败不影响真跳转：那一次 lazy() 会自己再试。
+        .finally(() => {
+          if (!cancelled) handle = idle(step);
+        });
+    };
+    handle = idle(step);
+    return () => {
+      cancelled = true;
+      if (typeof window.cancelIdleCallback === 'function') window.cancelIdleCallback(handle);
+      else window.clearTimeout(handle);
+    };
+  }, []);
+
   // 静默查一次更新：首帧 90 s 之后，24 小时最多一次，找到就点红点。
   // 这条路径不 await、不弹窗、失败静默——冷启动仍然零网络。
   useEffect(() => {

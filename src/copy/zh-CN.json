@@ -408,6 +408,12 @@
     "doneFailed": "没装成。",
     "noRuntime": "没有可用的运行时，先在内容里装好 Emuera。",
     "cancelled": "已取消。",
+    "dead": {
+      "label": "已失效",
+      "hint": "上游已删除这个下载地址，无法安装。",
+      "note": "这一条的下载地址已不存在，换一个版本试试。",
+      "blocked": "已失效，无法安装"
+    },
     "channel": {
       "label": "版本渠道",
       "hint": "开发版装进独立基座，与稳定版互不影响。",
@@ -435,6 +441,14 @@
     "empty": "开发分支最近只有维护性提交。",
     "muted": "另有 {count} 条维护性提交（文档、构建、模板）。",
     "refresh": "重新拉取",
+    "refreshing": "正在更新…",
+    "fetchedAt": "更新于 {time}",
+    "today": "今天",
+    "yesterday": "昨天",
+    "daysAgo": "{count} 天前",
+    "rangeNew": "只看新增 · {count}",
+    "rangeAll": "全部 · {count}",
+    "emptyNew": "已装的是最新，没有新改动。",
     "installDev": "改用开发版安装",
     "openCommit": "在浏览器打开提交 {sha}",
     "source": "来源为上游仓库的提交记录。",

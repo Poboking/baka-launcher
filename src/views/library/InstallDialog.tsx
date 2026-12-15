@@ -57,6 +57,20 @@ function sharedLang(entries: { lang?: CatalogLang | null }[]): CatalogLang | nul
   return entries.every((entry) => (entry.lang ?? null) === first) ? first : null;
 }
 
+/**
+ * 已失效：上游把下载地址删了（404 / 410）。
+ *
+ * 这是清单里唯一一个「点了也没用」的标签，所以用危险色、并且只在这一行挂提示：
+ * 提示里写清是哪一次请求死掉的，玩家才信这不是启动器自己的锅。
+ */
+function DeadPill({ reason }: { reason?: string | null }) {
+  return (
+    <span className="dead-pill" data-tip={reason || copy.install.dead.hint}>
+      {copy.install.dead.label}
+    </span>
+  );
+}
+
 function Bar({ percent }: { percent: number | null }) {
   const ref = useProgressChase(percent);
   return (
@@ -179,6 +193,8 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   /** 这一条有没有开发通道。没有就是没有，不拿「稳定版」冒充一个选项。 */
   const dev = entry?.dev ?? null;
   const canReport = entry !== null && reportSources.includes(entry.id);
+  /** 已失效：上游把包删了。按钮直接封死——重试是死路，界面不该再劝他按一次。 */
+  const dead = entry?.flags?.includes('dead') ?? false;
 
   // 换到没有开发分支的条目上，渠道必须回落到稳定版：否则「开始」会带着一个
   // 上一次的选择去找宿主，而那条根本解析不出开发版。
@@ -351,6 +367,11 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                       {/* 多版之间语言可能不同（蛇版只代码、别的仓带立绘），这时
                           组头不表态 —— 标签的意义是「这行能不能直接玩」，说错更坏。 */}
                       <LangPill lang={sharedLang(item.entries)} />
+                      {/* 组里每一档都失效了才在组头标一次；部分失效留给变体行说，
+                          免得整组看起来像死了却还有一个能装。 */}
+                      {item.entries.every((candidate) => candidate.flags?.includes('dead')) && (
+                        <DeadPill reason={lead.deadReason} />
+                      )}
                     </span>
                     {item.entries.length > 1 && (
                       <span className="install-badge">
@@ -396,6 +417,9 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                           <span className="install-title">
                             {variantLabel(candidate)}
                             <LangPill lang={candidate.lang} />
+                            {candidate.flags?.includes('dead') && (
+                              <DeadPill reason={candidate.deadReason} />
+                            )}
                           </span>
                           <span className="install-meta">{variantMeta(candidate)}</span>
                         </button>
@@ -463,17 +487,19 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
           )}
 
           <div className="install-foot">
-            <span className="install-note">{copy.install.otherVersions}</span>
+            <span className="install-note">
+              {dead ? copy.install.dead.note : copy.install.otherVersions}
+            </span>
             <div className="install-actions">
               <button className="button ghost" onClick={onClose}>
                 {copy.actions.cancel}
               </button>
               <button
                 className="button primary"
-                disabled={!entry || busy}
+                disabled={!entry || busy || dead}
                 onClick={() => void start()}
               >
-                {copy.install.start}
+                {dead ? copy.install.dead.blocked : copy.install.start}
               </button>
             </div>
           </div>
