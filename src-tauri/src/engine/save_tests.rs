@@ -68,6 +68,44 @@ fn save_list_reports_entries_and_approval() {
 }
 
 #[test]
+fn save_list_paged_clamps_and_reports_total() {
+    // 风险：分页 offset/limit 边界或 clamp 失效会让单次 IPC 越过 256KB，或翻页丢条目。
+    let dir = TestDir::new("save-paged");
+    let host = test_host(dir.path());
+    let root = save_instance(&host, &dir, "inst-page");
+    for i in 0..5 {
+        write_save(&root, &format!("slot{i}.bin"), b"ab");
+    }
+
+    let first = saves::list_paged(&host, "inst-page", Some(0), Some(2)).expect("第一页");
+    assert_eq!(first.total, 5);
+    assert_eq!(first.entries.len(), 2);
+    assert_eq!(first.limit, 2);
+    assert_eq!(first.offset, 0);
+    assert!(first.has_more);
+    assert_eq!(first.total_bytes, 10);
+
+    let last = saves::list_paged(&host, "inst-page", Some(4), Some(2)).expect("末页");
+    assert_eq!(last.entries.len(), 1);
+    assert_eq!(last.offset, 4);
+    assert!(!last.has_more);
+
+    let over = saves::list_paged(&host, "inst-page", Some(99), Some(2)).expect("越界 offset");
+    assert_eq!(over.entries.len(), 0);
+    assert!(!over.has_more);
+
+    let clamped = saves::list_paged(&host, "inst-page", Some(0), Some(100_000)).expect("limit clamp");
+    assert_eq!(clamped.limit, 1000);
+    assert_eq!(clamped.entries.len(), 5);
+    assert!(!clamped.has_more);
+
+    // 不分页入口（内部/测试）仍返回全部。
+    let all = saves::list(&host, "inst-page").expect("全量");
+    assert_eq!(all.entries.len(), 5);
+    assert_eq!(all.total, 5);
+}
+
+#[test]
 fn prelaunch_snapshot_creates_backup_and_keeps_ten() {
     // 风险：启动前快照失败/无限增长，把玩家存档目录的备份配额冲掉。
     let dir = TestDir::new("save-prelaunch");
