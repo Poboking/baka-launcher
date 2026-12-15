@@ -30,14 +30,18 @@ use tauri::{AppHandle, Manager};
 use crate::platform::overlay::Surface;
 use crate::platform::{screen, window as raw};
 
-/// 基础时长（ms）。低于 380 看不出漏斗，高于 520 变成慢动作。
-const DURATION_BASE_MS: f32 = 440.0;
+/// 基础时长（ms）。
+///
+/// 曾取 440 + 最多 90、再加 110 淡出 —— 一次最小化固定 596 ms，比系统原生
+/// 神灯（~250 ms）慢一倍多，点下去像在看慢动作。现在整体压到 300 ms 出头：
+/// 视觉上仍是"被吸进任务栏"，但不像等一段动画。
+const DURATION_BASE_MS: f32 = 240.0;
 /// 走远路时追加的上限（ms）：位移越大给的时间越多，否则远处的窗口会"瞬间被吸走"。
-const DURATION_EXTRA_MS: f32 = 90.0;
+const DURATION_EXTRA_MS: f32 = 50.0;
 /// 位移归一化的参考距离（物理像素）：超过这个距离就按上限算。
 const TRAVEL_FULL_PX: f32 = 700.0;
 /// 播完之后的整层淡出（ms）。
-const FADE_MS: f32 = 110.0;
+const FADE_MS: f32 = 70.0;
 /// 行间滞后：近端先走、远端后走，这就是漏斗。
 const LAG: f32 = 0.30;
 /// 播到这里交给系统最小化。
@@ -47,7 +51,8 @@ const BLOB_W: f32 = 56.0;
 const BLOB_H: f32 = 30.0;
 /// 预抓的位图保鲜期。超过就重抓，宁可多花 80 ms 也不用一张过期的画面。
 const ARM_TTL_MS: u64 = 1200;
-/// 防重入闸的保质期。一段 440+110 ms 的动画给 1.5 s 是 3 倍余量。
+/// 防重入闸的保质期。一段 240+70 ms 的动画给 1.5 s 富余到离谱，但闸放太紧会让
+/// 连点两次最小化时第二段误判成"上一段还在收尾"而掉到替身动画，宁可松。
 const GATE_TTL_MS: u64 = 1500;
 
 /// 内容被吸向哪条边。方向由 dock（任务栏）位置决定。
@@ -331,7 +336,7 @@ fn warm(app: &AppHandle, pending: Pending) -> Option<Armed> {
 /// 播一段动画。到这一步只剩"叫醒线程"：位图、几何、分层窗口都准备好了。
 ///
 /// 唯一的例外是手比抓图快（按下后 100 ms 内就松手）：那就等它备好，别把这段
-/// 动画丢掉 —— 但只等 300 ms，超时就走普通最小化，"点了没反应"是更坏的结局。
+/// 动画丢掉 —— 但只等 150 ms，超时就走普通最小化，"点了没反应"是更坏的结局。
 pub fn play(app: &AppHandle) -> GenieOutcome {
     let Some(window) = app.get_webview_window("main") else {
         return GenieOutcome::Skipped;
@@ -345,7 +350,7 @@ pub fn play(app: &AppHandle) -> GenieOutcome {
     let Some(state) = app.try_state::<Arc<GenieState>>() else {
         return GenieOutcome::Skipped;
     };
-    let deadline = Instant::now() + Duration::from_millis(300);
+    let deadline = Instant::now() + Duration::from_millis(150);
     let armed = loop {
         let taken = state.armed.lock().unwrap_or_else(|e| e.into_inner()).take();
         if taken.is_some() {
