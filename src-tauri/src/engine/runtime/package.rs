@@ -33,6 +33,8 @@ const MAX_UNPACKED: u64 = 512 * 1024 * 1024;
 const MAX_ENTRY: u64 = 256 * 1024 * 1024;
 /// 公钥登记表（`runtime/trust.json`），一次添加长期有效。
 const TRUST_FILE: &str = "trust.json";
+/// 信任表结构版本；旧文件缺字段按 v1 读，未来版本拒绝。
+const TRUST_SCHEMA_VERSION: u32 = 1;
 const STAGING_PREFIX: &str = ".staging-";
 const INSTALL_FILE: &str = "install.json";
 
@@ -49,8 +51,33 @@ pub struct TrustedKeyDto {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TrustDoc {
+    /// 旧文件无此字段（按 v1 处理）；高于本机版本时拒绝读取，不把未知信任表当空表。
+    #[serde(default)]
+    schema_version: u32,
     #[serde(default)]
     keys: Vec<TrustedKeyDto>,
+}
+
+/// 读取信任表：缺失 = 空表；旧版缺版本号归一到当前版；未来版本 fail-closed。
+fn load_trust_doc(layout: &paths::LauncherLayout) -> LauncherResult<TrustDoc> {
+    let path = trust_path(layout);
+    let Some(mut doc) = store::read_json::<TrustDoc>(&path, "运行时公钥表")? else {
+        return Ok(TrustDoc::default());
+    };
+    if doc.schema_version > TRUST_SCHEMA_VERSION {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::SchemaUnsupported,
+            "运行时信任表版本高于本应用支持的版本，请升级应用",
+        )
+        .detail(format!(
+            "{}：schemaVersion={}（本机支持 {}）",
+            path.display(),
+            doc.schema_version,
+            TRUST_SCHEMA_VERSION
+        )));
+    }
+    doc.schema_version = TRUST_SCHEMA_VERSION;
+    Ok(doc)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,8 +121,7 @@ fn trust_path(layout: &paths::LauncherLayout) -> PathBuf {
 }
 
 pub fn trusted_keys(layout: &paths::LauncherLayout) -> LauncherResult<Vec<TrustedKeyDto>> {
-    let doc = store::read_json::<TrustDoc>(&trust_path(layout), "运行时公钥表")?;
-    Ok(doc.map(|doc| doc.keys).unwrap_or_default())
+    Ok(load_trust_doc(layout)?.keys)
 }
 
 /// 添加一次公钥（64 hex 字节 = 32 字节 Ed25519 公钥）。重复添加视作已存在。
@@ -121,8 +147,7 @@ pub fn add_trusted_key(
         })?;
 
     layout.ensure_root()?;
-    let mut doc = store::read_json::<TrustDoc>(&trust_path(layout), "运行时公钥表")?
-        .unwrap_or_default();
+    let mut doc = load_trust_doc(layout)?;
     if let Some(existing) = doc
         .keys
         .iter()
@@ -844,6 +869,38 @@ mod tests {
 
         remove(&layout, "kotera", "0.4.2").expect("卸载");
         assert!(list(&layout).is_empty());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 风险：runtime/trust.json 无 schemaVersion，未来版本被当空表，未知信任公钥可能被静默接受或覆盖。
+    #[test]
+    fn trust_doc_future_rejected_and_legacy_version_stamped_on_add() {
+        let layout = temp_layout("trust-schema");
+        let trust_file = trust_path(&layout);
+        std::fs::create_dir_all(trust_file.parent().unwrap()).unwrap();
+
+        // 未来版本：读取与添加都必须拒绝，文件原文保留，不能降级覆盖。
+        std::fs::write(&trust_file, r#"{"schemaVersion":99,"keys":[]}"#).unwrap();
+        let err = trusted_keys(&layout).expect_err("未来信任表必须拒绝");
+        assert_eq!(err.code, ErrorCode::SchemaUnsupported.as_str());
+        let add_err = add_trusted_key(
+            &layout,
+            &hex::encode(signing_key().verifying_key().to_bytes()),
+        )
+        .expect_err("未来信任表下添加公钥也必须拒绝");
+        assert_eq!(add_err.code, ErrorCode::SchemaUnsupported.as_str());
+        assert!(std::fs::read_to_string(&trust_file)
+            .unwrap()
+            .contains("\"schemaVersion\":99"));
+
+        // 旧版无版本号：读为空表，添加后盖章当前版本且公钥落盘。
+        std::fs::write(&trust_file, r#"{"keys":[]}"#).unwrap();
+        assert!(trusted_keys(&layout).unwrap().is_empty());
+        add_trusted_key(&layout, &hex::encode(signing_key().verifying_key().to_bytes())).unwrap();
+        let raw = std::fs::read_to_string(&trust_file).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(doc["schemaVersion"], serde_json::json!(TRUST_SCHEMA_VERSION));
+        assert_eq!(doc["keys"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
