@@ -240,7 +240,7 @@ pub struct StoredTrust {
     pub sha256: String,
     pub size: u64,
     pub approved_at: String,
-    /// 证明来源固定为宿主原生确认框（不接受其它来源）。
+    /// 登记来源：自动登记为 `launcher-auto`；历史原生确认框来源为 `native-dialog`。
     pub approved_by: String,
 }
 

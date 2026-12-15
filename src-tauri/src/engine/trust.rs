@@ -1,13 +1,16 @@
-//! 可执行文件信任（§13.2 第 6 步 / §13.1「插件绕过信任确认」）。
+//! 可执行文件信任（DESIGN §14「安全与信任」、AGENTS §2「不弹信任确认框」）。
 //!
-//! 两条不可协商的事实：
-//! - **哈希由宿主算**：命令签名里根本没有"哈希"这个参数，JS 传什么都不存在（不是忽略，
-//!   是无处可传）；每次启动前**复算**，与记录逐字比较，变化即 `LAUNCHER_TRUST_CHANGED`；
-//! - **确认由原生框给**：`approvedBy` 是固定字面量 `"native-dialog"`，由宿主在同一个命令内
-//!   弹框；对话框被取消 = 抛 `LAUNCHER_TRUST_REQUIRED`，不写记录、不放行。
+//! 现行口径：
+//! - **哈希由宿主算**：命令签名里没有"哈希"参数，JS 传什么都不存在；实例创建 / overlay
+//!   物化 / 基座切换 / 复制完成时由宿主自动登记（`approvedBy = "launcher-auto"`），玩家不裁决。
+//! - **启动当场不阻塞**：[`launch_trust_decision`] 只比 `size`（不读内容、不写盘、不报错）；
+//!   未登记 / size 漂移 / 元数据读不到时排后台 worker [`recheck_exe_trust`] 流式复算，
+//!   变化才原子写回 `instance.json` 与注册表并 emit 实例变更。
+//! - [`verify_trust`]（构造 `LAUNCHER_TRUST_REQUIRED` / `LAUNCHER_TRUST_CHANGED`）只保留给
+//!   测试钉判定口径；生产启动链不再同步复算、不再弹原生确认框。
 //!
-//! 本模块把"算哈希 / 拼确认文案 / 建记录"与"弹框"分开：前三件事是纯 IO + 纯字符串，
-//! 单测直接钉；弹框那一层只有命令会走（测试不可自动化，也不该被自动化）。
+//! 本模块把"算哈希 / 建记录 / 后台重算 / 落盘合并"做成纯 IO + 纯字符串，单测直接钉；
+//! 进程 spawn 与平台弹窗那一层不在此模块。
 
 use std::io::Read;
 use std::path::Path;
@@ -129,8 +132,9 @@ pub enum ExeTrustDecision {
 /// 启动路径的只读决策（不哈希、不写盘、不报错）。
 ///
 /// 只比 `size`：`StoredTrust` 结构被既有持久化与测试固定，没有 mtime 字段；
-/// 同尺寸且刻意保留 mtime 的原地改写属于快速校验的已知盲区（DESIGN §6），
-/// 强保证走显式深度校验。权威哈希由后台 worker 流式复算。
+/// 同尺寸且刻意保留 mtime 的原地改写属于启动廉价决策的已知盲区（DESIGN §6），
+/// 后台 worker 只在 size 漂移 / 未登记 / 元数据缺失时复算。显式「深度校验」
+/// （`verify_instance_deep`）验的是基座清单树，不覆盖 overlay 内的可执行文件信任。
 pub fn launch_trust_decision(instance: &StoredInstance, exe: &Path) -> ExeTrustDecision {
     let Ok(meta) = std::fs::metadata(exe) else {
         // 启动前 `resolve_executable` 已挡掉缺失 / 非法路径；这里仍读不到元数据时
@@ -246,6 +250,31 @@ pub fn recheck_exe_trust(host: &Arc<LauncherHost>, instance_id: &str) {
             err.message
         );
     }
+}
+
+/// overlay 静默补引擎后，把内存里的新可执行描述合并落盘。
+///
+/// 补引擎只改了 `prepare_and_spawn` 里的克隆 `working`（新 `relativePath`、清空参数、
+/// 信任置空）；若不落盘，随后的后台重算从磁盘读到旧的缺失路径会直接跳过，信任永不收敛，
+/// 详情页也一直报「程序不存在」。这里在 manifest 锁内重读最新清单，只合并可执行描述字段：
+/// 信任记录留给后台 worker 按新 exe 哈希覆盖，启动次数 / 退出记录等并发写不被覆盖。
+pub fn persist_injected_executable(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    relative_path: &str,
+    args: &[String],
+) -> LauncherResult<()> {
+    host.with_manifest(|layout| {
+        let mut latest = store::load_instance(layout, instance_id)?;
+        latest.executable.relative_path = relative_path.to_string();
+        latest.executable.args = args.to_vec();
+        latest.updated_at = super::iso_now();
+        store::save_instance(layout, &latest)?;
+        let mut registry = store::load_registry(layout)?;
+        registry.upsert(latest.registry_entry());
+        store::save_registry(layout, &mut registry)?;
+        Ok(())
+    })
 }
 
 #[cfg(all(test, windows))]
@@ -415,6 +444,78 @@ mod tests {
         let kept = store::load_instance(&layout, unknown_id).unwrap();
         assert!(kept.executable_trust.is_some(), "读不到哈希时不得删除既有登记");
         assert_eq!(kept.executable_trust.unwrap().sha256, old_digest.sha256);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：overlay 静默补引擎只改内存克隆，若不落盘，后台重算读旧缺失路径会跳过，
+    /// 新引擎哈希永不登记（真机 w59 phase h：启动成功但 trust 停在旧值、详情仍报缺失）。
+    #[test]
+    fn injected_engine_descriptor_persists_and_recheck_converges() {
+        let dir = unique_dir("inject");
+        let layout = LauncherLayout::new(&dir);
+        layout.ensure_root().unwrap();
+        let host = test_host(&dir);
+        let id = "inject-1";
+        layout.ensure_instance_dirs(id).unwrap();
+
+        let game_root = dir.join("game-root");
+        std::fs::create_dir_all(&game_root).unwrap();
+        let old_exe = game_root.join("old.exe");
+        std::fs::write(&old_exe, b"old-recorded-exe").unwrap();
+        let old_digest = sha256_file(&old_exe).unwrap();
+
+        let manifest = serde_json::json!({
+            "schemaVersion": 2,
+            "id": id,
+            "name": "inject",
+            "adapterId": "eratw",
+            "gameId": "eratw",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z",
+            "sourceRoot": game_root.to_string_lossy(),
+            "isolation": "shared",
+            "state": "ready",
+            "launchCount": 3,
+            "executable": {
+                "relativePath": "old.exe", "args": ["--old"], "env": {}, "windowMode": "auto",
+                "sha256": old_digest.sha256
+            },
+            "executableTrust": {
+                "sha256": old_digest.sha256, "size": old_digest.size,
+                "approvedAt": "2026-01-01T00:00:00Z", "approvedBy": "launcher-auto"
+            }
+        });
+        std::fs::write(
+            layout.manifest_file(id).unwrap(),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        // 模拟 inject_silent 已把内置引擎放进游戏根（生产为 overlay 写域；此处用 shared 根验合并逻辑）。
+        let injected = game_root.join("Emuera.exe");
+        std::fs::write(&injected, b"bundled-engine-bytes-different-size").unwrap();
+
+        // 补引擎落盘：新相对路径 + 清空参数；启动计数保留，旧信任瞬时保留（交给后台重算覆盖）。
+        persist_injected_executable(&host, id, "Emuera.exe", &[]).unwrap();
+        let persisted = store::load_instance(&layout, id).unwrap();
+        assert_eq!(persisted.executable.relative_path, "Emuera.exe");
+        assert!(persisted.executable.args.is_empty());
+        assert_eq!(persisted.launch_count, 3, "合并不得覆盖启动计数");
+        assert_eq!(
+            persisted.executable_trust.as_ref().unwrap().sha256,
+            old_digest.sha256,
+            "落盘瞬间保留旧信任，由后台重算覆盖"
+        );
+
+        // 后台 worker 从新路径解析并登记新引擎哈希（修复前会因旧路径缺失而跳过）。
+        recheck_exe_trust(&host, id);
+        let converged = store::load_instance(&layout, id).unwrap();
+        let new_digest = sha256_file(&injected).unwrap();
+        let trust = converged.executable_trust.expect("补引擎后后台重算必须登记");
+        assert_eq!(trust.sha256, new_digest.sha256);
+        assert_eq!(trust.size, new_digest.size);
+        assert_eq!(trust.approved_by, "launcher-auto");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

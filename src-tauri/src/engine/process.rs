@@ -282,10 +282,18 @@ fn prepare_and_spawn(
         let root = working.game_root(&host.layout)?;
         let recorded = super::paths::resolve_relative(&root, &working.executable.relative_path).ok();
         if recorded.as_ref().map(|path| path.is_file()) != Some(true) {
-            working.executable.relative_path =
-                super::runtime_pack::inject_silent(&host.layout, &root)?;
+            let injected_rel = super::runtime_pack::inject_silent(&host.layout, &root)?;
+            working.executable.relative_path = injected_rel.clone();
             working.executable.args.clear();
             working.executable_trust = None;
+            // 补引擎只改了内存克隆；必须把新描述落盘，后台重算才能从磁盘解析到新 exe
+            // 并自动登记哈希（否则 worker 读旧缺失路径跳过，信任永不收敛）。
+            super::trust::persist_injected_executable(
+                host,
+                &working.id,
+                &injected_rel,
+                &working.executable.args,
+            )?;
             eprintln!(
                 "[launcher] 启动程序缺失，已补内置引擎（instance={}）",
                 working.id
