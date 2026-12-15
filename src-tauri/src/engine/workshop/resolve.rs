@@ -309,7 +309,9 @@ pub(crate) fn resolve(
     }
     // 深度优先 + 回溯：先把最急的一条要求钉死，冲突就退回去换下一个版本。
     let mut nodes = 0usize;
-    if !solve(&graph, &mut selected, &pending, &mut nodes, &mut problem) {
+    // 当前展开栈：栈内 id 再次被要求就是依赖环（A↔B 这类互依），必须在建任务前拒。
+    let mut stack = Vec::new();
+    if !solve(&graph, &mut selected, &pending, &mut nodes, &mut problem, &mut stack) {
         return Err(problem.unwrap_or_else(|| {
             fail("依赖无法满足", "解析器没有找到可行组合".to_string())
         }));
@@ -341,6 +343,7 @@ fn solve<'a>(
     pending: &[(String, VersionReq, String)],
     nodes: &mut usize,
     problem: &mut Option<LauncherErrorDto>,
+    stack: &mut Vec<String>,
 ) -> bool {
     *nodes += 1;
     if *nodes > MAX_NODES {
@@ -351,11 +354,24 @@ fn solve<'a>(
         return true;
     };
 
+    // 依赖环：要求的 id 正在当前展开栈上（A→B→A）。已选短路在这之后，
+    // 否则环会被"已选且版本匹配"静默吞掉，装完才在运行期炸。
+    if stack.contains(id) {
+        let chain = stack
+            .iter()
+            .cloned()
+            .chain(std::iter::once(id.clone()))
+            .collect::<Vec<_>>()
+            .join(" → ");
+        problem.get_or_insert_with(|| fail("循环依赖", format!("依赖链绕回自身：{chain}")));
+        return false;
+    }
+
     if let Some(chosen) = selected.get(id.as_str()) {
         let version = Version::parse(&chosen.version);
         let ok = version.as_ref().map(|v| req.matches(v)).unwrap_or(false);
         if ok {
-            return solve(graph, selected, rest, nodes, problem);
+            return solve(graph, selected, rest, nodes, problem, stack);
         }
         problem.get_or_insert_with(|| {
             fail(
@@ -398,6 +414,7 @@ fn solve<'a>(
             continue;
         }
         selected.insert(candidate.id.as_str(), candidate);
+        stack.push(candidate.id.clone());
         let mut next: Vec<(String, VersionReq, String)> = rest.to_vec();
         for need in &candidate.requires {
             let Some(need_req) = VersionReq::parse(&need.version) else {
@@ -407,14 +424,17 @@ fn solve<'a>(
                         format!("{} 要 {} {}", candidate.id, need.id, need.version),
                     )
                 });
+                stack.pop();
                 selected.remove(candidate.id.as_str());
                 return false;
             };
             next.push((need.id.clone(), need_req, candidate.id.clone()));
         }
-        if solve(graph, selected, &next, nodes, problem) {
+        if solve(graph, selected, &next, nodes, problem, stack) {
+            stack.pop();
             return true;
         }
+        stack.pop();
         selected.remove(candidate.id.as_str());
     }
     if tried == 0 {
@@ -512,6 +532,28 @@ mod tests {
         let err = resolve(&index, &["voices-a".to_string(), "voices-b".to_string()])
             .expect_err("冲突必须拒");
         assert!(err.message.contains("冲突"), "{}", err.message);
+    }
+
+    /// 风险：A↔B 互依环被"已选短路"静默放行，装完运行期才炸；DESIGN §10.3 要求解析期拒环。
+    #[test]
+    fn mutual_dependency_cycle_is_refused() {
+        let a = package("cyc-a", "1.0.0", 1, &[("cyc-b", "*")]);
+        let b = package("cyc-b", "1.0.0", 2, &[("cyc-a", "*")]);
+        let index = vec![a, b];
+        let err = resolve(&index, &["cyc-a".to_string()]).expect_err("互依环必须在建任务前拒");
+        assert_eq!(err.code, ErrorCode::PluginDependency.as_str());
+        assert!(err.message.contains("循环依赖"), "{}", err.message);
+    }
+
+    /// 风险：三环 A→B→C→A 同样不能漏网（展开栈检测覆盖任意长度环）。
+    #[test]
+    fn longer_dependency_cycle_is_refused() {
+        let a = package("cyc3-a", "1.0.0", 1, &[("cyc3-b", "*")]);
+        let b = package("cyc3-b", "1.0.0", 2, &[("cyc3-c", "*")]);
+        let c = package("cyc3-c", "1.0.0", 3, &[("cyc3-a", "*")]);
+        let index = vec![a, b, c];
+        let err = resolve(&index, &["cyc3-a".to_string()]).expect_err("三环必须拒");
+        assert!(err.message.contains("循环依赖"), "{}", err.message);
     }
 
     /// 版本序：预发布低于正式版；`~` 只收同主次。
