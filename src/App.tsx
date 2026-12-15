@@ -65,6 +65,7 @@ import { frameSupported, primeMinimize, useWindowState } from './lib/window';
 import { motionOn } from './lib/motion';
 import { markStartup } from './lib/startup-perf';
 import brand from './assets/brand.png';
+import type { WorkshopIntent } from './views/WorkshopView';
 
 const LibraryView = lazy(() => import('./views/LibraryView'));
 const InstanceView = lazy(() => import('./views/InstanceView'));
@@ -81,12 +82,27 @@ export type Route =
   | { kind: 'tasks' }
   | { kind: 'settings' };
 
-export function ErrorNotice() {
+export function ErrorNotice({
+  routeKind,
+  instanceId,
+  onOpenWorkshop,
+  onRecheckWorkshop,
+}: {
+  routeKind: Route['kind'];
+  instanceId?: string;
+  onOpenWorkshop: (instanceId?: string) => void;
+  onRecheckWorkshop: () => void;
+}) {
   const error = useErrorNotice();
   if (!error) return null;
   // 缺 .NET 是玩家自己能解决的一件事：给一句能照做的话，再给一个能点的动作。
-  // 其余错误码不挂动作——我们并不知道该让他干什么，挂一个"重试"只是安慰。
+  // 依赖/冲突类：工坊页内给「重新检查」（重跑当前源同步）；其余页面给「打开工坊」
+  // （跳工坊并预选实例，去补装依赖或处理冲突包）。其余错误码不挂动作——不知道该让
+  // 玩家干什么时，挂一个"重试"只是安慰。
   const dotnet = error.code === 'LAUNCHER_DOTNET_MISSING';
+  const dependency =
+    error.code === 'LAUNCHER_PLUGIN_DEPENDENCY' || error.code === 'LAUNCHER_CONTENT_CONFLICT';
+  const onWorkshop = routeKind === 'workshop';
   return (
     <div className="notice" role="alert">
       <div className="notice-line">
@@ -100,6 +116,17 @@ export function ErrorNotice() {
             }}
           >
             {copy.actions.installDotnet}
+          </button>
+        )}
+        {dependency && (
+          <button
+            className="ghost tiny"
+            onClick={() => {
+              if (onWorkshop) onRecheckWorkshop();
+              else onOpenWorkshop(instanceId);
+            }}
+          >
+            {onWorkshop ? copy.actions.recheck : copy.actions.openWorkshop}
           </button>
         )}
         <button className="ghost tiny" onClick={() => reportError(null)}>
@@ -208,6 +235,19 @@ export default function App() {
     },
     [routeKey],
   );
+
+  // 根错误面动作 → 工坊页：open 带实例预选跳转；recheck 让已挂载的工坊页重跑当前源同步。
+  const [workshopIntent, setWorkshopIntent] = useState<WorkshopIntent | null>(null);
+  const [workshopRecheck, setWorkshopRecheck] = useState(0);
+  const openWorkshop = useCallback(
+    (instanceId?: string) => {
+      setWorkshopIntent({ nonce: Date.now(), instanceId });
+      navigate({ kind: 'workshop' });
+    },
+    [navigate],
+  );
+  const consumeWorkshopIntent = useCallback(() => setWorkshopIntent(null), []);
+  const recheckWorkshop = useCallback(() => setWorkshopRecheck((n) => n + 1), []);
 
   useLayoutEffect(() => {
     const stage = stageRef.current;
@@ -664,11 +704,16 @@ export default function App() {
                 onOpen={(id) => navigate({ kind: 'instance', id })}
               />
             )}
-            {route.kind === 'tasks' && (
+{route.kind === 'tasks' && (
               <TasksView onGoLibrary={() => navigate({ kind: 'library' })} />
             )}
             {route.kind === 'workshop' && (
-              <WorkshopView onGoLibrary={() => navigate({ kind: 'library' })} />
+              <WorkshopView
+                onGoLibrary={() => navigate({ kind: 'library' })}
+                intent={workshopIntent}
+                recheckNonce={workshopRecheck}
+                onIntentConsumed={consumeWorkshopIntent}
+              />
             )}
             {route.kind === 'settings' && (
               <SettingsView
@@ -682,7 +727,12 @@ export default function App() {
         </main>
       </div>
 
-      <ErrorNotice />
+      <ErrorNotice
+        routeKind={route.kind}
+        instanceId={route.kind === 'instance' ? route.id : undefined}
+        onOpenWorkshop={openWorkshop}
+        onRecheckWorkshop={recheckWorkshop}
+      />
       <Notices onOpenWorkshop={() => navigate({ kind: 'workshop' })} />
       {askNode}
       {themeAnchor && <ThemeMenu anchor={themeAnchor} onClose={closeThemeMenu} />}

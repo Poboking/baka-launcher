@@ -306,7 +306,25 @@ const VISIBLE_STEP = 60;
 /** 边打边查的防抖窗口。索引在本地、一次查询是毫秒级，180 ms 只用来压住连打。 */
 const SEARCH_DEBOUNCE_MS = 180;
 
-export default function WorkshopView({ onGoLibrary }: { onGoLibrary: () => void }) {
+/** 根错误面「打开工坊」的跳转意图：nonce 保证每次点击都重新应用一次。 */
+export interface WorkshopIntent {
+  nonce: number;
+  instanceId?: string;
+  sourceId?: string;
+  query?: string;
+}
+
+export default function WorkshopView({
+  onGoLibrary,
+  intent,
+  recheckNonce = 0,
+  onIntentConsumed,
+}: {
+  onGoLibrary: () => void;
+  intent?: WorkshopIntent | null;
+  recheckNonce?: number;
+  onIntentConsumed?: (nonce: number) => void;
+}) {
   const { items: instances } = useLibrary();
   const [sources, setSources] = useState<WorkshopSource[]>([]);
   const [activeId, setActiveId] = useState<string>('');
@@ -507,6 +525,28 @@ export default function WorkshopView({ onGoLibrary }: { onGoLibrary: () => void 
       setBusy(null);
     }
   };
+
+  // 根错误面「打开工坊」：落到工坊页后预选目标实例/源/搜索词；应用完即清，
+  // 避免离开再回来时旧意图覆盖玩家手动选择。
+  useEffect(() => {
+    if (!intent) return;
+    if (intent.instanceId) setInstanceId(intent.instanceId);
+    if (intent.sourceId) setActiveId(intent.sourceId);
+    if (intent.query !== undefined) setQuery(intent.query);
+    onIntentConsumed?.(intent.nonce);
+  }, [intent, onIntentConsumed]);
+
+  // 根错误面「重新检查」：工坊页内重跑当前源同步，与头栏「同步」走同一个 handler。
+  const syncRef = useRef<() => void>(() => {});
+  syncRef.current = () => {
+    void sync();
+  };
+  const lastRecheckNonce = useRef(recheckNonce);
+  useEffect(() => {
+    if (recheckNonce === lastRecheckNonce.current) return;
+    lastRecheckNonce.current = recheckNonce;
+    syncRef.current();
+  }, [recheckNonce]);
 
   const removeSource = async () => {
     if (!active) return;
