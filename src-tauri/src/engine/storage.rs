@@ -731,13 +731,17 @@ fn cleanup_orphan_staging(target_root: &Path, problems: &mut Vec<String>) {
 }
 
 fn validate_target(from: &Path, config_root: &Path, target: &Path) -> LauncherResult<()> {
+    // 先归一：对话框/canonical 给的 `\\?\D:\…` 与数据根的 `D:\…` 是同一目录，
+    // 不归一的话不只判 UNC 会误报，下面的「同一目录」「互相嵌套」两道闸会双双失效。
+    let target = crate::platform::fs::normalize_root(target);
+    let target = target.as_path();
     if !target.is_absolute() {
         return Err(
             LauncherErrorDto::new(ErrorCode::PathEscape, "目标目录不是绝对路径")
                 .detail(target.display().to_string()),
         );
     }
-    if target.to_string_lossy().starts_with(r"\\") {
+    if paths::is_network_path(target) {
         return Err(
             LauncherErrorDto::new(ErrorCode::PathEscape, "目标目录不能是网络路径")
                 .detail(target.display().to_string()),
@@ -1451,5 +1455,52 @@ mod tests {
         assert!(target.join(paths::UPDATES_DIR).join("1.2.3/setup.exe").exists());
         assert!(target.join(paths::UPDATES_DIR).join(paths::UPDATE_STATE_FILE).exists());
         assert!(!root.join(paths::UPDATES_DIR).exists(), "旧根更新目录必须搬走");
+    }
+
+    /// 把 DOS 形态的临时目录包成 `\\?\…`：模拟对话框/canonical 交回来的写法。
+    #[cfg(windows)]
+    fn verbatim_form(path: &Path) -> PathBuf {
+        PathBuf::from(format!(r"\\?\{}", path.display()))
+    }
+
+    /// 风险：`canonical`/对话框给的目标目录是 `\\?\D:\…`，被"看 `\\` 就拒"的闸判成网络
+    /// 路径 —— 玩家本机任何目录都不能当数据根（迁移与首次选盘同时失效）。
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_local_target_passes_the_network_gate() {
+        let _state = state_guard();
+        let app = TestDir::new("storage-verbatim-target");
+        let from = app.join("data");
+        let config = app.join("launcher");
+        std::fs::create_dir_all(&from).expect("建当前数据根");
+        std::fs::create_dir_all(&config).expect("建配置根");
+        let target = verbatim_form(&app.join("moved"));
+
+        validate_target(&from, &config, &target).expect("本机盘的目标目录不该被判成网络路径");
+        // 真正要拒的 UNC 仍然拒。
+        let unc = Path::new(r"\\?\UNC\server\share\data");
+        let err = validate_target(&from, &config, unc).expect_err("UNC 必须拒绝");
+        assert!(err.message.contains("网络路径"), "{}", err.message);
+    }
+
+    /// 风险：目标目录用 `\\?\` 形态给出时，"同一目录 / 互相嵌套"两道闸因 `Prefix` 组件
+    /// 不等而失效 —— 迁移会把数据根复制进它自己的子目录，边搬边长。
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_nested_or_same_target_is_still_rejected() {
+        let _state = state_guard();
+        let app = TestDir::new("storage-verbatim-nested");
+        let from = app.join("data");
+        let config = app.join("launcher");
+        std::fs::create_dir_all(&from).expect("建当前数据根");
+        std::fs::create_dir_all(&config).expect("建配置根");
+
+        let same = validate_target(&from, &config, &verbatim_form(&from))
+            .expect_err("同一个目录必须拒绝");
+        assert!(same.message.contains("当前数据目录"), "{}", same.message);
+
+        let nested = validate_target(&from, &config, &verbatim_form(&from.join("inner")))
+            .expect_err("自身子目录必须拒绝");
+        assert!(nested.message.contains("嵌套"), "{}", nested.message);
     }
 }

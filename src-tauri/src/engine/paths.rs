@@ -197,17 +197,21 @@ pub fn normalize_relative(raw: &str) -> LauncherResult<String> {
 /// `\\?\Volume{…}` 这类没有盘符的形态不硬拆：它不是用户选得出来的路径，
 /// 乱拆只会拼出一个不存在的路径。
 pub fn strip_verbatim(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
-    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
-        return PathBuf::from(format!(r"\\{rest}"));
+    crate::platform::fs::normalize_root(path)
+}
+
+/// 比较用的形态：不带前缀时零拷贝借用，带了就剥成 DOS 形态。
+///
+/// 存在的理由：`\\?\D:\x` 与 `D:\x` 是同一个目录，但作为字符串、作为
+/// `Components` 的 `Prefix` 却处处不等。写域前缀、同卷判定、系统盘判定只要拿
+/// 两种形态对比，就会安静地给出假阴性——比误报更危险，因为它放行。
+pub fn comparable(path: &Path) -> std::borrow::Cow<'_, Path> {
+    let text = path.as_os_str().to_string_lossy();
+    if text.starts_with(r"\\?\") {
+        std::borrow::Cow::Owned(strip_verbatim(path))
+    } else {
+        std::borrow::Cow::Borrowed(path)
     }
-    if let Some(rest) = text.strip_prefix(r"\\?\") {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-            return PathBuf::from(rest);
-        }
-    }
-    path.to_path_buf()
 }
 
 /// 是不是网络路径（UNC）。verbatim 形态先归一再判：`\\?\D:\x` 是本机路径，
@@ -220,8 +224,11 @@ pub fn is_network_path(path: &Path) -> bool {
 /// **组件级**前缀判据（大小写不敏感在 Windows 上，其它平台精确比较）。
 ///
 /// 用 `Path::components()` 而不是 `str::starts_with`：后者会把 `C:\a\bc` 判成在
-/// `C:\a\b` 域内。
+/// `C:\a\b` 域内。两侧先归一到同一形态：`canonicalize` 给的 `\\?\D:\…` 与
+/// 拼出来的 `D:\…` 必须能比出「在里面」，否则写域闸会放行。
 pub fn path_has_prefix(root: &Path, target: &Path) -> bool {
+    let root = comparable(root);
+    let target = comparable(target);
     let mut root_parts = root.components();
     let mut target_parts = target.components();
     loop {
@@ -767,5 +774,23 @@ mod sweep_tests {
             "verbatim 前缀必须被剥掉：{}",
             canonical.display()
         );
+    }
+
+    /// 风险：`\\?\D:\x` 与 `D:\x` 是同一目录，但 `Prefix` 组件不等 —— 写域前缀、
+    /// 嵌套判定拿两种形态对比就双双失效，把"在域外"判成"在域内"（放行）。
+    #[test]
+    fn path_prefix_holds_across_verbatim_forms() {
+        let dos = Path::new(r"D:\BakaLauncher");
+        let verbatim = Path::new(r"\\?\D:\BakaLauncher\instances\a");
+        assert!(path_has_prefix(dos, verbatim), "canonical 形态必须在数据根内");
+        assert!(
+            path_has_prefix(verbatim, Path::new(r"D:\BakaLauncher\instances\a\overlay")),
+            "根在外层用 canonical 形态时，内层 DOS 形态也要认得出"
+        );
+        // 大小写仍是 Windows 口径，不因归一而变。
+        assert!(path_has_prefix(Path::new(r"d:\bakalauncher"), verbatim));
+        // 域外路径不能被"归一"洗进来。
+        assert!(!path_has_prefix(dos, Path::new(r"\\?\E:\BakaLauncher\a")));
+        assert!(!path_has_prefix(dos, Path::new(r"\\?\D:\BakaLauncher2")));
     }
 }

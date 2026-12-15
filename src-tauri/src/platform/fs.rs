@@ -339,7 +339,12 @@ pub fn normalize_root(path: &Path) -> std::path::PathBuf {
         return std::path::PathBuf::from(format!(r"\\{rest}"));
     }
     if let Some(rest) = text.strip_prefix(r"\\?\") {
-        return std::path::PathBuf::from(rest);
+        // 只剥「带盘符」的形态。`\\?\Volume{…}`、`\\?\GLOBALROOT\…` 剥完会变成相对路径：
+        // 既不可比较也不可再打开。它们不是长路径前缀，是设备命名空间。
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return std::path::PathBuf::from(rest);
+        }
     }
     path.to_path_buf()
 }
@@ -353,6 +358,9 @@ pub fn normalize_root(path: &Path) -> std::path::PathBuf {
 #[cfg(windows)]
 pub fn is_on_system_drive(path: &Path) -> bool {
     use std::path::Component;
+    // `Prefix` 两种形态不同：`\\?\C:` 与 `C:`。不归一 ⇒ 系统盘上的数据根被判成"不在",
+    // 该给的警告永远不出现。
+    let path = normalize_root(path);
     let Some(Component::Prefix(prefix)) = path.components().next() else {
         return false;
     };
@@ -384,9 +392,14 @@ pub fn path_component_eq(a: std::path::Component<'_>, b: std::path::Component<'_
 }
 
 /// 两个路径是否在同一卷上。Windows 只看盘符前缀；Unix 交给 `rename` 自己给 EXDEV。
+///
+/// 先归一再取前缀：`\\?\D:\…`（canonical 形态）与 `D:\…` 是同一卷，混着比会判成跨卷，
+/// 把本可以 rename 的搬盘变成整树复制。
 #[cfg(windows)]
 pub fn same_volume(left: &Path, right: &Path) -> bool {
     use std::path::Component;
+    let left = normalize_root(left);
+    let right = normalize_root(right);
     match (left.components().next(), right.components().next()) {
         (Some(Component::Prefix(a)), Some(Component::Prefix(b))) => {
             a.as_os_str().eq_ignore_ascii_case(b.as_os_str())

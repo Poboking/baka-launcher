@@ -65,12 +65,15 @@ pub(crate) fn validate_archive_argument(archive_path: &str) -> LauncherResult<Pa
                 .detail(archive_path.to_string()),
         );
     }
-    if archive_path.starts_with(r"\\") {
+    // 判 UNC 必须先剥 `\\?\`：本机盘经 canonical / 原生对话框回来就是那个形态，
+    // 只看字符串开头会把玩家自己的 D 盘当成远程盘拒掉（与建实例那条闸同一口径）。
+    if paths::is_network_path(&path) {
         return Err(
             LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "不支持网络路径上的压缩包")
                 .detail(archive_path.to_string()),
         );
     }
+    let path = paths::strip_verbatim(&path);
     if !path.is_file() {
         return Err(
             LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "压缩包不存在或不是文件")
@@ -524,5 +527,27 @@ fn plan_dto(plan_id: &str, stored: &StoredPlan) -> ContentPlanDto {
         missing_requirements: stored.missing_requirements.clone(),
         warnings: stored.warnings.clone(),
         expires_at: stored.expires_at.clone(),
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// 风险：对话框/落盘串带 `\\?\` 前缀时被"看 `\\` 就拒"的闸判成网络压缩包 ——
+    /// 本机 ZIP 一律装不上（内容包预检与存档导入共用这道闸）。
+    #[test]
+    fn verbatim_local_archive_passes_the_network_gate() {
+        let dir = crate::engine::tests::TestDir::new("content-archive-verbatim");
+        let archive = dir.join("pack.zip");
+        std::fs::write(&archive, b"PK").expect("写压缩包");
+
+        let resolved = validate_archive_argument(&format!(r"\\?\{}", archive.display()))
+            .expect("本机盘上的压缩包必须通过");
+        assert_eq!(resolved, archive, "返回值要归一成 DOS 形态，别把前缀带进计划");
+
+        let err = validate_archive_argument(r"\\?\UNC\server\share\pack.zip")
+            .expect_err("verbatim UNC 仍然要拒");
+        assert!(err.message.contains("网络路径"), "{}", err.message);
     }
 }

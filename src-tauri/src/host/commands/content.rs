@@ -17,7 +17,13 @@ pub async fn launcher_pick_archive(title: Option<String>) -> LauncherResult<Opti
     let Some(picked) = dialog.pick_file().await else {
         return Ok(None);
     };
-    Ok(Some(picked.path().to_string_lossy().to_string()))
+    // 原生对话框可能直接给 `\\?\D:\…`：归一成 DOS 形态再交给前端，
+    // 否则这条路径会原样回传、落进计划文件与"技术详情"里，玩家看到的就是怪前缀。
+    Ok(Some(
+        crate::engine::paths::strip_verbatim(&picked.path().to_path_buf())
+            .to_string_lossy()
+            .to_string(),
+    ))
 }
 
 #[tauri::command]

@@ -168,11 +168,6 @@ pub(crate) fn owned_usage(root: &Path) -> DiskUsageDto {
 
 /* ------------------------------- 工具 ------------------------------- */
 
-fn is_unc(path: &Path) -> bool {
-    // 判据在 `engine::paths`：它会先剥 `\\?\` 前缀，避免把本机盘当成网络盘。
-    crate::engine::paths::is_network_path(path)
-}
-
 fn now() -> String {
     iso_now()
 }
