@@ -188,6 +188,35 @@ pub fn normalize_relative(raw: &str) -> LauncherResult<String> {
     Ok(parts.join("/"))
 }
 
+/// 去掉 Windows 的 verbatim 前缀：`\\?\D:\Game` → `D:\Game`。
+///
+/// 为什么必须有它：`std::fs::canonicalize` 在 Windows 上一律返回 verbatim 形态，
+/// 而 verbatim 路径的字符串以 `\\` 开头——任何"看到 `\\` 就当网络路径"的闸都会把
+/// 用户本机的 D 盘判成远程盘。真正要拒的是 UNC：`\\server\share` 与 `\\?\UNC\…`。
+///
+/// `\\?\Volume{…}` 这类没有盘符的形态不硬拆：它不是用户选得出来的路径，
+/// 乱拆只会拼出一个不存在的路径。
+pub fn strip_verbatim(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
+/// 是不是网络路径（UNC）。verbatim 形态先归一再判：`\\?\D:\x` 是本机路径，
+/// `\\?\UNC\srv\share` 与 `\\srv\share` 才是网络。
+pub fn is_network_path(path: &Path) -> bool {
+    let text = strip_verbatim(path).to_string_lossy().to_string();
+    text.starts_with(r"\\") || text.starts_with("//")
+}
+
 /// **组件级**前缀判据（大小写不敏感在 Windows 上，其它平台精确比较）。
 ///
 /// 用 `Path::components()` 而不是 `str::starts_with`：后者会把 `C:\a\bc` 判成在
@@ -688,5 +717,55 @@ mod sweep_tests {
         assert!(keep.exists(), "非 .tmp 文件一律不碰");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：`canonicalize` 在 Windows 上返回 `\\?\D:\…`，被"看 `\\` 就当网络盘"的闸
+    /// 判成 UNC —— 玩家本机任何一个目录都选不进来（`来源不可用 · 不支持网络路径`）。
+    #[test]
+    fn verbatim_local_path_is_not_network() {
+        let verbatim = Path::new(r"\\?\D:\Game\eraTW4.981");
+        assert!(!is_network_path(verbatim), "本机盘的 verbatim 形态不是网络路径");
+        assert_eq!(
+            strip_verbatim(verbatim),
+            PathBuf::from(r"D:\Game\eraTW4.981")
+        );
+
+        // 真正要拒的两种 UNC：普通形态与 verbatim 形态。
+        assert!(is_network_path(Path::new(r"\\server\share\game")));
+        assert!(is_network_path(Path::new(r"\\?\UNC\server\share\game")));
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\UNC\server\share\game")),
+            PathBuf::from(r"\\server\share\game"),
+            "verbatim UNC 归一后仍是 UNC，别把前缀当盘符拆掉"
+        );
+
+        // 普通盘符路径与相对路径都不受影响。
+        assert!(!is_network_path(Path::new(r"D:\Game\eratw")));
+        assert!(!is_network_path(Path::new("game")));
+        // 没有盘符的 verbatim 形态（卷 GUID）不硬拆。
+        assert_eq!(
+            strip_verbatim(Path::new(r"\\?\Volume{9f2c}\game")),
+            PathBuf::from(r"\\?\Volume{9f2c}\game")
+        );
+    }
+
+    /// 风险：真实 `canonicalize` 出来的是 `\\?\…`，闸门却照旧判网络 —— 对话框里选任何
+    /// 本机目录都会被拒（这就是 0.1.9 现场那个「来源不可用」）。
+    #[test]
+    fn canonicalized_local_dir_passes_the_network_gate() {
+        let dir = std::env::temp_dir();
+        let canonical = std::fs::canonicalize(&dir).expect("临时目录必须可 canonicalize");
+        assert!(
+            !is_network_path(&canonical),
+            "本机目录被判成网络路径：{}",
+            canonical.display()
+        );
+        assert!(
+            !strip_verbatim(&canonical)
+                .to_string_lossy()
+                .starts_with(r"\\?\"),
+            "verbatim 前缀必须被剥掉：{}",
+            canonical.display()
+        );
     }
 }

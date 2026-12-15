@@ -765,5 +765,7 @@ fn verify_instance_mode(
 }
 
 fn is_unc(path: &std::path::Path) -> bool {
-    path.to_string_lossy().starts_with(r"\\")
+    // 先剥 `\\?\` 前缀再判：`canonicalize` 在 Windows 上一律返回 verbatim 形态，
+    // 只看字符串开头等于把每个本机盘都判成网络盘。
+    crate::engine::paths::is_network_path(path)
 }

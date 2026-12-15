@@ -242,19 +242,22 @@ pub async fn launcher_pick_source_root(
     let Some(picked) = dialog.pick_folder().await else {
         return Ok(None);
     };
-    let path = picked.path().to_path_buf();
+    // 对话框在某些 Windows 版本上直接给 verbatim（`\\?\D:\…`）：先归一成玩家看得懂的写法，
+    // 后面所有"是不是网络路径 / 在不在授权范围内"的判断才不会被这个前缀带偏。
+    let path = paths::strip_verbatim(&picked.path().to_path_buf());
     block("launcher_pick_source_root", move || {
         let canonical = std::fs::canonicalize(&path).map_err(|err| {
             LauncherErrorDto::new(ErrorCode::SourceNotApproved, "选中的目录不可用")
                 .detail(format!("{}：{err}", path.display()))
         })?;
-        // UNC / 网络盘默认拒绝：远程 exe 启动是另一类风险
-        if is_unc(&canonical) {
+        // UNC / 网络盘默认拒绝：远程 exe 启动是另一类风险。注意 canonical 一定是
+        // verbatim 形态，判据必须先去前缀，否则本机盘也会被当成网络盘。
+        if paths::is_network_path(&canonical) {
             return Err(LauncherErrorDto::new(
                 ErrorCode::SourceNotApproved,
                 "不支持网络路径作为游戏根",
             )
-            .detail(canonical.display().to_string()));
+            .detail(paths::strip_verbatim(&canonical).display().to_string()));
         }
         paths::assert_not_reparse(&canonical)?;
         if !canonical.is_dir() {
