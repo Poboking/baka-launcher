@@ -302,6 +302,8 @@ pub fn list(
                 owned_files: Vec::new(),
                 status: "broken".to_string(),
                 issue_count,
+                file_count: 0,
+                total_bytes: 0,
             });
             continue;
         };
@@ -326,6 +328,8 @@ pub fn list(
         } else {
             "ok"
         };
+        let file_count = manifest.files.len() as u64;
+        let total_bytes = manifest.files.iter().map(|file| file.size).sum::<u64>();
         out.push(InstalledContentDto {
             manifest,
             enabled: pack.state.as_ref().map(|s| s.enabled).unwrap_or(true),
@@ -338,6 +342,8 @@ pub fn list(
             owned_files: owned,
             status: status.to_string(),
             issue_count,
+            file_count,
+            total_bytes,
         });
     }
     out.sort_by(|a, b| {

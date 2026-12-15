@@ -27,7 +27,18 @@ pub async fn launcher_content_list(
 ) -> LauncherResult<Vec<InstalledContentDto>> {
     let host = state.inner().clone();
     block("launcher_content_list", move || {
-        content::list(&host, &instance_id)
+        let packs = content::list(&host, &instance_id)?;
+        // 列表只回摘要：manifest.files（sha256+size）与 ownedFiles 是包明细，
+        // 300 包 ×20 文件实测 1.24 MB；明细清空，文件数/总字节走 fileCount/totalBytes。
+        // 卸载时后端以 ownership 为权威，不依赖列表回传的文件快照。
+        Ok(packs
+            .into_iter()
+            .map(|mut pack| {
+                pack.manifest.files.clear();
+                pack.owned_files.clear();
+                pack
+            })
+            .collect())
     })
     .await
 }

@@ -173,6 +173,10 @@ pub struct InstalledContentDto {
     pub status: String,
     /// 与 `diagnose` 同源的问题数：0 = 列表已能证明干净。
     pub issue_count: u32,
+    /// 列表摘要：manifest 声明的文件数（明细 `manifest.files` 在 IPC 列表里清空）。
+    pub file_count: u64,
+    /// 列表摘要：manifest 声明文件的总字节。
+    pub total_bytes: u64,
 }
 
 /// 诊断码：契约四项 + 宿主多报的两档（`orphan-file` / `load-order`，TS 映射进 `conflict`）。

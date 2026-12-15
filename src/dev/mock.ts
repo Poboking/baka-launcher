@@ -304,7 +304,17 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     truncated: false,
   }),
   launcher_log_export: () => null,
-  launcher_save_list: () => ({ entries: [], roots: [], warnings: [], sourcePending: 2 }),
+  launcher_save_list: () => ({
+    entries: [],
+    roots: [],
+    warnings: [],
+    sourcePending: 2,
+    total: 0,
+    offset: 0,
+    limit: 200,
+    hasMore: false,
+    totalBytes: 0,
+  }),
   launcher_save_backups: () => [],
   launcher_content_list: () => [
     {
@@ -326,6 +336,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       ],
       status: 'installed',
       issueCount: 0,
+      fileCount: 2,
+      totalBytes: 14096,
     },
   ],
   launcher_content_issues: () => [],

@@ -335,9 +335,14 @@ export interface InstalledContent {
   enabled: boolean;
   order: number;
   installedAt: string;
+  /** 列表接口恒为空数组；明细以 fileCount/totalBytes 汇总，卸载由后端按归属表处理。 */
   ownedFiles: FileRef[];
   status: string;
   issueCount: number;
+  /** 列表摘要：包内文件数。 */
+  fileCount: number;
+  /** 列表摘要：manifest 声明文件总字节。 */
+  totalBytes: number;
 }
 
 export interface ContentIssue {

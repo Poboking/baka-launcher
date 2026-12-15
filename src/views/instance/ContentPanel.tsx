@@ -152,7 +152,8 @@ export default function ContentPanel({
       return;
     setBusy(true);
     try {
-      await contentApi.uninstall(instanceId, pack.manifest.id, pack.ownedFiles);
+      // 列表不回传文件明细；后端以 ownership 为权威，缺省 files 即卸载全部归属文件。
+      await contentApi.uninstall(instanceId, pack.manifest.id);
       await refreshTasks();
       await load();
     } catch (raw) {
@@ -264,10 +265,8 @@ export default function ContentPanel({
                     </span>
                   )}
                   <span>
-                    {f(contentCopy.files, { count: pack.ownedFiles.length })} ·{' '}
-                    {formatBytes(
-                      pack.manifest.files.reduce((sum, file) => sum + file.size, 0),
-                    )}
+                    {f(contentCopy.files, { count: pack.fileCount })} ·{' '}
+                    {formatBytes(pack.totalBytes)}
                   </span>
                   <span>{f(contentCopy.installedAt, { date: formatDate(pack.installedAt) })}</span>
                 </div>
