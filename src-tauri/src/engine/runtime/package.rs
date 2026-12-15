@@ -653,13 +653,12 @@ fn dir_size(path: &Path) -> u64 {
     total
 }
 
-/// 已安装的全部运行时（按 id、版本排序；坏记录跳过，不影响其它条目）。
-pub fn list(layout: &paths::LauncherLayout) -> Vec<InstalledRuntimeDto> {
-    let mut out = Vec::new();
-    let Ok(ids) = std::fs::read_dir(layout.runtime_dir()) else {
-        return out;
-    };
+/// 浅层枚举 `runtime/<id>/<version>` 两层目录（不读清单、不递归安装内容）。
+fn installed_version_pairs(layout: &paths::LauncherLayout) -> Vec<(String, String)> {
     let mut pairs: Vec<(String, String)> = Vec::new();
+    let Ok(ids) = std::fs::read_dir(layout.runtime_dir()) else {
+        return pairs;
+    };
     for id_entry in ids.flatten() {
         let name = id_entry.file_name().to_string_lossy().to_string();
         if !id_entry.path().is_dir() || name.starts_with('.') || !paths::valid_component(&name) {
@@ -677,7 +676,13 @@ pub fn list(layout: &paths::LauncherLayout) -> Vec<InstalledRuntimeDto> {
         }
     }
     pairs.sort();
-    for (id, version) in pairs {
+    pairs
+}
+
+/// 已安装的全部运行时（按 id、版本排序；坏记录跳过，不影响其它条目）。
+pub fn list(layout: &paths::LauncherLayout) -> Vec<InstalledRuntimeDto> {
+    let mut out = Vec::new();
+    for (id, version) in installed_version_pairs(layout) {
         if let Ok(dto) = probe(layout, &id, &version) {
             out.push(dto);
         }
@@ -745,10 +750,13 @@ fn latest_version(layout: &paths::LauncherLayout, id: &str) -> LauncherResult<St
 /// 只用"能读到清单"的目录；坏安装跳过并留日志，不阻断启动。
 pub fn register_installed(layout: &paths::LauncherLayout) -> usize {
     let mut count = 0;
-    for dto in list(layout) {
+    // 启动登记只需要 manifest 与驱动根：浅层枚举后直接 resolve_installed。
+    // 不能走 list()/probe()——probe 内的 dir_size 会递归求和整个运行时目录，
+    // 而登记路径根本不用 size（size 只服务运行时管理 UI 的 IPC DTO）。
+    for (id, version) in installed_version_pairs(layout) {
         let runtime = crate::core::runtime::RuntimeRef {
-            id: dto.id.clone(),
-            version: dto.version.clone(),
+            id,
+            version,
             channel: "installed".to_string(),
         };
         match resolve_installed(layout, &runtime) {
@@ -757,7 +765,7 @@ pub fn register_installed(layout: &paths::LauncherLayout) -> usize {
                 count += 1;
             }
             Err(err) => {
-                eprintln!("[launcher] 运行时 {} 登记跳过：{}", dto.id, err.message);
+                eprintln!("[launcher] 运行时 {} 登记跳过：{}", runtime.id, err.message);
             }
         }
     }
