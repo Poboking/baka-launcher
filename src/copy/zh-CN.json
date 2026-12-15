@@ -310,6 +310,7 @@
     "installToName": "安装到「{name}」",
     "pickInstance": "选择实例",
     "noInstance": "先创建一个实例",
+    "goCreate": "去创建",
     "stopFirst": "目标实例正在运行，先停止游戏再装包。",
     "requires": "依赖 {list}",
     "conflicts": "与 {list} 冲突",

@@ -306,7 +306,7 @@ const VISIBLE_STEP = 60;
 /** 边打边查的防抖窗口。索引在本地、一次查询是毫秒级，180 ms 只用来压住连打。 */
 const SEARCH_DEBOUNCE_MS = 180;
 
-export default function WorkshopView() {
+export default function WorkshopView({ onGoLibrary }: { onGoLibrary: () => void }) {
   const { items: instances } = useLibrary();
   const [sources, setSources] = useState<WorkshopSource[]>([]);
   const [activeId, setActiveId] = useState<string>('');
@@ -828,7 +828,12 @@ export default function WorkshopView() {
       )}
 
       {active && packages !== null && instances.length === 0 && (
-        <div className="warn-line">{copy.workshop.noInstance}</div>
+        <div className="warn-line">
+          <span>{copy.workshop.noInstance}</span>
+          <button type="button" className="button tiny ghost" onClick={onGoLibrary}>
+            {copy.workshop.goCreate}
+          </button>
+        </div>
       )}
 
       {active && packages !== null && packages.length === 0 && (

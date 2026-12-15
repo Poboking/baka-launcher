@@ -667,7 +667,9 @@ export default function App() {
             {route.kind === 'tasks' && (
               <TasksView onGoLibrary={() => navigate({ kind: 'library' })} />
             )}
-            {route.kind === 'workshop' && <WorkshopView />}
+            {route.kind === 'workshop' && (
+              <WorkshopView onGoLibrary={() => navigate({ kind: 'library' })} />
+            )}
             {route.kind === 'settings' && (
               <SettingsView
                 onCheckUpdate={() => {
