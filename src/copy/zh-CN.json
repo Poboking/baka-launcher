@@ -259,6 +259,7 @@
     "title": "任务",
     "empty": "没有任务",
     "emptyHint": "安装、更新、修复都会在这里排队。",
+    "emptyAction": "去安装游戏",
     "count": "{count} 个任务",
     "filterAll": "全部",
     "filterActive": "进行中",

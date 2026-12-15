@@ -59,7 +59,7 @@ function partialInstall(task: TaskDto): { installed: number; failed: string } | 
   return { installed: result.installed.length, failed };
 }
 
-export default function TasksView() {
+export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) {
   const { all } = useTasks();
   const { items } = useLibrary();
   const [busy, setBusy] = useState<string | null>(null);
@@ -167,9 +167,14 @@ export default function TasksView() {
       </header>
 
       {all.length === 0 && (
-        <div className="empty-inline">
-          <div>{copy.tasks.empty}</div>
-          <div className="muted">{copy.tasks.emptyHint}</div>
+        <div className="empty">
+          <div className="empty-title">{copy.tasks.empty}</div>
+          <div className="empty-hint">{copy.tasks.emptyHint}</div>
+          <div className="empty-actions">
+            <button type="button" className="button primary" onClick={onGoLibrary}>
+              {copy.tasks.emptyAction}
+            </button>
+          </div>
         </div>
       )}
 

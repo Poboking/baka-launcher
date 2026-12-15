@@ -664,7 +664,9 @@ export default function App() {
                 onOpen={(id) => navigate({ kind: 'instance', id })}
               />
             )}
-            {route.kind === 'tasks' && <TasksView />}
+            {route.kind === 'tasks' && (
+              <TasksView onGoLibrary={() => navigate({ kind: 'library' })} />
+            )}
             {route.kind === 'workshop' && <WorkshopView />}
             {route.kind === 'settings' && (
               <SettingsView
