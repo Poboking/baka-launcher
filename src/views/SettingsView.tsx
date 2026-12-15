@@ -336,7 +336,9 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
                     <span className="theme-card-foot">
                       <span className="theme-card-name">{copy.theme[id]}</span>
                       {isDefaultTheme(id) && (
-                        <span className="theme-card-tag">{copy.theme.defaultTag}</span>
+                        <span className="theme-card-tag">
+                          {id === 'ice' ? copy.theme.defaultLight : copy.theme.defaultDark}
+                        </span>
                       )}
                       {active && <IconCheck size={14} className="theme-card-check" />}
                     </span>
