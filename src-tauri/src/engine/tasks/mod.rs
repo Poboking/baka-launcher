@@ -244,9 +244,26 @@ pub fn dismiss(host: &LauncherHost, task_id: &str) -> LauncherResult<()> {
 
 pub fn list(host: &LauncherHost) -> Vec<TaskDto> {
     let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
-    let mut out: Vec<TaskDto> = tasks.values().map(|slot| slot.dto.clone()).collect();
+    let mut out: Vec<TaskDto> = tasks
+        .values()
+        .map(|slot| summarize_task(slot.dto.clone()))
+        .collect();
     out.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
     out
+}
+
+/// 列表只回摘要：终态 `result` 里的 `findings` 等大数组不进 IPC
+/// （实测 40 条历史 × 200 findings ≈ 2.0 MB）。任务中心只认 installed/failed/ok 等小字段。
+fn summarize_task(mut dto: TaskDto) -> TaskDto {
+    if let Some(result) = dto.result.as_mut() {
+        if let Some(obj) = result.as_object_mut() {
+            if let Some(findings) = obj.remove("findings") {
+                let count = findings.as_array().map(|items| items.len()).unwrap_or(0);
+                obj.insert("findingCount".to_string(), serde_json::json!(count));
+            }
+        }
+    }
+    dto
 }
 
 /// 一条失败/取消任务的**重放参数**：宿主只认这一份，不重新编造。
