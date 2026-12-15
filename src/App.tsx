@@ -20,8 +20,8 @@ import {
   reportError,
   reportFrom,
   useErrorNotice,
-  useLibrary,
-  useTasks,
+  useActiveTaskCount,
+  useInstanceName,
 } from './store/launcher';
 import { useAsk } from './components/Ask';
 import Loading from './components/Loading';
@@ -189,8 +189,11 @@ export default function App() {
   const { pref, theme } = useTheme();
   const [themeAnchor, setThemeAnchor] = useState<HTMLElement | null>(null);
   const closeThemeMenu = useCallback(() => setThemeAnchor(null), []);
-  const { items } = useLibrary();
-  const { all: tasks } = useTasks();
+  // 壳只取两件**标量**：当前实例的名字、还在跑的任务数。
+  // 以前这里订阅的是整份 `items` 与 `tasks`，于是每次进度事件（10 Hz）都换新引用，
+  // 图标栏、标题栏和**当前整页**跟着重渲染一遍——装包时切页发顿，根因在这里。
+  const instanceName = useInstanceName(route.kind === 'instance' ? route.id : null);
+  const working = useActiveTaskCount();
   // 更新红点与宿主状态：红点按「未看过的版本号」持久化，下载/待装状态由宿主持有。
   const updateStore = useUpdateStore();
   const updateDot = selectUpdateDot(updateStore);
@@ -478,7 +481,7 @@ export default function App() {
   const onLibrary = route.kind === 'library' || route.kind === 'instance';
   const title =
     route.kind === 'instance'
-      ? (items.find((item) => item.id === route.id)?.name ?? copy.nav.library)
+      ? (instanceName ?? copy.nav.library)
       : route.kind === 'workshop'
         ? copy.nav.workshop
         : route.kind === 'tasks'
@@ -488,7 +491,6 @@ export default function App() {
             : copy.nav.library;
 
   // 顶栏只报"正在干活"的任务数：结束了的不值得占一行全局位置。
-  const working = tasks.filter((task) => task.state === 'running' || task.state === 'queued').length;
 
   /**
    * 拖动窗口自己接，**不用 `data-tauri-drag-region`**。

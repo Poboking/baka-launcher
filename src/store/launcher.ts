@@ -107,6 +107,23 @@ async function pullLibrary() {
   }
 }
 
+/**
+ * 事件驱动的库刷新合并器。
+ *
+ * 一次装包会连着冒 `baka:launcher-instance`：解包、落位、登记各一条。逐条拉一次
+ * 全量 `list()` 是白花 IPC，且每次都换新数组 → 库页整张重渲染。60 ms 内只认第一次，
+ * 后续事件共用那一次拉取的结果（`lastSeq` 已经在 `pullLibrary` 里保证不覆盖更新的水位）。
+ */
+let libraryPullTimer: number | null = null;
+
+function schedulePullLibrary() {
+  if (libraryPullTimer !== null) return;
+  libraryPullTimer = window.setTimeout(() => {
+    libraryPullTimer = null;
+    void pullLibrary();
+  }, 60);
+}
+
 export function reportError(error: LauncherError | null) {
   errorStore.set({ error });
 }
@@ -123,6 +140,21 @@ export function reportFrom(raw: unknown) {
 
 export function useLibrary() {
   return useSyncExternalStore(libraryStore.subscribe, libraryStore.get);
+}
+
+/**
+ * 只取一条实例的名字（壳用它写标题）。
+ *
+ * 让壳订阅整个 `items` 是这类启动器最贵的错误：库每次刷新都是新数组、新对象，
+ * 于是标题栏、图标栏、当前视图跟着整棵树重渲染一遍。这里把判据压成**一个字符串**，
+ * 值没变就不重渲染 —— 订阅面越小，进度事件能惊动的东西越少。
+ */
+export function useInstanceName(instanceId: string | null): string | undefined {
+  return useSyncExternalStore(libraryStore.subscribe, () =>
+    instanceId
+      ? libraryStore.get().items.find((item) => item.id === instanceId)?.name
+      : undefined,
+  );
 }
 
 /* -------------------------------- 进程 -------------------------------- */
@@ -219,6 +251,22 @@ export function upsertTask(task: TaskDto) {
 
 export function useTasks() {
   return useSyncExternalStore(taskStore.subscribe, taskStore.get);
+}
+
+/**
+ * 任务角标上的那个数字。
+ *
+ * 与 `useInstanceName` 同一条理由：订阅 `all` 会让 10 Hz 的进度事件把整个壳连同
+ * 当前页一起重渲染；这里快照是**数字**，`useSyncExternalStore` 按值比较，进度再多也不惊动谁。
+ */
+export function useActiveTaskCount(): number {
+  return useSyncExternalStore(
+    taskStore.subscribe,
+    () =>
+      taskStore
+        .get()
+        .all.filter((task) => task.state === 'running' || task.state === 'queued').length,
+  );
 }
 
 /** 数据目录迁移期间锁住写操作；快照是布尔值，10 Hz 进度不会带着库页重渲染。 */
@@ -341,7 +389,7 @@ export async function bootstrap() {
     try {
       await Promise.all([
         listen<SeqPayload>('baka:launcher-instance', (event) => {
-          acceptEvent(event.payload?.seq, () => void pullLibrary());
+          acceptEvent(event.payload?.seq, schedulePullLibrary);
         }),
         listen<ProcessEvent>('baka:launcher-process', (event) => {
           const status = event.payload?.status;
@@ -356,7 +404,7 @@ export async function bootstrap() {
               reportError(task.error);
             }
             if (task.state === 'succeeded' || task.state === 'failed' || task.state === 'cancelled') {
-              void pullLibrary();
+              schedulePullLibrary();
             }
           });
         }),
