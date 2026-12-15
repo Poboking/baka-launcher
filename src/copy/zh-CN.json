@@ -456,7 +456,7 @@
     "LAUNCHER_PATH_ESCAPE": "路径不合法。",
     "LAUNCHER_CONTENT_CONFLICT": "内容包有冲突。",
     "LAUNCHER_CONTENT_BROKEN": "内容包已损坏。",
-    "LAUNCHER_PLUGIN_DEPENDENCY": "缺少依赖包。",
+    "LAUNCHER_PLUGIN_DEPENDENCY": "依赖或冲突不满足。",
     "LAUNCHER_SAVE_RESTORE_FAILED": "存档恢复失败。",
     "LAUNCHER_TASK_BUSY": "另一个任务正在进行。",
     "LAUNCHER_TASK_CANCELLED": "任务已取消。",
