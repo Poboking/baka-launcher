@@ -19,7 +19,7 @@ import {
 } from '../api/client';
 import type {
   CatalogPage,
-  InstanceDto,
+  InstanceSummary,
   LauncherError,
   LauncherSnapshot,
   ProcessStatus,
@@ -65,7 +65,7 @@ function createStore<T>(initial: T) {
 /* -------------------------------- 库 -------------------------------- */
 
 interface LibraryState {
-  items: InstanceDto[];
+  items: InstanceSummary[];
   loaded: boolean;
   error: LauncherError | null;
 }
@@ -81,7 +81,7 @@ const libraryStore = createStore<LibraryState>({ items: [], loaded: false, error
  */
 const errorStore = createStore<{ error: LauncherError | null }>({ error: null });
 
-function applyLibrary(items: InstanceDto[]) {
+function applyLibrary(items: InstanceSummary[]) {
   libraryStore.set({ items, loaded: true, error: null });
 }
 

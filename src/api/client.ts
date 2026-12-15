@@ -15,6 +15,7 @@ import type {
   Inspection,
   InstalledContent,
   InstanceDto,
+  InstanceSummary,
   LaunchProfile,
   LauncherSnapshot,
   GameLog,
@@ -61,7 +62,7 @@ export const snapshot = {
 /* --------------------------------- 库 --------------------------------- */
 
 export const library = {
-  list: () => call<InstanceDto[]>('launcher_instance_list'),
+  list: () => call<InstanceSummary[]>('launcher_instance_list'),
   get: (instanceId: string) => call<Inspection>('launcher_instance_get', { instanceId }),
   usage: (instanceId: string) => call<DiskUsage>('launcher_instance_usage', { instanceId }),
   create: (request: CreateInstanceRequest, profile: LaunchProfile) =>

@@ -71,6 +71,27 @@ export interface InstanceDto extends StoredInstance {
   gameRoot: string;
 }
 
+/** 列表/快照摘要：卡片、英雄区与任务名查找所需小字段；完整实例走 launcher_instance_get。 */
+export interface InstanceSummary {
+  id: string;
+  name: string;
+  adapterId: string;
+  gameId: string;
+  state: string;
+  isolation: string;
+  overlayMode: string;
+  sourceRoot: string | null;
+  baseId: string | null;
+  launchCount: number;
+  lastLaunchedAt: string | null;
+  lastExit: StoredInstance['lastExit'];
+  createdAt: string;
+  updatedAt: string;
+  gameRoot: string;
+  runtime: RuntimeRef | null;
+  executableRelativePath: string;
+}
+
 export interface ProcessStatus {
   instanceId: string;
   state: string;
@@ -125,7 +146,7 @@ export interface TaskDto {
 /** `launcher_snapshot`：一次拿全库/进程/任务；`seq` 是之后事件的水位。 */
 export interface LauncherSnapshot {
   seq: number;
-  instances: InstanceDto[];
+  instances: InstanceSummary[];
   processes: ProcessStatus[];
   tasks: TaskDto[];
 }

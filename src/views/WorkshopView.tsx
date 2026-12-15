@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { content as contentApi, workshop as shopApi } from '../api/client';
 import type {
   InstalledContent,
-  InstanceDto,
+  InstanceSummary,
   WorkshopPackage,
   WorkshopSource,
   WorkshopUpdate,
@@ -408,7 +408,7 @@ export default function WorkshopView({ onGoLibrary }: { onGoLibrary: () => void 
       if (instanceId) setInstanceId('');
       return;
     }
-    if (!instances.some((item: InstanceDto) => item.id === instanceId)) {
+    if (!instances.some((item: InstanceSummary) => item.id === instanceId)) {
       setInstanceId(instances[0].id);
     }
   }, [instances, instanceId]);
@@ -640,7 +640,7 @@ export default function WorkshopView({ onGoLibrary }: { onGoLibrary: () => void 
               <Pick
                 value={instanceId}
                 label={copy.workshop.pickInstance}
-                options={instances.map((item: InstanceDto) => ({ value: item.id, label: item.name }))}
+                options={instances.map((item: InstanceSummary) => ({ value: item.id, label: item.name }))}
                 onChange={setInstanceId}
               />
             </>
@@ -854,7 +854,7 @@ export default function WorkshopView({ onGoLibrary }: { onGoLibrary: () => void 
               update={updatesById.get(item.id)}
               globalUpdate={globalById.get(item.id)}
               canInstall={Boolean(instanceId)}
-              target={instances.find((item: InstanceDto) => item.id === instanceId)?.name}
+              target={instances.find((item: InstanceSummary) => item.id === instanceId)?.name}
               busy={busy !== null || targetLive}
               onInstall={() => void install(item)}
               onUninstall={() => void uninstall(item)}

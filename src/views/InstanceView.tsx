@@ -863,7 +863,7 @@ export default function InstanceView({
               <div className="panel-body">
                 <div className="path-line">{inspection?.paths.gameRoot ?? item.gameRoot}</div>
                 <div className="fact-line">
-                  <span className="mono">{item.executable.relativePath}</span>
+                  <span className="mono">{item.executableRelativePath}</span>
                   {inspection?.executable.sha256 && (
                     <span className="mono muted">{shortHash(inspection.executable.sha256, 12)}</span>
                   )}

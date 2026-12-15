@@ -18,15 +18,18 @@ use std::sync::Mutex;
 /* ------------------------------- 实例 ------------------------------- */
 
 #[tauri::command]
-pub async fn launcher_instance_list(state: HostState<'_>) -> LauncherResult<Vec<InstanceDto>> {
+pub async fn launcher_instance_list(
+    state: HostState<'_>,
+) -> LauncherResult<Vec<InstanceSummaryDto>> {
     let host = state.inner().clone();
     block("launcher_instance_list", move || {
         let layout = host.layout.clone();
         let instances = store::load_all_instances(&layout)?;
+        // 列表只回摘要（§3）：完整实例走 launcher_instance_get。
         instances
             .iter()
-            .map(|instance| instance_dto(&layout, instance))
-            .collect()
+            .map(|instance| instance_summary_dto(&layout, instance))
+            .collect::<LauncherResult<Vec<_>>>()
     })
     .await
 }

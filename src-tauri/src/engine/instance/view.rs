@@ -38,6 +38,56 @@ pub fn instance_dto(
     })
 }
 
+/// 实例列表摘要：卡片、英雄区与任务名查找所需的小字段。完整实例（saveRoots、
+/// contentRoots、executable 的 args/env/sha256、trust、notes、tags、locale 等）
+/// 走 `launcher_instance_get`；列表 IPC 受 256 KB 预算约束。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub adapter_id: String,
+    pub game_id: String,
+    pub state: String,
+    pub isolation: String,
+    pub overlay_mode: String,
+    pub source_root: Option<String>,
+    pub base_id: Option<String>,
+    pub launch_count: u64,
+    pub last_launched_at: Option<String>,
+    pub last_exit: Option<store::StoredExit>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub game_root: String,
+    pub runtime: Option<store::RuntimeRef>,
+    pub executable_relative_path: String,
+}
+
+pub fn instance_summary_dto(
+    layout: &LauncherLayout,
+    instance: &StoredInstance,
+) -> LauncherResult<InstanceSummaryDto> {
+    Ok(InstanceSummaryDto {
+        id: instance.id.clone(),
+        name: instance.name.clone(),
+        adapter_id: instance.adapter_id.clone(),
+        game_id: instance.game_id.clone(),
+        state: instance.state.clone(),
+        isolation: instance.isolation.clone(),
+        overlay_mode: instance.overlay_mode.clone(),
+        source_root: instance.source_root.clone(),
+        base_id: instance.base_id.clone(),
+        launch_count: instance.launch_count,
+        last_launched_at: instance.last_launched_at.clone(),
+        last_exit: instance.last_exit.clone(),
+        created_at: instance.created_at.clone(),
+        updated_at: instance.updated_at.clone(),
+        game_root: instance.game_root(layout)?.to_string_lossy().to_string(),
+        runtime: instance.runtime.clone(),
+        executable_relative_path: instance.executable.relative_path.clone(),
+    })
+}
+
 pub fn clamp_name(raw: &str) -> LauncherResult<String> {
     let name = raw.trim();
     if name.is_empty() {

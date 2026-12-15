@@ -9,7 +9,7 @@ import type { CSSProperties } from 'react';
 import { process as processApi, tasks as taskApi } from '../api/client';
 import { complete, launch } from '../effects/sakuga';
 import { useProgressChase } from '../effects/chase';
-import type { InstanceDto } from '../api/types';
+import type { InstanceSummary } from '../api/types';
 import { copy, errorDetail, errorHeadline, f, stateText, taskLine } from '../copy';
 import brand from '../assets/brand.png';
 import { elapsedSince, useNow } from '../lib/clock';
@@ -126,7 +126,7 @@ function InstanceRow({
   onOpen,
   locked,
 }: {
-  item: InstanceDto;
+  item: InstanceSummary;
   onOpen: () => void;
   locked: boolean;
 }) {
@@ -327,7 +327,7 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     const needle = query.trim().toLowerCase();
     const list = needle
       ? items.filter((item) =>
-          `${item.name} ${item.gameId} ${item.executable.relativePath} ${item.sourceRoot ?? ''}`
+          `${item.name} ${item.gameId} ${item.executableRelativePath} ${item.sourceRoot ?? ''}`
             .toLowerCase()
             .includes(needle),
         )

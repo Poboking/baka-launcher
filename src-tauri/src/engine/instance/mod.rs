@@ -18,7 +18,10 @@ pub use service::{
     create_instance, duplicate_instance_task, remove_instance_with_progress, update_instance,
     verify_instance, verify_instance_deep,
 };
-pub use view::{instance_dto, CreationDto, InstanceDto, InstancePatch, VerifyDto};
+pub use view::{
+    instance_dto, instance_summary_dto, CreationDto, InstanceDto, InstancePatch, InstanceSummaryDto,
+    VerifyDto,
+};
 
 use std::path::PathBuf;
 use std::sync::Arc;

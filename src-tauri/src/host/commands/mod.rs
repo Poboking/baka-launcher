@@ -86,7 +86,7 @@ where
 /* ------------------------------- DTO ------------------------------- */
 
 // 实例的投影与请求形状住在引擎侧：应用服务与测试都用同一份，宿主只做转发。
-pub use crate::engine::instance::{instance_dto, InstanceDto};
+pub use crate::engine::instance::{instance_summary_dto, InstanceDto, InstanceSummaryDto};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
