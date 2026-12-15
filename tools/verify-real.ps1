@@ -1,8 +1,12 @@
 # 跑两条默认 ignored 的真机测试：真实 0.1.1 安装包验签、真实签名资源包安装与篡改拒绝。
 #
 # 为什么不塞进默认套件：这两条要真实发布包、真实清单与真实签名资源包，
-# 默认套件零网络零语料（AGENTS §4.4）。但路径不该靠猜——本脚本把本机演练
+# 默认套件零网络零语料（AGENTS §4.4）。但路径不该靠猜——本脚本把本机夹具
 # 目录写死成默认值，换机时用环境变量或参数覆盖。
+#
+# 夹具目录在仓库外（D:\DSH\BakaRealAssets，约 5.9 MB）：真实 0.1.1 安装包、
+# 对应 latest.json、已签名资源包、打包记录（公钥从里面取）。它不属于任何
+# worktree，所以 worktree 全清掉也不会打死本脚本。
 #
 # 用法：
 #   pwsh -File tools/verify-real.ps1
@@ -17,13 +21,13 @@ param(
     [string]$LatestJson = $env:BAKA_REAL_LATEST_JSON,
     [string]$PackZip = $env:BAKA_PACK_ZIP,
     [string]$PackPubkey = $env:BAKA_PACK_PUBKEY,
-    [string]$RehearsalRoot = 'D:\DSH\_baka-wt'
+    [string]$FixturesRoot = 'D:\DSH\BakaRealAssets'
 )
 
 $ErrorActionPreference = 'Stop'
 
 # 统一 PATH：裸 pwsh 下 cmd.exe / cargo / node 不在 PATH 时脚本会假失败。
-$env:PATH = "C:\Windows\System32;D:\Code\Git\cmd;D:\Code\Nodejs;D:\Code\Nodejs\node_global;C:\Users\123\.cargo\bin;" + $env:PATH
+$env:PATH = "C:\Windows\System32;D:\DSH\git\cmd;D:\Code\Nodejs;D:\Code\Nodejs\node_global;C:\Users\123\.cargo\bin;" + $env:PATH
 
 $repo = Split-Path -Parent $PSScriptRoot
 $manifest = Join-Path $repo 'src-tauri\Cargo.toml'
@@ -36,14 +40,14 @@ function Resolve-Input([string]$Value, [string]$Default, [string]$What) {
     return (Resolve-Path -LiteralPath $Value).Path
 }
 
-$releaseAsset = Resolve-Input $ReleaseAsset (Join-Path $RehearsalRoot 'real-release\Baka.Launcher_0.1.1_x64-setup.exe') '真实 0.1.1 安装包（BAKA_REAL_UPDATE_ASSET）'
-$latestJson = Resolve-Input $LatestJson (Join-Path $RehearsalRoot '_release-rehearsal\evidence\04-latest-v0.1.1.json') '对应的 latest.json（BAKA_REAL_LATEST_JSON）'
-$packZip = Resolve-Input $PackZip (Join-Path $RehearsalRoot '_release-rehearsal\assets-out\web-assets-0.1.6.zip') '已签名资源包（BAKA_PACK_ZIP）'
+$releaseAsset = Resolve-Input $ReleaseAsset (Join-Path $FixturesRoot 'Baka.Launcher_0.1.1_x64-setup.exe') '真实 0.1.1 安装包（BAKA_REAL_UPDATE_ASSET）'
+$latestJson = Resolve-Input $LatestJson (Join-Path $FixturesRoot '04-latest-v0.1.1.json') '对应的 latest.json（BAKA_REAL_LATEST_JSON）'
+$packZip = Resolve-Input $PackZip (Join-Path $FixturesRoot 'web-assets-0.1.6.zip') '已签名资源包（BAKA_PACK_ZIP）'
 
 if ([string]::IsNullOrWhiteSpace($PackPubkey)) {
     # 公钥与资源包是同一把测试钥：演练记录里留了明文，缺了就指到那份记录。
     # 注意：那份记录里还有 treeHash 也是 64 位 hex，只认「签名公钥」那一行。
-    $runLog = Join-Path $RehearsalRoot '_release-rehearsal\evidence\08-pack-assets-run.txt'
+    $runLog = Join-Path $FixturesRoot '08-pack-assets-run.txt'
     if (Test-Path -LiteralPath $runLog) {
         $match = Select-String -LiteralPath $runLog -Pattern '签名公钥\s*[:：]\s*([0-9a-fA-F]{64})' | Select-Object -First 1
         if ($match) { $PackPubkey = $match.Matches[0].Groups[1].Value.ToLowerInvariant() }
