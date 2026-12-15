@@ -80,6 +80,82 @@ fn entry_with_url(index: &[IndexPackageDto], entry: &LockPackageDto) -> Launcher
         })
 }
 
+/// 解析结果与**盘上已装锁**的声明冲突。
+///
+/// `resolve` 只查同批 `selected` 之间的冲突；玩家先装 y、再单独装 x 时，
+/// 同批里没有 y，必须在这里补查已装锁，否则两个声明冲突的包会静默共存。
+/// 同 id 升级（锁里旧版本就是候选自己）不算冲突。返回第一条可读原因。
+fn installed_conflict(
+    index: &[IndexPackageDto],
+    resolved: &[LockPackageDto],
+    installed: &[LockPackageDto],
+) -> Option<String> {
+    for candidate in resolved {
+        let Some(entry) = super::search::find(index, &candidate.id, Some(&candidate.version)) else {
+            continue;
+        };
+        for conflict_id in &entry.conflicts {
+            if conflict_id != &candidate.id
+                && installed.iter().any(|p| &p.id == conflict_id)
+            {
+                return Some(format!("{} 与已安装的 {} 声明冲突", candidate.id, conflict_id));
+            }
+        }
+        for old in installed {
+            if old.id == candidate.id {
+                continue;
+            }
+            let Some(old_entry) = super::search::find(index, &old.id, Some(&old.version)) else {
+                continue;
+            };
+            if old_entry.conflicts.iter().any(|c| c == &candidate.id) {
+                return Some(format!("已安装的 {} 与 {} 声明冲突", old.id, candidate.id));
+            }
+        }
+    }
+    None
+}
+
+/// 把索引条目的 `requires`/`conflicts` 写进已装内容包的 `pack.json` 快照。
+///
+/// 工坊解析以索引为准；内容链路的反向依赖守卫（卸载/停用）与 `scan_issues` 诊断
+/// 只读 `content/{id}/pack.json`，不物化就看不到工坊依赖边。原子写，不进 ownership。
+fn materialize_index_edges(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    pack_id: &str,
+    index_entry: &IndexPackageDto,
+) -> LauncherResult<()> {
+    let manifest_path = layout
+        .pack_dir(instance_id, pack_id)?
+        .join(paths::PACK_MANIFEST_FILE);
+    let mut manifest: content::PackManifestDto = store::read_json(&manifest_path, "内容包清单")?
+        .ok_or_else(|| {
+            internal("已装内容包清单缺失").detail(manifest_path.display().to_string())
+        })?;
+    manifest.requires = if index_entry.requires.is_empty() {
+        None
+    } else {
+        Some(
+            index_entry
+                .requires
+                .iter()
+                .map(|requirement| content::ManifestRequirementDto {
+                    id: requirement.id.clone(),
+                    version: requirement.version.clone(),
+                })
+                .collect(),
+        )
+    };
+    manifest.conflicts = if index_entry.conflicts.is_empty() {
+        None
+    } else {
+        Some(index_entry.conflicts.clone())
+    };
+    store::write_json(&manifest_path, &manifest)?;
+    Ok(())
+}
+
 /// 索引还配不配当安装依据。
 ///
 /// 纯函数（源类型 + 索引年龄），所以它能被单测直接钉住，不需要起宿主、也不用造任务。
@@ -183,6 +259,20 @@ pub(crate) fn enqueue_install(
         );
     }
     let resolved = resolve::resolve(&index.packages, &package_ids)?;
+
+    // 与盘上已装包的声明冲突也要在建任务前拒（解析器只看同批，见 installed_conflict）。
+    let installed_lock = resolve::read_lock(&host.layout, &instance_id).ok().flatten();
+    let installed_packages = installed_lock
+        .as_ref()
+        .map(|lock| lock.packages.as_slice())
+        .unwrap_or(&[]);
+    if let Some(reason) = installed_conflict(&index.packages, &resolved, installed_packages) {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::PluginDependency,
+            "包与已安装的内容冲突，已拒绝",
+        )
+        .detail(reason));
+    }
 
     let (task, cancel) = tasks::enqueue(host, Some(instance_id), "workshop-install");
 
@@ -306,6 +396,13 @@ fn run_install(
                 return Err(applied.error.unwrap_or_else(|| {
                     internal("内容包应用未完成").detail(format!("task={}", applied.id))
                 }));
+            }
+            // 工坊索引的依赖/冲突边物化进已装内容清单：内容链路的卸载/启停守卫
+            // 与诊断只认 content/{id}/pack.json，工坊包也必须有这份快照。
+            if let Some(index_entry) =
+                super::search::find(&index.packages, &entry.id, Some(&entry.version))
+            {
+                materialize_index_edges(&host.layout, &instance_id, &entry.id, index_entry)?;
             }
             Ok(InstalledPackReportDto {
                 id: entry.id.clone(),
@@ -555,5 +652,51 @@ mod tests {
         // 本地目录源没有"同步"这回事：作者的盘就是真相，年龄不设上限。
         let dir = index_freshness("dir", Some(Duration::from_secs(365 * 24 * 60 * 60)));
         assert!(dir.is_none(), "本地源不该按年龄拦");
+    }
+
+    fn index_package(id: &str, version: &str, order: i64, conflicts: &[&str]) -> IndexPackageDto {
+        IndexPackageDto {
+            id: id.to_string(),
+            name: id.to_string(),
+            version: version.to_string(),
+            kind: "mod".to_string(),
+            game_id: "eratw".to_string(),
+            description: String::new(),
+            author: None,
+            license: None,
+            homepage: None,
+            tags: Vec::new(),
+            capabilities: Vec::new(),
+            download_url: format!("https://example.invalid/{id}-{version}.zip"),
+            sha256: "b".repeat(64),
+            size: 1,
+            load_order: order,
+            requires: Vec::new(),
+            conflicts: conflicts.iter().map(|c| c.to_string()).collect(),
+            updated_at: None,
+            extra: serde_json::Map::new(),
+        }
+    }
+
+    /// 风险：先装 y（声明冲突 x），再单独装 x 时解析器只看同批，静默共存两个冲突包。
+    #[test]
+    fn installed_conflict_is_checked_before_task() {
+        let index = vec![
+            index_package("w63-x", "1.0.0", 1, &[]),
+            index_package("w63-x", "1.1.0", 1, &[]),
+            index_package("w63-y", "1.0.0", 2, &["w63-x"]),
+        ];
+        let resolved = vec![entry("w63-x", "1.0.0", 1)];
+        let installed = vec![entry("w63-y", "1.0.0", 2)];
+        let reason = installed_conflict(&index, &resolved, &installed).expect("已装冲突必须检出");
+        assert!(reason.contains("w63-y") && reason.contains("w63-x"), "{reason}");
+
+        // 同 id 升级（锁里是旧版自己）不算冲突。
+        let resolved_upgrade = vec![entry("w63-x", "1.1.0", 1)];
+        let installed_same = vec![entry("w63-x", "1.0.0", 1)];
+        assert!(
+            installed_conflict(&index, &resolved_upgrade, &installed_same).is_none(),
+            "升级同 id 不应被自身冲突拦住"
+        );
     }
 }
