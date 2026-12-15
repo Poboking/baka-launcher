@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::{LauncherLayout, UPDATE_STATE_FILE};
 use crate::engine::store::{read_json, write_json};
 
@@ -80,14 +81,32 @@ impl UpdateStoreData {
 }
 
 /// 读取更新状态；文件不存在 = 首次运行（合法空态），其余解析失败向上抛。
-pub fn load(layout: &LauncherLayout) -> crate::core::error::LauncherResult<UpdateStoreData> {
-    match read_json::<UpdateStoreData>(&layout.update_state_file(), "更新状态")? {
+/// 未来版本明确拒绝：不能把更高版本的状态当当前空态继续跑，更不能在后续 save 时降级覆盖。
+pub fn load(layout: &LauncherLayout) -> LauncherResult<UpdateStoreData> {
+    let path = layout.update_state_file();
+    match read_json::<UpdateStoreData>(&path, "更新状态")? {
         Some(mut data) => {
+            if data.schema_version > UPDATE_SCHEMA_VERSION {
+                return Err(unsupported_update_schema(&path, data.schema_version));
+            }
             migrate(&mut data);
             Ok(data)
         }
         None => Ok(UpdateStoreData::fresh()),
     }
+}
+
+fn unsupported_update_schema(path: &Path, found: u32) -> LauncherErrorDto {
+    LauncherErrorDto::new(
+        ErrorCode::SchemaUnsupported,
+        "更新状态版本高于本应用支持的版本，请升级应用",
+    )
+    .detail(format!(
+        "{}：schemaVersion={}（本机支持 {}）",
+        path.display(),
+        found,
+        UPDATE_SCHEMA_VERSION
+    ))
 }
 
 /// 幂等迁移：旧版（v1）缺少的进度字段由 `#[serde(default)]` 补成 None，这里只盖章当前版本。
@@ -106,13 +125,18 @@ pub fn clear_progress(data: &mut UpdateStoreData) {
     data.percent = None;
 }
 
-pub fn save(
-    layout: &LauncherLayout,
-    data: &UpdateStoreData,
-) -> crate::core::error::LauncherResult<()> {
+pub fn save(layout: &LauncherLayout, data: &UpdateStoreData) -> LauncherResult<()> {
+    let path = layout.update_state_file();
+    // 防降级闸：盘上是更高版本（或无法解析）时绝不盖写。管理器在读取失败后会以空态启动，
+    // 若这里无条件盖章当前版本，就会把未来状态/损坏账本静默降级成 v2。
+    if let Some(on_disk) = read_json::<UpdateStoreData>(&path, "更新状态")? {
+        if on_disk.schema_version > UPDATE_SCHEMA_VERSION {
+            return Err(unsupported_update_schema(&path, on_disk.schema_version));
+        }
+    }
     let mut data = data.clone();
     data.schema_version = UPDATE_SCHEMA_VERSION;
-    write_json(&layout.update_state_file(), &data)
+    write_json(&path, &data)
 }
 
 /// 取稳定 cohort id；没有就生成并由调用方落盘。
@@ -308,6 +332,30 @@ mod tests {
             serde_json::json!(UPDATE_SCHEMA_VERSION)
         );
         assert!(saved["phase"].is_null());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 风险：未来版本 update-state 被静默接受，后续 save 把它降级盖成 v2，未知字段丢失。
+    #[test]
+    fn future_update_state_is_rejected_and_save_never_downgrades() {
+        let layout = temp_layout("future");
+        let file = layout.update_state_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"schemaVersion":99,"phase":"idle","skipVersion":"9.9.9"}"#,
+        )
+        .unwrap();
+
+        let err = load(&layout).expect_err("未来版本必须拒绝");
+        assert_eq!(err.code.as_str(), ErrorCode::SchemaUnsupported.as_str());
+
+        // 即使内存是当前空态，save 也不得覆盖盘上的未来文件。
+        let save_err = save(&layout, &UpdateStoreData::fresh()).expect_err("降级写回必须拒绝");
+        assert_eq!(save_err.code.as_str(), ErrorCode::SchemaUnsupported.as_str());
+        let raw = std::fs::read_to_string(&file).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(doc["schemaVersion"], serde_json::json!(99), "未来文件原文必须保留");
         let _ = std::fs::remove_dir_all(layout.root());
     }
 

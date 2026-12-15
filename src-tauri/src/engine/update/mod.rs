@@ -135,17 +135,20 @@ pub struct UpdateManager {
 
 impl UpdateManager {
     pub fn new(layout: LauncherLayout, emit: EmitFn) -> Arc<Self> {
-        let (mut store, archive_sweep_enabled) = match store::load(&layout) {
-            Ok(data) => (data, true),
+        let (mut store, archive_sweep_enabled, load_error) = match store::load(&layout) {
+            Ok(data) => (data, true, None),
             Err(err) => {
+                // 不静默：错误带进快照 error 字段，更新页可显示；save 边界另有防降级闸，
+                // 不会把盘上的未来/损坏状态盖成当前版本。
                 eprintln!("[launcher] 更新状态读取失败，按空态启动：{}", err.message);
-                (UpdateStoreData::fresh(), false)
+                (UpdateStoreData::fresh(), false, Some(err))
             }
         };
         let can_rollback = compute_can_rollback(&layout, &store, "");
         let mut state = UpdateStateDto {
             skip_version: store.skip_version.clone(),
             can_rollback,
+            error: load_error,
             ..UpdateStateDto::default()
         };
         // 跨进程恢复：进程被杀时下载可能停在 downloading/verifying，但本进程没有任务在跑，
