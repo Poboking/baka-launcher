@@ -1318,6 +1318,84 @@ mod tests {
         }
     }
 
+    // 风险：开发版实例拿稳定包的指纹去比，于是每个开发版永远显示「有新版本」；
+    // 或者反过来把开发分支的 HEAD 当成稳定版结论，玩家按提示下了一遍又没变化。
+    #[test]
+    fn dev_channel_compares_against_dev_head() {
+        let sha_a = "a".repeat(40);
+        let sha_b = "b".repeat(40);
+        let dev_entry = CatalogEntryDto {
+            dev: Some(crate::engine::catalog::DevChannelDto {
+                provider: "gitlab".to_string(),
+                repo: "era-games-zh/touhou/eratw-sub-modding".to_string(),
+                branch: "develop".to_string(),
+                head_sha: Some(sha_a.clone()),
+                head_day: Some("2026-12-14".to_string()),
+            }),
+            ..entry(
+                vec![part(
+                    &format!(
+                        "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/archive/{sha_a}/eratw-sub-modding-{sha_a}.zip"
+                    ),
+                    Some("111"),
+                    None,
+                )],
+                None,
+                None,
+            )
+        };
+        let catalog_page = page(vec![dev_entry.clone()]);
+        let dev_origin = origin(
+            vec![fingerprint(&dev_entry.parts[0].url, "111", None)],
+            "2026-12-14T00:00:00Z",
+        )
+        .with_channel(crate::engine::catalog::CHANNEL_DEV);
+
+        let dto = evaluate_origin(
+            sample_dto("i-dev"),
+            &dev_origin,
+            Some(&catalog_page),
+        );
+        assert_eq!(dto.state, LATEST, "装的就是开发分支 HEAD，不能说有新版本");
+        assert!(dto.evidence.iter().any(|code| code == "dev-channel"));
+
+        // 开发分支往前走了：结论要变成可更新，并报开发分支的日期。
+        let moved = CatalogEntryDto {
+            dev: Some(crate::engine::catalog::DevChannelDto {
+                head_sha: Some(sha_b),
+                head_day: Some("2026-12-15".to_string()),
+                ..dev_entry.dev.clone().unwrap()
+            }),
+            ..dev_entry
+        };
+        let dto = evaluate_origin(
+            sample_dto("i-dev"),
+            &dev_origin,
+            Some(&page(vec![moved])),
+        );
+        assert_eq!(dto.state, UPDATE_AVAILABLE);
+        assert_eq!(dto.latest_updated_at.as_deref(), Some("2026-12-15"));
+    }
+
+    fn sample_dto(instance_id: &str) -> InstanceUpdateDto {
+        InstanceUpdateDto {
+            instance_id: instance_id.to_string(),
+            instance_name: "eraTW".to_string(),
+            state: UNKNOWN.to_string(),
+            confidence: None,
+            inferred: false,
+            reason: None,
+            action: None,
+            entry_id: None,
+            entry_name: None,
+            installed_at: None,
+            latest_updated_at: None,
+            evidence: Vec::new(),
+            checked_at: "2026-12-15T00:00:00Z".to_string(),
+            error: None,
+        }
+    }
+
     #[test]
     fn same_parts_read_as_latest() {
         let origin = origin(

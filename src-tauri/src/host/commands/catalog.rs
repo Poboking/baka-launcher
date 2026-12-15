@@ -80,15 +80,20 @@ pub async fn launcher_changelog_entry(
         .as_ref()
         .and_then(|page| page.entries.iter().find(|entry| entry.id == entry_id))
         .map(|entry| entry.name.clone());
-    let installed_sha = match instance_id.as_deref() {
+    let installed = match instance_id.as_deref() {
         Some(id) => block("launcher_changelog_entry", {
             let layout = host.layout.clone();
             let id = id.to_string();
             move || {
                 let instance = store::load_instance(&layout, &id)?;
                 let dir = layout.instance_root(&instance.id)?;
-                Ok(origin::read_checked(&dir)?
-                    .and_then(|origin| origin::sha_of_parts(&origin.parts)))
+                Ok(origin::read_checked(&dir)?.and_then(|origin| {
+                    let sha = origin::sha_of_parts(&origin.parts)?;
+                    Some(crate::engine::changelog::Installed {
+                        sha,
+                        channel: origin::channel_of(&origin).to_string(),
+                    })
+                }))
             }
         })
         .await?,
@@ -98,7 +103,7 @@ pub async fn launcher_changelog_entry(
         &host.layout,
         &entry_id,
         entry_name,
-        installed_sha,
+        installed,
         force.unwrap_or(false),
     )
     .await

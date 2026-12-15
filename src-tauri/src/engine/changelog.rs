@@ -96,7 +96,10 @@ pub struct ChangelogDto {
     pub head_day: Option<String>,
     /// 这个实例装的是哪颗 commit；`None` = 没装过 / 来源记录里没有 commit。
     pub installed_sha: Option<String>,
-    /// 已装 commit 之后的新提交条数；`未装` 时为 0。
+    /// 这颗 commit 来自哪条渠道（`stable` / `dev`）。发布版与开发分支不是同一条线，
+    /// 按提交序比「落后几条」在跨分支时没有意义 —— 界面据此换一句话说。
+    pub installed_channel: Option<String>,
+    /// 已装 commit 之后的新提交条数；未装、或装的是发布版时为 0。
     pub behind: u32,
     /// 已装 commit 不在最近这批里（太久没更新），`behind` 只能报下限。
     pub truncated: bool,
@@ -256,12 +259,19 @@ async fn fetch_commits(source: &Source) -> LauncherResult<Vec<ChangelogItemDto>>
     Ok(commits.into_iter().map(item_of).collect())
 }
 
+/// 实例已装版本：commit + 它来自哪条渠道。
+#[derive(Debug, Clone)]
+pub struct Installed {
+    pub sha: String,
+    pub channel: String,
+}
+
 /// 组装一页汇报：缓存命中就直接用，`force` 才联网。
 pub async fn report(
     layout: &LauncherLayout,
     entry_id: &str,
     entry_name: Option<String>,
-    installed_sha: Option<String>,
+    installed: Option<Installed>,
     force: bool,
 ) -> LauncherResult<ChangelogDto> {
     let source = source_of(entry_id).ok_or_else(|| {
@@ -282,17 +292,22 @@ pub async fn report(
         }
     };
 
-    // `behind` 用「已装 commit 在列表里的位置」算：它前面有几条就是落后几条。
-    // 找不到说明已经落后超过一页，只能给下限并标 truncated，绝不报一个假的精确数。
-    let found = installed_sha
-        .as_deref()
-        .and_then(|sha| commits.iter().position(|item| item.sha.eq_ignore_ascii_case(sha)));
-    let behind = match (&installed_sha, found) {
+    // `behind` 只在同一条分支上算：发布版钉的是 `main` 的 commit，跟 `develop` 的提交序
+    // 没有可比性 —— 跨分支报一个「落后 40 条」是在给玩家编一个不成立的数。
+    let same_line = installed
+        .as_ref()
+        .filter(|installed| installed.channel == crate::engine::catalog::CHANNEL_DEV);
+    let found = same_line.and_then(|installed| {
+        commits
+            .iter()
+            .position(|item| item.sha.eq_ignore_ascii_case(&installed.sha))
+    });
+    let behind = match (same_line, found) {
         (Some(_), Some(index)) => index as u32,
         (Some(_), None) => MAX_COMMITS as u32,
         (None, _) => 0,
     };
-    let truncated = installed_sha.is_some() && found.is_none();
+    let truncated = same_line.is_some() && found.is_none();
     let muted = commits.iter().filter(|item| item.meta).count() as u32;
     let head = commits.first();
     Ok(ChangelogDto {
@@ -305,7 +320,8 @@ pub async fn report(
         source_url: source_url(source.repo, source.branch),
         head_sha: head.map(|item| item.sha.clone()),
         head_day: head.map(|item| item.day.clone()),
-        installed_sha,
+        installed_sha: installed.as_ref().map(|installed| installed.sha.clone()),
+        installed_channel: installed.map(|installed| installed.channel),
         behind,
         truncated,
         muted,
@@ -362,5 +378,42 @@ mod tests {
         assert!(source_of("eratheworld").is_none());
         assert!(source_of("eratw-snake-full").is_some());
         assert_eq!(supported_entries().len(), 2);
+    }
+
+    /// 真网络冒烟（默认不跑）：`cargo test --lib live_snake -- --ignored --nocapture`
+    ///
+    /// 钉住三件只有真接口才验得出的事：项目路径转义、`committed_date` 的字段名、
+    /// 第二遍必须命中缓存（不然每开一次面板就打一次上游）。
+    #[test]
+    #[ignore]
+    fn live_snake_develop_commits() {
+        let dir = std::env::temp_dir().join(format!("baka-changelog-{}", std::process::id()));
+        let layout = LauncherLayout::new(&dir);
+        let dto = tauri::async_runtime::block_on(report(
+            &layout,
+            "eratw-snake-full",
+            Some("eraTW 画蛇添足".to_string()),
+            None,
+            true,
+        ))
+        .expect("拉更新日志");
+        assert!(dto.items.len() > 5, "只拿到 {} 条", dto.items.len());
+        assert!(dto.head_sha.is_some() && dto.head_day.is_some());
+        assert!(dto.items.iter().any(|item| item.kind == "feature"));
+        assert!(dto.muted > 0, "这批提交里应该有维护性提交");
+        assert!(dto.fetched_at.len() >= 10);
+
+        let cached = tauri::async_runtime::block_on(report(
+            &layout,
+            "eratw-snake-full",
+            None,
+            None,
+            false,
+        ))
+        .expect("读缓存");
+        assert_eq!(cached.fetched_at, dto.fetched_at, "第二遍必须走缓存");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        eprintln!("{} 条提交，{} 条维护性", dto.items.len(), dto.muted);
     }
 }

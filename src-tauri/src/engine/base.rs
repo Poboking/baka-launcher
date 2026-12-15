@@ -321,6 +321,44 @@ mod tests {
     }
 
     #[test]
+    fn catalog_stamp_survives_into_base_json() {
+        // 风险：在线安装的渠道/commit 没落进 base.json，「切换版本」里就分不出
+        // 哪一份是抢先体验版 —— 玩家会以为自己切回了稳定版。
+        let app = TestDir::new("base-stamp");
+        let source = TestDir::new("base-stamp-src");
+        std::fs::create_dir_all(source.join("ERB")).unwrap();
+        std::fs::write(source.join("ERB").join("main.ERB"), b"print 1").unwrap();
+
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let base = import_into_with_cancel(
+            &layout,
+            "eratw",
+            "b-dev",
+            source.path(),
+            &[],
+            "2026-01-01T00:00:00Z",
+            |_, _| {},
+            None,
+            Some(&BaseStamp {
+                url: None,
+                channel: "dev".to_string(),
+                sha: Some("a".repeat(40)),
+            }),
+        )
+        .expect("导入基座");
+
+        let saved = store::load_base(&layout, "eratw", &base.id).unwrap();
+        assert_eq!(saved.source.channel.as_deref(), Some("dev"));
+        assert_eq!(saved.source.sha.as_deref(), Some("a".repeat(40).as_str()));
+        // 导入基座没有这道来源，切回稳定版后不会带着一条假的开发版标记。
+        assert_eq!(
+            crate::core::base::BaseSource::imported().channel,
+            None
+        );
+    }
+
+    #[test]
     fn import_leaves_a_usable_verify_cache() {
         // 风险：缓存 identity 与清单对不上，缓存永远不命中，第一次“快速校验”
         // 又要把整棵基座哈希一遍（603 MB / 45 s），玩家以为界面卡死。

@@ -818,9 +818,22 @@ pub async fn resolve_channel(
                 .with_retryable(true),
         );
     };
+    pin_dev(entry, &dev, head)
+}
+
+/// 把开发分支的 HEAD 钉进条目（纯函数，不联网）。
+///
+/// 只换**代码包**：素材库跟游戏代码不是一个节奏（839 MB 的立绘不会因为一个修 bug 的
+/// commit 变一次），每次都为它重取 HEAD 等于让玩家多下一遍。
+fn pin_dev(
+    entry: &CatalogEntryDto,
+    dev: &DevChannelDto,
+    head: SnakeHead,
+) -> LauncherResult<CatalogEntryDto> {
     let code_url = match dev.provider.as_str() {
         "gitlab" => gitgud_archive(&dev.repo, &head.sha),
-        _ => Some(github_archive(&dev.repo, &head.sha)),
+        "github" => Some(github_archive(&dev.repo, &head.sha)),
+        _ => None,
     }
     .ok_or_else(|| {
         LauncherErrorDto::new(ErrorCode::Internal, "开发版地址拼不出来")
@@ -828,8 +841,6 @@ pub async fn resolve_channel(
     })?;
 
     let mut resolved = entry.clone();
-    // 只换代码包：素材库跟游戏代码不是一个节奏（839 MB 的立绘不会因为一个修 bug 的
-    // commit 变一次），每次都为它重取 HEAD 等于让玩家多下一遍。
     match resolved.parts.iter_mut().find(|part| part.into.is_none()) {
         Some(part) => part.url = code_url.clone(),
         None => {
@@ -840,7 +851,7 @@ pub async fn resolve_channel(
     resolved.dev = Some(DevChannelDto {
         head_sha: Some(head.sha.clone()),
         head_day: (!head.day.is_empty()).then(|| head.day.clone()),
-        ..dev
+        ..dev.clone()
     });
     if let Some(day) = resolved.dev.as_ref().and_then(|dev| dev.head_day.clone()) {
         resolved.updated_at = Some(day);
@@ -1573,6 +1584,76 @@ mod tests {
         assert!(page.entries[0].parts.is_empty());
     }
 
+    // 风险：开发版把**素材包**也钉到了代码 commit 上（于是每次都要重下 839 MB），
+    // 或者钉错了部件（代码还是稳定树），玩家以为自己在测新版本。
+    #[test]
+    fn dev_channel_pins_only_the_code_part() {
+        let entry = snake_entries(&SnakeHeads {
+            code: Some(SnakeHead {
+                sha: "b".repeat(40),
+                day: "2026-11-17".to_string(),
+            }),
+            full: None,
+            lite: None,
+            dev: Some(SnakeHead {
+                sha: "a".repeat(40),
+                day: "2026-12-14".to_string(),
+            }),
+        });
+        let full = entry.iter().find(|e| e.id == "eratw-snake-full").unwrap();
+        assert_eq!(
+            full.dev.as_ref().and_then(|dev| dev.head_day.clone()).as_deref(),
+            Some("2026-12-14"),
+            "清单里要带上开发分支的日期，界面才有得显示"
+        );
+
+        let dev = full.dev.clone().unwrap();
+        let pinned = pin_dev(
+            full,
+            &dev,
+            SnakeHead {
+                sha: "c".repeat(40),
+                day: "2026-12-15".to_string(),
+            },
+        )
+        .unwrap();
+        assert!(
+            pinned.parts[0].url.contains(&"c".repeat(40)),
+            "代码包必须钉到开发分支 HEAD"
+        );
+        assert_eq!(
+            pinned.parts[1].url, full.parts[1].url,
+            "素材包跟代码节奏不同，不许被一起重钉"
+        );
+        assert_eq!(pinned.updated_at.as_deref(), Some("2026-12-15"));
+        assert!(sha_in_url(&pinned.parts[0].url).is_some());
+
+        // 单包条目（没有 parts）走 downloadUrl 那一路，也不能漏。
+        let single = CatalogEntryDto {
+            parts: Vec::new(),
+            download_url: Some("https://example.com/x.zip".to_string()),
+            sha1: Some("111".to_string()),
+            ..test_entry("gg-x")
+        };
+        let single = pin_dev(
+            &single,
+            &DevChannelDto {
+                provider: "gitlab".to_string(),
+                repo: "era-games-zh/touhou/eratw-sub-modding".to_string(),
+                branch: "develop".to_string(),
+                head_sha: None,
+                head_day: None,
+            },
+            SnakeHead {
+                sha: "d".repeat(40),
+                day: "2026-12-15".to_string(),
+            },
+        )
+        .unwrap();
+        assert!(single.download_url.unwrap().contains(&"d".repeat(40)));
+        assert!(single.sha1.is_none(), "换了包地址，旧 sha1 必须一起作废");
+    }
+
     fn counts(zh: u32, ja: u32, en: u32, ko: u32) -> ScriptCounts {
         ScriptCounts { zh, ja, en, ko }
     }
@@ -1702,6 +1783,17 @@ mod tests {
         assert!(first.entries.len() > 95, "合并后条目数 {}", first.entries.len());
         assert!(first.entries.iter().any(|entry| entry.name == "eraThe World"));
         assert!(first.entries.iter().any(|entry| entry.id == "eratw-snake-full"));
+        let snake = first
+            .entries
+            .iter()
+            .find(|entry| entry.id == "eratw-snake-full")
+            .unwrap();
+        let dev = snake.dev.as_ref().expect("蛇版必须带开发通道");
+        assert_eq!(dev.branch, "develop");
+        assert!(
+            dev.head_sha.as_deref().is_some_and(|sha| sha.len() == 40),
+            "开发分支 HEAD 没取到，界面上的「开发版」会变成一个假开关"
+        );
         assert!(first
             .entries
             .iter()

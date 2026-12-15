@@ -1,5 +1,10 @@
 use super::super::*;
 
+/// 起一个「复制实例」/「装基座」的后台任务。
+///
+/// 参数多是因为它要把一次建基座所需的全部事实一次性交给工作线程：少一件，
+/// 工作线程就得回头去读实例或清单（那是在后台任务里做 IPC 决定）。
+#[allow(clippy::too_many_arguments)]
 pub fn enqueue_overlay(
     host: &Arc<LauncherHost>,
     instance_id: &str,
@@ -63,6 +68,7 @@ pub fn enqueue_overlay(
 /// 复制要铺一整棵 overlay（16k 硬链接）再搬一遍实例自有文件，真机上是几十秒；
 /// 占着 IPC 线程只会让按钮灰着、玩家不知道在等什么。失败/取消都把_dir 收干净，
 /// **基座不删**（那是跟别的实例共用的只读目录）。
+#[allow(clippy::too_many_arguments)]
 fn run_overlay(
     host: Arc<LauncherHost>,
     task_id: String,
