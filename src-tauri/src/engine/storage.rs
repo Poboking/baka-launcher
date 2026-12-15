@@ -206,6 +206,16 @@ pub fn resolve(config_root: &Path) -> LauncherResult<ResolvedRoot> {
 
     let pointer = config_root.join(STORAGE_FILE);
     if let Some(config) = store::read_json::<StorageConfig>(&pointer, "数据目录")? {
+        // 未来版本指针不能当当前配置使用：它可能指向本机不认识的根布局，静默接受会把
+        // 玩家数据当空库；明确拒绝启动，且绝不回写降级。
+        if config.schema_version > STORAGE_SCHEMA_VERSION {
+            return Err(unsupported_schema(
+                "数据目录指针",
+                &pointer,
+                config.schema_version,
+                STORAGE_SCHEMA_VERSION,
+            ));
+        }
         let data_root = validate_absolute_root(&config.data_root)?;
         // 旧指针只缺 `chosenByUser`，原地升版；不重写数据根，也不把玩家选择误判成自动。
         if config.schema_version < STORAGE_SCHEMA_VERSION {
@@ -244,6 +254,16 @@ fn recover_migration(config_root: &Path) -> LauncherResult<Option<StorageRecover
         set_recovery(None);
         return Ok(None);
     };
+    // 未来台账的 from/to/entries 形状本机无法证明：误判成「已提交」会删台账，误判成
+    // 「未完成」会按未知条目回滚。fail-closed，不自动提交也不自动回滚。
+    if journal.schema_version > STORAGE_SCHEMA_VERSION {
+        return Err(unsupported_schema(
+            "迁移台账",
+            &journal_path,
+            journal.schema_version,
+            STORAGE_SCHEMA_VERSION,
+        ));
+    }
     let pointer = store::read_json::<StorageConfig>(&config_root.join(STORAGE_FILE), "数据目录")?
         .map(|config| PathBuf::from(config.data_root));
     if pointer
@@ -278,6 +298,20 @@ fn recover_migration(config_root: &Path) -> LauncherResult<Option<StorageRecover
         return Ok(Some(recovery));
     }
     Err(internal("上次数据迁移未完成，自动回滚失败").detail(problems.join("；")))
+}
+
+/// 未来版本持久化对象的统一拒绝：稳定错误码 + 路径/版本细节，不把未来数据当默认值。
+fn unsupported_schema(what: &str, path: &Path, found: u32, supported: u32) -> LauncherErrorDto {
+    LauncherErrorDto::new(
+        ErrorCode::SchemaUnsupported,
+        format!("{what}版本高于本应用支持的版本，请升级应用"),
+    )
+    .detail(format!(
+        "{}：schemaVersion={}（本机支持 {}）",
+        path.display(),
+        found,
+        supported
+    ))
 }
 
 fn write_pointer(config_root: &Path, data_root: &Path, chosen_by_user: bool) -> LauncherResult<()> {
@@ -1020,6 +1054,62 @@ mod tests {
             .expect("指针必须存在");
         assert_eq!(upgraded.schema_version, STORAGE_SCHEMA_VERSION);
         assert!(upgraded.chosen_by_user, "玩家选择不能被升版抹掉");
+    }
+
+    /// 风险：未来版本 storage.json 被静默接受，启动器按未知指针选根，可能把玩家数据当空库。
+    #[test]
+    fn future_storage_pointer_is_rejected_and_not_downgraded() {
+        let _state = state_guard();
+        let app = TestDir::new("storage-future-pointer");
+        let config = app.join("launcher");
+        let data = app.join("data");
+        std::fs::create_dir_all(&config).expect("建配置根");
+        std::fs::create_dir_all(&data).expect("建数据根");
+        store::write_json(
+            &config.join(STORAGE_FILE),
+            &StorageConfig {
+                schema_version: STORAGE_SCHEMA_VERSION + 1,
+                data_root: data.to_string_lossy().to_string(),
+                chosen_by_user: true,
+            },
+        )
+        .expect("写未来指针");
+
+        let err = match resolve(&config) {
+            Ok(_) => panic!("未来指针必须拒绝启动"),
+            Err(err) => err,
+        };
+        assert_eq!(err.code.as_str(), ErrorCode::SchemaUnsupported.as_str());
+        // 拒绝时不得回写降级，未来文件原文保留。
+        let raw = std::fs::read_to_string(config.join(STORAGE_FILE)).expect("指针仍在");
+        assert!(raw.contains(&format!("\"schemaVersion\": {}", STORAGE_SCHEMA_VERSION + 1)));
+    }
+
+    /// 风险：未来迁移台账被误判成「已提交」删台账，或按未知条目自动回滚搬动数据根。
+    #[test]
+    fn future_migration_journal_is_rejected_before_commit_or_rollback() {
+        let _state = state_guard();
+        let app = TestDir::new("storage-future-journal");
+        let config = app.join("launcher");
+        std::fs::create_dir_all(&config).expect("建配置根");
+        let target = app.join("moved");
+        let journal = MigrationJournal {
+            schema_version: STORAGE_SCHEMA_VERSION + 1,
+            from: config.to_string_lossy().to_string(),
+            to: target.to_string_lossy().to_string(),
+            entries: vec!["instances".to_string()],
+        };
+        store::write_json(&config.join(MIGRATION_FILE), &journal).expect("写未来台账");
+
+        let err = match resolve(&config) {
+            Ok(_) => panic!("未来台账必须拒绝"),
+            Err(err) => err,
+        };
+        assert_eq!(err.code.as_str(), ErrorCode::SchemaUnsupported.as_str());
+        assert!(
+            config.join(MIGRATION_FILE).exists(),
+            "台账不得被删除或自动回滚"
+        );
     }
 
     /// 风险：库页每次挂载都重扫 5 GB；或清理/迁移之后仍拿旧读数。
