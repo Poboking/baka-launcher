@@ -206,8 +206,23 @@ pub struct GameLogDto {
     pub truncated: bool,
 }
 
-/// 游戏日志只回尾部这么多：单次 IPC 预算 256 KB，留足余量。
+/// 游戏日志只回尾部这么多原始字节：单次 IPC 预算 256 KB，留足余量。
 const GAME_LOG_MAX_BYTES: u64 = 192 * 1024;
+/// 解码后文本的 UTF-8 字节上限。GBK/SJIS 双字节解码会膨胀到 3 字节/字符，
+/// 只按原始字节截断会让 JSON 响应越过 256 KB IPC 预算（实测 192 KB GBK → 295 KB）。
+const GAME_LOG_MAX_TEXT_BYTES: usize = 192 * 1024;
+
+/// 保留尾部（最新日志）并在字符边界截断；返回 `(文本, 是否被截)`。
+fn cap_tail_text(text: String, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text, false);
+    }
+    let mut start = text.len() - max_bytes;
+    while start < text.len() && !text.is_char_boundary(start) {
+        start += 1;
+    }
+    (text[start..].to_string(), true)
+}
 
 /// 读实例游戏根下**最近改动**的那个顶层 `*.log`。没有就 `None`（不报错）。
 pub fn game_log(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<Option<GameLogDto>> {
@@ -249,14 +264,16 @@ pub fn game_log(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<O
     // 游戏日志与会话日志走同一套单源解码（实例声明 → 严格 UTF-8 → GB18030），
     // 否则 eratw 的 GBK/SJIS 战报在面板里全是替换符。
     let hint = encoding_hint_of(&instance);
+    let decoded = decode_tail(&raw, hint.as_deref());
+    let (text, decoded_truncated) = cap_tail_text(decoded, GAME_LOG_MAX_TEXT_BYTES);
     Ok(Some(GameLogDto {
         name: path
             .file_name()
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default(),
         bytes,
-        text: decode_tail(&raw, hint.as_deref()),
-        truncated,
+        text,
+        truncated: truncated || decoded_truncated,
     }))
 }
 
@@ -760,4 +777,25 @@ fn emit_chunk(
             "text": text,
         }),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cap_tail_text;
+
+    // 风险：GBK 解码膨胀后按字节硬切会落在多字节字符中间，panic 或产出乱码；
+    // 截断必须保留尾部（最新日志）并落在字符边界。
+    #[test]
+    fn cap_tail_text_keeps_tail_on_char_boundary() {
+        let full = "测试日志".repeat(100); // 每字符 3 字节 UTF-8
+        let (text, truncated) = cap_tail_text(full.clone(), 100);
+        assert!(truncated);
+        assert!(text.len() <= 100 + 3);
+        assert!(text.is_char_boundary(text.len()));
+        assert!(full.ends_with(&text));
+
+        let (same, flagged) = cap_tail_text("短文本".to_string(), 1024);
+        assert_eq!(same, "短文本");
+        assert!(!flagged);
+    }
 }
