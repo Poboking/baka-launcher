@@ -253,6 +253,8 @@ export interface Changelog {
   headDay: string | null;
   /** 这个实例装的是哪颗 commit；null = 没装过 / 来源记录里没有 commit。 */
   installedSha: string | null;
+  /** 这颗 commit 来自哪条渠道；发布版与开发分支不是同一条线，不能跨分支算落后。 */
+  installedChannel: 'stable' | 'dev' | null;
   /** 已装 commit 之后的新提交条数。 */
   behind: number;
   /** 已装 commit 不在最近这批里，`behind` 只是下限。 */

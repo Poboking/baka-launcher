@@ -30,6 +30,10 @@ async function openExternal(url: string) {
   }
 }
 
+/**
+ * 一行改动：类型已经在分组标题上说过一遍，这里只留 scope、正文和日期。
+ * 整行是一个按钮 —— 玩家不信摘要时，一步就能到上游提交页。
+ */
 function Row({ item }: { item: ChangelogItem }) {
   return (
     <li className="changelog-row">
@@ -38,7 +42,6 @@ function Row({ item }: { item: ChangelogItem }) {
         onClick={() => void openExternal(item.url)}
         title={f(copy.changelog.openCommit, { sha: item.short })}
       >
-        <span className={`changelog-kind is-${item.kind}`}>{copy.changelog.kind[item.kind]}</span>
         <span className="changelog-text">
           {item.scope && <span className="changelog-scope">{item.scope}</span>}
           {item.text}
@@ -110,7 +113,7 @@ export default function ChangelogDialog({
         <div className="changelog-meta">
           <span className="channel-pill is-dev mono">{report.branch}</span>
           {report.headDay && (
-            <span className="muted">{f(copy.changelog.head, { day: report.headDay })}</span>
+            <span className="muted">{f(copy.changelog.head, { day: report.headDay.slice(5) })}</span>
           )}
           <button
             className="button ghost tiny"
@@ -124,24 +127,26 @@ export default function ChangelogDialog({
       {loading && !report && <p className="install-note">{copy.changelog.loading}</p>}
 
       {failure && !report && (
-        <div className="warn-line">
-          <span>{failure}</span>
-          <button className="button tiny ghost" onClick={() => void load(true)}>
-            {copy.actions.retry}
-          </button>
+        <div className="warn-line" title={failure}>
+          <span>{copy.changelog.failed}</span>
         </div>
       )}
 
       {report && (
         <>
-          {/* 先说结论：装过就给「落后几条」，没装过就说「下面是最近的改动」。 */}
+          {/* 先说结论：装过开发版就给「落后几条」；装的是发布版就说明两条线不可比；
+              没装过就说「下面是最近的改动」。 */}
           <p className="changelog-verdict">
             {report.installedSha === null ? (
               <span className="muted">{copy.changelog.never}</span>
+            ) : report.installedChannel === 'stable' ? (
+              <span className="muted">
+                {f(copy.changelog.stableLine, { short: report.installedSha.slice(0, 8) })}
+              </span>
             ) : report.behind === 0 ? (
               <span className="ok">{copy.changelog.latest}</span>
             ) : (
-              <span className="bad">
+              <span className="changelog-new">
                 {f(report.truncated ? copy.changelog.behindMany : copy.changelog.behind, {
                   short: report.installedSha.slice(0, 8),
                   count: report.behind,

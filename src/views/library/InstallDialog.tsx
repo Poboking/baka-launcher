@@ -16,7 +16,7 @@ import Modal from '../../components/Modal';
 import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
 import { eraDefinition, eraProfile, eraRequest, recommendedCandidate } from '../../lib/era';
-import { formatBytes, formatDate } from '../../lib/format';
+import { formatBytes } from '../../lib/format';
 import { refreshLibrary, refreshTasks, reportError, reportFrom, useTasks } from '../../store/launcher';
 import ChangelogDialog from './ChangelogDialog';
 
@@ -436,7 +436,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                   <span className="channel-note">
                     {entry.updatedAt
                       ? f(copy.install.channel.stableHint, {
-                          day: formatDate(entry.updatedAt),
+                          day: entry.updatedAt.slice(5, 10),
                         })
                       : copy.install.channel.stableNoDay}
                   </span>
@@ -453,7 +453,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                   </span>
                   <span className="channel-note">
                     {dev.headDay
-                      ? f(copy.install.channel.devHint, { day: formatDate(dev.headDay) })
+                      ? f(copy.install.channel.devHint, { day: dev.headDay.slice(5, 10) })
                       : copy.install.channel.devNoDay}
                   </span>
                 </button>

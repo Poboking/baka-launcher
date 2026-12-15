@@ -395,6 +395,14 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
         downloadUrl: 'https://cdn.erag.eu.org/eraTheWorld-snake.zip',
         sha1: '0000000000000000000000000000000000000000',
         commitUrl: null,
+        // 夹具：蛇版带开发通道，安装页的渠道开关与汇报入口才有得看。
+        dev: {
+          provider: 'gitlab',
+          repo: 'era-games-zh/touhou/eratw-sub-modding',
+          branch: 'develop',
+          headSha: '4028ae41ee386264bd073ac11c31d0dcc75a70e5',
+          headDay: '2026-12-14',
+        },
       },
       {
         id: 'eratohoK',
@@ -424,6 +432,46 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     cancellable: true,
   }),
   launcher_task_cancel: () => null,
+  /** 更新汇报夹具：三类改动 + 一条维护性提交，分组与折叠都有得看。 */
+  launcher_changelog_sources: () => ['eraTheWorld-snake'],
+  /** 本体更新结论：指向同一个蛇版条目，详情页的「更新汇报」入口才有得点。 */
+  launcher_instance_check_update: () => ({
+    state: 'update_available',
+    entryId: 'eraTheWorld-snake',
+    entryName: 'eraThe World',
+    installedAt: ISO,
+    latestUpdatedAt: '2026-12-14T00:00:00Z',
+    confidence: 'recorded',
+    inferred: false,
+    reason: null,
+    action: null,
+    evidence: [],
+  }),
+  launcher_changelog_entry: () => ({
+    schemaVersion: 1,
+    entryId: 'eraTheWorld-snake',
+    entryName: 'eraThe World',
+    provider: 'gitlab',
+    repo: 'era-games-zh/touhou/eratw-sub-modding',
+    branch: 'develop',
+    sourceUrl: 'https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/commits/develop',
+    headSha: '4028ae41ee386264bd073ac11c31d0dcc75a70e5',
+    headDay: '2026-12-14',
+    installedSha: '9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293',
+    installedChannel: 'dev',
+    behind: 3,
+    truncated: false,
+    muted: 2,
+    fetchedAt: ISO,
+    items: [
+      { sha: '4028ae41ee386264bd073ac11c31d0dcc75a70e5', short: '4028ae41', kind: 'feature', scope: '口上', text: 'A5/A6 补回移植遗漏定义', day: '2026-12-14', url: '#', meta: false },
+      { sha: '1111111111111111111111111111111111111111', short: '11111111', kind: 'fix', scope: '赌场', text: '骰子上界与单独对局败北分支修正', day: '2026-12-13', url: '#', meta: false },
+      { sha: '2222222222222222222222222222222222222222', short: '22222222', kind: 'polish', scope: '立绘', text: '宽图动作号改由 SELECTCOM 映射', day: '2026-12-12', url: '#', meta: false },
+      { sha: '3333333333333333333333333333333333333333', short: '33333333', kind: 'other', scope: null, text: '人设增加到 k135', day: '2026-12-11', url: '#', meta: false },
+      { sha: '4444444444444444444444444444444444444444', short: '44444444', kind: 'other', scope: null, text: '更新版本号并补充说明', day: '2026-12-10', url: '#', meta: true },
+      { sha: '5555555555555555555555555555555555555555', short: '55555555', kind: 'other', scope: '工具', text: '口上模板风格审计', day: '2026-12-10', url: '#', meta: true },
+    ],
+  }),
   /** 假宿主没有窗口可上色；列进来是为了不触发「未覆盖命令」告警。 */
   launcher_window_background: () => null,
   /** 窗口形态：真宿主按 Win32 事实回，假宿主回自己那份可变状态。 */

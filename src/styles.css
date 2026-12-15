@@ -2706,6 +2706,12 @@ body {
   font-size: var(--text-md);
 }
 
+/* 有新改动不是坏消息，用强调色而不是告警色 —— 红色会让人以为装坏了什么。 */
+.changelog-new {
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
 .changelog-groups {
   display: flex;
   flex-direction: column;
@@ -2745,7 +2751,7 @@ body {
 
 .changelog-link {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
   gap: var(--space-3);
   width: 100%;
