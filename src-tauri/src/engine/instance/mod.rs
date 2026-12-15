@@ -313,6 +313,12 @@ pub(crate) fn copy_own_files(from: &std::path::Path, to: &std::path::Path) -> La
                 std::fs::create_dir_all(parent)
                     .map_err(|err| crate::core::error::io_failure("创建副本目录", parent, &err))?;
             }
+            // 覆盖前必须先 unlink：新 overlay 已用基座硬链铺好，target 可能就是基座硬链，
+            // 直接 fs::copy 会原地写穿共享基座（波及同一 base 的所有实例）。
+            if target.exists() || target.is_symlink() {
+                std::fs::remove_file(&target)
+                    .map_err(|err| crate::core::error::io_failure("断开副本目标硬链接", &target, &err))?;
+            }
             std::fs::copy(&source_path, &target)
                 .map_err(|err| crate::core::error::io_failure("复制实例自有文件", &source_path, &err))?;
         }
@@ -322,4 +328,40 @@ pub(crate) fn copy_own_files(from: &std::path::Path, to: &std::path::Path) -> La
         return Ok(());
     }
     walk(from, from, to, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 风险：复制实例时新 overlay 已用基座硬链铺好，copy_own_files 若直接 fs::copy
+    // 覆盖已存在的硬链目标，会把源实例的自有内容写穿到共享基座（波及同一 base 的所有实例）。
+    #[test]
+    fn copy_own_files_unlinks_base_hardlink_before_overwrite() {
+        let tmp = tempfile::tempdir().expect("临时目录");
+        let root = tmp.path();
+        let base = root.join("base");
+        let source_overlay = root.join("source-overlay");
+        let new_overlay = root.join("new-overlay");
+        std::fs::create_dir_all(base.join("ERB")).unwrap();
+        std::fs::create_dir_all(source_overlay.join("ERB")).unwrap();
+        std::fs::create_dir_all(new_overlay.join("ERB")).unwrap();
+
+        // 基座原文件；副本物化后同路径是指向它的硬链。
+        let base_file = base.join("ERB/ALTER.ERB");
+        std::fs::write(&base_file, b"BASE-ORIGINAL").unwrap();
+        let new_target = new_overlay.join("ERB/ALTER.ERB");
+        std::fs::hard_link(&base_file, &new_target).unwrap();
+
+        // 源实例里该文件是被内容包替换的独立版本（长度不同，必进复制分支）。
+        let source_file = source_overlay.join("ERB/ALTER.ERB");
+        std::fs::write(&source_file, b"OWN-PAYLOAD-LONGER-CONTENT").unwrap();
+
+        copy_own_files(&source_overlay, &new_overlay).expect("复制实例自有文件");
+
+        // 副本拿到源实例内容。
+        assert_eq!(std::fs::read(&new_target).unwrap(), b"OWN-PAYLOAD-LONGER-CONTENT");
+        // 基座必须原样：覆盖前已 unlink，写入落在新 inode，没有写穿共享基座。
+        assert_eq!(std::fs::read(&base_file).unwrap(), b"BASE-ORIGINAL");
+    }
 }
