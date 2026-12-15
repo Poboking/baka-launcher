@@ -5,6 +5,40 @@
 
 use std::path::Path;
 
+/// Windows 长路径安全前缀（`\\?\`）：给走裸 Win32 API 的调用补 verbatim 前缀。
+///
+/// 为什么需要：`std::fs` 在 Windows 上内部自行处理长路径，但 [`link_count`] 直接调
+/// `CreateFileW`，吃不到这层；数据根/overlay 总路径超过 MAX_PATH 时裸调用失败，
+/// 调用方会把 `None` 误当成「不是硬链接」，静默跳过拆链自愈与占用统计。
+///
+/// 规则：已带 `\\?\` 前缀原样返回；`\\.\` 设备路径原样返回；UNC `\\server\share`
+/// 转 `\\?\UNC\server\share`；绝对 DOS 路径 `C:\...` 加 `\\?\`；相对路径原样返回
+/// （裸 API 的相对路径本就相对 cwd，加前缀反而非法）。调用方须传入已规范化、
+/// 不含 `.`/`..` 段的绝对路径——`\\?\` 不做段归一化。
+///
+/// 前缀会关闭 Win32 对 `/` 的斜杠归一化，所以先把 `/` 统一成 `\`；否则 zip 条目
+/// 风格的混合分隔符（`dir/file`）加前缀后会被裸 API 判为 os error 123。
+#[cfg(windows)]
+pub fn verbatim(path: &Path) -> std::path::PathBuf {
+    let text = path.as_os_str().to_string_lossy();
+    let normalized = text.replace('/', r"\");
+    if normalized.starts_with(r"\\?\") || normalized.starts_with(r"\\.\") {
+        return std::path::PathBuf::from(normalized);
+    }
+    if let Some(rest) = normalized.strip_prefix(r"\\") {
+        return std::path::PathBuf::from(format!(r"\\?\UNC\{rest}"));
+    }
+    if path.is_absolute() {
+        return std::path::PathBuf::from(format!(r"\\?\{normalized}"));
+    }
+    path.to_path_buf()
+}
+
+#[cfg(not(windows))]
+pub fn verbatim(path: &Path) -> std::path::PathBuf {
+    path.to_path_buf()
+}
+
 #[cfg(windows)]
 pub fn link_count(path: &Path) -> Option<u32> {
     use std::os::windows::ffi::OsStrExt;
@@ -15,7 +49,7 @@ pub fn link_count(path: &Path) -> Option<u32> {
         FILE_SHARE_WRITE, OPEN_EXISTING,
     };
 
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let mut wide: Vec<u16> = verbatim(path).as_os_str().encode_wide().collect();
     wide.push(0);
     unsafe {
         let handle = CreateFileW(
@@ -41,6 +75,69 @@ pub fn link_count(path: &Path) -> Option<u32> {
 pub fn link_count(path: &Path) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path).ok().map(|meta| meta.nlink() as u32)
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    // 风险：link_count 走裸 CreateFileW，吃不到 std 内部 verbatim 处理；
+    // 数据根/overlay 总路径超过 MAX_PATH 时裸 API 失败返回 None，调用方
+    // unwrap_or(0/1) 会把硬链接误判成「非硬链接」，静默跳过拆链自愈与占用统计。
+    #[test]
+    fn link_count_reports_long_path_hardlink() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!("baka-w69-longpath-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        // 用 std 建出总长度 > 260 的目录链（std 内部加 verbatim 前缀）。
+        let mut dir = base.clone();
+        let seg = "seg0123456789abcdef";
+        while dir.to_string_lossy().len() + 1 + seg.len() + 8 < 280 {
+            dir = dir.join(seg);
+        }
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("long-file.txt");
+        fs::write(&file, b"w69").unwrap();
+        let link = dir.join("long-link.txt");
+        fs::hard_link(&file, &link).unwrap();
+
+        assert!(
+            file.to_string_lossy().len() > 260,
+            "夹具路径必须真实越界，实际 {} 字符",
+            file.to_string_lossy().len()
+        );
+        assert_eq!(link_count(&file), Some(2));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // 风险：前缀加错（重复前缀 / UNC 变形 / 设备路径被改 / 相对路径误加）会让裸 API 直接失败。
+    #[test]
+    fn verbatim_prefix_rules() {
+        assert_eq!(verbatim(Path::new(r"C:\a\b")).to_string_lossy(), r"\\?\C:\a\b");
+        assert_eq!(
+            verbatim(Path::new(r"\\server\share\a")).to_string_lossy(),
+            r"\\?\UNC\server\share\a"
+        );
+        assert_eq!(verbatim(Path::new(r"\\?\C:\a")).to_string_lossy(), r"\\?\C:\a");
+        assert_eq!(
+            verbatim(Path::new(r"\\?\UNC\s\a")).to_string_lossy(),
+            r"\\?\UNC\s\a"
+        );
+        assert_eq!(verbatim(Path::new(r"\\.\D:")).to_string_lossy(), r"\\.\D:");
+        assert_eq!(verbatim(Path::new(r"rel\a")).to_string_lossy(), r"rel\a");
+        // 风险：`\\?\` 关闭斜杠归一化，混合分隔符不加转换会让裸 API 报 os error 123。
+        assert_eq!(verbatim(Path::new(r"C:\a/b")).to_string_lossy(), r"\\?\C:\a\b");
+        assert_eq!(
+            verbatim(Path::new(r"//server/share/a")).to_string_lossy(),
+            r"\\?\UNC\server\share\a"
+        );
+    }
 }
 
 /// 首次选址时固态盘的最低余量：era 实例典型 2–6 GB（eratw 一份 overlay 1.8 万文件），

@@ -41,7 +41,13 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> LauncherResult<()> {
         .ok_or_else(|| internal("写盘目标没有父目录").detail(path.display().to_string()))?;
     std::fs::create_dir_all(parent).map_err(|e| io_failure("创建目录", parent, &e))?;
 
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+    // tempfile 的 persist 在 Windows 走裸 MoveFileExW/SetFileAttributesW，不吃 std 的
+    // verbatim 处理；数据根/实例路径超 MAX_PATH 时临时文件建得成、替换却 os error 3。
+    // 临时目录与目标都补前缀，保证 persist 的 old/new 两条裸 API 路径都安全。
+    let parent_v = crate::platform::fs::verbatim(parent);
+    let target_v = crate::platform::fs::verbatim(path);
+
+    let mut tmp = tempfile::NamedTempFile::new_in(&parent_v)
         .map_err(|e| io_failure("创建临时文件", parent, &e))?;
     let write_result = (|| -> std::io::Result<()> {
         tmp.write_all(bytes)?;
@@ -57,7 +63,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> LauncherResult<()> {
 
     let mut last_err = None;
     for _ in 0..5 {
-        match tmp.persist(path) {
+        match tmp.persist(&target_v) {
             Ok(_) => return Ok(()),
             Err(err) => {
                 last_err = Some(err.error);
@@ -66,7 +72,7 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> LauncherResult<()> {
             }
         }
     }
-    let tmp_path = tmp.path().to_path_buf();
+    let tmp_path = crate::platform::fs::normalize_root(tmp.path());
     drop(tmp);
     Err(io_failure(
         "替换目标文件",
@@ -686,5 +692,42 @@ pub fn lock_is_stale(lock: &StoredLock) -> bool {
             // 记录里没有时间戳（旧版本写的锁）：只认 pid 存活与否
             None => false,
         },
+    }
+}
+
+#[cfg(all(test, windows))]
+mod long_path_tests {
+    use super::*;
+
+    // 风险：atomic_write 经 tempfile persist（裸 MoveFileExW/SetFileAttributesW）替换目标，
+    // 数据根/实例目录总路径超 MAX_PATH 时临时文件建得成、替换却 os error 3，实例清单等
+    // 权威 JSON 静默落盘失败。atomic_write 必须在真实越界路径下成功且逐字节一致。
+    #[test]
+    fn atomic_write_succeeds_beyond_max_path() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let base = std::env::temp_dir().join(format!("baka-w69-aw-{}-{nanos}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+
+        let mut dir = base.clone();
+        let seg = "seg0123456789abcdef";
+        while dir.to_string_lossy().len() < 250 {
+            dir = dir.join(seg);
+        }
+        let target = dir.join("instance.json");
+        assert!(
+            target.to_string_lossy().len() > 260,
+            "夹具目标必须真实越界，实际 {} 字符",
+            target.to_string_lossy().len()
+        );
+
+        let payload = b"{\"name\":\"w69-long-path\"}";
+        atomic_write(&target, payload).expect("长路径 atomic_write 必须成功");
+        let read_back = std::fs::read(&target).expect("长路径目标必须可读回");
+        assert_eq!(read_back, payload);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

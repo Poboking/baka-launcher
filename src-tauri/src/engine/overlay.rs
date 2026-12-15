@@ -260,13 +260,16 @@ pub fn detach_linked_files(
             }
             // 先把内容落进同目录的新文件，再断链、改名顶上：
             // 中途失败时原链接还在，存档不会凭空消失。
-            let tmp = tempfile::NamedTempFile::new_in(&dir)
+            // persist 走裸 Win32，长 overlay 路径下需 verbatim 前缀，否则 os error 3。
+            let dir_v = crate::platform::fs::verbatim(&dir);
+            let path_v = crate::platform::fs::verbatim(path);
+            let tmp = tempfile::NamedTempFile::new_in(&dir_v)
                 .map_err(|err| io_failure("创建拆链临时文件", &dir, &err))?;
             std::fs::copy(path, tmp.path())
                 .map_err(|err| io_failure("复制 overlay 存档文件", path, &err))?;
             std::fs::remove_file(path)
                 .map_err(|err| io_failure("拆开 overlay 存档文件", path, &err))?;
-            tmp.persist(path)
+            tmp.persist(&path_v)
                 .map_err(|err| io_failure("替换 overlay 存档文件", path, &err.error))?;
             detached += 1;
         }
