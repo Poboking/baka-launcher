@@ -1261,3 +1261,143 @@ fn plan_rejects_tampered_payload() {
         err.message
     );
 }
+
+/* ------------------------------- 依赖 / 冲突契约 ------------------------------- */
+
+/// 造一只带 requires/conflicts 的包（版本与载荷固定，便于断言版本约束）。
+fn make_dep_pack(
+    dir: &TestDir,
+    pack_id: &str,
+    version: &str,
+    requires: &[(&str, &str)],
+    conflicts: &[&str],
+) -> PathBuf {
+    // 每包独立载荷路径，避免两个包写同一文件触发 other-pack 冲突，干扰依赖守卫断言。
+    // 清单 path 相对内容根；zip 条目名 = 根 id + "/" + path。
+    let file_path = format!("{pack_id}.txt");
+    let payload = format!("{pack_id}\n").into_bytes();
+    let manifest = json!({
+        "schemaVersion": 1,
+        "id": pack_id,
+        "name": format!("测试包 {pack_id}"),
+        "version": version,
+        "kind": "script",
+        "gameId": "test-game",
+        "files": [{
+            "rootId": "data",
+            "path": file_path,
+            "sha256": trust::sha256_bytes(&payload),
+            "size": payload.len() as u64,
+        }],
+        "loadOrder": 0,
+        "requires": requires.iter().map(|(id, range)| json!({"id": id, "version": range})).collect::<Vec<_>>(),
+        "conflicts": conflicts,
+    });
+    let entries = vec![
+        ("pack.json".to_string(), serde_json::to_vec_pretty(&manifest).expect("清单序列化")),
+        (format!("data/{file_path}"), payload),
+    ];
+    let path = dir.join(&format!("{pack_id}.zip"));
+    write_zip(&path, &entries);
+    path
+}
+
+fn install_pack_ok(host: &Arc<LauncherHost>, instance_id: &str, archive: &Path) {
+    let plan = content::plan(host, instance_id, &archive.to_string_lossy(), None).expect("预检");
+    content::apply(host, &plan.plan_id, None).expect("应用必须成功");
+}
+
+/// 风险：依赖版本约束（^2.0.0 vs 实装 1.0.0）被静默放行，装出运行期残缺组合。
+#[test]
+fn content_dependency_version_mismatch_blocks_apply() {
+    let dir = TestDir::new("dep-version");
+    let host = test_host(dir.path());
+    copy_instance(&host, &dir, "inst-depv");
+    let base = make_dep_pack(&dir, "depv-b", "1.0.0", &[], &[]);
+    install_pack_ok(&host, "inst-depv", &base);
+
+    let app = make_dep_pack(&dir, "depv-a", "1.0.0", &[("depv-b", "^2.0.0")], &[]);
+    let plan = content::plan(&host, "inst-depv", &app.to_string_lossy(), None).expect("预检");
+    assert!(
+        !plan.missing_requirements.is_empty(),
+        "版本不满足必须进 missingRequirements"
+    );
+    let err = content::apply(&host, &plan.plan_id, None).expect_err("apply 必须兜底拒绝");
+    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+}
+
+/// 风险：依赖版本约束为 `*`/空时被当成“可缺失”，依赖包未装也被静默装成功（w63 C1）。
+#[test]
+fn content_missing_dependency_with_wildcard_blocks_apply() {
+    let dir = TestDir::new("dep-missing-wildcard");
+    let host = test_host(dir.path());
+    copy_instance(&host, &dir, "inst-depmiss");
+    // 不安装 depmiss-b；A 以任意版本依赖它。
+    let app = make_dep_pack(&dir, "depmiss-a", "1.0.0", &[("depmiss-b", "*")], &[]);
+    let plan = content::plan(&host, "inst-depmiss", &app.to_string_lossy(), None).expect("预检");
+    assert!(
+        !plan.missing_requirements.is_empty(),
+        "依赖未安装（含 * 约束）必须进 missingRequirements"
+    );
+    let err = content::apply(&host, &plan.plan_id, None).expect_err("apply 必须兜底拒绝");
+    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+}
+
+/// 风险：自依赖被静默跳过并装成功，形成永远解不开的环。
+#[test]
+fn content_self_dependency_is_rejected() {
+    let dir = TestDir::new("dep-self");
+    let host = test_host(dir.path());
+    copy_instance(&host, &dir, "inst-depself");
+    let pack = make_dep_pack(&dir, "depself-a", "1.0.0", &[("depself-a", "*")], &[]);
+    let err = content::plan(&host, "inst-depself", &pack.to_string_lossy(), None)
+        .expect_err("自依赖必须在预检拒绝");
+    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+    assert!(err.message.contains("自身"), "{}", err.message);
+}
+
+/// 风险：被依赖的包被卸载后，依赖方成为缺件；必须先给确定指引。
+#[test]
+fn uninstall_dependency_blocked_while_dependent_installed() {
+    let dir = TestDir::new("dep-uninstall");
+    let host = test_host(dir.path());
+    copy_instance(&host, &dir, "inst-depu");
+    let base = make_dep_pack(&dir, "depu-b", "1.0.0", &[], &[]);
+    install_pack_ok(&host, "inst-depu", &base);
+    let app = make_dep_pack(&dir, "depu-a", "1.0.0", &[("depu-b", "*")], &[]);
+    install_pack_ok(&host, "inst-depu", &app);
+
+    let err = content::uninstall(&host, "inst-depu", "depu-b", None)
+        .expect_err("被依赖的 B 卸载必须拒绝");
+    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+    assert!(err.message.contains("依赖"), "{}", err.message);
+
+    content::uninstall(&host, "inst-depu", "depu-a", None).expect("先卸载依赖方 A");
+    content::uninstall(&host, "inst-depu", "depu-b", None).expect("再卸载 B");
+}
+
+/// 风险：停用被启用包依赖的包、启用依赖未启用的包，会留下启动期残缺组合；状态机必须双向拦。
+#[test]
+fn disable_and_enable_dependency_guard_state_machine() {
+    let dir = TestDir::new("dep-toggle");
+    let host = test_host(dir.path());
+    copy_instance(&host, &dir, "inst-depd");
+    let base = make_dep_pack(&dir, "depd-b", "1.0.0", &[], &[]);
+    install_pack_ok(&host, "inst-depd", &base);
+    let app = make_dep_pack(&dir, "depd-a", "1.0.0", &[("depd-b", "*")], &[]);
+    install_pack_ok(&host, "inst-depd", &app);
+
+    let err = content::set_enabled(&host, "inst-depd", "depd-b", false)
+        .expect_err("A 启用时停用 B 必须拒绝");
+    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+
+    content::set_enabled(&host, "inst-depd", "depd-a", false).expect("先停用 A");
+    content::set_enabled(&host, "inst-depd", "depd-b", false).expect("A 已停，B 可停");
+
+    let err = content::set_enabled(&host, "inst-depd", "depd-a", true)
+        .expect_err("B 未启用时启用 A 必须拒绝");
+    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+
+    content::set_enabled(&host, "inst-depd", "depd-b", true).expect("先启用 B");
+    content::set_enabled(&host, "inst-depd", "depd-a", true).expect("再启用 A");
+}

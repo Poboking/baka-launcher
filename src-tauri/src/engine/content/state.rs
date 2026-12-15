@@ -74,6 +74,40 @@ pub(super) fn load_manifest(
     )
 }
 
+/// 内容包依赖版本约束：空串/`*` 视为任意；其余按工坊同一套 semver 范围解析。
+///
+/// `Ok(())` 表示满足；`Err(原因)` 表示缺包、版本不满足或要求串无法解析。
+/// 已装版本号不是 semver 时按不满足处理——不能证明满足就不静默放行。
+pub(super) fn check_requirement_version(
+    requirement: &ManifestRequirementDto,
+    installed: Option<&PackManifestDto>,
+) -> Result<(), String> {
+    // 先确认依赖确实已装：`*`/空版本只表示“任意版本”，不表示“可以缺失”。
+    let Some(manifest) = installed else {
+        return Err(format!("缺少依赖包 {}", requirement.id));
+    };
+    let range_raw = requirement.version.trim();
+    if range_raw.is_empty() || range_raw == "*" {
+        return Ok(());
+    }
+    let Some(range) = crate::engine::workshop::resolve::VersionReq::parse(range_raw) else {
+        return Err(format!("依赖要求无法解析：{} {}", requirement.id, requirement.version));
+    };
+    let Some(version) = crate::engine::workshop::resolve::Version::parse(&manifest.version) else {
+        return Err(format!("{} 已装版本 {} 无法识别", requirement.id, manifest.version));
+    };
+    if range.matches(&version) {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} 已装 {}，不满足要求 {}",
+            requirement.id,
+            manifest.version,
+            range.raw()
+        ))
+    }
+}
+
 pub(super) fn load_installed(
     layout: &LauncherLayout,
     instance_id: &str,
@@ -480,20 +514,30 @@ fn scan_issues(
         }
     }
 
-    // 依赖缺失（按已装清单判；不启用也算"装了"——启停是另一个维度）
-    let installed: BTreeSet<String> = packs.iter().map(|pack| pack.pack_id.clone()).collect();
+    // 依赖缺失/版本不满足（按已装清单判；不启用也算"装了"——启停是另一个维度）
     for pack in packs {
         let Some(manifest) = pack.manifest.as_ref() else {
             continue;
         };
         for requirement in manifest.requires.iter().flatten() {
-            if !installed.contains(&requirement.id) {
+            if requirement.id == pack.pack_id {
                 issues.push(IssueDto {
                     pack_id: pack.pack_id.clone(),
                     code: "missing-dependency".to_string(),
                     path: None,
-                    message: format!("依赖缺失：需要 {} {}", requirement.id, requirement.version),
+                    message: format!("循环依赖：{} 依赖自身", pack.pack_id),
                 });
+                continue;
+            }
+            let dep = packs.iter().find(|p| p.pack_id == requirement.id);
+            match check_requirement_version(requirement, dep.and_then(|p| p.manifest.as_ref())) {
+                Ok(()) => {}
+                Err(reason) => issues.push(IssueDto {
+                    pack_id: pack.pack_id.clone(),
+                    code: "missing-dependency".to_string(),
+                    path: None,
+                    message: format!("依赖缺失：{reason}"),
+                }),
             }
         }
     }

@@ -8,6 +8,26 @@ use super::*;
 
 /* ------------------------------- 卸载 / 启停 / 排序 ------------------------------- */
 
+/// 反向依赖：清单里声明依赖 `target_id` 的其他已装包 id。
+/// `enabled_only` 时只算当前启用的包（停用守卫用）；卸载守卫看全部已装包。
+fn dependents_of(packs: &[InstalledPack], target_id: &str, enabled_only: bool) -> Vec<String> {
+    packs
+        .iter()
+        .filter(|p| p.pack_id != target_id)
+        .filter(|p| {
+            !enabled_only || p.state.as_ref().map(|s| s.enabled).unwrap_or(false)
+        })
+        .filter(|p| {
+            p.manifest
+                .as_ref()
+                .and_then(|m| m.requires.as_ref())
+                .map(|reqs| reqs.iter().any(|r| r.id == target_id))
+                .unwrap_or(false)
+        })
+        .map(|p| p.pack_id.clone())
+        .collect()
+}
+
 /// 把本包写过的文件撤下（**只动 ownership 里的**；与别的包同名的一律不碰）。
 /// 返回 (撤下的条数, 保留的说明行)。
 fn withdraw_files(
@@ -181,6 +201,16 @@ pub fn uninstall(
         LauncherErrorDto::new(ErrorCode::ContentBroken, "该内容包未安装，或安装记录已损坏")
             .detail(format!("packId={pack_id}"))
     })?;
+    // 被依赖守卫：还有别的包声明依赖它时，卸载会让依赖方缺件，先给确定指引。
+    let installed = load_installed(&layout, instance_id)?;
+    let dependents = dependents_of(&installed, pack_id, false);
+    if !dependents.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::PluginDependency,
+            "该内容包被其他包依赖，不能卸载",
+        )
+        .detail(format!("请先卸载依赖它的包：{}", dependents.join("、"))));
+    }
     // 定点事务：只快照 ownership 里列出的文件。整根快照要给 16k 个文件建硬链接
     // （155 s），卸一个 1 KB 的包也等两分半。
     let mut txn = transaction::Transaction::begin_scoped_sets(
@@ -319,6 +349,50 @@ pub fn set_enabled(
                 "enabled": enabled,
                 "changed": false,
             }));
+        }
+        // 依赖方向守卫：停用被启用包依赖的包、启用依赖未就绪的包，都给确定指引，
+        // 不把残缺组合留到启动（DESIGN §10.2：依赖在安装/启停前解析）。
+        if !enabled {
+            let dependents = dependents_of(&packs, pack_id, true);
+            if !dependents.is_empty() {
+                return Err(LauncherErrorDto::new(
+                    ErrorCode::PluginDependency,
+                    "该内容包正被启用的其他包依赖，不能停用",
+                )
+                .detail(format!("请先停用依赖它的包：{}", dependents.join("、"))));
+            }
+        } else if let Some(self_manifest) = packs
+            .iter()
+            .find(|p| p.pack_id == pack_id)
+            .and_then(|p| p.manifest.as_ref())
+        {
+            let mut blocked: Vec<String> = Vec::new();
+            for requirement in self_manifest.requires.iter().flatten() {
+                if requirement.id == pack_id {
+                    continue;
+                }
+                match packs.iter().find(|p| p.pack_id == requirement.id) {
+                    None => blocked.push(format!("{}（未安装）", requirement.id)),
+                    Some(dep) => {
+                        if !dep.state.as_ref().map(|s| s.enabled).unwrap_or(false) {
+                            blocked.push(format!("{}（未启用）", requirement.id));
+                        } else if let Some(dep_manifest) = dep.manifest.as_ref() {
+                            if let Err(reason) =
+                                check_requirement_version(requirement, Some(dep_manifest))
+                            {
+                                blocked.push(reason);
+                            }
+                        }
+                    }
+                }
+            }
+            if !blocked.is_empty() {
+                return Err(LauncherErrorDto::new(
+                    ErrorCode::PluginDependency,
+                    "启用前请先启用依赖包",
+                )
+                .detail(blocked.join("、")));
+            }
         }
         let payload = layout.pack_payload_dir(instance_id, pack_id)?;
         if enabled && !payload.is_dir() {

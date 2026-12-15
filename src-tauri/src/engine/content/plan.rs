@@ -341,8 +341,21 @@ fn build_plan(
     // 依赖 / 声明冲突（§10.2：命中即 abort，用户卸载冲突包后重试）
     let mut missing_requirements: Vec<String> = Vec::new();
     for requirement in manifest.requires.iter().flatten() {
-        if !installed_ids.contains(&requirement.id) && requirement.id != manifest.id {
-            missing_requirements.push(format!("{} {}", requirement.id, requirement.version));
+        // 自依赖就是环：直接拒，不进"缺依赖"列表（否则玩家永远装不上也看不懂）。
+        if requirement.id == manifest.id {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::PluginDependency,
+                "内容包不能依赖自身",
+            )
+            .detail(format!("packId={}", manifest.id)));
+        }
+        let installed_pack = packs.iter().find(|p| p.pack_id == requirement.id);
+        match check_requirement_version(
+            requirement,
+            installed_pack.and_then(|p| p.manifest.as_ref()),
+        ) {
+            Ok(()) => {}
+            Err(reason) => missing_requirements.push(reason),
         }
     }
     if let Some(declared) = manifest.conflicts.as_ref() {
