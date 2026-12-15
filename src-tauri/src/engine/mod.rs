@@ -19,6 +19,7 @@ pub mod changelog;
 pub mod content;
 pub mod display;
 pub mod download;
+pub mod execprobe;
 pub mod font_fallback;
 pub mod gc;
 pub mod install;

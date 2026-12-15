@@ -77,23 +77,14 @@ fn run_install(
     }
     dto.state = "running".to_string();
     dto.started_at = Some(iso_now());
-    // 需要内置引擎的条目第一步是备运行时，开头就报对阶段：否则任务中心先闪一条
-    // 「正在下载安装包 0/0」，玩家会以为下载已经开始了。
-    let engine_first = crate::engine::catalog::needs_engine(&entry);
+    // 阶段文案从第一步就是「正在下载安装包」：引擎改成随包内置之后，没有"先备运行时"
+    // 这一步了，先报「正在准备游戏程序」反而会让玩家以为下载还没开始。
     dto.progress = Some(TaskProgressDto {
         done: 0,
         total: 0,
         unit: "bytes".to_string(),
-        message: if engine_first {
-            "正在准备游戏程序".to_string()
-        } else {
-            "正在下载安装包".to_string()
-        },
-        message_key: if engine_first {
-            "installEngine".to_string()
-        } else {
-            "installDownloading".to_string()
-        },
+        message: "正在下载安装包".to_string(),
+        message_key: "installDownloading".to_string(),
     });
     store_task(&host, dto.clone());
 
@@ -126,28 +117,9 @@ fn run_install(
         }
         parts.sort_by_key(|part| part.into.is_some());
 
-        // 已知自带 .NET 壳启动器的条目：运行时**先于**游戏包就位。引擎拉不动时
-        // 一行游戏流量都不烧；缓存已完整时这段彻底静默，不会多出一个 0% 的条。
-        if crate::engine::catalog::needs_engine(&entry) {
-            let progress_task = Arc::new(Mutex::new(dto.clone()));
-            let progress_last = Mutex::new(std::time::Instant::now());
-            let progress_host = host.clone();
-            let progress = |done: u64, total: u64| {
-                report_bounded_progress(
-                    &progress_host,
-                    &progress_task,
-                    &progress_last,
-                    done,
-                    total,
-                    "installEngine",
-                    "正在准备游戏程序",
-                );
-            };
-            // 安装本来就要下引擎：先按 6h TTL 顺手刷新远端清单。无信任锚 / 网络失败 /
-            // 验签失败都只在内部 blog! 一行，继续用本地清单 ensure，绝不阻断安装。
-            let _ = crate::engine::runtime_pack::refresh_if_due(&host.layout, &cancel, false);
-            crate::engine::runtime_pack::ensure(&host.layout, &cancel, &progress)?;
-        }
+        // 引擎不在这里预下载：以前按一份人工白名单先拉 24 MB 通用引擎，包里自带引擎的
+        // 条目白烧流量，缺引擎的条目又被塞进蛇版引擎。现在改成"包解开、取证之后才知道
+        // 要不要引擎"，内置的那份 744 KB 落盘即到，见下面 `target_ok` 分支。
 
         let client = install::client()?;
         // 多包时进度是累计的：第 2 个包的 300 MB 不会让进度条从 100% 倒回 0。
@@ -238,12 +210,13 @@ fn run_install(
         emit_task(&host, &dto);
 
         let relative = profile.executable.relative_path.trim().to_string();
-        let target_ok = crate::engine::paths::resolve_relative(&root, &relative)
-            .map(|path| path.is_file())
-            .unwrap_or(false);
+        let target_ok = !relative.is_empty()
+            && crate::engine::paths::resolve_relative(&root, &relative)
+                .map(|path| path.is_file())
+                .unwrap_or(false);
         if !target_ok {
-            // 作者自带 .NET 壳启动器时，包里没有 `emuera*.exe`：不由玩家去凑 EOL 运行时，
-            // 直接注入我们缓存的那份通用引擎（壳文件原样留着，只是不再当启动目标）。
+            // 作者自带 .NET 壳启动器、或把引擎改了名（`eraQueenA+.exe`）：先按内容取证
+            // 认出来，认不出才注入内置的通用 Emuera（壳文件原样留着，只是不再当启动目标）。
             let probed = match install::probe_executable(&root) {
                 Some(relative) => relative,
                 None => {

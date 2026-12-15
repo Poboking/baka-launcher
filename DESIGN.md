@@ -475,6 +475,16 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 新增游戏 = 新增一份定义（+ 只有特殊启动参数/存档格式时才写驱动）；宿主、UI 一律通过 `launcher_game_define` 取布局，不认识任何具体游戏。
 
+### 11.1 启动文件识别与通用引擎（2026-12-15 修正）
+
+**识别按取证，不按命名。** 候选顺序三档：定义里的 `known[]`（人工核过的档位）→ 根层 `emuera*`/`Emuera*`（命名惯例）→ **内容取证**（PE 有 CLR 头 + 文件内 `Emuera` 标记 ≥8 次，实测真引擎 31~274 次、作者的 .NET 外壳个位数）。取证实现分两层：PE 事实在 `platform/pe.rs`（不认识游戏），"哪些算引擎"在 `games/era.rs`。安装器通过 `engine::execprobe` 注册点问结果——`engine` 不 import `games`。
+
+`known[].file` 只要求"根层 + 该扩展名"，不再强制 `emuera*` 前缀：引擎被作者改名（`eraQueenA+.exe`、`EraSQN.exe`）是常态，强制前缀会让这类游戏连定义都写不进去。
+
+**通用兜底引擎 = 随包内置的通用 Emuera**（`Emuera1824+v24`，.NET Framework 4.x / x86 / 744 KB，`include_bytes!` 进二进制，落 `runtime/emuera-v24/` 后硬链接进游戏根，全程零网络）。绝不从任何具体游戏的仓库（尤其蛇版 `eratw-sub-modding` 的 main）拉引擎：那是某个分支的魔改，只适用于那个分支的游戏。`inject` 先问"包里已经有引擎吗"，有就原样回报，不覆盖、不新增。
+
+运行时预检按**二进制世代**分流，不按文件名：CLR `v4/v2` → 查 .NET Framework（注册表 `NDP\v4\Full`）；原生但有 `hostfxr` → 查 .NET 6+（`dotnet/shared`）。
+
 ---
 
 ## 12. 并发、IPC、UI

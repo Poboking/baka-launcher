@@ -232,7 +232,11 @@ pub fn strip_single_wrapper(source: &Path) -> LauncherResult<PathBuf> {
     Ok(source.to_path_buf())
 }
 
-/// 在根目录与一层包装里找 `Emuera*.exe`（优先 x64 / LazyLoading）。
+/// 在根目录与一层包装里找该当启动目标的 exe。
+///
+/// 命名惯例（`Emuera*` / `emuera*`）优先，判不出来再问游戏侧登记的取证探测器
+/// （`eraQueenA+.exe`、`EraSQN.exe` 这类改名引擎靠它）。判定是游戏知识，
+/// 这里只做装配，见 [`crate::engine::execprobe`]。
 pub fn probe_executable(root: &Path) -> Option<String> {
     let mut candidates: Vec<(PathBuf, String)> = Vec::new();
     collect_executables(root, root, 0, &mut candidates);
@@ -248,10 +252,10 @@ pub fn probe_executable(root: &Path) -> Option<String> {
         let lazy = if lower.contains("lazyloading") { 0 } else { 1 };
         (arch, lazy, name.clone())
     });
-    candidates
-        .into_iter()
-        .next()
-        .map(|(_, relative)| relative.replace('\\', "/"))
+    if let Some((_, relative)) = candidates.into_iter().next() {
+        return Some(relative.replace('\\', "/"));
+    }
+    crate::engine::execprobe::probe(root)
 }
 
 fn collect_executables(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(PathBuf, String)>) {

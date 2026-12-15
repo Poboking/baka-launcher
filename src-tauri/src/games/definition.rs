@@ -180,7 +180,6 @@ pub fn validate(def: &GameDefinition) -> Result<(), String> {
     if !exec.suffix.starts_with('.') || exec.suffix.len() < 2 {
         return Err(format!("executable.suffix 必须是扩展名：{}", exec.suffix));
     }
-    let prefix = exec.prefix.to_ascii_lowercase();
     let suffix = exec.suffix.to_ascii_lowercase();
     let mut known_ids = BTreeSet::new();
     let mut recommended = 0;
@@ -192,9 +191,12 @@ pub fn validate(def: &GameDefinition) -> Result<(), String> {
             return Err(format!("候选 id 重复：{}", known.id));
         }
         let file = known.file.to_ascii_lowercase();
-        if !file.starts_with(&prefix) || !file.ends_with(&suffix) {
+        // 只要求"根层文件名 + 该扩展名"。引擎被作者改名（`eraQueenA+.exe`、`EraSQN.exe`）
+        // 是常态，强制 `emuera*` 前缀会让这类游戏连定义都写不进去 —— 曾经就是这样，
+        // 于是它们被塞了一份外来兜底引擎。前缀只用于自动发现，不用于限定已知档位。
+        if !file.ends_with(&suffix) {
             return Err(format!(
-                "候选 {} 不在识别规则内（{prefix}*{suffix}）",
+                "候选 {} 的扩展名与识别规则不符（{suffix}）",
                 known.file
             ));
         }

@@ -1,5 +1,5 @@
 //! **内置引擎兜底**：全机共享一份通用 Emuera（`runtime/<engineDir>/`），
-//! 安装时发现包里没有 `emuera*.exe` 就把它硬链接进游戏根。
+//! 安装时发现包里确实没有引擎才把它硬链接进游戏根。
 //!
 //! 为什么要有它：一批 era 包带的是作者自编的 .NET 启动器（`eraidle` 里那对
 //! `新版启动器（打不开再试旧版）.exe`），本机装着 .NET 8/9/10 也照样弹
@@ -7,15 +7,20 @@
 //! 让玩家自己去凑版本矩阵是死路；实测换回通用 Emuera，`eraidle` / `erar2r`
 //! （eraRL@&ex 0.10）/ `era-dac`（eraAS 0.066）都能正常进标题页。
 //!
+//! **引擎从哪来**（2026-12-15 修正）：只用「通用 Emuera」——本家 1.824 系的
+//! `Emuera1824+v24`（.NET Framework 4.x / x86 / 单文件 744 KB），随安装包一起走，
+//! 编译期 `include_bytes!` 进二进制，装到 `runtime/` 后硬链接进游戏根，全程零网络。
+//! 曾经的实现从 `era-games-zh/touhou/eratw-sub-modding` 的 main 分支拉
+//! `Emuera_skiaV18.0_x64.exe` —— 那是蛇版自己魔改、只适用于蛇版 eratw 的引擎，
+//! 却当成"通用引擎"注入了所有缺引擎的游戏。
+//!
 //! 三条不变量：作者自带的壳**原样留着**（只决定启动目标，不删文件）；
 //! 缓存只读（注入是硬链接 + 目标先 unlink，永不写穿到缓存）；
 //! 版本信息编码在桶目录名里，换引擎就是换桶，老实例不会半新半旧。
 //!
-//! 清单来源：编译期常量（[`default_manifest`]）只是离线/首装兜底；数据根下的
+//! 清单来源：编译期常量（[`default_manifest`]）是内置引擎 + 在线字体；数据根下的
 //! `runtime-pack.json`（带 `schemaVersion`）可覆盖引擎目录名与全部文件清单。
-//! 启动首帧路径**只读本地清单、绝不联网**；远端刷新由安装前 / 启动后台经
-//! [`refresh_if_due`] 节流触发：拉字节 → [`parse_manifest`] → [`save_manifest`]，
-//! 下次 [`ensure`] 按新清单分桶重下。
+//! 启动首帧路径**只读本地清单、绝不联网**；远端刷新需要显式配置 `sourceUrl` 才启用。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -28,6 +33,14 @@ use crate::engine::signed::{self, TrustedKey};
 
 /// 注入到游戏根后的文件名。保持 `Emuera.exe` 这一常规名，脚本里的相对路径不受影响。
 pub const ENGINE_EXE: &str = "Emuera.exe";
+
+/// 随安装包内置的通用引擎字节。改引擎就是换这个文件 + 下面两个常量 + 桶名。
+///
+/// 出处：`Poboking/emuera1824-v24-backup`（ninnohito 私家改造版 v24 的离线备份，
+/// 上游 getuploader 条目已公告停服）。许可随包附带在同目录的 `*_readme.txt`。
+const BUNDLED_ENGINE: &[u8] = include_bytes!("../../assets/engine/Emuera1824+v24.exe");
+/// 内置引擎的 SHA-1（40 位十六进制），落盘后按它校验，与下载路径同一把尺。
+const BUNDLED_ENGINE_SHA1: &str = "01f97b088577c3bf8cbad05dd737023b1ce86998";
 
 /// 清单持久化结构版本。字段语义变化必须升版并在 [`parse_manifest`] 做迁移。
 pub const SCHEMA_VERSION: u32 = 1;
@@ -44,11 +57,10 @@ const MAX_REMOTE_MANIFEST_BYTES: usize = 1024 * 1024;
 /// 远端清单签名（Ed25519 十六进制，约 128 字符）字节上限；与工坊索引签名同口径。
 const MAX_REMOTE_SIGNATURE_BYTES: usize = 4096;
 
-/// 远端清单的稳定默认来源：与内置引擎/字体文件同仓同口径（gitgud raw main），
-/// 签名取 `<url>.sig`（见 [`refresh_manifest`]）。发布侧在该路径放 `runtime-pack.json`
-/// 与 `runtime-pack.json.sig`；数据根 `runtime-pack.json` 里的可选 `sourceUrl` 可覆盖。
-const DEFAULT_REMOTE_MANIFEST_URL: &str =
-    "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/raw/main/runtime-pack.json";
+/// 远端清单的稳定默认来源。**留空 = 不联网刷新**：引擎改成随安装包内置后，
+/// 默认不再从任何第三方仓库（尤其是某个具体游戏的魔改分支）拉清单和引擎。
+/// 需要远端通道时，在数据根 `runtime-pack.json` 里写 `sourceUrl` 显式开启。
+const DEFAULT_REMOTE_MANIFEST_URL: &str = "";
 
 /// 刷新节流状态文件（数据根）：只记上次成功刷新时间，带 `schemaVersion`。
 const REFRESH_STATE_FILE: &str = "runtime-pack-refresh.json";
@@ -63,12 +75,12 @@ const FONTS_DIR: &str = "fonts";
 /// 绝不误删 `runtime/<id>/<version>/` 形态的签名运行时包。
 const PACK_MARKER: &str = ".runtime-pack.json";
 
-/// 旧版编译期钉死的引擎桶名。老缓存目录没有标记文件，靠这个名字 + `Emuera.exe`
-/// 识别为可回收的旧内置桶（迁移/版本切换兜底）。
+/// 旧版编译期钉死的引擎桶名（蛇版 skia V18）。老缓存目录没有标记文件，靠这个名字 +
+/// `Emuera.exe` 识别为可回收的旧内置桶：换引擎时把全机的蛇版引擎清干净。
 const LEGACY_ENGINE_DIR: &str = "emuera-skia-v18";
 
-/// 内置默认引擎桶名（离线/首装兜底；可被数据根清单覆盖）。
-const DEFAULT_ENGINE_DIR: &str = LEGACY_ENGINE_DIR;
+/// 内置默认引擎桶名。桶名带版本，换引擎即换桶，不跟旧缓存混用。
+const DEFAULT_ENGINE_DIR: &str = "emuera-v24";
 
 struct EngineFile {
     name: &'static str,
@@ -96,21 +108,17 @@ const FONTS: &[FontFile] = &[FontFile {
     bytes: 2_015_340,
 }];
 
-/// 24 MB 两份文件，来自 era 中文宇宙公开仓库的单文件 raw（HEAD 常被 CF 挡，下载走 GET）。
-const FILES: &[EngineFile] = &[
-    EngineFile {
-        name: "Emuera.exe",
-        url: "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/raw/main/Emuera_skiaV18.0_x64.exe",
-        sha1: "45d090cb690e9ccd94f54106d885efa6471168ae",
-        bytes: 23_789_404,
-    },
-    EngineFile {
-        name: "SoundTouch_x64.dll",
-        url: "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/raw/main/SoundTouch_x64.dll",
-        sha1: "1939ab8896b70aeb388b5744d4c14979d827e091",
-        bytes: 250_880,
-    },
-];
+/// 通用引擎。**空 url = 随安装包内置**：字节在 [`BUNDLED_ENGINE`] 里，落盘前按 sha1 校验。
+///
+/// 这里曾经是 `Emuera_skiaV18.0_x64.exe` 的 gitgud raw 地址（蛇版魔改、x64、.NET 6 框架依赖），
+/// 于是所有缺引擎的游戏都被换成了蛇版引擎。改成内置 v24 后：零网络、口径统一、
+/// 不再依赖任何一个具体游戏仓库的 main 分支。
+const FILES: &[EngineFile] = &[EngineFile {
+    name: ENGINE_EXE,
+    url: "",
+    sha1: BUNDLED_ENGINE_SHA1,
+    bytes: BUNDLED_ENGINE.len() as u64,
+}];
 
 /// 清单里的一个文件：路径相对引擎桶（引擎文件）或字体目录（字体文件）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,10 +202,13 @@ fn validate_pack_file(file: &PackFile, what: &str) -> LauncherResult<()> {
         )
     })?;
     if !file.url.starts_with("http://") && !file.url.starts_with("https://") {
-        return Err(manifest_error(
-            "运行时清单下载地址非法",
-            format!("{what}：{}", file.url),
-        ));
+        // 空 url 是合法形态：引擎随安装包内置（见 [`BUNDLED_ENGINE`]），不占网络。
+        if !file.url.is_empty() {
+            return Err(manifest_error(
+                "运行时清单下载地址非法",
+                format!("{what}：{}", file.url),
+            ));
+        }
     }
     let sha1_ok = file.sha1.len() == 40 && file.sha1.chars().all(|c| c.is_ascii_hexdigit());
     if !sha1_ok {
@@ -449,7 +460,8 @@ fn is_http_source(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
-/// 刷新来源解析：本地 `sourceUrl` 覆盖优先（必须 http/https），否则用稳定默认地址。
+/// 刷新来源解析：本地 `sourceUrl` 覆盖优先（必须 http/https），否则用稳定默认地址
+/// （默认为空 = 不刷新，引擎随包内置）。
 fn resolve_refresh_url(layout: &LauncherLayout) -> LauncherResult<String> {
     match local_source_override(layout) {
         Some(url) if is_http_source(&url) => Ok(url),
@@ -472,6 +484,8 @@ pub enum RefreshOutcome {
     Throttled,
     /// 未配置可用信任锚，fail-closed 跳过，未联网、未写盘。
     NoTrustAnchor,
+    /// 没有配置远端来源（引擎随包内置），不联网。
+    Disabled,
 }
 
 /// 安装前 / 启动后台空闲通道共用的节流刷新入口。
@@ -532,6 +546,10 @@ pub fn refresh_if_due(
             return Err(err);
         }
     };
+    if url.trim().is_empty() {
+        // 引擎随安装包内置：没有远端来源就没有可刷新的东西，也不该为它联网。
+        return Ok(RefreshOutcome::Disabled);
+    }
 
     match refresh_manifest(layout, &url, &trusted, cancel) {
         Ok(manifest) => {
@@ -663,6 +681,10 @@ fn bucket_intact(dir: &Path, files: &[PackFile]) -> bool {
 ///
 /// `progress` 收到的是**整份运行时**的字节进度（已缓存的文件也算进去），
 /// 所以界面上的条只前进不回退，两段下载之间不会跳。
+///
+/// 生产路径不再单独调它：引擎随包内置之后，只有 [`inject`] 需要缓存，而它读的是
+/// 同一份清单。这里留给测试与离线预热用。
+#[cfg(test)]
 pub fn ensure(
     layout: &LauncherLayout,
     cancel: &AtomicBool,
@@ -703,6 +725,13 @@ fn ensure_with(
         // 坏文件（长度不符或 SHA-1 不符）先删：`download` 遇到已存在的目标会直接拒绝。
         if dest.exists() {
             let _ = std::fs::remove_file(&dest);
+        }
+        // 空 url = 随安装包内置的字节，直接落盘（零网络），落完按同一把 sha1 校验。
+        if file.url.is_empty() {
+            std::fs::write(&dest, BUNDLED_ENGINE)
+                .map_err(|err| crate::core::error::io_failure("写入内置引擎", &dest, &err))?;
+            offset += file.bytes;
+            continue;
         }
         let base = offset;
         let this = |done: u64, got_total: u64| {
@@ -802,6 +831,10 @@ pub fn gc_old_buckets(layout: &LauncherLayout) {
 
 /// 把引擎落进游戏根，返回 `executable.relativePath` 该写的名字。
 ///
+/// **包里已经有引擎就原样用**：`eraQueenA+.exe`、`EraSQN.exe` 这类改名引擎由游戏侧的
+/// 取证探测器认出来（[`crate::engine::execprobe`]），这里直接回报它的名字，
+/// 绝不为了"统一"把玩家自带的引擎换掉。找不到才注入内置的那份。
+///
 /// 目标已存在时**先 unlink**：硬链接就地覆盖会写穿到共享缓存，把全机引擎改坏。
 pub fn inject(
     layout: &LauncherLayout,
@@ -809,6 +842,10 @@ pub fn inject(
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> LauncherResult<String> {
+    if let Some(existing) = crate::engine::execprobe::probe(root) {
+        eprintln!("[launcher] 游戏自带引擎，不再注入：{existing}");
+        return Ok(existing);
+    }
     let manifest = load_manifest(layout);
     let cache = ensure_with(layout, &manifest, cancel, progress)?;
     place_engine_files(&cache, root, &manifest.engine_files)?;
@@ -1074,7 +1111,6 @@ mod tests {
         assert_eq!(placed, b"new");
         let cached = std::fs::read(cache.join(ENGINE_EXE)).unwrap();
         assert_eq!(cached, b"new", "缓存不能被写成旧壳的内容");
-        assert!(root.join("SoundTouch_x64.dll").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -1120,6 +1156,33 @@ mod tests {
             );
         }
         assert!(fonts_absent_in(&root).is_empty(), "补完就不该再报缺");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// 风险：内置引擎（空 url）在落盘分支上被当成"没有下载地址"直接报错，或者写出来的
+    /// 字节与声明的 sha1 不符 —— 后者会让每次启动都重写一次、且把坏引擎链接进游戏根。
+    #[test]
+    fn bundled_engine_materializes_into_cache_with_matching_sha1() {
+        let base = temp_dir("bundled");
+        let layout = LauncherLayout::new(&base);
+        layout.ensure_root().unwrap();
+        let manifest = default_manifest();
+        assert_eq!(manifest.engine_dir, "emuera-v24");
+        assert_eq!(manifest.engine_files.len(), 1);
+        assert_eq!(manifest.engine_files[0].sha1, BUNDLED_ENGINE_SHA1);
+
+        let dir = ensure_with(&layout, &manifest, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        let placed = dir.join(ENGINE_EXE);
+        assert!(placed.is_file());
+        let bytes = std::fs::read(&placed).unwrap();
+        assert_eq!(bytes.len(), BUNDLED_ENGINE.len());
+        assert_eq!(
+            crate::engine::download::sha1_file(&placed).unwrap(),
+            BUNDLED_ENGINE_SHA1
+        );
+        // 第二次必须零写：文件已在且完整。
+        let again = ensure_with(&layout, &manifest, &AtomicBool::new(false), &|_, _| {}).unwrap();
+        assert_eq!(again, dir);
         let _ = std::fs::remove_dir_all(&base);
     }
 

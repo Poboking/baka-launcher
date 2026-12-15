@@ -13,6 +13,7 @@ pub mod fonts;
 pub mod fs;
 pub mod job;
 pub mod overlay;
+pub mod pe;
 pub mod process;
 pub mod screen;
 pub mod shell;

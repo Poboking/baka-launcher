@@ -408,7 +408,10 @@ fn is_extra_game(project: &GitgudProject) -> bool {
     gitgud_archive(path, &project.branch).is_some()
 }
 
-/// 引擎文件名口径与 `install::probe_executable` 一致：`emuera*.exe`。
+/// 引擎文件名口径：清单侧只能看文件名（不下载就看不到内容），因此仍按 `emuera*.exe` 认。
+///
+/// 改名引擎（`eraQueenA+.exe`）在**装完之后**由 `games` 侧的取证探测器认出来，
+/// 但清单收录阶段看不到内容，这类仓库会被当成"没有引擎"而不上架——这是已知的窄口。
 fn is_engine(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.starts_with("emuera") && lower.ends_with(".exe")
@@ -719,21 +722,6 @@ fn drop_unplayable(entries: &mut Vec<CatalogEntryDto>) {
     entries.retain(|entry| !UNPLAYABLE_IDS.contains(&entry.id.as_str()));
 }
 
-/// 包里带的是作者自编 .NET 启动器、没有 `emuera*.exe` 的条目。
-///
-/// 这些条目在**下载游戏包之前**就把内置运行时备好：引擎拉不动时一行游戏流量都不烧，
-/// 而不是下完 12 MB 才发现白装。判据是人工核过的仓库内容，不做启发式猜测 ——
-/// 猜错就是给普通包白下 24 MB。
-const NEEDS_ENGINE_IDS: &[&str] = &[
-    "gg-eraidle",
-    "gg-eramakaipasture",
-    "gg-erar2r",
-    "gg-era-dac",
-];
-
-pub fn needs_engine(entry: &CatalogEntryDto) -> bool {
-    NEEDS_ENGINE_IDS.contains(&entry.id.as_str())
-}
 
 /// 从清单里取一条**可安装**的条目：命令面只认 `entryId`，地址与 SHA-1 都从这份
 /// 缓存清单里取（§1.5）。缺下载地址在这里当场拒，别等任务跑到工作线程才发现。

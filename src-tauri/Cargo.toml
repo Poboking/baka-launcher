@@ -1,6 +1,6 @@
 [package]
 name = "baka-launcher"
-version = "0.1.8"
+version = "0.1.9"
 description = "Baka Launcher host"
 authors = ["Poboking"]
 edition = "2021"
@@ -46,6 +46,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
     "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
 ] }

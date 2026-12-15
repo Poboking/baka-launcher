@@ -3352,3 +3352,19 @@ fn multi_part_install_merges_assets_into_resources() {
     assert!(settled, "安装暂存没有被清理");
 }
 
+
+/// 风险：注入兜底引擎时把游戏自带的引擎换掉 —— `EraSQN.exe` / `eraQueenA+.exe` 这类
+/// 改名引擎就是被这一条坑过的：包里明明有引擎，启动的却是外来的那份。
+#[test]
+fn inject_keeps_game_own_engine() {
+    let app = TestDir::new("inject-keep");
+    let (host, _events) = test_host(app.path());
+    let root = app.join("game");
+    std::fs::create_dir_all(&root).unwrap();
+    let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/engine/Emuera1824+v24.exe");
+    std::fs::copy(&asset, root.join("EraSQN.exe")).expect("拷一份引擎当自带引擎");
+
+    let name = super::runtime_pack::inject_silent(&host.layout, &root).expect("注入必须成功");
+    assert_eq!(name, "EraSQN.exe", "自带引擎优先");
+    assert!(!root.join("Emuera.exe").exists(), "不该再往游戏根塞第二份引擎");
+}

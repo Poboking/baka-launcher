@@ -1,14 +1,14 @@
 //! .NET 运行时存在性（只读、不联网）。
 //!
-//! 为什么需要它：era 系自带的 `Emuera_skiaV18.0_x64.exe` 是**框架依赖**型 .NET 程序
-//! （二进制里只有 `hostfxr`，没有 coreclr），机器上连 .NET 都没装时它不会报错给我们 ——
-//! apphost 自己弹一个框就退出，启动器看到的是"窗口没了"。玩家那边就是「点了没反应」。
+//! 为什么需要它：era 系引擎有两个互不相干的运行时世代，判错哪一边都是「点了没反应」：
 //!
-//! 判据只看 `dotnet/shared/` 下的两个框架目录：`Microsoft.WindowsDesktop.App`
-//! （带 WinForms/WPF 的桌面运行时）或 `Microsoft.NETCore.App`（基础运行时）。
-//! 两个都没有 = 一定跑不起来；有一个 = 放行，让程序自己报它缺什么 —— 宁可漏判，
-//! 也不要在玩家的机器上把能跑的游戏拦下来。不读注册表、不跑 `dotnet --list-runtimes`
-//! （那是 200ms 级的进程启动）。
+//! - **.NET Framework 4.x**（本家 Emuera 1824 系、`Emuera1824+v24`）：WinForms 程序集，
+//!   由系统组件提供，装 Win10/11 就有；判据是注册表 `NDP\v4\Full\Release`。
+//! - **.NET 6+**（框架依赖的单文件 apphost，如某些 skia 魔改分支）：二进制里只有
+//!   `hostfxr`，缺运行时 apphost 自己弹框就退出，启动器只看到"窗口没了"。
+//!
+//! 判据都只看本机状态：Framework 读一个注册表值，Core 看 `dotnet/shared/` 的两个框架目录。
+//! 宁可漏判，也不要在玩家的机器上把能跑的游戏拦下来。
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +24,65 @@ pub fn present() -> bool {
     {
         true
     }
+}
+
+/// 本机有没有 .NET Framework 4.x（本家 Emuera 的运行时）。
+///
+/// 只读 `NDP\v4\Full\Release`：`Release >= 393295` 即 4.6+，Win10 1507 之后的系统都满足；
+/// 不跑 `dotnet --list-runtimes`（那是 200ms 级的进程启动，且与 Framework 无关）。
+pub fn framework_present() -> bool {
+    #[cfg(windows)]
+    {
+        framework_release().map(|release| release >= 393_295).unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+#[cfg(windows)]
+fn framework_release() -> Option<u32> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD,
+    };
+
+    const SUBKEY: &str = "SOFTWARE\\Microsoft\\NET Framework Setup\\NDP\\v4\\Full";
+    let subkey: Vec<u16> = SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
+    let value: Vec<u16> = "Release".encode_utf16().chain(std::iter::once(0)).collect();
+
+    let mut key: HKEY = std::ptr::null_mut();
+    // SAFETY: 两个字符串都以 NUL 结尾且在整个调用期间存活；`key` 只在成功时被写入。
+    let opened = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            subkey.as_ptr(),
+            0,
+            KEY_READ,
+            &mut key,
+        )
+    };
+    if opened != ERROR_SUCCESS {
+        return None;
+    }
+    let mut data: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: `data`/`size` 指向本函数的栈上变量，类型与 `RRF_RT_REG_DWORD` 一致。
+    let read = unsafe {
+        RegGetValueW(
+            key,
+            std::ptr::null(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    // SAFETY: `key` 由上面成功的 `RegOpenKeyExW` 打开，只关一次。
+    unsafe { RegCloseKey(key) };
+    if read == ERROR_SUCCESS && size == 4 { Some(data) } else { None }
 }
 
 #[cfg(windows)]

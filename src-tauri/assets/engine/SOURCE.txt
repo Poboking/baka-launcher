@@ -1,0 +1,28 @@
+Emuera1824+v24.exe —— 启动器内置的通用 Emuera 引擎
+=====================================================
+
+用途
+  包里确实没有引擎时，启动器把这一份落进全机缓存（runtime/emuera-v24/），
+  再硬链接进游戏根，文件名 Emuera.exe。全程零网络。
+
+出处
+  作  者：妊の人（ninnohito）
+  版  本：Emuera 1.824 系「私家改造版 v24」
+  上游页：https://ux.getuploader.com/ninnohito/（条目 493，已公告停服）
+  备  份：Poboking/emuera1824-v24-backup（私有仓，离线备份，MD5 已校验）
+  外层包：Emuera1824+v24.7z  MD5 fa0e837c475855bf7766825b241e8bfd
+                            SHA-256 7613696e8c06b92f022a57e35cc8c6503bd60a4ed941af545384168ff9c3d089
+
+本文件
+  字节数  761856
+  SHA-1   01f97b088577c3bf8cbad05dd737023b1ce86998
+  SHA-256 14cf28c137c6b76396c4d02fcb23ba6a31132301ce1fe0fcbab8c9f1c29d8964
+  画像    PE32 / i386 / CLR v4.0.30319（.NET Framework 4.x，Win10/11 自带）
+
+许可
+  「Emuera本体に準じます」——随本目录附带 Emuera_readme.txt（本家许可与条款）与
+  私家改造版Emuera_readme.txt（改造说明与修正史）。分发时两份 readme 必须同行。
+
+换引擎
+  替换本目录的 exe 后，同时改三处：runtime_pack.rs 的 BUNDLED_ENGINE_SHA1、
+  FILES[].bytes 自动跟随，以及 DEFAULT_ENGINE_DIR 的桶名（换桶即换版本）。
