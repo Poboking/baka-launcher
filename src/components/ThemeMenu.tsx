@@ -94,6 +94,14 @@ export default function ThemeMenu({
         anchor.focus();
         return;
       }
+      // Tab（含 Shift+Tab）不把焦点逸出菜单：关闭并归还触发按钮，与 Esc 同路。
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+        anchor.focus();
+        return;
+      }
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
       event.preventDefault();
       const items = [...box.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
