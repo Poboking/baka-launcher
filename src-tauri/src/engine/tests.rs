@@ -948,6 +948,7 @@ fn sample_install_intent() -> super::tasks::TaskIntentDto {
             content_roots: Vec::new(),
             warnings: Vec::new(),
         },
+        channel: Some("stable".to_string()),
     }
 }
 
@@ -3156,6 +3157,7 @@ fn catalog_install_downloads_and_creates_ready_instance() {
         commit_url: None,
         parts: Vec::new(),
         lang: None,
+        dev: None,
     };
     let request = crate::engine::request::CreateInstanceRequest {
         name: String::new(),
@@ -3193,7 +3195,7 @@ fn catalog_install_downloads_and_creates_ready_instance() {
         warnings: Vec::new(),
     };
 
-    let task = super::tasks::enqueue_install(&host, entry, request, profile);
+    let task = super::tasks::enqueue_install(&host, entry, request, profile, "stable".to_string());
     assert_eq!(task.kind, "install");
     assert_eq!(task.instance_id, None);
 
@@ -3281,6 +3283,7 @@ fn multi_part_install_merges_assets_into_resources() {
             },
         ],
         lang: None,
+        dev: None,
     };
     let request = crate::engine::request::CreateInstanceRequest {
         name: String::new(),
@@ -3312,7 +3315,7 @@ fn multi_part_install_merges_assets_into_resources() {
         warnings: Vec::new(),
     };
 
-    super::tasks::enqueue_install(&host, entry, request, profile);
+    super::tasks::enqueue_install(&host, entry, request, profile, "stable".to_string());
 
     let ready = wait_until(
         || {

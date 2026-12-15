@@ -28,7 +28,9 @@ use crate::engine::LauncherHost;
 /// 来源记录文件名（位于实例目录内）。
 pub const ORIGIN_FILE: &str = "origin.json";
 /// 持久化结构版本；字段语义变化时递增并在 [`migrate`] 里幂等升级。
-pub const ORIGIN_SCHEMA: u32 = 2;
+/// v3 = 记下安装渠道（`stable` / `dev`）：开发版实例的「有没有新版」要看开发分支，
+/// 拿稳定包的指纹去比，永远是一条假的「可更新」。
+pub const ORIGIN_SCHEMA: u32 = 3;
 
 /// 来源可信度：安装时记录 / 事后推断 / 玩家手动指定。
 pub const CONF_RECORDED: &str = "recorded";
@@ -48,6 +50,8 @@ pub const REASON_ENTRY_GONE: &str = "catalog-entry-gone";
 pub const REASON_MANUAL_UNMATCHED: &str = "manual-source-unmatched";
 pub const REASON_CATALOG_UNAVAILABLE: &str = "catalog-unavailable";
 pub const REASON_CHECK_FAILED: &str = "check-failed";
+/// 开发版实例，但清单刷新时没取到开发分支 HEAD：这一档推不出结论。
+pub const REASON_DEV_HEAD_MISSING: &str = "dev-head-missing";
 
 /// `unknown` 可执行动作码（前端据此渲染唯一主按钮）。
 pub const ACTION_SPECIFY_SOURCE: &str = "specify-source";
@@ -97,6 +101,9 @@ pub struct OriginDto {
     pub inferred_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manual_at: Option<String>,
+    /// `stable` / `dev`：装的是发布树还是开发分支。旧记录迁移为 `stable`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
 }
 
 impl OriginDto {
@@ -113,7 +120,14 @@ impl OriginDto {
             evidence: vec!["install-recorded".to_string()],
             inferred_at: None,
             manual_at: None,
+            channel: Some(crate::engine::catalog::CHANNEL_STABLE.to_string()),
         }
+    }
+
+    /// 安装渠道：`dev` 的那一次要在记录里留痕，否则「检查更新」会拿稳定包去比。
+    pub fn with_channel(mut self, channel: &str) -> Self {
+        self.channel = Some(channel.to_string());
+        self
     }
 
     /// 老实例事后推断出的来源（`confidence = inferred`）。
@@ -129,6 +143,7 @@ impl OriginDto {
             evidence: signals,
             inferred_at: Some(crate::engine::iso_now()),
             manual_at: None,
+            channel: None,
         }
     }
 }
@@ -215,6 +230,21 @@ fn path_of(instance_dir: &Path) -> PathBuf {
     instance_dir.join(ORIGIN_FILE)
 }
 
+/// 安装渠道：缺字段（v2 及更早记录）一律当 `stable` —— 那些记录都是按发布树装的。
+pub fn channel_of(origin: &OriginDto) -> &str {
+    match origin.channel.as_deref() {
+        Some("dev") => crate::engine::catalog::CHANNEL_DEV,
+        _ => crate::engine::catalog::CHANNEL_STABLE,
+    }
+}
+
+/// 记录下来的包地址里钉着的 commit。两种归档同形：`/-/archive/<sha>/…`、`/zip/<sha>`。
+pub fn sha_of_parts(parts: &[PartFingerprint]) -> Option<String> {
+    parts
+        .iter()
+        .find_map(|part| crate::engine::catalog::sha_in_url(&part.url))
+}
+
 /// 宽容读取（缺失 / 损坏 / 未来版本都收敛为 `None`），仅供测试与旧契约断言；
 /// 生产检查路径一律走 [`read_checked`]，未来版本必须显式拒绝、不得静默当无来源。
 #[cfg(test)]
@@ -256,6 +286,9 @@ pub fn migrate(mut dto: OriginDto) -> OriginDto {
     if dto.confidence.as_deref().map_or(true, |c| c.is_empty()) {
         dto.confidence = Some(CONF_INFERRED.to_string());
     }
+    if dto.channel.as_deref().map_or(true, |c| c.is_empty()) {
+        dto.channel = Some(crate::engine::catalog::CHANNEL_STABLE.to_string());
+    }
     if dto.schema_version < ORIGIN_SCHEMA {
         dto.schema_version = ORIGIN_SCHEMA;
     }
@@ -279,9 +312,12 @@ pub fn write_checked(instance_dir: &Path, origin: &OriginDto) -> LauncherResult<
         .map_err(|e| crate::core::error::io_failure("写入来源记录", instance_dir, &e))
 }
 
-/// 安装完成后登记来源（安装 worker 调用）。
-pub fn record(instance_dir: &Path, entry: &CatalogEntryDto) {
-    write(instance_dir, &OriginDto::of(entry, crate::engine::iso_now()));
+/// 安装完成后登记来源（安装 worker 调用）。`channel` 决定以后拿哪条分支比。
+pub fn record(instance_dir: &Path, entry: &CatalogEntryDto, channel: &str) {
+    write(
+        instance_dir,
+        &OriginDto::of(entry, crate::engine::iso_now()).with_channel(channel),
+    );
 }
 
 /// 旧结论函数：指纹与当前清单一致即 `latest`，否则 `update_available`。
@@ -618,6 +654,7 @@ pub fn set_manual(host: &LauncherHost, instance_id: &str, source: &str) -> Launc
             evidence: vec!["manual".to_string(), "url".to_string()],
             inferred_at: None,
             manual_at: Some(crate::engine::iso_now()),
+            channel: None,
         }
     } else {
         return Err(LauncherErrorDto::new(
@@ -665,6 +702,41 @@ fn entry_has_url(entry: &CatalogEntryDto, url: &str) -> bool {
         || entry.parts.iter().any(|part| part.url == url)
 }
 
+/// 把一个清单条目套到结论上；返回 `Some((reason, action))` 表示只能给「推不出来」。
+///
+/// 开发版不能拿稳定包的指纹去比：蛇版开发包钉的是 `develop` 的 commit，跟 `main`
+/// 永远对不上 —— 那样每个开发版实例都会永远挂着一条「可更新」。所以按渠道分流：
+/// 开发版比开发分支 HEAD，稳定版比包指纹。
+fn apply_entry(
+    dto: &mut InstanceUpdateDto,
+    origin: &OriginDto,
+    entry: &CatalogEntryDto,
+) -> Option<(&'static str, &'static str)> {
+    dto.entry_name = Some(entry.name.clone());
+    if channel_of(origin) == crate::engine::catalog::CHANNEL_DEV {
+        if let Some(dev) = entry.dev.as_ref() {
+            if !dto.evidence.iter().any(|code| code == "dev-channel") {
+                dto.evidence.push("dev-channel".to_string());
+            }
+            let Some(head) = dev.head_sha.as_deref().filter(|sha| !sha.is_empty()) else {
+                // 清单刷新时没取到开发分支：推不出结论，别让玩家对着一条假结论去下 900 MB。
+                return Some((REASON_DEV_HEAD_MISSING, ACTION_RETRY_CHECK));
+            };
+            dto.state = if sha_of_parts(&origin.parts).as_deref() == Some(head) {
+                LATEST
+            } else {
+                UPDATE_AVAILABLE
+            }
+            .to_string();
+            dto.latest_updated_at = dev.head_day.clone();
+            return None;
+        }
+    }
+    dto.state = verdict_state(origin, entry).to_string();
+    dto.latest_updated_at = entry.updated_at.clone();
+    None
+}
+
 /// 依据来源记录与当前清单产出三态结论。
 fn evaluate_origin(
     mut dto: InstanceUpdateDto,
@@ -687,9 +759,9 @@ fn evaluate_origin(
     if !origin.entry_id.is_empty() {
         match page.entries.iter().find(|entry| entry.id == origin.entry_id) {
             Some(entry) => {
-                dto.state = verdict_state(origin, entry).to_string();
-                dto.entry_name = Some(entry.name.clone());
-                dto.latest_updated_at = entry.updated_at.clone();
+                if let Some((reason, action)) = apply_entry(&mut dto, origin, entry) {
+                    return unknown_dto(dto, reason, action);
+                }
             }
             None => {
                 return unknown_dto(dto, REASON_ENTRY_GONE, ACTION_SPECIFY_SOURCE);
@@ -698,9 +770,9 @@ fn evaluate_origin(
     } else if let Some(url) = origin.source_url.as_deref() {
         match page.entries.iter().find(|entry| entry_has_url(entry, url)) {
             Some(entry) => {
-                dto.state = verdict_state(origin, entry).to_string();
-                dto.entry_name = Some(entry.name.clone());
-                dto.latest_updated_at = entry.updated_at.clone();
+                if let Some((reason, action)) = apply_entry(&mut dto, origin, entry) {
+                    return unknown_dto(dto, reason, action);
+                }
             }
             None => {
                 return unknown_dto(dto, REASON_MANUAL_UNMATCHED, ACTION_SPECIFY_SOURCE);
@@ -977,6 +1049,7 @@ mod tests {
             commit_url: commit.map(str::to_string),
             parts,
             lang: None,
+            dev: None,
         }
     }
 
@@ -1056,6 +1129,7 @@ mod tests {
             evidence: vec!["manual".to_string()],
             inferred_at: None,
             manual_at: Some("2026-12-01T00:00:00Z".to_string()),
+            channel: None,
         };
         write(&dir, &manual);
 
@@ -1232,6 +1306,7 @@ mod tests {
             evidence: Vec::new(),
             inferred_at: None,
             manual_at: None,
+            channel: Some(crate::engine::catalog::CHANNEL_STABLE.to_string()),
         }
     }
 
