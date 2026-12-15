@@ -292,6 +292,16 @@ export interface StorageState {
   recovery?: StorageRecovery | null;
 }
 
+/** 首屏存储条元数据：不含占用字节，占用统计由玩家显式触发。 */
+export interface StorageMeta {
+  dataRoot: string;
+  configRoot: string;
+  legacy: boolean;
+  chosenByUser: boolean;
+  onSystemDrive: boolean;
+  recovery?: StorageRecovery | null;
+}
+
 /** 清理回执的一条：删掉了什么（相对数据根的名字）、多大。 */
 export interface StorageCleanEntry {
   kind: 'orphan' | 'transaction' | 'staging' | string;

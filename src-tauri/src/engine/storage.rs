@@ -163,6 +163,19 @@ pub struct StorageStateDto {
     pub recovery: Option<StorageRecoveryDto>,
 }
 
+/// 首屏存储条元数据：只读指针与内存恢复结论，**不含占用字节**。
+/// 占用统计是全树 WalkDir，首屏不自动跑；玩家显式点开「查看占用」才走 [`state`]。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageMetaDto {
+    pub data_root: String,
+    pub config_root: String,
+    pub legacy: bool,
+    pub chosen_by_user: bool,
+    pub on_system_drive: bool,
+    pub recovery: Option<StorageRecoveryDto>,
+}
+
 /// 清理回执里的一条：删掉了什么、多大。
 ///
 /// `kind` 只用来分组（`orphan` / `transaction` / `staging`），`name` 是相对数据根的
@@ -398,6 +411,25 @@ pub fn state(layout: &LauncherLayout) -> StorageStateDto {
     dto
 }
 
+/// 首屏存储条元数据：只读几十字节指针 + 内存恢复结论，不做任何目录遍历。
+/// 占用字节/文件数由玩家显式触发 [`state`] 全树盘点，避免首屏随文件数线性扫盘。
+pub fn meta(layout: &LauncherLayout) -> StorageMetaDto {
+    let chosen_by_user =
+        store::read_json::<StorageConfig>(&layout.config_root().join(STORAGE_FILE), "数据目录")
+            .ok()
+            .flatten()
+            .map(|config| config.chosen_by_user)
+            .unwrap_or(false);
+    StorageMetaDto {
+        data_root: layout.root().to_string_lossy().to_string(),
+        config_root: layout.config_root().to_string_lossy().to_string(),
+        legacy: same_path(layout.root(), layout.config_root()),
+        chosen_by_user,
+        on_system_drive: is_on_system_drive(layout.root()),
+        recovery: recovery_snapshot(),
+    }
+}
+
 fn compute_state(layout: &LauncherLayout, chosen_by_user: bool) -> StorageStateDto {
     let mut areas = Vec::new();
     let covered = [
@@ -406,6 +438,11 @@ fn compute_state(layout: &LauncherLayout, chosen_by_user: bool) -> StorageStateD
         paths::TRASH_DIR,
         paths::CACHE_DIR,
     ];
+    // webview/ 是 WebView2 渲染进程自己的 profile/缓存（bootstrap 用 data_directory 指入）：
+    // 迁移 MOVABLE 不含它、storage::clean 也不清理它，属可再生成的浏览器缓存而非启动器数据。
+    // 把它算进「启动器占用」会给出一个既不能迁移、也不能清理的误导性数字；webview-assets/
+    // 是签名热更资源，仍属启动器管理数据，照常统计。
+    const SKIP_TOP_LEVEL: &[&str] = &["webview"];
     for (id, name) in [
         ("instances", paths::INSTANCES_DIR),
         ("games", paths::GAMES_DIR),
@@ -423,7 +460,7 @@ fn compute_state(layout: &LauncherLayout, chosen_by_user: bool) -> StorageStateD
     if let Ok(entries) = std::fs::read_dir(layout.root()) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if covered.contains(&name.as_str()) {
+            if covered.contains(&name.as_str()) || SKIP_TOP_LEVEL.contains(&name.as_str()) {
                 continue;
             }
             let (bytes, files) = scan_bytes(&entry.path());
@@ -1129,6 +1166,26 @@ mod tests {
         invalidate_state();
         let refreshed = state(&layout);
         assert_eq!(refreshed.total_files, 2, "失效后必须重扫");
+    }
+
+    /// 风险：WebView2 浏览器 profile（webview/）被算进「启动器占用」，但迁移不搬它、
+    /// 清理不删它，数字会误导玩家；它是可再生成的渲染缓存，必须排除在盘点之外。
+    #[test]
+    fn webview_profile_is_excluded_from_storage_inventory() {
+        let _state = state_guard();
+        let app = TestDir::new("storage-webview-exclude");
+        let layout = LauncherLayout::with_roots(app.path(), app.path());
+        std::fs::create_dir_all(app.join("webview/EBWebView/Default/Cache")).expect("建 webview profile");
+        std::fs::write(app.join("webview/EBWebView/Default/Cache/x.bin"), vec![7u8; 4096]).expect("写浏览器缓存");
+        std::fs::create_dir_all(app.join("runtime/emuera/1.0.0")).expect("建受管运行时目录");
+        std::fs::write(app.join("runtime/emuera/1.0.0/r.bin"), vec![1u8; 1024]).expect("写运行时文件");
+
+        let dto = state(&layout);
+        let other = dto.areas.iter().find(|area| area.id == "other").expect("other 区");
+        assert_eq!(other.files, 1, "webview 不计入，runtime 计入 other");
+        assert_eq!(other.bytes, 1024);
+        assert_eq!(dto.total_files, 1);
+        assert_eq!(dto.total_bytes, 1024);
     }
 
     /// 风险：迁移只搬了一半却写了指针；或进度条永远停在 0，玩家以为卡死。

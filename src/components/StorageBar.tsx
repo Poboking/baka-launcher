@@ -1,13 +1,14 @@
 /**
- * 库页底部的数据目录条：当前根、占用、清理与迁移。
+ * 库页底部的数据目录条：当前根、清理与迁移；占用统计按需触发。
  *
  * 之所以放在这里而不是设置页：一个实例动辄几百 MB，玩家第一次觉得"盘怎么少了"
  * 时就该看见它在哪、能搬走。迁移用原生目录对话框，搬盘走后台任务，完成后宿主重启。
+ * 全树占用扫描不进首屏：挂载只取 O(1) 元数据，玩家点「查看占用」才拉盘点。
  */
 import { useCallback, useEffect, useState } from 'react';
 
 import { storage as storageApi } from '../api/client';
-import type { StorageClean, StorageState } from '../api/types';
+import type { StorageClean, StorageMeta, StorageState } from '../api/types';
 import { copy, f } from '../copy';
 import { formatBytes } from '../lib/format';
 import { refreshTasks, reportFrom, useAnyRunning, useStorageMigrating, useTasks } from '../store/launcher';
@@ -17,7 +18,9 @@ import { useAsk } from './Ask';
 const CLEAN_LIST_MAX = 12;
 
 export default function StorageBar() {
-  const [data, setData] = useState<StorageState | null>(null);
+  const [meta, setMeta] = useState<StorageMeta | null>(null);
+  const [usage, setUsage] = useState<StorageState | null>(null);
+  const [scanning, setScanning] = useState(false);
   const [busy, setBusy] = useState<'clean' | 'migrate' | null>(null);
   const [note, setNote] = useState<string | null>(null);
   /** 上一次清理的逐条回执：玩家要能核对"到底删了哪个目录"，而不是只有一个总字节数。 */
@@ -40,14 +43,15 @@ export default function StorageBar() {
       : null;
   // 上次迁移中途被杀、本次启动已自动搬回原根：给一句结果 + 重新迁移的动作。
   const recovery =
-    data?.recovery?.kind === 'rolledBack' && !recoveryDismissed ? data.recovery : null;
+    meta?.recovery?.kind === 'rolledBack' && !recoveryDismissed ? meta.recovery : null;
 
+  // 首屏只取根路径/标记/恢复结论（O(1)）；占用字节是全树 WalkDir，不自动扫。
   useEffect(() => {
     let alive = true;
     void storageApi
-      .state()
-      .then((state) => {
-        if (alive) setData(state);
+      .meta()
+      .then((next) => {
+        if (alive) setMeta(next);
       })
       .catch(() => undefined);
     return () => {
@@ -55,9 +59,20 @@ export default function StorageBar() {
     };
   }, []);
 
+  const loadUsage = useCallback(async () => {
+    setScanning(true);
+    try {
+      setUsage(await storageApi.state());
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setScanning(false);
+    }
+  }, []);
+
   const bytesOf = useCallback(
-    (id: string) => data?.areas.find((area) => area.id === id)?.bytes ?? 0,
-    [data],
+    (id: string) => usage?.areas.find((area) => area.id === id)?.bytes ?? 0,
+    [usage],
   );
 
   const clean = async () => {
@@ -73,7 +88,8 @@ export default function StorageBar() {
           ? f(copy.storage.cleanDone, { size: formatBytes(result.bytes) })
           : copy.storage.cleanNone,
       );
-      setData(await storageApi.state());
+      // 清理是显式动作，完成后刷新一次占用；玩家没点开过占用时也不强制展示。
+      await loadUsage();
     } catch (raw) {
       reportFrom(raw);
     } finally {
@@ -102,20 +118,34 @@ export default function StorageBar() {
     }
   };
 
-  if (!data) return null;
-  const risky = data.onSystemDrive || data.legacy;
+  if (!meta) return null;
+  const risky = meta.onSystemDrive || meta.legacy;
+  const scanDisabled = busy !== null || migrating || running;
 
   return (
     <footer className="storage-bar">
       <div className="storage-main">
         <span className="storage-label">{copy.storage.label}</span>
-        <span className="storage-path" data-tip={data.dataRoot}>
-          {data.dataRoot}
+        <span className="storage-path" data-tip={meta.dataRoot}>
+          {meta.dataRoot}
         </span>
-        <span className="storage-size">{formatBytes(data.totalBytes)}</span>
-        {data.onSystemDrive && <span className="storage-tag danger">{copy.storage.systemDrive}</span>}
-        {data.legacy && <span className="storage-tag danger">{copy.storage.legacy}</span>}
-        {!data.chosenByUser && <span className="storage-tag">{copy.storage.auto}</span>}
+        {usage ? (
+          <span className="storage-size">{formatBytes(usage.totalBytes)}</span>
+        ) : scanning ? (
+          <span className="storage-size storage-size-pending">{copy.storage.scanning}</span>
+        ) : (
+          <button
+            type="button"
+            className="button ghost storage-usage-btn"
+            onClick={() => void loadUsage()}
+            disabled={scanDisabled}
+          >
+            {copy.storage.viewUsage}
+          </button>
+        )}
+        {meta.onSystemDrive && <span className="storage-tag danger">{copy.storage.systemDrive}</span>}
+        {meta.legacy && <span className="storage-tag danger">{copy.storage.legacy}</span>}
+        {!meta.chosenByUser && <span className="storage-tag">{copy.storage.auto}</span>}
       </div>
       <div className="storage-actions">
         <button
@@ -127,7 +157,7 @@ export default function StorageBar() {
             ? migratePercent !== null
               ? f(copy.storage.migratePercent, { percent: migratePercent })
               : copy.storage.migrating
-            : data.chosenByUser
+            : meta.chosenByUser
               ? copy.storage.migrate
               : copy.storage.change}
         </button>
@@ -140,11 +170,12 @@ export default function StorageBar() {
         </button>
       </div>
       <div className="storage-breakdown">
-        {f(copy.storage.breakdown, {
-          instances: formatBytes(bytesOf('instances')),
-          games: formatBytes(bytesOf('games')),
-          other: formatBytes(bytesOf('other') + bytesOf('trash') + bytesOf('cache')),
-        })}
+        {usage &&
+          f(copy.storage.breakdown, {
+            instances: formatBytes(bytesOf('instances')),
+            games: formatBytes(bytesOf('games')),
+            other: formatBytes(bytesOf('other') + bytesOf('trash') + bytesOf('cache')),
+          })}
         {note && (
           <span className="storage-note" role="status">
             {note}
@@ -189,7 +220,7 @@ export default function StorageBar() {
         </details>
       )}
       {running && <div className="storage-hint">{copy.storage.running}</div>}
-      {!data.chosenByUser && !risky && !running && (
+      {!meta.chosenByUser && !risky && !running && (
         <div className="storage-hint">{copy.storage.autoHint}</div>
       )}
       {ask.node}

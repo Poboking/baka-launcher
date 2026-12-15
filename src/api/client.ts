@@ -29,6 +29,7 @@ import type {
   SaveListing,
   SourceAdopt,
   StorageClean,
+  StorageMeta,
   StorageState,
   TaskDto,
   DiskUsage,
@@ -273,6 +274,9 @@ export const catalog = {
 /* -------------------------------- 数据目录 ------------------------------- */
 
 export const storage = {
+  /** 首屏元数据：O(1)，不扫盘；根路径/标记/恢复结论。 */
+  meta: () => call<StorageMeta>('launcher_storage_meta'),
+  /** 全树盘点：显式动作（点开占用 / 清理后刷新）才调用。 */
   state: () => call<StorageState>('launcher_storage_state'),
   clean: () => call<StorageClean>('launcher_storage_clean'),
   /** 原生目录对话框在命令内部；返回 null = 用户取消，否则是已入队的迁移任务。 */

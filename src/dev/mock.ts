@@ -201,6 +201,14 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     };
     return removeTask;
   },
+  launcher_storage_meta: () => ({
+    dataRoot: 'D:\\BakaLauncher',
+    configRoot: 'C:\\Users\\player\\AppData\\Roaming\\dev.poboking.baka\\launcher',
+    legacy: false,
+    chosenByUser: false,
+    onSystemDrive: false,
+    recovery: null,
+  }),
   launcher_storage_state: () => ({
     dataRoot: 'D:\\BakaLauncher',
     configRoot: 'C:\\Users\\player\\AppData\\Roaming\\dev.poboking.baka\\launcher',

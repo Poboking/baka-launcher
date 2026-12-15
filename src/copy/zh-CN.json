@@ -165,6 +165,8 @@
   },
   "storage": {
     "label": "数据目录",
+    "viewUsage": "查看占用",
+    "scanning": "统计中…",
     "systemDrive": "系统盘",
     "legacy": "旧位置",
     "auto": "自动选择",

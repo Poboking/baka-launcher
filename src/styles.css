@@ -2882,6 +2882,18 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.storage-size-pending {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.storage-usage-btn {
+  align-self: center;
+  padding: 2px var(--space-4);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
 .storage-tag {
   padding: 0 var(--space-3);
   border: var(--stroke) solid var(--color-ink);

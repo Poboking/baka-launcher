@@ -13,7 +13,7 @@ use tauri::State;
 
 use super::block;
 use crate::core::error::LauncherResult;
-use crate::engine::storage::{self, CleanReportDto, StorageStateDto};
+use crate::engine::storage::{self, CleanReportDto, StorageMetaDto, StorageStateDto};
 use crate::engine::tasks::{self, TaskDto};
 use crate::engine::{sched, LauncherHost};
 
@@ -24,6 +24,16 @@ pub async fn launcher_storage_state(state: HostState<'_>) -> LauncherResult<Stor
     let layout = state.inner().layout.clone();
     block("launcher_storage_state", move || {
         Ok(storage::state(&layout))
+    })
+    .await
+}
+
+/// 首屏存储条元数据：O(1) 读指针与恢复结论，不做全树扫描；占用统计走显式 `launcher_storage_state`。
+#[tauri::command]
+pub async fn launcher_storage_meta(state: HostState<'_>) -> LauncherResult<StorageMetaDto> {
+    let layout = state.inner().layout.clone();
+    block("launcher_storage_meta", move || {
+        Ok(storage::meta(&layout))
     })
     .await
 }
