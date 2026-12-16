@@ -71,3 +71,19 @@ export function eraRequest(
 export function recommendedCandidate(def: GameDefinition) {
   return def.executables.find((item) => item.recommended) ?? def.executables[0] ?? null;
 }
+
+/**
+ * 探测结果的相对路径可能带一层包装目录（解压时多套了一层）：
+ * 拆出真正的游戏根与该根下的 exe。sav/ERB/CSV 都相对游戏根，不能留在外层目录上。
+ */
+export function resolveCandidateRoot(
+  dir: string,
+  relativePath: string,
+): { root: string; exe: string } {
+  const normalized = relativePath.replace(/\\/g, '/');
+  const cut = normalized.lastIndexOf('/');
+  if (cut < 0) return { root: dir, exe: normalized };
+  const wrapper = normalized.slice(0, cut).split('/').join('\\');
+  const base = dir.replace(/[\\/]+$/, '');
+  return { root: `${base}\\${wrapper}`, exe: normalized.slice(cut + 1) };
+}

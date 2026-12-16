@@ -10,7 +10,7 @@ import { games, library as libraryApi, pick } from '../../api/client';
 import type { CandidateExecutable } from '../../api/types';
 import Modal from '../../components/Modal';
 import { copy } from '../../copy';
-import { eraDefinition, eraProfile, eraRequest } from '../../lib/era';
+import { eraDefinition, eraProfile, eraRequest, resolveCandidateRoot } from '../../lib/era';
 import { lastSegment } from '../../lib/format';
 import {
   refreshLibrary,
@@ -33,9 +33,10 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
     setBusy('create');
     try {
       const def = await eraDefinition();
+      const target = resolveCandidateRoot(dir, candidate.relativePath);
       await libraryApi.create(
-        eraRequest(lastSegment(dir), dir, candidate.id, def.runtimeId),
-        eraProfile(def, candidate.id, candidate.relativePath),
+        eraRequest(lastSegment(target.root), target.root, candidate.id, def.runtimeId),
+        eraProfile(def, candidate.id, target.exe),
       );
       setPending(null);
       await Promise.all([refreshLibrary(), refreshTasks()]);

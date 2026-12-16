@@ -78,15 +78,20 @@ fn slug_of(name: &str) -> String {
     }
 }
 
-/// 列举目录根层的候选可执行体：已知档位在前（定义里的顺序），命名惯例次之，
-/// 内容取证的改名引擎排在最后（按文件名排序）。
+/// 列举候选可执行体：先看根层，根层没有时沿**唯一子目录**最多下探 3 层包装。
 ///
 /// 判定来自 `games/eratw.json` + 内容取证：前缀 / 后缀决定"按惯例算不算候选"，
 /// `known` 决定"哪档是推荐的"，`ENGINE_MARK` 决定"名字被改过的算不算候选"。
+///
+/// 玩家从压缩包解出来的目录常常还套着一两层：GitLab 归档自带 `<仓>-<sha>/`，
+/// Windows「全部解压缩」还会以压缩包名再建一层——玩家点中外面那层就一个 exe 都看不到。
+/// 多目录的父目录（下载夹/桌面）不猜：静默挑一个游戏比报找不到更坏。
 pub fn probe_candidates(dir: &str) -> Result<Vec<GameCandidate>, String> {
     let def = definition::get("eratw")?;
     probe_candidates_of(dir, def)
 }
+
+const MAX_WRAPPER_DEPTH: usize = 3;
 
 pub fn probe_candidates_of(
     dir: &str,
@@ -96,6 +101,58 @@ pub fn probe_candidates_of(
     if !root.is_dir() {
         return Err(format!("目录不可用：{dir}"));
     }
+    let mut current = root.to_path_buf();
+    let mut prefix = String::new();
+    for depth in 0..=MAX_WRAPPER_DEPTH {
+        let found = probe_root(&current, def)?;
+        if !found.is_empty() {
+            return Ok(found
+                .into_iter()
+                .map(|mut candidate| {
+                    if !prefix.is_empty() {
+                        candidate.relative_path = format!("{prefix}{}", candidate.relative_path);
+                    }
+                    candidate
+                })
+                .collect());
+        }
+        if depth == MAX_WRAPPER_DEPTH {
+            break;
+        }
+        let Some((name, child)) = single_wrapper_child(&current) else {
+            break;
+        };
+        prefix.push_str(&name);
+        prefix.push('/');
+        current = child;
+    }
+    Ok(Vec::new())
+}
+
+/// 根下有且只有一个子目录时返回它；`__MACOSX` 之类解压噪音不算目录。
+/// 符号链接/junction 不跟（`file_type` 不跟随），按"不是目录"忽略。
+fn single_wrapper_child(root: &Path) -> Option<(String, PathBuf)> {
+    let entries = std::fs::read_dir(root).ok()?;
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if matches!(
+            name.as_str(),
+            "__MACOSX" | ".DS_Store" | "Thumbs.db" | "desktop.ini"
+        ) {
+            continue;
+        }
+        if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+            dirs.push((name, entry.path()));
+            if dirs.len() > 1 {
+                return None;
+            }
+        }
+    }
+    dirs.pop()
+}
+
+fn probe_root(root: &Path, def: &GameDefinition) -> Result<Vec<GameCandidate>, String> {
     let exec = &def.executable;
     let prefix = exec.prefix.to_ascii_lowercase();
     let suffix = exec.suffix.to_ascii_lowercase();
@@ -512,5 +569,44 @@ mod tests {
         .unwrap();
         assert!(candidates.is_empty(), "{candidates:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：玩家点中解压出来的外层目录（游戏根还套在唯一子目录里）时探测为空，
+    /// 界面只报「未找到游戏程序」，exe 明明就在下一层。
+    #[test]
+    fn probe_descends_single_wrapper_directory() {
+        let outer = temp_dir("wrapped");
+        // 两层包装：解压工具按压缩包名建一层，归档自身再带一层。
+        let game = outer.join("eraTW4.981-261216").join("eratw-sub-modding-712d4e1d");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("Emuera_skiaV18.0.2_x64.exe"), b"MZ wrapper test").unwrap();
+        let def = definition::get("eratw").expect("内置定义");
+
+        // 解压噪音（__MACOSX 目录、散落的说明文件）不能把唯一子目录判成"多目录"。
+        std::fs::create_dir_all(outer.join("__MACOSX")).unwrap();
+        std::fs::write(outer.join("README.txt"), b"readme").unwrap();
+
+        let candidates = probe_candidates_of(outer.to_str().unwrap(), def).expect("探测必须成功");
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(
+            candidates[0].relative_path,
+            "eraTW4.981-261216/eratw-sub-modding-712d4e1d/Emuera_skiaV18.0.2_x64.exe"
+        );
+
+        // 多目录的父目录（下载夹/桌面）不猜：宁可报找不到，也不替玩家挑一个游戏。
+        std::fs::create_dir_all(outer.join("另一个游戏")).unwrap();
+        let ambiguous = probe_candidates_of(outer.to_str().unwrap(), def).expect("探测必须成功");
+        assert!(ambiguous.is_empty(), "{ambiguous:?}");
+        let _ = std::fs::remove_dir_all(&outer);
+
+        // 根层已有候选时不下探：子目录里就算还有一个 exe 也不改选。
+        let direct = temp_dir("direct");
+        std::fs::create_dir_all(direct.join("sub")).unwrap();
+        std::fs::write(direct.join("Emuera_skiaV18.0_x64.exe"), b"MZ root").unwrap();
+        std::fs::write(direct.join("sub").join("Emuera_skiaV18.0.2_x64.exe"), b"MZ sub").unwrap();
+        let picked = probe_candidates_of(direct.to_str().unwrap(), def).expect("探测必须成功");
+        assert_eq!(picked.len(), 1, "{picked:?}");
+        assert_eq!(picked[0].relative_path, "Emuera_skiaV18.0_x64.exe");
+        let _ = std::fs::remove_dir_all(&direct);
     }
 }
