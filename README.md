@@ -43,28 +43,6 @@ $env:BAKA_SMOKE_GAME='D:\Game\eratw\<你的 eraTW 目录>'
 cargo test --manifest-path src-tauri\Cargo.toml --lib smoke_real_eratw_launch -- --ignored --nocapture
 ```
 
-## 发布与更新
-
-自更新走 GitHub Releases 的公仓资产：`tauri.conf.json` 里 endpoints 指向
-`https://github.com/Poboking/baka-launcher/releases/latest/download/latest.json`，
-客户端用内置公钥验签，签名不匹配不会安装。
-
-推一个 `v*` 标签即由 `.github/workflows/release.yml` 出包（草稿 Release，先验再发）。仓库需要两个 secret：
-
-- `TAURI_SIGNING_PRIVATE_KEY`：更新私钥全文（仓库外 `updater/baka-launcher.key`）
-- `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`：对应密码（仓库外 `updater/password.txt`）
-
-没有 CI 时在本机发：
-
-```powershell
-& 'D:\DSH\BaKa启动器-keys\load-release-env.ps1'   # 载入更新私钥
-pnpm tauri build                                   # 产出 exe + exe.sig
-node tools/latest-json.mjs --version 0.1.1 --tag v0.1.1
-gh release create v0.1.1 --draft "<nsis 目录>\*.exe" "<nsis 目录>\*.sig" "<nsis 目录>\latest.json"
-```
-
-`latest.json` 必须在**正式**（非草稿、非预发布）Release 里，`releases/latest` 才会解析到它。
-
 ## 文档
 
 - `DESIGN.md` — 施工设计：领域模型、存储、运行时、工坊、性能预算、阶段验收

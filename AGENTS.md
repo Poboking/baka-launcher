@@ -28,6 +28,22 @@
 - 涉及代码签名、发布密钥、密钥备份/恢复、安装包签名时，先读该 Skill，再动手。
 - 仓库内只保留规则与相对位置；不写私钥、密码、证书导出、备份归档或本机绝对路径。Skill 不存在时先问用户，不自行生成或假定密钥材料。
 
+### 发布与更新（仅对 Agent / 维护者）
+
+面向使用者的 `README.md` 不放本节：安装包签名、更新密钥、secret 属于仓库外信息，只有本文件和用户级 Skill 能出现。
+
+- 自更新走 GitHub Releases 公仓资产：`src-tauri/tauri.conf.json` 的 updater endpoints 指向 `https://github.com/Poboking/baka-launcher/releases/latest/download/latest.json`；客户端用内置公钥验签（`engine/update/keyring.rs`），签名不匹配不安装。
+- 推 `v*` 标签触发 `.github/workflows/release.yml`：`node scripts/version.mjs check --tag <tag>` 校验三处版本一致 → `tauri-action` 出草稿 Release（NSIS 安装包 + `.sig` + `latest.json`）→ `scripts/publish-manifest.mjs` 注入灰度/最低版本/拉黑 → `gh release upload latest.json --clobber`。**草稿先验再手动发布**；`latest.json` 必须在正式（非草稿、非预发布）Release 里，`releases/latest` 才解析得到。
+- 仓库 secrets（值在仓库外密钥目录，见用户级 Skill；不进 Git、不进 README）：`TAURI_SIGNING_PRIVATE_KEY`（`updater/baka-launcher.key` 全文）、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（`updater/password.txt`）。前端热更包另需 `BAKA_ASSETS_SIGNING_KEY`（secret）+ `BAKA_ASSETS_SIGNER`（variable），缺省则跳过且不阻断发版。灰度策略走仓库 Variables：`BAKA_ROLLOUT_PERCENT` / `BAKA_MIN_VERSION` / `BAKA_BLOCKED_VERSIONS`。
+- 没有 CI 时本机发（密钥目录路径读用户级 Skill，不写进仓库）：
+
+```powershell
+& "<密钥目录>\load-release-env.ps1"      # 载入更新私钥到当前 PowerShell
+pnpm tauri build                          # 产出 exe + exe.sig，落在 src-tauri\target\release\bundle\nsis\
+node tools/latest-json.mjs --version <x.y.z> --tag v<x.y.z>
+gh release create v<x.y.z> --draft "<nsis 目录>\*.exe" "<nsis 目录>\*.sig" "<nsis 目录>\latest.json"
+```
+
 ---
 
 ## 1. 架构铁律（违反即返工）
