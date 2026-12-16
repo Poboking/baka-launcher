@@ -36,9 +36,22 @@ use store::{ArchivedPackage, UpdateStoreData};
 /// 前端事件名，payload 与 [`UpdateStateDto`] 同形。
 pub const EVENT_UPDATE: &str = "baka:update";
 
-/// 官方清单地址（tauri updater 同款）。
+/// 仓库 slug（tag 版清单地址也由它拼）。
+const REPO_SLUG: &str = "Poboking/baka-launcher";
+/// 旧清单地址（tauri updater 同款），只作发现失败时的兜底。
+///
+/// GitHub 的 `releases/latest` 是「仓库最近一次非草稿、非预发布发布」，同仓的运行时包等
+/// 非版本 Release 会把它顶走，`releases/latest/download/latest.json` 随之 404
+/// （2026-12-16 的 `runtime-era-electron-5.1.0` 就把 0.1.10 → 0.1.11 的检查全打成了「已是最新」）。
 const MANIFEST_URL: &str =
     "https://github.com/Poboking/baka-launcher/releases/latest/download/latest.json";
+/// 发布列表（Atom）：无匿名限额，且每条都带 Release 的 tag。发现最新启动器版本走它，
+/// 不走 api.github.com（匿名 60 次/小时，共享出口 IP 实测已被打到 403）。
+const RELEASES_ATOM_URL: &str = "https://github.com/Poboking/baka-launcher/releases.atom";
+/// 从发布列表里最多试几个 tag 的 `latest.json`：防单个 tag 缺资产把整次检查打死。
+const DISCOVERED_TAG_CANDIDATES: usize = 3;
+/// 发布列表响应上限：Atom 含各 Release 正文的 HTML，2 MiB 对十余条发布绰绰有余。
+const MAX_RELEASE_FEED_BYTES: usize = 2 * 1024 * 1024;
 /// 境内镜像前缀表：拼在原始 URL 前；新增镜像只改这张表。
 const MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];
 /// 单源请求超时；多源竞速总预算。
@@ -344,58 +357,64 @@ impl UpdateManager {
             }
         };
 
-        let fetched = if let Some((manifest, source)) = cached {
-            Ok((manifest, source))
-        } else {
-            let last_source = {
-                let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                inner.store.last_source.clone()
-            };
-            match fetch_manifest_race(last_source.as_deref()).await {
-                Ok(hit) => Ok(hit),
-                Err(network_err) => {
-                    // 网络全挂：有过期缓存就兜底离线判定；没有就结构化 blocked + error。
-                    let stale = {
-                        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        inner
-                            .store
-                            .manifest
-                            .clone()
-                            .zip(inner.store.last_source.clone())
-                    };
-                    match stale {
-                        Some((manifest, source)) => {
-                            eprintln!(
-                                "[launcher] 更新源全部失败，使用过期缓存：{}",
-                                network_err.message
-                            );
-                            Ok((manifest, source))
-                        }
-                        None => {
-                            return Ok(UpdateCheckDto {
-                                phase: "blocked".to_string(),
-                                current_version: current_version.to_string(),
-                                version: None,
-                                notes: None,
-                                source: None,
-                                error: Some(network_err),
-                            });
+        // (清单, 来源, stale_error)：stale_error 非空表示清单来自过期缓存——
+        // 这次并没有查成：既不刷新新鲜度，也不能把它的「不新」当「已是最新」。
+        let (manifest, source, stale_error) = match cached {
+            Some((manifest, source)) => (manifest, source, None),
+            None => {
+                let last_source = {
+                    let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    inner.store.last_source.clone()
+                };
+                match fetch_manifest_race(last_source.as_deref()).await {
+                    Ok((manifest, source)) => (manifest, source, None),
+                    Err(network_err) => {
+                        // 网络全挂：有过期缓存就兜底离线判定；没有就结构化 blocked + error。
+                        let stale = {
+                            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                            inner
+                                .store
+                                .manifest
+                                .clone()
+                                .zip(inner.store.last_source.clone())
+                        };
+                        match stale {
+                            Some((manifest, source)) => {
+                                eprintln!(
+                                    "[launcher] 更新源全部失败，使用过期缓存：{}",
+                                    network_err.message
+                                );
+                                (manifest, source, Some(network_err))
+                            }
+                            None => {
+                                return Ok(UpdateCheckDto {
+                                    phase: "blocked".to_string(),
+                                    current_version: current_version.to_string(),
+                                    version: None,
+                                    notes: None,
+                                    source: None,
+                                    error: Some(network_err),
+                                });
+                            }
                         }
                     }
                 }
             }
         };
+        let stale = stale_error.is_some();
 
-        let (manifest, source) = fetched?;
         let cohort_id = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let cohort = store::ensure_cohort_id(&mut inner.store);
-            inner.store.last_source = Some(source.clone());
-            inner.store.last_check_at = Some(now as u64);
-            inner.store.manifest = Some(manifest.clone());
-            inner.store.manifest_fetched_at = Some(now as u64);
-            if let Err(err) = store::save(&self.layout, &inner.store) {
-                eprintln!("[launcher] 更新状态落盘失败：{}", err.message);
+            // 过期缓存只用于离线判定：写回新鲜度会让下一次检查继续拿旧清单冒充刚查过。
+            if !stale {
+                inner.store.last_source = Some(source.clone());
+                inner.store.last_check_at = Some(now as u64);
+                inner.store.manifest = Some(manifest.clone());
+                inner.store.manifest_fetched_at = Some(now as u64);
+                if let Err(err) = store::save(&self.layout, &inner.store) {
+                    eprintln!("[launcher] 更新状态落盘失败：{}", err.message);
+                }
             }
             cohort
         };
@@ -410,10 +429,12 @@ impl UpdateManager {
             )
         };
 
-        let phase = match decision {
-            OfferDecision::Available => "available",
-            OfferDecision::Current => "current",
-            OfferDecision::Blocked => "blocked",
+        let phase = match (decision, stale) {
+            (OfferDecision::Available, _) => "available",
+            (OfferDecision::Current, false) => "current",
+            // 过期清单说「不新」证明不了什么：如实报 blocked + 网络错误，
+            // 面板给的是重试，而不是「已是最新版本」。
+            (OfferDecision::Current, true) | (OfferDecision::Blocked, _) => "blocked",
         };
 
         {
@@ -448,6 +469,18 @@ impl UpdateManager {
             }
         }
         self.emit_state();
+
+        if stale && phase == "blocked" {
+            // 不带 version：失败的检查不能被前端当成「已看过某版本」而消掉红点。
+            return Ok(UpdateCheckDto {
+                phase: "blocked".to_string(),
+                current_version: current_version.to_string(),
+                version: None,
+                notes: None,
+                source: None,
+                error: stale_error,
+            });
+        }
 
         Ok(UpdateCheckDto {
             phase: phase.to_string(),
@@ -1088,11 +1121,17 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn candidate_urls(last_source: Option<&str>) -> Vec<String> {
-    let mut urls = vec![MANIFEST_URL.to_string()];
+/// 直连 + 镜像的候选地址表。
+fn with_mirror_variants(url: &str) -> Vec<String> {
+    let mut urls = vec![url.to_string()];
     for prefix in MIRROR_PREFIXES {
-        urls.push(format!("{prefix}{MANIFEST_URL}"));
+        urls.push(format!("{prefix}{url}"));
     }
+    urls
+}
+
+fn candidate_urls(last_source: Option<&str>) -> Vec<String> {
+    let mut urls = with_mirror_variants(MANIFEST_URL);
     if let Some(last) = last_source {
         if let Some(position) = urls.iter().position(|url| url == last) {
             let hit = urls.remove(position);
@@ -1100,6 +1139,112 @@ fn candidate_urls(last_source: Option<&str>) -> Vec<String> {
         }
     }
     urls
+}
+
+/// 只认启动器正式版 tag：`v<数字>.<数字>.<数字>`。
+/// 同仓的运行时包（`runtime-era-electron-5.1.0`）、预发布（`v0.2.0-beta.1`）都不是版本发布。
+fn is_launcher_version_tag(tag: &str) -> bool {
+    let Some(rest) = tag.strip_prefix('v') else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('.').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// 从 `releases.atom` 抽 `releases/tag/<tag>`，只留正式版 tag，按版本号倒序（最新在前）。
+fn release_tags_from_atom(xml: &str) -> Vec<String> {
+    const NEEDLE: &str = "/releases/tag/";
+    let mut tags: Vec<String> = Vec::new();
+    let mut rest = xml;
+    while let Some(position) = rest.find(NEEDLE) {
+        let after = &rest[position + NEEDLE.len()..];
+        let end = after
+            .find(|c: char| c == '"' || c == '<' || c == '&' || c.is_whitespace())
+            .unwrap_or(after.len());
+        let tag = &after[..end];
+        if is_launcher_version_tag(tag) && !tags.iter().any(|known| known == tag) {
+            tags.push(tag.to_string());
+        }
+        rest = after;
+    }
+    tags.sort_by(|a, b| compare_versions(b, a));
+    tags
+}
+
+/// 指定 tag 的更新清单地址（钉在 tag 上，不经过会被同仓其他 Release 顶走的 `releases/latest`）。
+fn manifest_url_for_tag(tag: &str) -> String {
+    format!("https://github.com/{REPO_SLUG}/releases/download/{tag}/latest.json")
+}
+
+/// 竞速拉一组清单地址：任一成功即返回。
+async fn race_manifest_urls(
+    client: &reqwest::Client,
+    urls: Vec<String>,
+) -> LauncherResult<(UpdateManifest, String)> {
+    let mut futures: Vec<
+        Pin<Box<dyn Future<Output = LauncherResult<(UpdateManifest, String)>> + Send>>,
+    > = Vec::new();
+    for url in urls {
+        let client = client.clone();
+        futures.push(Box::pin(async move { fetch_manifest(&client, &url).await }));
+    }
+    let raced = tokio::time::timeout(RACE_BUDGET, futures_util::future::select_ok(futures)).await;
+    match raced {
+        Ok(Ok((hit, _remaining))) => Ok(hit),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err(internal("更新源竞速总超时（10s）")),
+    }
+}
+
+/// 从发布列表发现最新启动器版本 tag（直连 + 镜像竞速）；全失败返回空表，交给旧地址兜底。
+async fn discover_release_tags(client: &reqwest::Client) -> Vec<String> {
+    let mut futures: Vec<Pin<Box<dyn Future<Output = LauncherResult<Vec<String>>> + Send>>> =
+        Vec::new();
+    for url in with_mirror_variants(RELEASES_ATOM_URL) {
+        let client = client.clone();
+        futures.push(Box::pin(async move { fetch_release_tags(&client, &url).await }));
+    }
+    match tokio::time::timeout(SOURCE_TIMEOUT, futures_util::future::select_ok(futures)).await {
+        Ok(Ok((tags, _remaining))) if !tags.is_empty() => tags,
+        _ => Vec::new(),
+    }
+}
+
+async fn fetch_release_tags(client: &reqwest::Client, url: &str) -> LauncherResult<Vec<String>> {
+    let bytes = match download::read_bounded_bytes(client, url, MAX_RELEASE_FEED_BYTES, None).await {
+        Ok(bytes) => bytes,
+        Err(download::BoundedReadError::Limit { .. }) => {
+            return Err(internal("发布列表过大").detail(url.to_string()));
+        }
+        Err(download::BoundedReadError::Status(status)) => {
+            return Err(internal("发布列表拉取失败").detail(format!("{url} 返回 HTTP {status}")));
+        }
+        Err(download::BoundedReadError::Connect(err)) => {
+            return Err(internal("发布列表拉取失败").detail(format!("{url}：{err}")));
+        }
+        Err(download::BoundedReadError::Read(err)) => {
+            return Err(internal("发布列表读取失败").detail(format!("{url}：{err}")));
+        }
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let tags = release_tags_from_atom(&text);
+    if tags.is_empty() {
+        return Err(internal("发布列表里没有启动器版本 tag").detail(url.to_string()));
+    }
+    Ok(tags)
+}
+
+/// 清单拉取最终失败：对玩家是更新源/网络问题（`LAUNCHER_SOURCE_NETWORK`），
+/// 原始错误串进 `detail`，不以「操作未能完成」示人。
+fn manifest_unreachable(err: LauncherErrorDto) -> LauncherErrorDto {
+    let detail = match err.detail {
+        Some(detail) => format!("{}：{detail}", err.message),
+        None => err.message,
+    };
+    LauncherErrorDto::new(ErrorCode::SourceNetwork, "无法获取更新清单").detail(detail)
 }
 
 async fn fetch_manifest_race(
@@ -1114,20 +1259,21 @@ async fn fetch_manifest_race(
         .timeout(SOURCE_TIMEOUT)
         .build()
         .map_err(|err| internal("创建更新清单客户端失败").detail(err.to_string()))?;
-    let urls = candidate_urls(last_source);
-    let mut futures: Vec<
-        Pin<Box<dyn Future<Output = LauncherResult<(UpdateManifest, String)>> + Send>>,
-    > = Vec::new();
-    for url in urls {
-        let client = client.clone();
-        futures.push(Box::pin(async move { fetch_manifest(&client, &url).await }));
+    // 1) 发现最新正式版本，清单地址钉到具体 tag。
+    let tags = discover_release_tags(&client).await;
+    if !tags.is_empty() {
+        let mut urls = Vec::new();
+        for tag in tags.iter().take(DISCOVERED_TAG_CANDIDATES) {
+            urls.extend(with_mirror_variants(&manifest_url_for_tag(tag)));
+        }
+        if let Ok(hit) = race_manifest_urls(&client, urls).await {
+            return Ok(hit);
+        }
     }
-    let raced = tokio::time::timeout(RACE_BUDGET, futures_util::future::select_ok(futures)).await;
-    match raced {
-        Ok(Ok((hit, _remaining))) => Ok(hit),
-        Ok(Err(err)) => Err(err),
-        Err(_) => Err(internal("更新源竞速总超时（10s）")),
-    }
+    // 2) 兜底：旧 `releases/latest` 指针（发布列表不可用，或发现出的 tag 都缺清单）。
+    race_manifest_urls(&client, candidate_urls(last_source))
+        .await
+        .map_err(manifest_unreachable)
 }
 
 async fn fetch_manifest(
@@ -1251,6 +1397,51 @@ mod tests {
         assert_eq!(urls[0], last);
         assert!(urls.iter().any(|u| u.starts_with("https://github.com/")));
         assert!(urls.iter().any(|u| u.starts_with("https://gh-proxy.com/")));
+    }
+
+    /// 风险：同仓的运行时包 Release 被当成最新启动器版本，检查更新指向不存在的清单。
+    #[test]
+    fn release_tags_from_atom_keep_only_launcher_versions_newest_first() {
+        let feed = r#"<feed>
+  <entry><id>tag:github.com,2008:Repository/1/runtime-era-electron-5.1.0</id>
+    <link rel="alternate" type="text/html" href="https://github.com/Poboking/baka-launcher/releases/tag/runtime-era-electron-5.1.0"/></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/Poboking/baka-launcher/releases/tag/v0.1.9"/></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/Poboking/baka-launcher/releases/tag/v0.1.11"/></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/Poboking/baka-launcher/releases/tag/v0.2.0-beta.1"/></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/Poboking/baka-launcher/releases/tag/v0.1.10"/></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/Poboking/baka-launcher/releases/tag/v1.2"/></entry>
+  <entry><link rel="alternate" type="text/html" href="https://github.com/Poboking/baka-launcher/releases/tag/v0.1.11"/></entry>
+</feed>"#;
+        assert_eq!(
+            release_tags_from_atom(feed),
+            vec!["v0.1.11", "v0.1.10", "v0.1.9"]
+        );
+    }
+
+    /// 风险：清单地址仍经过 `releases/latest`，同仓任意新 Release 都能把检查打成 404。
+    #[test]
+    fn tag_manifest_url_is_pinned_and_never_uses_latest() {
+        let url = manifest_url_for_tag("v0.1.11");
+        assert_eq!(
+            url,
+            "https://github.com/Poboking/baka-launcher/releases/download/v0.1.11/latest.json"
+        );
+        assert!(!url.contains("/latest/"));
+    }
+
+    /// 真实网络冒烟（默认 ignored）：清单发现必须绕过同仓的运行时包 Release，
+    /// 拿到钉在版本 tag 上的清单；`releases/latest` 被顶走时也不能 404。
+    /// `cargo test --lib live_manifest_discovery -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn live_manifest_discovery() {
+        let (manifest, source) = fetch_manifest_race(None).await.expect("清单发现失败");
+        eprintln!("source={source} version={}", manifest.version);
+        assert!(manifest.windows_platform().is_some());
+        assert!(
+            source.contains("/releases/download/v"),
+            "命中来源没有钉到版本 tag：{source}"
+        );
     }
 
     fn noop_emit() -> EmitFn {
