@@ -32,7 +32,7 @@
 
 面向使用者的 `README.md` 不放本节：安装包签名、更新密钥、secret 属于仓库外信息，只有本文件和用户级 Skill 能出现。
 
-- 自更新走 GitHub Releases 公仓资产：`src-tauri/tauri.conf.json` 的 updater endpoints 指向 `https://github.com/Poboking/baka-launcher/releases/latest/download/latest.json`；客户端用内置公钥验签（`engine/update/keyring.rs`），签名不匹配不安装。
+- 自更新走 GitHub Releases 公仓资产，客户端用内置公钥验签（`engine/update/keyring.rs`），签名不匹配不安装。清单发现走 `releases.atom`：只认 `vX.Y.Z` 正式版 tag，按版本号倒序，清单地址钉到具体 tag（`releases/download/<tag>/latest.json`）。`releases/latest/download/latest.json` 只作兜底——GitHub 的 latest 是「仓库最近一次非草稿、非预发布发布」，同仓的运行时包等非版本 Release 会把它顶走（2026-12-16 `runtime-era-electron-5.1.0`），依赖它的旧客户端会 404 并误报「已是最新」。新发非版本 Release 用 `gh release create --latest=false`，别抢 latest。
 - 推 `v*` 标签触发 `.github/workflows/release.yml`：`node scripts/version.mjs check --tag <tag>` 校验三处版本一致 → `tauri-action` 出草稿 Release（NSIS 安装包 + `.sig` + `latest.json`）→ `scripts/publish-manifest.mjs` 注入灰度/最低版本/拉黑 → `gh release upload latest.json --clobber`。**草稿先验再手动发布**；`latest.json` 必须在正式（非草稿、非预发布）Release 里，`releases/latest` 才解析得到。
 - 仓库 secrets（值在仓库外密钥目录，见用户级 Skill；不进 Git、不进 README）：`TAURI_SIGNING_PRIVATE_KEY`（`updater/baka-launcher.key` 全文）、`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（`updater/password.txt`）。前端热更包另需 `BAKA_ASSETS_SIGNING_KEY`（secret）+ `BAKA_ASSETS_SIGNER`（variable），缺省则跳过且不阻断发版。灰度策略走仓库 Variables：`BAKA_ROLLOUT_PERCENT` / `BAKA_MIN_VERSION` / `BAKA_BLOCKED_VERSIONS`。
 - 没有 CI 时本机发（密钥目录路径读用户级 Skill，不写进仓库）：
