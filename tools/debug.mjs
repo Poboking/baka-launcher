@@ -25,6 +25,8 @@
  *   key <enter|escape|tab|...> [ctrl|alt|shift]
  *   shot <out.png> [--full] [--selector <sel>] [--delay ms] [--scale 1-8]
  *                                      # [--scale] 上采样像素：24px 图标要看笔画糊不糊只能靠它
+ *   proto <variant> [--out file.png] [--theme t]
+ *                                      # 拍 proto.html 里的纯前端方案原型（web 会话）
  *   trace [秒]                                  # 挂 Runtime/Log 收异常与 console，**不重载**
  *   console [秒]                                # 同上但先重载（排查白屏用）
  *   dom [--testid]                              # 关键节点清单 / testid 全表
@@ -1210,6 +1212,44 @@ async function cmdKey(flags, name, ...mods) {
   });
 }
 
+/**
+ * 方案预览截图：`proto a [--out path] [--theme t]`。
+ *
+ * 走 web 会话（vite + 无头 Edge），打开 `proto.html?variant=a`，等原型挂载后
+ * 按浏览器视口原尺寸抓一张。纯前端、不编译 Rust；设计方案迭代时一条命令出图。
+ */
+async function cmdProto(flags, name) {
+  const session = requireSession('web');
+  if (session.mode !== 'web') return fail('proto 只在 web 会话上用（先 node tools/debug.mjs web）');
+  const variant = String(name || 'a').toLowerCase();
+  if (!/^[a-z0-9-]+$/.test(variant)) return fail('用法：proto <variant> [--out file.png] [--theme ice]');
+  const query = new URLSearchParams({ variant });
+  if (typeof flags.theme === 'string' && flags.theme) query.set('theme', flags.theme);
+  if (typeof flags.layout === 'string' && flags.layout) query.set('layout', flags.layout);
+  if (typeof flags.sort === 'string' && flags.sort) query.set('sort', flags.sort);
+  const url = `http://localhost:${session.vitePort}/proto.html?${query}`;
+  const out = path.resolve(flags.out || path.join(STATE_DIR, 'proto', `scheme-${variant}.png`));
+  return withPage(session.cdpPort, async (page) => {
+    await page.send('Page.enable');
+    await page.send('Page.navigate', { url });
+    const deadline = Date.now() + 15000;
+    let ready = false;
+    while (Date.now() < deadline) {
+      ready = await evaluate(page, `!!document.querySelector('[data-proto-ready]')`).catch(() => false);
+      if (ready) break;
+      await sleep(150);
+    }
+    if (!ready) return fail(`原型 ${variant} 没挂载出来：${url}`);
+    // 字体与布局稳定一帧再抓。
+    await sleep(Number(flags.delay ?? 350));
+    const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.writeFileSync(out, Buffer.from(data, 'base64'));
+    console.log(out);
+    return 0;
+  });
+}
+
 async function cmdShot(flags, out) {
   const session = requireSession();
   const file = path.resolve(out);
@@ -1618,6 +1658,7 @@ const routes = {
   type: () => cmdType(flags, rest.join(' ')),
   key: () => cmdKey(flags, rest[0], ...rest.slice(1)),
   shot: () => cmdShot(flags, rest[0] || path.join(STATE_DIR, 'shot.png')),
+  proto: () => cmdProto(flags, rest[0]),
   trace: () => cmdTrace(flags, rest[0]),
   console: () => cmdConsole(flags, rest[0]),
   pause: () => cmdPause(flags, rest[0]),

@@ -374,8 +374,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       { id: 'aliyun', status: 'unavailable' },
     ],
     helpers: [
-      { id: 'mega', available: false, version: null },
-      { id: 'yunx', available: true, version: '1.3.4' },
+      { id: 'mega', available: true, version: '0.1.0' },
+      { id: 'yunx', available: false, version: null },
     ],
   }),
   launcher_source_connect: () => ({
@@ -388,24 +388,18 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       { id: 'aliyun', status: 'unavailable' },
     ],
     helpers: [
-      { id: 'mega', available: false, version: null },
-      { id: 'yunx', available: true, version: '1.3.4' },
-    ],
-  }),
-  launcher_source_helper_install: () => ({
-    providers: [
-      { id: 'lanzou', status: 'anon' },
-      { id: 'quark', status: 'connected' },
-      { id: 'uc', status: 'disconnected' },
-      { id: 'pan123', status: 'disconnected' },
-      { id: 'baidu', status: 'disconnected' },
-      { id: 'aliyun', status: 'unavailable' },
-    ],
-    helpers: [
       { id: 'mega', available: true, version: '0.1.0' },
-      { id: 'yunx', available: true, version: '1.3.4' },
+      { id: 'yunx', available: false, version: null },
     ],
   }),
+  launcher_source_helpers_state: () => [
+    { id: 'mega', state: 'done', done: 0, total: 0, error: null },
+    { id: 'yunx', state: 'idle', done: 0, total: 0, error: null },
+  ],
+  launcher_source_helpers_download: () => [
+    { id: 'mega', state: 'done', done: 0, total: 0, error: null },
+    { id: 'yunx', state: 'downloading', done: 96_000_000, total: 230_000_000, error: null },
+  ],
   launcher_app_info: () => ({ version: pkg.version, platform: 'win32' }),
   /** 清单夹具：故意让 eraThe World 有两个条目，在线安装的「选版本」分支才有东西可点。 */
   launcher_catalog_touhou: () => ({
@@ -567,6 +561,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       { sha: '5555555555555555555555555555555555555555', short: '55555555', kind: 'other', scope: '工具', text: '口上模板风格审计', day: '2026-12-10', url: '#', meta: true },
     ],
   }),
+  /** 关于页 Star 数：假宿主回一个固定数（多位数，验排版与等宽数字）。 */
+  launcher_repo_stars: () => ({ count: 128 }),
   /** 假宿主没有窗口可上色；列进来是为了不触发「未覆盖命令」告警。 */
   launcher_window_background: () => null,
   /** 窗口形态：真宿主按 Win32 事实回，假宿主回自己那份可变状态。 */

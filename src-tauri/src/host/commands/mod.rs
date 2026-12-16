@@ -36,6 +36,7 @@ use crate::engine::transaction;
 use crate::engine::trust;
 use crate::engine::{iso_now, LauncherHost};
 
+mod about;
 mod assets;
 mod catalog;
 mod content;
@@ -54,6 +55,7 @@ mod update;
 mod window;
 mod workshop;
 
+pub use about::*;
 pub use assets::*;
 pub use catalog::*;
 pub use content::*;
@@ -176,7 +178,7 @@ fn now() -> String {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 108] = [
+pub const COMMAND_NAMES: [&str; 110] = [
     "launcher_platform_caps",
     "launcher_game_probe",
     "launcher_game_define",
@@ -206,7 +208,8 @@ pub const COMMAND_NAMES: [&str; 108] = [
     "launcher_catalog_install",
     "launcher_source_status",
     "launcher_source_connect",
-    "launcher_source_helper_install",
+    "launcher_source_helpers_state",
+    "launcher_source_helpers_download",
     "launcher_changelog_sources",
     "launcher_changelog_entry",
     "launcher_instance_check_update",
@@ -285,6 +288,7 @@ pub const COMMAND_NAMES: [&str; 108] = [
     "launcher_assets_state",
     "launcher_assets_apply",
     "launcher_assets_rollback",
+    "launcher_repo_stars",
 ];
 
 #[cfg(test)]

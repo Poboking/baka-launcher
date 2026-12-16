@@ -35,6 +35,9 @@ use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 const SEGMENT_TARGET_BYTES: u64 = 2 << 20;
 /// 段数硬上限。一次下载只有一条路径在跑，所以它同时也是本进程对单个源的最大并发。
 const MAX_SEGMENTS: usize = 6;
+/// 大包（官方助手包 200 MB+）允许的更高并发上限：分片越多，单连接限速越难卡死整包。
+/// 仅通过 [`download_with_segments`] 显式开启，别让普通来源默认吃这个并发。
+const MAX_TUNED_SEGMENTS: usize = 12;
 /// 进度合并窗口：与 `DESIGN.md` §13 的 10 Hz 一致，段数再多也不放大事件量。
 const PROGRESS_INTERVAL_MS: u64 = 100;
 /// 断点信封版本。0 = 旧版单流（只有一个 `.part`），2 = 分段。
@@ -159,9 +162,9 @@ fn quarantine(part: &Path) -> PathBuf {
     bad
 }
 
-/// 清掉所有段文件（换源重来、源不支持分段时用）。
+/// 清掉所有段文件（换源重来、源不支持分段时用）。槽位要按最大分段上限清，别漏掉高并发分片。
 fn clear_segments(part: &Path) {
-    for index in 0..MAX_SEGMENTS {
+    for index in 0..MAX_TUNED_SEGMENTS {
         let _ = std::fs::remove_file(segment_path(part, index));
     }
 }
@@ -330,8 +333,15 @@ async fn sleep_unless_cancelled(
 ///
 /// 不设"小包不拆"的例外——4 MiB 的包拆两段也是两倍。唯一的下界是别切出比 1 MiB
 /// 还碎的段（那点时间全花在握手上）。
+#[cfg(test)]
 fn plan_segments(total: u64) -> Vec<Segment> {
-    let count = (total / SEGMENT_TARGET_BYTES).clamp(1, MAX_SEGMENTS as u64) as usize;
+    plan_segments_with(total, MAX_SEGMENTS)
+}
+
+/// 与 [`plan_segments`] 相同，但允许调用方指定并发上限（夹在 1..=[`MAX_TUNED_SEGMENTS`]）。
+fn plan_segments_with(total: u64, max_segments: usize) -> Vec<Segment> {
+    let cap = max_segments.clamp(1, MAX_TUNED_SEGMENTS);
+    let count = (total / SEGMENT_TARGET_BYTES).clamp(1, cap as u64) as usize;
     if count <= 1 {
         return vec![Segment {
             start: 0,
@@ -671,7 +681,7 @@ pub async fn download(
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> LauncherResult<DownloadReport> {
-    download_with_headers(
+    download_inner(
         client,
         url,
         &[],
@@ -679,6 +689,33 @@ pub async fn download(
         expected_sha1,
         cancel,
         progress,
+        MAX_SEGMENTS,
+    )
+    .await
+}
+
+/// 与 [`download`] 相同，但可指定分段并发上限（1..=12）。
+///
+/// 给 200 MB 级别的官方大包用：默认 6 段时每段几十 MB，单连接限速会拖满整段时长；
+/// 切成更多段后多条连接并行拉，任何一条掉速都有别的段兜住。
+pub async fn download_with_segments(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+    max_segments: usize,
+) -> LauncherResult<DownloadReport> {
+    download_inner(
+        client,
+        url,
+        &[],
+        dest,
+        expected_sha1,
+        cancel,
+        progress,
+        max_segments.clamp(1, MAX_TUNED_SEGMENTS),
     )
     .await
 }
@@ -694,6 +731,30 @@ pub async fn download_with_headers(
     expected_sha1: Option<&str>,
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> LauncherResult<DownloadReport> {
+    download_inner(
+        client,
+        url,
+        headers,
+        dest,
+        expected_sha1,
+        cancel,
+        progress,
+        MAX_SEGMENTS,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn download_inner(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+    max_segments: usize,
 ) -> LauncherResult<DownloadReport> {
     if dest.exists() {
         return Err(internal("目标文件已存在").detail(dest.display().to_string()));
@@ -711,6 +772,7 @@ pub async fn download_with_headers(
             expected_sha1,
             cancel,
             progress,
+            max_segments,
         )
         .await
         {
@@ -734,6 +796,7 @@ pub async fn download_with_headers(
 
 type FetchFuture<'a> = Pin<Box<dyn Future<Output = Result<(), FetchError>> + Send + 'a>>;
 
+#[allow(clippy::too_many_arguments)]
 async fn attempt_download(
     client: &reqwest::Client,
     url: &str,
@@ -742,6 +805,7 @@ async fn attempt_download(
     expected_sha1: Option<&str>,
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
+    max_segments: usize,
 ) -> Result<DownloadReport, AttemptFailure> {
     let part = dest.with_extension("part");
     let meta_file = meta_path(&part);
@@ -903,7 +967,7 @@ async fn attempt_download(
                 && (ranged || advertised)
                 && total >= SEGMENT_TARGET_BYTES.saturating_mul(2);
             if splittable {
-                let planned = plan_segments(total);
+                let planned = plan_segments_with(total, max_segments);
                 // 已下的字节得装得进新的第 0 段；装不下就别拆，硬拆等于把进度扔掉。
                 let fits = planned.len() > 1
                     && planned[0]
@@ -1740,6 +1804,42 @@ mod tests {
         );
         assert_eq!(report.bytes, body.len() as u64);
         assert!(!dest.with_extension("part").exists(), "拼完不该留下 .part");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：大包高并发（>6 段）时槽位清理/拼装没覆盖新增段索引，留下 .s 文件或拼出坏包。
+    #[tokio::test]
+    async fn tuned_large_segments_reassemble_and_clean_up() {
+        let dir = temp_dir("tuned");
+        let dest = dir.join("big.zip");
+        let body = big_body();
+        let digest = sha1(&body);
+        let server = RangeServer::start(body.clone(), true, true);
+
+        let report = download_with_segments(
+            &client(),
+            &format!("http://{}/big.zip", server.addr),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+            MAX_TUNED_SEGMENTS,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(report.bytes, body.len() as u64);
+        assert_eq!(
+            server.ranges().len(),
+            7,
+            "16 MiB 应切成 8 段（头段复用首份响应，余 7 段走 Range）：{:?}",
+            server.requests()
+        );
+        let part = dest.with_extension("part");
+        for index in 0..MAX_TUNED_SEGMENTS {
+            assert!(!segment_path(&part, index).exists(), "段文件 {index} 残留");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

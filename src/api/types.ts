@@ -246,6 +246,15 @@ export interface SourceHelperStatus {
   version: string | null;
 }
 
+/** `launcher_source_helpers_state` / `baka:helper-download`：单个来源助手的下载状态。 */
+export interface HelperDownload {
+  id: string;
+  state: 'idle' | 'downloading' | 'done' | 'failed';
+  done: number;
+  total: number;
+  error?: LauncherError | null;
+}
+
 export interface SourceStatus {
   providers: SourceProviderStatus[];
   helpers: SourceHelperStatus[];
@@ -918,4 +927,9 @@ export interface TrustedRuntimeKey {
   id: string;
   publicKey: string;
   addedAt: string;
+}
+
+/** `launcher_repo_stars`：项目仓库当前 Star 数（关于卡展示字段）。 */
+export interface RepoStars {
+  count: number;
 }

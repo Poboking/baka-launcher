@@ -160,6 +160,8 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
    *  一次失败的下载被解释成了网络问题，玩家照着这句话去修网络，永远修不好。 */
   const [catalogFailed, setCatalogFailed] = useState(false);
   const [loading, setLoading] = useState(true);
+  /** 请求超过几秒还没回：补一句说明，别让骨架屏看起来像卡死。 */
+  const [slow, setSlow] = useState(false);
   const [query, setQuery] = useState('');
   const [range, setRange] = useState<DateRange>('all');
   const [sort, setSort] = useState<SortKey>('updated');
@@ -203,6 +205,15 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (!loading) {
+      setSlow(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setSlow(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [loading]);
 
   // 有更新汇报的条目是静态事实：一次 IPC 拿全，失败就当没有（这是可选入口）。
   useEffect(() => {
@@ -484,7 +495,20 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             </div>
           </div>
 
-          {loading && <p className="install-note">{copy.install.loading}</p>}
+          {loading && !page && (
+            <div className="install-loading" role="status">
+              <p className="install-note">{copy.install.loading}</p>
+              <div className="install-skeleton" aria-hidden="true">
+                {[0, 1, 2, 3].map((key) => (
+                  <div className="install-skeleton-row" key={key}>
+                    <span className="skeleton-block install-skeleton-title" />
+                    <span className="skeleton-block install-skeleton-line" />
+                  </div>
+                ))}
+              </div>
+              {slow && <p className="install-note">{copy.install.loadingSlow}</p>}
+            </div>
+          )}
           {catalogFailed && (
             <div className="warn-line">
               <span>{copy.install.failed}</span>

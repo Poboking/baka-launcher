@@ -51,6 +51,8 @@ import type {
   InstalledRuntime,
   TrustedRuntimeKey,
   SourceStatus,
+  RepoStars,
+  HelperDownload,
 } from './types';
 
 const call = invoke;
@@ -133,9 +135,10 @@ export const sources = {
   /** 触发一个网盘的登录流程；玩家在伴随窗口里完成登录后返回最新状态。 */
   connect: (provider: string) =>
     call<SourceStatus>('launcher_source_connect', { provider }),
-  /** 原生对话框选签名助手包并在同一命令内安装；取消选择返回 null。 */
-  installHelper: (helperId: 'mega' | 'yunx') =>
-    call<SourceStatus | null>('launcher_source_helper_install', { helperId }),
+  /** 两个来源助手的当前下载状态（纯本地读，不触网）。 */
+  helpersState: () => call<HelperDownload[]>('launcher_source_helpers_state'),
+  /** 确保两个来源助手就位：缺失的后台下载安装，进度走 baka:helper-download 事件。 */
+  downloadHelpers: () => call<HelperDownload[]>('launcher_source_helpers_download'),
 };
 
 /* --------------------------- 前端资源热更（界面包） --------------------------- */
@@ -375,6 +378,13 @@ export const frame = {
   genieMinimize: () => call<GenieOutcome>('launcher_genie_minimize'),
   /** 放弃预抓与闸（按下之后又拖走时用），不动窗口。 */
   genieAbandon: () => call<void>('launcher_genie_abandon'),
+};
+
+/* ------------------------------ 关于页数据 ------------------------------ */
+
+export const about = {
+  /** 项目仓库当前 Star 数。只读远端页面，失败由调用方静默降级，不弹错误。 */
+  stars: () => call<RepoStars>('launcher_repo_stars'),
 };
 
 /* ------------------------------ 宿主能力 ------------------------------ */

@@ -21,6 +21,8 @@ pub fn client() -> LauncherResult<reqwest::Client> {
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
+        // 死连接别挂着等 600 秒：分段下载里一条连不上会被重试/换连接，不拖住整包。
+        .connect_timeout(std::time::Duration::from_secs(15))
         .timeout(std::time::Duration::from_secs(600))
         .build()
         .map_err(|err| internal("创建 HTTP 客户端失败").detail(err.to_string()))

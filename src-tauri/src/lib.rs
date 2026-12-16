@@ -108,7 +108,8 @@ pub fn run() {
             host::commands::launcher_catalog_install,
             host::commands::launcher_source_status,
             host::commands::launcher_source_connect,
-            host::commands::launcher_source_helper_install,
+            host::commands::launcher_source_helpers_state,
+            host::commands::launcher_source_helpers_download,
             host::commands::launcher_changelog_sources,
             host::commands::launcher_changelog_entry,
             host::commands::launcher_instance_check_update,
@@ -185,6 +186,7 @@ host::commands::launcher_update_check,
             host::commands::launcher_assets_state,
             host::commands::launcher_assets_apply,
             host::commands::launcher_assets_rollback,
+            host::commands::launcher_repo_stars,
         ])
         .run(tauri::generate_context!())
         .expect("Baka Launcher 启动失败");

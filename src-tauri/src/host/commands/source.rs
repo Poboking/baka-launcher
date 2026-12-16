@@ -2,13 +2,13 @@
 //!
 //! 形状纪律：
 //! - 只接受白名单 provider / helperId；不接受路径、URL、Cookie 或登录数据；
-//! - 助手包由命令内原生对话框选定并**同一命令内**校验安装，前端拿不到写盘路径；
+//! - 助手包地址内置在引擎固定表里，玩家不选文件、不选目录：用到时才下载，后台跑；
 //! - 所有阻塞动作（拉起伴随进程、验签解包）走 `block`，不占 IPC 线程。
 
 use tauri::State;
 
-use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
-use crate::engine::source::{self, SourceStatusDto};
+use crate::core::error::LauncherResult;
+use crate::engine::source::{self, HelperDownloadDto, SourceStatusDto};
 use crate::engine::LauncherHost;
 
 use super::block;
@@ -36,30 +36,23 @@ pub async fn launcher_source_connect(
     .await
 }
 
+/// 两个来源助手的当前下载状态（纯本地读，不触网）。
 #[tauri::command]
-pub async fn launcher_source_helper_install(
+pub async fn launcher_source_helpers_state(
     state: HostState<'_>,
-    helper_id: String,
-) -> LauncherResult<Option<SourceStatusDto>> {
-    if helper_id != source::MEGA_HELPER && helper_id != source::YUNX_HELPER {
-        return Err(
-            LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "不认识的助手")
-                .detail(format!("helperId={helper_id}")),
-        );
-    }
-    let Some(picked) = rfd::AsyncFileDialog::new()
-        .set_title("选择本地助手包")
-        .add_filter("ZIP 压缩包", &["zip"])
-        .pick_file()
-        .await
-    else {
-        return Ok(None);
-    };
-    let archive_path = picked.path().to_path_buf();
+) -> LauncherResult<Vec<HelperDownloadDto>> {
     let host = state.inner().clone();
-    let status = block("launcher_source_helper_install", move || {
-        source::install_helper(&host.layout, &archive_path)
-    })
-    .await?;
-    Ok(Some(status))
+    Ok(source::helper_download_states(&host.layout))
+}
+
+/// 确保两个官方助手就位：缺失/失败的在后台线程下载安装，立即返回快照。
+///
+/// 不阻塞 IPC，也不需要对话框配合；进度走 `baka:helper-download` 事件。
+#[tauri::command]
+pub async fn launcher_source_helpers_download(
+    state: HostState<'_>,
+) -> LauncherResult<Vec<HelperDownloadDto>> {
+    let host = state.inner().clone();
+    let emit = host.emit_handle();
+    source::start_helper_downloads(&host.layout, emit)
 }

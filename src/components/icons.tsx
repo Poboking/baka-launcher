@@ -198,6 +198,23 @@ export function IconPenguin(props: Props) {
   );
 }
 
+/**
+ * 项目 Star：一颗五角星。
+ *
+ * 实心由 `filled` 控制：未支持时是描线（和旁边两颗图标同一套墨线语言），
+ * 点过 Star 之后才填实——这是关于卡上唯一需要"状态"的图标。
+ */
+export function IconStar({ filled = false, ...props }: Props & { filled?: boolean }) {
+  return (
+    <Svg {...props}>
+      <path
+        d="M12 3.4 14.6 9l6.1.6-4.6 4 1.4 6L12 16.5 6.5 19.6l1.4-6-4.6-4L9.4 9 12 3.4Z"
+        fill={filled ? 'currentColor' : 'none'}
+      />
+    </Svg>
+  );
+}
+
 /* ------------------------------ 窗口按钮 ------------------------------ */
 
 /**

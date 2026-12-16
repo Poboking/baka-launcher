@@ -41,3 +41,12 @@ const payload = {
 await mkdir(dirname(target), { recursive: true });
 await writeFile(target, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
 console.log(`已导出 ${entries.length} 条文案 → ${target}`);
+
+// 纯文本版：一行 `key: 文案`，方便整段复制给外部润色，不带 JSON 元信息。
+const textTarget = resolve(root, 'copy/zh-CN.txt');
+await writeFile(
+  textTarget,
+  `${entries.map((row) => `${row.key}: ${row.text}`).join('\n')}\n`,
+  'utf8',
+);
+console.log(`已导出可复制文案 → ${textTarget}`);

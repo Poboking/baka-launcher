@@ -34,6 +34,7 @@ import {
 } from './store/workshopUpdates';
 import TooltipLayer from './components/Tooltip';
 import ContextMenuLayer from './components/ContextMenu';
+import HelperDownloadDialog from './components/HelperDownloadDialog';
 import { useTheme } from './theme/ThemeProvider';
 import {
   IconBack,
@@ -780,6 +781,7 @@ export default function App() {
       {/* 两个系统组件的替身：浏览器自带的 title 气泡与 Windows 右键菜单。
           都挂在根上、都只有一个节点，靠 fixed 定位，不属于任何视图。 */}
       <TooltipLayer />
+      <HelperDownloadDialog />
       <ContextMenuLayer />
       {updateOpen && (
         <Suspense fallback={null}>

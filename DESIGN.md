@@ -745,6 +745,7 @@ pub struct ResolvedLink { pub url: String, pub headers: Vec<(String, String)>, p
 
 - 上游：`tidain/YunX-Desktop`（官方 Windows 桌面端，Kotlin Compose + CEF，AGPL-3.0；2026-12-13 仍在提交；`v1.3.4` 安装包 215 MB / 便携包 220 MB；**当前没有 CLI / headless / IPC**）。
 - 形态：在**独立仓库**维护 fork（例如 `baka-yunx-bridge`），只新增 `--baka-rpc` 入口：不显示主界面，只保留登录窗口与解析/下载链路；解析、登录、凭据加密复用上游；fork 以 AGPL-3.0 公开源码。
+- 分发：不随主包分发；签名助手包发布在 `Poboking/baka-yunx-bridge` 的 Release（固定地址 `https://github.com/Poboking/baka-yunx-bridge/releases/download/helper-yunx-1.3.4/yunx-1.3.4.zip`），用到时由启动器内置地址下载、按运行时同套验签后装到 `launcher/helpers/yunx/1.3.4/`；玩家不选文件、不选目录。下载走分段并发（助手包显式开到 12 段 + 断点续传，大包单连接限速时更稳）。
 - IPC：**stdio JSON Lines，不监听端口**；由启动器用 Job Object 管进程树；协议 `v1`，首行握手：
 
 ```jsonc
@@ -809,7 +810,7 @@ pub struct ResolvedLink { pub url: String, pub headers: Vec<(String, String)>, p
 
 - **实现**：独立 Go 小助手（`tools/mega-helper/`，纯标准库，约 8.2 MB 单文件）。原选的 `t3rm1n4l/go-mega` 不支持公开链接（`GetPublicFile` 为空），改用 MIT 许可的公开链接实现思路（加密/属性/分块 MAC 参考 `mustafaberatdemirci/siphon`，LICENSE 随源码保留）；不选 rclone（50 MB+ 太重）与 MEGAcmd（自有条款/偏账号）。
 - **实测（2026-12-16）**：真实 MEGA 文件链接 `list` 解析出 `erauma-res-20261016.zip`（434,544,284 字节）；真实 EraUma 文件夹链接列出 3 个文件（含 `erauma-with-engine-3.304-win-x64.7z`）；`#key` 脱敏与 509 配额码有单测。
-- **形态**：与 YunX 同一套 stdio JSON Lines 协议（§20.4），`kinds: ["mega"]`；不监听端口；不随主安装包分发，按需检测/签名包安装；未安装时 MEGA 源显示不可用 + 一个动作（安装助手 / 换源）。
+- **形态**：与 YunX 同一套 stdio JSON Lines 协议（§20.4），`kinds: ["mega"]`；不监听端口；**随主安装包内置**（MIT；编译期嵌入，首次使用时落盘到 `launcher/helpers/mega/0.1.0/`），不联网下载、不弹安装框；MEGA 源开箱可用。
 - **操作**：
 
 | op | 入参 | 出参 |

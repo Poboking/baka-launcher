@@ -1,0 +1,677 @@
+/* 方案预览页专用样式：只补原型里新出现的局部块，壳层/对话框/列表全部复用正式样式。 */
+html,
+body,
+#root,
+.proto-root {
+  height: 100%;
+}
+
+.proto-root {
+  overflow: hidden;
+}
+
+.proto-backdrop {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  padding: var(--space-8) var(--space-10);
+  filter: blur(0.5px);
+  opacity: 0.45;
+}
+
+.proto-page-title {
+  margin: 0;
+  font-size: var(--text-2xl);
+}
+
+.proto-ghost-row {
+  height: 72px;
+  border: var(--stroke) solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.proto-tag {
+  margin-left: auto;
+  padding: 2px var(--space-4);
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.proto-a .install-list {
+  max-height: 210px;
+}
+
+.proto-net-pill {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--color-accent-soft);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.proto-provider {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  color: var(--color-text-secondary);
+}
+
+.proto-provider.is-lanzou,
+.proto-provider.is-quark,
+.proto-provider.is-baidu {
+  background: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  color: var(--color-text-secondary);
+}
+
+.proto-addons {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+  border: var(--stroke) solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-sunken);
+}
+
+.proto-addons-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-4);
+}
+
+.proto-addons-head .channel-report {
+  margin-left: auto;
+}
+
+.proto-addon-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.proto-addon {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.proto-addon.is-chosen {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.proto-addon input,
+.proto-addon-row input {
+  accent-color: var(--color-accent);
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  flex: none;
+}
+
+.proto-addon-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.proto-addon-name {
+  font-weight: var(--weight-semibold);
+  font-size: var(--text-md);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.proto-addon-meta {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+/* 方案 B */
+.proto-b {
+  gap: var(--space-5);
+}
+
+.proto-steps {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.proto-step {
+  color: var(--color-text-tertiary);
+}
+
+.proto-step.is-done {
+  color: var(--color-text-secondary);
+}
+
+.proto-step.is-active {
+  color: var(--color-text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.proto-step-sep {
+  color: var(--color-text-tertiary);
+}
+
+.proto-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-5);
+  padding: var(--space-4) var(--space-5);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+}
+
+.proto-summary-name {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-weight: var(--weight-semibold);
+}
+
+.proto-summary-meta {
+  margin-top: 2px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.proto-addon-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 300px;
+  overflow: hidden;
+}
+
+.proto-addon-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: var(--stroke) solid var(--color-border);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.proto-addon-row.is-chosen {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+/* 方案 C */
+.proto-res-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+  margin-bottom: var(--space-5);
+}
+
+.proto-res-search {
+  flex: 1;
+  min-width: 200px;
+  max-width: 340px;
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--text-sm);
+}
+
+.proto-sort-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-sm);
+}
+
+.proto-sort {
+  height: 32px;
+  padding: 0 var(--space-5) 0 var(--space-4);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.proto-sort:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* 列表 / 网格切换：业界通行的图标分段按钮（文件管理器、网盘、图库同一套）。 */
+.proto-view-switch {
+  display: inline-flex;
+  margin-left: auto;
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+  overflow: hidden;
+}
+
+.proto-view-switch button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.proto-view-switch button + button {
+  border-left: var(--stroke) solid var(--color-ink);
+}
+
+.proto-view-switch button:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-text-primary);
+}
+
+.proto-view-switch button.is-active {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.proto-res-list,
+.proto-res-grid {
+  display: grid;
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.proto-res-list {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.proto-res-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.proto-res-card {
+  display: grid;
+  gap: var(--space-3) var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.proto-res-card.is-clickable {
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-ui), box-shadow var(--dur-1) var(--ease-ui);
+}
+
+.proto-res-card.is-clickable:hover {
+  background: var(--color-accent-soft);
+  box-shadow: var(--shadow-hard);
+}
+
+.proto-res-card.is-clickable:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+/* 条状：正文占左侧主列，元信息与动作竖排在右列。 */
+.proto-res-list .proto-res-card {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.proto-res-list .proto-res-side {
+  align-items: flex-end;
+  text-align: right;
+}
+
+/* 方块：两列从左到右排，元信息与动作横排在卡片底部；固定卡片高度，长文本省略。 */
+.proto-res-grid .proto-res-card {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  height: 208px;
+  gap: var(--space-2) var(--space-5);
+  padding: var(--space-5) var(--space-6);
+  overflow: hidden;
+}
+
+.proto-res-grid .proto-res-main {
+  gap: var(--space-2);
+  min-height: 0;
+  overflow: hidden;
+}
+
+.proto-res-grid .proto-res-intro,
+.proto-res-grid .proto-res-reason {
+  line-height: 1.45;
+}
+
+.proto-res-grid .proto-res-side {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.proto-res-grid .proto-res-meta {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.proto-res-grid .proto-res-tags {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.proto-res-grid .proto-res-applies {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.proto-res-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.proto-res-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+/* 作者署名：首字头像 + 平台 + 昵称，像贡献者署名而不是又一枚标签。 */
+.proto-author {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 9px 1px 2px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface-sunken);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.proto-author-avatar {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-text-primary) 82%, transparent);
+  color: var(--color-surface);
+  font-size: 10px;
+  font-weight: var(--weight-semibold);
+  line-height: 1;
+}
+
+.proto-author-platform {
+  color: var(--color-text-secondary);
+}
+
+.proto-author-sep {
+  color: var(--color-text-tertiary);
+}
+
+.proto-author-name {
+  color: var(--color-text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.proto-res-applies {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.proto-ver {
+  color: var(--color-text-tertiary);
+  white-space: nowrap;
+}
+
+.proto-ver-sep {
+  margin: 0 5px;
+  color: var(--color-text-tertiary);
+}
+
+.proto-res-intro {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.proto-res-reason {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.proto-res-reason-label {
+  margin-right: var(--space-3);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-wide);
+}
+
+.proto-res-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.proto-chip {
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.proto-chip.is-avoid {
+  background: color-mix(in srgb, var(--color-warning) 22%, transparent);
+  color: var(--color-text-primary);
+}
+
+.proto-flag {
+  padding: 1px var(--space-4);
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+.proto-flag.is-integrated {
+  background: color-mix(in srgb, var(--color-warning) 26%, transparent);
+  color: var(--color-text-primary);
+}
+
+.proto-flag.is-enabled {
+  background: color-mix(in srgb, var(--color-success) 20%, transparent);
+  color: var(--color-text-primary);
+}
+
+.proto-flag.is-disabled {
+  background: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
+  color: var(--color-text-secondary);
+}
+
+.proto-flag.is-down {
+  background: color-mix(in srgb, var(--color-danger) 18%, transparent);
+  color: var(--color-text-primary);
+}
+
+.proto-res-hint {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.proto-res-side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.proto-res-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.proto-res-grid .proto-res-meta {
+  gap: var(--space-1) var(--space-4);
+}
+
+.proto-res-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.proto-res-blocked {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.proto-installed {
+  color: var(--color-success);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.proto-provider.is-down {
+  background: color-mix(in srgb, var(--color-danger) 16%, transparent);
+  color: var(--color-text-primary);
+  text-decoration: line-through;
+}
+
+.proto-res-note {
+  margin-top: var(--space-5);
+}
+
+/* 详情弹窗：去掉重复容器与彩底标签，只留行为按钮使用主题色。 */
+.proto-detail-dialog {
+  width: min(540px, calc(100vw - 48px));
+  gap: var(--space-4);
+}
+
+.proto-detail-dialog .install-head {
+  justify-content: flex-start;
+}
+
+.proto-detail-dialog .install-head .button {
+  margin-left: auto;
+}
+
+.proto-detail-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin-top: calc(var(--space-3) * -1);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.proto-detail-text {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--text-md);
+  line-height: 1.6;
+}
+
+.proto-detail-text.is-muted {
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.proto-detail-tags {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.proto-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.proto-detail-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-4);
+  margin-top: var(--space-2);
+}
+
+.proto-warn {
+  margin: 0;
+  padding: 2px 0 2px var(--space-4);
+  border-left: 3px solid var(--color-warning);
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.proto-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-8) 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.proto-confirm {
+  z-index: 60;
+}
+
+.proto-dim {
+  opacity: 0.72;
+}

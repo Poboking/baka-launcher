@@ -1,0 +1,160 @@
+/**
+ * 来源助手（网盘登录 / MEGA 下载）内置下载：薄 IPC 桥 + 事件订阅。
+ *
+ * 状态所有权在宿主（`launcher_source_helpers_*` 命令与 `baka:helper-download` 事件）；
+ * 下载跑在引擎的进程级线程里，关掉对话框、切走页面都不会中断——「后台下载」不是
+ * 前端计时器，而是宿主自己在跑。
+ *
+ * 解耦入口：`ensureHelpers()` —— 任何「要用到助手」的地方（设置页按钮、登录动作、
+ * 未来的 MEGA 安装流水线）只调它，不关心下载地址、验签与安装；两个助手都就绪时安静
+ * 返回、不弹框。
+ */
+import { useSyncExternalStore } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import { sources } from '../api/client';
+import type { HelperDownload } from '../api/types';
+
+export interface HelperDownloadSnapshot {
+  /** 下载框是否可见；关闭只隐藏，不中断宿主下载。 */
+  open: boolean;
+  items: HelperDownload[];
+}
+
+let snapshot: HelperDownloadSnapshot = { open: false, items: [] };
+
+const listeners = new Set<() => void>();
+
+function setSnapshot(patch: Partial<HelperDownloadSnapshot>) {
+  snapshot = { ...snapshot, ...patch };
+  for (const listener of listeners) listener();
+}
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+/** 订阅完整快照（下载框用）：进度事件会让它重渲染，但只重渲染这张小框。 */
+export function useHelperDownloads(): HelperDownloadSnapshot {
+  return useSyncExternalStore(subscribe, () => snapshot);
+}
+
+/**
+ * 只看状态、不看进度：返回 `mega:downloading,yunx:done` 这样的稳定字符串。
+ * 设置页订阅它——10 Hz 的进度事件不会重渲染整页，状态跳变才重渲染。
+ */
+export function useHelperStates(): string {
+  return useSyncExternalStore(subscribe, () =>
+    snapshot.items.map((item) => `${item.id}:${item.state}`).join(','),
+  );
+}
+
+function supported(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+let wired = false;
+let lastEventAt = 0;
+
+/** 全局只挂一次 `baka:helper-download`；事件是下载状态的权威增量。 */
+function ensureWired() {
+  if (wired || !supported()) return;
+  wired = true;
+  void listen<HelperDownload>('baka:helper-download', (event) => {
+    const item = event.payload;
+    if (!item?.id) return;
+    lastEventAt = Date.now();
+    const exists = snapshot.items.some((it) => it.id === item.id);
+    const items = exists
+      ? snapshot.items.map((it) => (it.id === item.id ? item : it))
+      : [...snapshot.items, item];
+    setSnapshot({ items });
+  }).catch(() => {
+    wired = false;
+  });
+}
+
+function normalize(items: HelperDownload[] | null | undefined): HelperDownload[] {
+  return Array.isArray(items) ? items.filter((item) => item && typeof item.id === 'string') : [];
+}
+
+/**
+ * 命令快照与已在手里的状态合并：`launcher_source_helpers_state` 可能在下载命令之后
+ * 才返回旧快照（发出时还没开始下载），不能让 idle 把 downloading 倒回去、让进度倒退。
+ * 终态（done / failed）以宿主快照为准。
+ */
+function mergeHostSnapshot(
+  prev: HelperDownload[],
+  next: HelperDownload[],
+): HelperDownload[] {
+  const byId = new Map(prev.map((item) => [item.id, item]));
+  return next.map((item) => {
+    const old = byId.get(item.id);
+    if (old && (old.state === 'downloading' || old.state === 'failed') && item.state === 'idle') {
+      return old;
+    }
+    return item;
+  });
+}
+
+/**
+ * 拉一次宿主权威状态；期间若已收到事件，以事件为准，不让旧快照把进度倒回去。
+ */
+export async function refreshHelperDownloads(): Promise<HelperDownload[]> {
+  ensureWired();
+  const startedAt = Date.now();
+  const items = normalize(await sources.helpersState());
+  if (lastEventAt > startedAt) return snapshot.items;
+  if (items.length > 0) {
+    setSnapshot({ items: mergeHostSnapshot(snapshot.items, items) });
+  }
+  return items;
+}
+
+async function startDownloads(): Promise<void> {
+  const startedAt = Date.now();
+  try {
+    const items = normalize(await sources.downloadHelpers());
+    if (lastEventAt <= startedAt && items.length > 0) {
+      setSnapshot({ items: mergeHostSnapshot(snapshot.items, items) });
+    }
+  } catch {
+    // 启动失败：未完成的标成 failed，让对话框给出重试面，而不是永远停在等待下载。
+    const items = snapshot.items.map((item) =>
+      item.state === 'done'
+        ? item
+        : { ...item, state: 'failed' as const, error: item.error ?? null },
+    );
+    setSnapshot({ items });
+  }
+}
+
+/**
+ * 用到助手时的唯一入口：确保两个来源助手就位。
+ *
+ * - 都装好了：静默返回，不弹框；
+ * - 有缺失/失败/正在下载：打开下载框，并让宿主在后台开始/接续下载（进度走事件）。
+ *
+ * 以后接入新场景（例如安装 MEGA 来源前）只需 `await ensureHelpers()`，不碰下载细节。
+ */
+export async function ensureHelpers(): Promise<void> {
+  ensureWired();
+  let items: HelperDownload[] | null = null;
+  try {
+    items = await refreshHelperDownloads();
+  } catch {
+    // 旧装配 / 宿主不可用：仍然开框，下面的下载命令失败会落成错误面。
+  }
+  if (items && items.length > 0 && items.every((item) => item.state === 'done')) {
+    return;
+  }
+  setSnapshot({ open: true });
+  await startDownloads();
+}
+
+/** 关闭下载框（= 转后台）：宿主下载线程继续跑，进度照发。 */
+export function closeHelperDialog(): void {
+  setSnapshot({ open: false });
+}

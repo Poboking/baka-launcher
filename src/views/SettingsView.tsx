@@ -11,31 +11,21 @@
  *
  * 群号点一下直接开会话（qq.com 的群邀请页），不复制——玩家点它是要进群，不是要背号码。
  */
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import {
-  assets as assetsApi,
-  localRuntime as localRuntimeApi,
-  runtimePack as runtimePackApi,
-  sources as sourcesApi,
-} from '../api/client';
-import type {
-  AssetsState,
-  InstalledRuntime,
-  RuntimePackState,
-  SourceStatus,
-  TrustedRuntimeKey,
-} from '../api/types';
+import { useEffect, useRef, useState } from 'react';
+import { runtimePack as runtimePackApi, sources as sourcesApi } from '../api/client';
+import type { RuntimePackState, SourceStatus } from '../api/types';
 import { foldHeight } from '../effects/fold';
 import { knobAt, useKnobSpring } from '../effects/toggle';
 import avatar from '../assets/avatar-poboking.png';
-import { IconCat, IconCheck, IconChevron, IconMonitor, IconPenguin } from '../components/icons';
+import { IconCat, IconCheck, IconChevron, IconMonitor, IconPenguin, IconStar } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
-import { useAsk } from '../components/Ask';
 import { copy, errorDetail, errorHeadline, f } from '../copy';
 import { isDefaultTheme, THEMES, type ThemeId } from '../theme/themes';
 import { useTheme } from '../theme/ThemeProvider';
-import { formatBytes, formatDate } from '../lib/format';
+import { formatDate } from '../lib/format';
 import { setMotion, useMotionPrefs, type MotionKey } from '../lib/motion';
+import { useRepoStar } from '../lib/star';
+import { ensureHelpers, useHelperStates } from '../lib/helperDownload';
 import { updateSupported } from '../lib/updater';
 
 /** 项目仓库。地址是玩家可见的链接目标，与文案表里的 `repoPath` 必须一致。 */
@@ -151,7 +141,7 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     }
   };
 
-  /** 网盘：登录型网盘的状态与两个伴随助手；操作只有「登录」和「安装助手包」。 */
+  /** 网盘：登录型网盘的状态与两个伴随助手；助手用到时才在线下载（`ensureHelpers`）。 */
   const [sourceStatus, setSourceStatus] = useState<SourceStatus | null>(null);
   const [sourceLoading, setSourceLoading] = useState(true);
   const [sourceRefreshing, setSourceRefreshing] = useState(false);
@@ -162,7 +152,13 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     detail?: string | null;
   } | null>(null);
   const [sourceBusyProvider, setSourceBusyProvider] = useState<string | null>(null);
-  const [sourceBusyHelper, setSourceBusyHelper] = useState<string | null>(null);
+  /** 只看助手下载的状态串（不含进度）：进度事件 10 Hz 不重渲染整页。 */
+  const helperStates = useHelperStates();
+  const helperStateOf = (id: string): string =>
+    helperStates
+      .split(',')
+      .find((token) => token.startsWith(`${id}:`))
+      ?.split(':')[1] ?? 'idle';
   /** 错误框可能在滚动区外：新错误出现时把它带到视口内，否则玩家点了下方网盘只看到"没反应"。 */
   const sourceErrorRef = useRef<HTMLDivElement | null>(null);
 
@@ -230,24 +226,21 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     }
   };
 
-  const installHelper = async (helperId: 'mega' | 'yunx') => {
-    setSourceBusyHelper(helperId);
-    setSourceNotice(null);
-    setSourceError(null);
-    try {
-      const next = await sourcesApi.installHelper(helperId);
-      if (next) {
-        setSourceStatus(next);
-        setSourceNotice(
-          f(copy.netdisk.helperInstalled, { name: helperLabel(helperId) }),
-        );
-      }
-    } catch (raw) {
-      setSourceError(normalizePackError(raw));
-    } finally {
-      setSourceBusyHelper(null);
-    }
-  };
+  /** 助手下载完成后刷新网盘状态：callout 收起、就绪行出现。只认状态跳变，不跟进度。 */
+  const lastDoneHelpers = useRef<string | null>(null);
+  useEffect(() => {
+    const done = helperStates
+      .split(',')
+      .filter((token) => token.endsWith(':done'))
+      .map((token) => token.split(':')[0])
+      .sort()
+      .join(',');
+    const previous = lastDoneHelpers.current;
+    lastDoneHelpers.current = done;
+    if (previous !== null && previous !== done) void refreshSources();
+    // refreshSources 每次渲染都是新函数；这里只该跟着状态跳变走。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [helperStates]);
 
   const providerLabel = (id: string): string => {
     const labels = copy.netdisk.providers as Record<string, string>;
@@ -302,8 +295,8 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     return null;
   })();
 
-  const sourceBusy = sourceBusyProvider !== null || sourceBusyHelper !== null;
-  /** 刷新期间也锁住登录/安装：并发拉状态会让先返回的旧结果覆盖新结果。 */
+  const sourceBusy = sourceBusyProvider !== null;
+  /** 刷新期间也锁住登录：并发拉状态会让先返回的旧结果覆盖新结果。 */
   const sourceActionsDisabled = sourceBusy || sourceRefreshing || sourceLoading;
   const lanzouProvider = sourceStatus?.providers.find((item) => item.id === 'lanzou');
   const loginProviders =
@@ -317,156 +310,14 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     .map((item) => providerLabel(item.id))
     .join(' · ');
 
-  /** 界面资源热更状态：后台启动时已自动检查，设置页只读，不做手动刷新。 */
-  const [assetsState, setAssetsState] = useState<AssetsState | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    void assetsApi
-      .state()
-      .then((value) => {
-        if (alive) setAssetsState(value);
-      })
-      .catch(() => {
-        // 读取失败对玩家无感：保持空态，面板回落「未检查」，不弹错误。
-        if (alive) setAssetsState(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const pendingAssetsVersion = assetsState?.pendingVersion ?? null;
-  const currentAssetsVersion = assetsState?.currentVersion ?? null;
-
-  /** 手动导入本地签名资源包：选文件与安装都在 Rust 命令内，前端不持有路径。 */
-  const [assetsBusy, setAssetsBusy] = useState(false);
-  const [assetsRollbackBusy, setAssetsRollbackBusy] = useState(false);
-  const [assetsError, setAssetsError] = useState<{
-    code?: string;
-    message?: string;
-    detail?: string | null;
-  } | null>(null);
-
-  const importAssets = async () => {
-    setAssetsBusy(true);
-    setAssetsError(null);
-    try {
-      const report = await assetsApi.importLocal();
-      if (!report) return; // 玩家在原生对话框里取消
-      setAssetsState(await assetsApi.state());
-    } catch (raw) {
-      setAssetsError(normalizePackError(raw));
-    } finally {
-      setAssetsBusy(false);
-    }
-  };
-
-  /** 回滚到上一版：后端交换指针并返回最新状态；失败复用同一错误面，不新造样式。 */
-  const rollbackAssets = async () => {
-    setAssetsRollbackBusy(true);
-    setAssetsError(null);
-    try {
-      setAssetsState(await assetsApi.rollback());
-    } catch (raw) {
-      setAssetsError(normalizePackError(raw));
-    } finally {
-      setAssetsRollbackBusy(false);
-    }
-  };
-
-  /** 本地运行时：签名归档的安装/卸载与信任公钥，全部走既有命令，不造新命令。 */
-  const ask = useAsk();
-  const [runtimes, setRuntimes] = useState<InstalledRuntime[] | null>(null);
-  const [runtimeKeys, setRuntimeKeys] = useState<TrustedRuntimeKey[]>([]);
-  const [runtimeError, setRuntimeError] = useState<{
-    code?: string;
-    message?: string;
-    detail?: string | null;
-  } | null>(null);
-  const [runtimeBusy, setRuntimeBusy] = useState(false);
-  const [runtimeBusyId, setRuntimeBusyId] = useState<string | null>(null);
-  const [keyDraft, setKeyDraft] = useState('');
-  const [keyBusy, setKeyBusy] = useState(false);
-
-  const refreshRuntimes = async () => {
-    const [list, keys] = await Promise.all([
-      localRuntimeApi.list(),
-      localRuntimeApi.keys(),
-    ]);
-    setRuntimes(list);
-    setRuntimeKeys(keys);
-  };
-
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      try {
-        await refreshRuntimes();
-      } catch (raw) {
-        if (alive) setRuntimeError(normalizePackError(raw));
-      }
-    })();
-    return () => {
-      alive = false;
-    };
-  }, []);
-
-  const installRuntime = async () => {
-    setRuntimeBusy(true);
-    setRuntimeError(null);
-    try {
-      const dto = await localRuntimeApi.install();
-      if (!dto) return; // 玩家在原生对话框里取消
-      await refreshRuntimes();
-    } catch (raw) {
-      setRuntimeError(normalizePackError(raw));
-    } finally {
-      setRuntimeBusy(false);
-    }
-  };
-
-  const removeRuntime = async (item: InstalledRuntime) => {
-    if (
-      !(await ask.confirm(
-        f(copy.localRuntime.removeConfirm, { name: item.id, version: item.version }),
-        { danger: true },
-      ))
-    ) {
-      return;
-    }
-    setRuntimeBusyId(`${item.id}@${item.version}`);
-    setRuntimeError(null);
-    try {
-      await localRuntimeApi.remove(item.id, item.version);
-      await refreshRuntimes();
-    } catch (raw) {
-      setRuntimeError(normalizePackError(raw));
-    } finally {
-      setRuntimeBusyId(null);
-    }
-  };
-
-  const addRuntimeKey = async (event: FormEvent) => {
-    event.preventDefault();
-    const publicKey = keyDraft.trim();
-    if (!/^[0-9a-f]{64}$/i.test(publicKey)) return;
-    setKeyBusy(true);
-    setRuntimeError(null);
-    try {
-      await localRuntimeApi.addKey(publicKey);
-      setKeyDraft('');
-      await refreshRuntimes();
-    } catch (raw) {
-      setRuntimeError(normalizePackError(raw));
-    } finally {
-      setKeyBusy(false);
-    }
-  };
-
-  const keyDraftOk = /^[0-9a-f]{64}$/i.test(keyDraft.trim());
-
   const pick = (id: ThemeId, origin: Element | null) => select(id, origin);
+
+  /** 关于卡的 Star 入口：实时星数 + 点过之后回来自动认领。 */
+  const star = useRepoStar();
+  const openStar = () => {
+    star.arm();
+    void openExternal(REPO);
+  };
 
   /** 浏览器打开。插件不可用（浏览器回路、或能力被拒）时退到 window.open，不让按钮变死键。 */
   const openExternal = async (url: string) => {
@@ -685,15 +536,10 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
                   <button
                     type="button"
                     className="button compact ghost"
-                    onClick={() => void installHelper(errorHelperId)}
+                    onClick={() => void ensureHelpers()}
                     disabled={sourceActionsDisabled}
-                    aria-busy={sourceBusyHelper === errorHelperId}
                   >
-                    {sourceBusyHelper === errorHelperId
-                      ? copy.netdisk.installingHelper
-                      : f(copy.netdisk.installNamedHelper, {
-                          name: helperLabel(errorHelperId),
-                        })}
+                    {copy.netdisk.downloadHelper}
                   </button>
                 )}
               </div>
@@ -791,13 +637,13 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
                     <button
                       type="button"
                       className="button compact ghost"
-                      onClick={() => void installHelper('yunx')}
-                      disabled={sourceActionsDisabled}
-                      aria-busy={sourceBusyHelper === 'yunx'}
+                      onClick={() => void ensureHelpers()}
+                      disabled={sourceRefreshing || sourceLoading}
+                      aria-busy={helperStateOf('yunx') === 'downloading'}
                     >
-                      {sourceBusyHelper === 'yunx'
-                        ? copy.netdisk.installingHelper
-                        : copy.netdisk.installHelper}
+                      {helperStateOf('yunx') === 'downloading'
+                        ? copy.netdisk.helperDownloading
+                        : copy.netdisk.downloadHelper}
                     </button>
                   </div>
                 )}
@@ -820,13 +666,13 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
                     <button
                       type="button"
                       className="button compact ghost"
-                      onClick={() => void installHelper('mega')}
-                      disabled={sourceActionsDisabled}
-                      aria-busy={sourceBusyHelper === 'mega'}
+                      onClick={() => void ensureHelpers()}
+                      disabled={sourceRefreshing || sourceLoading}
+                      aria-busy={helperStateOf('mega') === 'downloading'}
                     >
-                      {sourceBusyHelper === 'mega'
-                        ? copy.netdisk.installingHelper
-                        : copy.netdisk.installHelper}
+                      {helperStateOf('mega') === 'downloading'
+                        ? copy.netdisk.helperDownloading
+                        : copy.netdisk.downloadHelper}
                     </button>
                   </div>
                 </div>
@@ -844,172 +690,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
                   ))}
                 </div>
               )}
-            </>
-          )}
-        </div>
-      </section>
-
-      {/* 本地运行时：签名归档的安装/卸载与信任公钥；选包在 Rust 命令内完成，前端不持路径。 */}
-      <section className="panel">
-        <div className="panel-head">
-          <h2 className="panel-title">{copy.localRuntime.title}</h2>
-          <span className="panel-note">{copy.localRuntime.note}</span>
-          <div className="panel-actions">
-            <button
-              type="button"
-              className="button compact ghost assets-import-btn"
-              onClick={() => void installRuntime()}
-              disabled={runtimeBusy}
-            >
-              {runtimeBusy ? copy.localRuntime.installing : copy.localRuntime.install}
-            </button>
-          </div>
-        </div>
-        <div className="panel-body">
-          {runtimes === null ? (
-            <span className="muted">—</span>
-          ) : runtimes.length === 0 ? (
-            <p className="settings-note">{copy.localRuntime.empty}</p>
-          ) : (
-            <ul className="runtime-list">
-              {runtimes.map((item) => {
-                return (
-                  <li key={`${item.id}@${item.version}`} className="runtime-row">
-                    <div className="runtime-main">
-                      <span className="runtime-title">
-                        <span className="mono">{item.id}</span>
-                        <span className="muted">
-                          {f(copy.localRuntime.version, { version: item.version })}
-                        </span>
-                        {!item.available && (
-                          <span className="bad">{copy.localRuntime.unavailable}</span>
-                        )}
-                      </span>
-                      <span className="runtime-sub">
-                        <span className="muted">
-                          {f(copy.localRuntime.size, { size: formatBytes(item.sizeBytes) })}
-                        </span>
-                        {item.signer && (
-                          <span className="muted">
-                            {f(copy.localRuntime.source, { signer: item.signer })}
-                          </span>
-                        )}
-                        {item.issues.map((issue) => (
-                          <span key={issue} className="row-error">
-                            {issue}
-                          </span>
-                        ))}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="button compact ghost"
-                      onClick={() => void removeRuntime(item)}
-                      disabled={runtimeBusyId !== null || runtimeBusy}
-                    >
-                      {copy.actions.uninstall}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-
-          <div className="runtime-keys">
-            <div className="runtime-keys-head">
-              <h3 className="runtime-subtitle">{copy.localRuntime.keysTitle}</h3>
-              {runtimeKeys.length > 0 && (
-                <span className="muted">
-                  {f(copy.localRuntime.keyCount, { count: runtimeKeys.length })}
-                </span>
-              )}
-            </div>
-            {runtimeKeys.length === 0 ? (
-              <p className="settings-note">{copy.localRuntime.keysEmpty}</p>
-            ) : (
-              <ul className="runtime-key-list">
-                {runtimeKeys.map((key) => (
-                  <li key={key.id} className="runtime-key-row" title={key.publicKey}>
-                    <span className="mono">{key.id}</span>
-                    <span className="muted">{formatDate(key.addedAt)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            <form className="origin-source-form" onSubmit={(event) => void addRuntimeKey(event)}>
-              <input
-                className="ask-input mono"
-                value={keyDraft}
-                onChange={(event) => setKeyDraft(event.target.value)}
-                placeholder={copy.localRuntime.keyPlaceholder}
-                autoComplete="off"
-                spellCheck={false}
-                aria-invalid={keyDraft.trim().length > 0 && !keyDraftOk}
-              />
-              <button type="submit" className="button compact" disabled={!keyDraftOk || keyBusy}>
-                {keyBusy ? copy.localRuntime.keyAdding : copy.localRuntime.keyAdd}
-              </button>
-            </form>
-            {keyDraft.trim().length > 0 && !keyDraftOk && (
-              <p className="form-hint is-bad">{copy.localRuntime.keyBad}</p>
-            )}
-          </div>
-
-          {runtimeError && (
-            <>
-              <p className="update-line bad">{errorHeadline(runtimeError)}</p>
-              <details className="detail">
-                <summary>{copy.misc.details}</summary>
-                <pre>{errorDetail(runtimeError)}</pre>
-              </details>
-            </>
-          )}
-        </div>
-      </section>
-
-      {/* 界面资源：后台热更成功后下次启动才生效；手动导入走原生对话框选包，可回滚到上一版，失败就地可见。 */}
-      <section className="panel">
-        <div className="panel-head">
-          <h2 className="panel-title">{copy.assetsPack.title}</h2>
-          <span className="panel-note">{copy.assetsPack.note}</span>
-          <div className="panel-actions">
-            <button
-              type="button"
-              className="button compact ghost assets-import-btn"
-              onClick={() => void importAssets()}
-              disabled={assetsBusy || assetsRollbackBusy}
-            >
-              {assetsBusy ? copy.assetsPack.importing : copy.assetsPack.import}
-            </button>
-            {assetsState?.rollbackAvailable && (
-              <button
-                type="button"
-                className="button compact ghost assets-rollback-btn"
-                onClick={() => void rollbackAssets()}
-                disabled={assetsBusy || assetsRollbackBusy}
-              >
-                {assetsRollbackBusy ? copy.assetsPack.rollingBack : copy.assetsPack.rollback}
-              </button>
-            )}
-          </div>
-        </div>
-        <div className="panel-body">
-          <div className="fact-line">
-            {pendingAssetsVersion ? (
-              <span className="ok">{f(copy.assetsPack.pending, { version: pendingAssetsVersion })}</span>
-            ) : currentAssetsVersion ? (
-              <span>{f(copy.assetsPack.current, { version: currentAssetsVersion })}</span>
-            ) : (
-              <span className="muted">{copy.assetsPack.unchecked}</span>
-            )}
-          </div>
-          {assetsError && (
-            <>
-              <p className="update-line bad">{errorHeadline(assetsError)}</p>
-              <details className="detail">
-                <summary>{copy.misc.details}</summary>
-                <pre>{errorDetail(assetsError)}</pre>
-              </details>
             </>
           )}
         </div>
@@ -1058,6 +738,22 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               </button>
               <button
                 type="button"
+                className={star.starred ? 'chip-link star-chip is-starred' : 'chip-link star-chip'}
+                data-tip={star.starred ? copy.settings.starredTip : copy.settings.starTip}
+                data-tip-pos="bottom"
+                aria-label={star.starred ? copy.settings.starred : copy.settings.starChip}
+                onClick={openStar}
+              >
+                <IconStar size={18} className="chip-icon" filled={star.starred} />
+                {star.starred ? copy.settings.starred : copy.settings.starChip}
+                {star.count !== null && (
+                  <span className="star-count mono" title={copy.settings.starCount}>
+                    {star.count}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
                 className="chip-link"
                 data-tip={copy.settings.groupTip}
                 data-tip-pos="bottom"
@@ -1086,7 +782,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
           </div>
         </div>
       </section>
-      {ask.node}
     </div>
   );
 }

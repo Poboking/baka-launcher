@@ -22,7 +22,7 @@ use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::core::source::{ResolvedLink, SourceAccess, SourceKind, SourceRef};
 use crate::engine::paths::LauncherLayout;
 
-pub use helpers::{HelperStatusDto, MEGA_HELPER, YUNX_HELPER};
+pub use helpers::{HelperDownloadDto, HelperStatusDto};
 pub use yunx::ProviderStatusDto;
 
 /// 设置页网盘卡的数据源：登录型网盘状态 + 助手安装状态（含免登录的蓝奏）。
@@ -61,13 +61,27 @@ pub fn connect(layout: &LauncherLayout, provider: &str) -> LauncherResult<Source
     Ok(combined_status(providers, layout))
 }
 
-/// 安装一个签名助手包（调用方已在原生对话框里选好路径）。
+/// 安装一个本地签名助手包并返回最新状态（真机冒烟 / 离线兜底；界面走内置地址下载）。
+#[allow(dead_code)]
 pub fn install_helper(
     layout: &LauncherLayout,
     archive_path: &Path,
 ) -> LauncherResult<SourceStatusDto> {
     helpers::install_helper(layout, archive_path)?;
     status(layout)
+}
+
+/// 两个助手的下载状态快照（已安装的直接是 done）。
+pub fn helper_download_states(layout: &LauncherLayout) -> Vec<HelperDownloadDto> {
+    helpers::download_states(layout)
+}
+
+/// 确保两个官方助手就位：缺失/失败的后台线程下载安装，立即返回快照。
+pub fn start_helper_downloads(
+    layout: &LauncherLayout,
+    emit: crate::engine::EmitFn,
+) -> LauncherResult<Vec<HelperDownloadDto>> {
+    helpers::start_downloads(layout, emit)
 }
 
 /// 把一个来源取到 `dest`（暂存文件）。

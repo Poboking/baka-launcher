@@ -2362,6 +2362,43 @@ body {
   font-size: var(--text-sm);
 }
 
+/* 取清单时的骨架行：与真实行同宽同形，加上流光扫过，让等待看起来是在加载而不是卡死。 */
+.install-loading {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.install-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  max-height: min(46vh, 420px);
+  overflow: hidden;
+}
+
+.install-skeleton-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-5) var(--space-6);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-button);
+  background: var(--color-surface);
+}
+
+.install-skeleton-title {
+  width: 38%;
+  height: 16px;
+  background: var(--color-surface-raised);
+}
+
+.install-skeleton-line {
+  width: 64%;
+  height: 12px;
+  background: var(--color-surface-raised);
+}
+
 .install-note {
   margin: 0;
   color: var(--color-text-tertiary);
@@ -3154,6 +3191,65 @@ body {
 /* 失败面的折叠技术详情：与正文、底部操作保持同一节奏。 */
 .update-detail {
   margin: 0 0 var(--space-6);
+}
+
+/* 助手下载框：两条组件清单，各带自己的进度轨；与更新面板同一套排版语言。 */
+.helper-download {
+  width: min(440px, calc(100vw - 48px));
+}
+
+.helper-list {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0 0 var(--space-5);
+  padding: 0;
+  list-style: none;
+}
+
+.helper-row {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-sunken);
+}
+
+.helper-row-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.helper-row-name {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.helper-row-state {
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+  text-align: right;
+}
+
+.helper-row-state.bad {
+  color: var(--color-danger);
+}
+
+.helper-row-track {
+  height: 6px;
+  margin: 0;
+}
+
+.helper-row-detail {
+  margin: 0;
+}
+
+.helper-download-note {
+  margin: 0 0 var(--space-6);
+  font-size: var(--text-xs);
 }
 
 .update-track {
@@ -4366,6 +4462,45 @@ body {
 .chip-link.is-copied .chip-icon {
   color: var(--color-accent);
   animation: baka-hop var(--dur-5) var(--ease-spring) both;
+}
+
+/* Star 入口：与相邻两颗入口同形。星数贴在文字后，用一条细竖线隔开——
+   它是这一个按钮的副标，不是第四颗按钮。 */
+.star-chip .chip-icon {
+  transition:
+    color var(--dur-2) var(--ease-out),
+    transform var(--dur-2) var(--ease-spring);
+}
+
+.star-chip:hover .chip-icon {
+  transform: rotate(-12deg) scale(1.08);
+}
+
+.star-chip .star-count {
+  padding-left: var(--space-3);
+  border-left: 1px solid var(--color-border-strong);
+  color: var(--color-text-secondary);
+  font-size: var(--text-2xs);
+  font-variant-numeric: tabular-nums;
+  transition:
+    color var(--dur-2) var(--ease-out),
+    border-color var(--dur-2) var(--ease-out);
+}
+
+/* 点过 Star 了：星星填实、整颗换成强调色——和「复制成功」同一个回声口径。 */
+.star-chip.is-starred {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+
+.star-chip.is-starred .chip-icon,
+.star-chip.is-starred .star-count {
+  color: var(--color-accent);
+}
+
+.star-chip.is-starred .star-count {
+  border-left-color: var(--color-accent);
 }
 
 @keyframes baka-hop {

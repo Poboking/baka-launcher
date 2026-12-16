@@ -10,6 +10,7 @@
 //! 线程模型（`process.rs`）：宿主命令把阻塞活放进 Tauri 阻塞池；进程拉起后由
 //! 两条日志泵线程 + 一条监视线程接管，命令立即返回。
 
+pub mod about;
 pub mod archive;
 pub mod assets;
 pub mod assets_autoupdate;
@@ -79,6 +80,8 @@ pub const EVENT_CATALOG: &str = "baka:catalog";
 /// 工坊包更新检查完成/失败通知。payload 带 `count`（可更新包数）/`checkedAt`/`stale`；
 /// 前端据此刷新通知计数，不做轮询。
 pub const EVENT_WORKSHOP_UPDATES: &str = "baka:workshop-updates";
+/// 来源助手下载进度与终态（单个助手一条 `HelperDownloadDto`）。关掉对话框不中断下载。
+pub const EVENT_HELPER_DOWNLOAD: &str = "baka:helper-download";
 
 /// 事件发射器：生产环境由宿主适配层包 `AppHandle::emit`，测试里换成记录器。
 ///
@@ -329,6 +332,11 @@ impl LauncherHost {
             object.insert("seq".to_string(), json!(self.next_seq()));
         }
         (self.emit)(event, payload);
+    }
+
+    /// 脱离 `&self` 生命周期的后台任务用的事件发射器（线程拿走 `Arc`，宿主不跟着活）。
+    pub fn emit_handle(&self) -> EmitFn {
+        self.emit.clone()
     }
 
     pub fn emit_instance_change(&self, kind: &str, instance_id: &str) {
