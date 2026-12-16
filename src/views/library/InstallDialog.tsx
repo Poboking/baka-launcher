@@ -23,6 +23,39 @@ import ChangelogDialog from './ChangelogDialog';
 /** 安装渠道：发布树，或跟着开发分支。 */
 type Channel = 'stable' | 'dev';
 
+/** 更新日期筛选：全部 / 近一年 / 近三个月（按今天倒推）。 */
+type DateRange = 'all' | 'year' | 'quarter';
+/** 排序：最近更新优先（缺日期的排最后）或按名称。 */
+type SortKey = 'updated' | 'name';
+
+const DATE_RANGES: readonly DateRange[] = ['all', 'year', 'quarter'];
+const SORT_KEYS: readonly SortKey[] = ['updated', 'name'];
+const RANGE_DAYS: Record<Exclude<DateRange, 'all'>, number> = {
+  year: 365,
+  quarter: 90,
+};
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 把清单里的各种日期写法（`YYYY-MM-DD`、带时间的 ISO、`YYYY-MM-DD HH:MM:SS`）归一到 UTC 日界。
+ *  认不出来就是 null：缺日期不能当「很新」，也不能当「很旧」。 */
+function dayValue(date?: string | null): number | null {
+  if (!date) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(date);
+  if (!match) return null;
+  const value = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isFinite(value) ? value : null;
+}
+
+/** 一组（同名多条版本）的更新日期取最新那条：只要还有一个版本在维护，这个游戏就不算老。 */
+function latestDay(entries: CatalogEntry[]): number | null {
+  let best: number | null = null;
+  for (const item of entries) {
+    const value = dayValue(item.updatedAt);
+    if (value !== null && (best === null || value > best)) best = value;
+  }
+  return best;
+}
+
 /** 清单一次挂多少行。40 行 ≈ 一屏半，首帧开销与"一屏就该看到的东西"取平衡。 */
 const INSTALL_STEP = 40;
 
@@ -38,6 +71,17 @@ function group(entries: CatalogEntry[]): Group[] {
     const list = byName.get(entry.name);
     if (list) list.push(entry);
     else byName.set(entry.name, [entry]);
+  }
+  // 组内最新的变体排第一：行上显示的作者/日期/体积取自首条，玩家看到的就是最新的那一档。
+  for (const list of byName.values()) {
+    list.sort((left, right) => {
+      const a = dayValue(left.updatedAt);
+      const b = dayValue(right.updatedAt);
+      if (a === null && b === null) return 0;
+      if (a === null) return 1;
+      if (b === null) return -1;
+      return b - a;
+    });
   }
   return [...byName].map(([name, list]) => ({ name, entries: list }));
 }
@@ -117,6 +161,8 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [catalogFailed, setCatalogFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
+  const [range, setRange] = useState<DateRange>('all');
+  const [sort, setSort] = useState<SortKey>('updated');
   const [picked, setPicked] = useState<string | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
@@ -181,8 +227,51 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const groups = useMemo(() => group(page?.entries ?? []), [page]);
   const shown = useMemo(() => {
     const key = query.trim().toLowerCase();
-    return key ? groups.filter((item) => item.name.toLowerCase().includes(key)) : groups;
-  }, [groups, query]);
+    const cutoff = range === 'all' ? null : Date.now() - RANGE_DAYS[range] * DAY_MS;
+    const list = groups.filter((item) => {
+      if (key && !item.name.toLowerCase().includes(key)) return false;
+      if (cutoff !== null) {
+        const day = latestDay(item.entries);
+        // 缺日期的不算「近一年」：筛选是在做承诺，没把握就不放进来。
+        if (day === null || day < cutoff) return false;
+      }
+      return true;
+    });
+    const byName = (left: Group, right: Group) =>
+      left.name.localeCompare(right.name, 'zh-Hans');
+    if (sort === 'name') {
+      list.sort(byName);
+    } else {
+      list.sort((left, right) => {
+        const a = latestDay(left.entries);
+        const b = latestDay(right.entries);
+        // 没日期的沉底，而不是被当成 1970 排在最后却和真有日期的混在一起。
+        if (a === null || b === null) {
+          if (a === b) return byName(left, right);
+          return a === null ? 1 : -1;
+        }
+        return b - a || byName(left, right);
+      });
+    }
+    return list;
+  }, [groups, query, range, sort]);
+
+  /** 换日期档位时，之前挑中的条目可能已经不在列表里；清掉避免「看着 B、装着 A」。 */
+  const changeRange = (next: DateRange) => {
+    if (next === range) return;
+    setRange(next);
+    setPicked(null);
+    setOpenGroup(null);
+  };
+
+  /** 筛到空列表时的一键退路：回到完整清单，而不是逼玩家自己逐个拨回去。 */
+  const clearFilters = () => {
+    setQuery('');
+    setRange('all');
+    setPicked(null);
+    setOpenGroup(null);
+  };
+  const narrowed = query.trim() !== '' || range !== 'all';
 
   /**
    * 清单条目已经上百：一次全挂进 DOM 会让打开面板那一帧明显发顿。
@@ -194,7 +283,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [limit, setLimit] = useState(INSTALL_STEP);
   useEffect(() => {
     setLimit(INSTALL_STEP);
-  }, [query, page]);
+  }, [query, range, page]);
   const windowed = useMemo(() => shown.slice(0, limit), [shown, limit]);
   const more = shown.length > windowed.length;
   const sentinel = useRef<HTMLDivElement | null>(null);
@@ -360,6 +449,41 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             )}
           </div>
 
+          <div className="install-tools">
+            <div className="segmented" role="group" aria-label={copy.install.filterLabel}>
+              {DATE_RANGES.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  className={range === option ? 'seg is-active' : 'seg'}
+                  aria-pressed={range === option}
+                  onClick={() => changeRange(option)}
+                >
+                  {copy.install.range[option]}
+                </button>
+              ))}
+            </div>
+            {/* 筛选生效时把「现在看到多少 / 一共多少」摆在明面上：列表变短不等于玩家能确定筛掉了什么。 */}
+            {narrowed && page && (
+              <span className="install-count">
+                {f(copy.install.shownCount, { shown: shown.length, total: groups.length })}
+              </span>
+            )}
+            <div className="segmented" role="group" aria-label={copy.install.sortLabel}>
+              {SORT_KEYS.map((option) => (
+                <button
+                  key={option}
+                  type="button"
+                  className={sort === option ? 'seg is-active' : 'seg'}
+                  aria-pressed={sort === option}
+                  onClick={() => setSort(option)}
+                >
+                  {copy.install.sort[option]}
+                </button>
+              ))}
+            </div>
+          </div>
+
           {loading && <p className="install-note">{copy.install.loading}</p>}
           {catalogFailed && (
             <div className="warn-line">
@@ -369,7 +493,16 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
               </button>
             </div>
           )}
-          {page && shown.length === 0 && <p className="install-note">{copy.install.empty}</p>}
+          {page && shown.length === 0 && (
+            <div className="install-nomatch">
+              <span>{narrowed ? copy.install.noMatch : copy.install.empty}</span>
+              {narrowed && (
+                <button type="button" className="button tiny ghost" onClick={clearFilters}>
+                  {copy.install.showAll}
+                </button>
+              )}
+            </div>
+          )}
           {/* 一行名字长得像标题，不像选项：先说一句"选一个"，否则玩家只会盯着灰掉的开始键。 */}
           {page && shown.length > 0 && !entry && (
             <p className="install-note">{copy.install.pickHint}</p>

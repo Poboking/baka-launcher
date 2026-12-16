@@ -434,6 +434,20 @@
     "loading": "正在取清单",
     "failed": "清单取不到，检查网络后再试。",
     "empty": "清单里没有可装的条目。",
+    "noMatch": "没有符合条件的条目。",
+    "showAll": "查看全部",
+    "shownCount": "显示 {shown} / {total} 个",
+    "filterLabel": "按更新日期筛选",
+    "sortLabel": "排序方式",
+    "range": {
+      "all": "全部时间",
+      "year": "近一年",
+      "quarter": "近三个月"
+    },
+    "sort": {
+      "updated": "最近更新",
+      "name": "名称"
+    },
     "updated": "更新于 {time}",
     "variants": "{count} 个版本",
     "more": "展开",

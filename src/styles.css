@@ -2334,6 +2334,34 @@ body {
   outline: none;
 }
 
+/* 日期筛选与排序：两颗分段开关并排，窄屏自动折行；与搜索框贴成同一块工具区。 */
+.install-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+}
+
+.install-tools .seg {
+  padding: var(--space-2) var(--space-5);
+  white-space: nowrap;
+}
+
+.install-count {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.install-nomatch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
 .install-note {
   margin: 0;
   color: var(--color-text-tertiary);
