@@ -90,7 +90,12 @@ pub(crate) fn register_overlay_instance(
     };
 
     // 先在只读源根上确认 exe 路径合法；真正登记信任要等 overlay 物化后再算。
-    process::resolve_executable(&instance, &source)?;
+    // 外部运行时（EraElectron）没有游戏根 exe，路径由运行时驱动负责。
+    let external_exe = instance.runtime.is_some()
+        && instance.executable.relative_path.trim().is_empty();
+    if !external_exe {
+        process::resolve_executable(&instance, &source)?;
+    }
 
     let result = (|| -> LauncherResult<()> {
         layout.ensure_instance_dirs(&id)?;

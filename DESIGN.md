@@ -49,6 +49,7 @@
 | 运行时 | RuntimeDriver + `runtime.json` | Emuera 只是其中一种 |
 | Kotera | JDK 17 `jlink` + `kotera-host.jar` | 玩家不装 Java；erbc 预编译 mmap |
 | 下载 | reqwest + rustls；单流优先，Range 自适应 | 不为了并行而并行 |
+| 网盘来源 | 免登录解析 Rust 原生；登录型外接 YunX 伴随进程（AGPL，独立仓库） | 免登录不背 JRE；登录型不重复造逆向；主仓库保持 GPL-3.0 |
 | 观测 | `BAKA_PERF` 启动分段 + 既有 `blog!` 通道（无 tracing 依赖） | 每阶段有数，性能不回退靠读数 |
 
 ---
@@ -691,3 +692,162 @@ P0 现在就能开工；P1/P2 是地基，P3 之后才接 UI 大改。
 - 不在启动器里重写 ERB 解释器（沿用 §18）。
 - 不为了"能跑"把 exe 塞进移动端可写目录：API 29+ 禁止在应用主目录 `execve`，这是系统约束，没有技术手段绕过。
 - 不追求"一套界面三端"：桌面 Tauri、移动端原生壳各自排版；共用的是命令面、DTO、错误码与文案表。
+
+---
+
+## 20. 网盘来源与登录（P8）
+
+> 2026-12-16 裁定：era 资源大量在网盘里，启动器把「分享链接 → 本地实例」接进安装流水线。
+> 免登录解析用 Rust 原生实现（只取 Java 方案的免登录部分，不引 JRE）；需登录的网盘外接独立伴随进程（YunX，AGPL-3.0）。
+> 不托管、不镜像、不二次分发游戏本体；主仓库保持 GPL-3.0，随时可剥离伴随进程。
+
+### 20.1 边界与决定
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| 免登录网盘 | Rust 原生 `engine/netdisk/`（首个 `lanzou`） | 不需要账号；以 MIT 的 `netdisk-fast-download` 为**行为参考**，不复制源码、不带 Java 运行时 |
+| 需登录网盘 | 外接伴随进程 `YunX-Desktop` fork（独立进程 + stdio IPC） | 夸克 / UC / 123 / 百度 / 阿里等大文件必须登录；不重复造逆向维护；主仓库不背 Kotlin/CEF/JVM |
+| 登录与凭据 | 伴随进程自己开官方登录页、自己加密存凭据；启动器不接触 cookie/token | 启动器不内嵌浏览器、不做账号体系；只传分享链接、条目 ID、直链与请求头 |
+| 许可边界 | 主仓库 GPL-3.0 不变；AGPL 代码只在独立伴随进程仓库/二进制 | 进程间保持 arm's-length（stdio 协议，无链接、无源码合并），属聚合而非衍生 |
+| 不做的 | 把 Java 解析服务当随包组件；主包内嵌浏览器；网盘当对象存储镜像；启动器自建长期解析服务 | 体积（171.5 MB / 7 s / 271 MB RSS）与条款/稳定性风险都不成立 |
+
+### 20.2 契约 `core/netdisk.rs`
+
+```rust
+pub struct NetdiskSource {              // 清单条目上的网盘来源
+    pub provider: ProviderId,           // lanzou | quark | uc | pan123 | baidu | aliyun | ...
+    pub share_url: String,
+    pub passcode: Option<String>,
+    pub parts: Vec<NetdiskPart>,        // 多卷/多文件，按序处理
+}
+
+pub struct NetdiskPart { pub name: String, pub size: Option<u64>, pub sha1: Option<String> }
+
+pub enum ProviderAccess { Anon, Login } // 是否免登录
+
+pub struct RemoteEntry { pub entry_id: String, pub name: String, pub size: Option<u64>, pub is_dir: bool }
+pub struct ResolvedLink { pub url: String, pub headers: Vec<(String, String)>, pub expires_at_ms: Option<u64> }
+```
+
+- 持久化对象带 `schemaVersion`；`NetdiskSource` 挂在清单条目 `sources[]` 下，随清单信封版本演进。
+- `NetdiskError` 用稳定 code，不把上游报文直接丢给界面：
+  `NETDISK_UNSUPPORTED` / `NETDISK_AUTH_REQUIRED` / `NETDISK_SHARE_EXPIRED` / `NETDISK_RATE_LIMITED` / `NETDISK_PARSE_FAILED` / `NETDISK_SIDECAR_UNAVAILABLE` / `NETDISK_SIDECAR_VERSION`。
+- 解析只产出「直链 + 必需的请求头」；**下载、续传、校验、安装全部复用现有流水线**，不另起第二条下载状态机。
+
+### 20.3 Rust 免登录 provider
+
+- 首个落地蓝奏云：`engine/source/lanzou.rs`。实测链路（2026-12-15）：解析 → 直链 HEAD 200 / `Accept-Ranges: bytes` → Range 206 → 4 连接 7.57 MiB/s → 分段拼装与整文件 SHA-1 一致。
+- 解析器只做 HTTP 请求 + 页面/JSON 解析；用现有 `reqwest` + `rustls` + `serde_json` + `scraper`，不新增依赖。
+- 失败即返回上述稳定 code + 一条玩家指引（重试 / 换源 / 打开原链接）；不伪装成功。
+- 免登录 provider 不保存任何凭据；遇到必须登录的网盘不偷偷降级到灰色路径，按 `NETDISK_AUTH_REQUIRED` 交给伴随进程或原链接。
+
+### 20.4 外接伴随进程（YunX）
+
+- 上游：`tidain/YunX-Desktop`（官方 Windows 桌面端，Kotlin Compose + CEF，AGPL-3.0；2026-12-13 仍在提交；`v1.3.4` 安装包 215 MB / 便携包 220 MB；**当前没有 CLI / headless / IPC**）。
+- 形态：在**独立仓库**维护 fork（例如 `baka-yunx-bridge`），只新增 `--baka-rpc` 入口：不显示主界面，只保留登录窗口与解析/下载链路；解析、登录、凭据加密复用上游；fork 以 AGPL-3.0 公开源码。
+- IPC：**stdio JSON Lines，不监听端口**；由启动器用 Job Object 管进程树；协议 `v1`，首行握手：
+
+```jsonc
+{"v":1,"op":"hello"}                  → {"ok":true,"v":1,"caps":["quark","uc","pan123","baidu","aliyun"],"build":"…"}
+```
+
+| op | 入参 | 出参 |
+|---|---|---|
+| `status` | — | 各网盘登录态：已连接 / 已过期 / 未连接 |
+| `connect` | `provider` | 弹出官方登录页，成功后返回；凭据由伴随进程加密保存 |
+| `resolve` | `shareUrl`, `passcode` | `entries[]`（entryId / name / size / isDir） |
+| `direct` | `entryId` 或 `fileId` | `url`、`headers`、`expiresAt` |
+| `cleanup` | 任务 / 转存 id | 删除转存产生的临时目录（仅需要转存的网盘） |
+
+- 版本协商：`v` 不匹配、握手超时、进程退出 → 一律确定不可用（`NETDISK_SIDECAR_*`），给一句指引，不猜、不重试到卡死。
+- 日志脱敏：`Authorization` / cookie / token 不进入启动器日志与诊断包。
+- 分发：**不随主安装包**；首次需要登录型网盘时检测或引导安装（展示 AGPL 许可证与源码链接，固定哈希）；仅在用户动作后按需拉起，空闲退出，不增加冷启动时间。
+
+### 20.5 清单与安装链路
+
+- `CatalogEntryDto` 增 `sources: Vec<CatalogSource>`（`#[serde(default)]`），`CATALOG_REVISION` 从 9 升到 10；旧缓存缺字段按空处理，不丢已有条目。
+- 安装：选条目来源 → 免登录走 Rust provider / 登录型走伴随进程 `resolve` + `direct`（需转存则先转存，完成后 `cleanup`）→ 现有 `engine/download.rs` → SHA-1/BLAKE3 校验 → `resolve → … → commit`；全程只认 entryId，不接受任意路径。
+- 更新与回滚：走同一条链路，复用 overlay 事务、Base 只读与存档快照；任何网盘失败不产生半实例，可重试或回退到原链接。
+- 源选择顺序：用户已连接且可用的登录型源优先；免登录源次之；原公开直链兜底。
+
+### 20.6 UI 与文案
+
+- 设置页「网盘」卡：免登录源无需操作；登录型网盘显示状态（已连接 / 已过期 / 未连接）与唯一动作（连接 / 重新连接 / 安装云析助手）。
+- 错误面：一句玩家话 + 一个动作；界面不出现 cookie、sidecar、协议、provider 等内部词。
+- 全部新增文案进 `src/copy/zh-CN.json`，并可被 `pnpm copy:export` 导出。
+
+### 20.7 验收与测试门
+
+- 清单 v9→v10 迁移测试：缺 `sources` 默认空、旧缓存条目不丢。
+- provider fixture 测试：固定页面/JSON 夹具解析出稳定直链与错误码；路径/ID 不接受任意值。
+- 伴随进程协议测试：握手版本不符、未知 op、超时、进程退出归类、错误码映射。
+- 真实链路冒烟：蓝奏免登录一条真实包走完 `下载 → SHA-1 → 安装`；YunX 已登录态下一条夸克/123 真实链接走通 `resolve → direct → 下载`；无伴随进程时返回确定不可用。
+- 许可证门：主仓库 `src/`、`src-tauri/` 不含 AGPL 源码；fork 仓库 `LICENSE` 为 AGPL-3.0 且有源码发布流程。
+
+---
+
+## 21. 来源获取与 MEGA / EraUma（P8 扩展，2026-12-16 裁定）
+
+> 免登录网盘用 Resolve（出直链，交给 `download.rs`）；MEGA 这类加密分片协议用 Materialize（助手进程解密后直接写进事务暂存）。
+> 两种获取方式收敛到同一条 `暂存 → 哈希 → overlay → commit`，不出现第二条下载状态机。
+
+### 21.1 来源契约 `core/source.rs`
+
+在 §20 的网盘契约上扩成统一来源模型；`host` / UI 只认条目 id 与来源 id，不认识具体 provider 名：
+
+| 获取模式 | 驱动职责 | 适用 | 产出 |
+|---|---|---|---|
+| **Resolve** | `list(ref)` 列条目、`direct(ref, entryId)` 出直链+请求头 | 免登录网盘（蓝奏）、登录型伴随进程（YunX） | 交给现有 `engine/download.rs` |
+| **Materialize** | `fetch(ref, entryId, dest)` 直接解密落盘并回报进度 | MEGA、以后其它无法给出 HTTP 直链的协议 | `transactions/…/staging/` 下的本地文件 |
+
+- 清单 `sources[]` 用 `kind` 区分 `http` / `netdisk` / `mega`；`ref` 视为不透明来源数据（`ProviderId` + 字符串），不把密钥解析进 `core`。
+- 现有 `download.rs`、校验、事务、取消、Job Object 杀进程树、10 Hz 进度合并**全部复用**。
+- 失败码沿用 §20.2 并追加：`SOURCE_HELPER_UNAVAILABLE` / `SOURCE_HELPER_VERSION` / `SOURCE_LINK_INVALID` / `SOURCE_QUOTA_EXCEEDED` / `SOURCE_NETWORK`；哈希不符仍走既有归档/清单错误码。
+- 链接中的 `#key`、cookie、token 不进入日志、错误 DTO 与诊断包；日志只留 host + id。
+
+### 21.2 MEGA 助手 `baka-mega-helper`
+
+- **实现**：独立 Go 小助手（`tools/mega-helper/`，纯标准库，约 8.2 MB 单文件）。原选的 `t3rm1n4l/go-mega` 不支持公开链接（`GetPublicFile` 为空），改用 MIT 许可的公开链接实现思路（加密/属性/分块 MAC 参考 `mustafaberatdemirci/siphon`，LICENSE 随源码保留）；不选 rclone（50 MB+ 太重）与 MEGAcmd（自有条款/偏账号）。
+- **实测（2026-12-16）**：真实 MEGA 文件链接 `list` 解析出 `erauma-res-20261016.zip`（434,544,284 字节）；真实 EraUma 文件夹链接列出 3 个文件（含 `erauma-with-engine-3.304-win-x64.7z`）；`#key` 脱敏与 509 配额码有单测。
+- **形态**：与 YunX 同一套 stdio JSON Lines 协议（§20.4），`kinds: ["mega"]`；不监听端口；不随主安装包分发，按需检测/签名包安装；未安装时 MEGA 源显示不可用 + 一个动作（安装助手 / 换源）。
+- **操作**：
+
+| op | 入参 | 出参 |
+|---|---|---|
+| `hello` | — | `{v, kinds, build}` |
+| `list` | `ref`（MEGA 文件或文件夹链接） | `entries[]`（entryId / name / size / isDir） |
+| `fetch` | `ref`, `entryId`, `dest`（启动器指定的暂存路径） | 10 Hz `progress` 事件；结束 `{ok, size}` |
+| `cancel` | `id` | 终止当前 fetch；启动器侧同时 Job Object 兜底杀进程树 |
+
+- 约束：助手只写入启动器给的 `dest`；失败/超时/版本不符返回稳定码，不猜、不自动重试到卡死；MEGA 509 配额映射为 `SOURCE_QUOTA_EXCEEDED`（一句玩家话 + 重试/换源）。
+- 许可证：MIT；未来若收益明显可把实现收进仓库，无 GPL/AGPL 传染。
+
+### 21.3 EraUma / EraElectron 接入
+
+事实（2026-12-16 实拆核对）：[EraUma](https://gitgud.io/umaera/erauma)（愛若駑馬，GPL-2.0，最新 3.304 / 2026-11-29）不是传统 ERB/Emuera；引擎是 [EraElectron](https://gitgud.io/umaera/engine/era-electron)（Electron + JavaScript，GPL-2.0，最新 5.2.0 / 2026-12-01）。官方 Release 链接全部是 MEGA 文件夹/文件，且**引擎与游戏版本强耦合**（3.304 说明适配 4.8.5 及以上）。**官方 EraUma 3.304 PC 绿色版内置 EraElectron 5.1.0（Electron 45.0.0）**，因此钉版采用实测随包版本 **5.1.0**，5.2.0 未验证不自动采用。
+
+- **引擎 = 运行时**：新增 `EraElectronDriver`（进程形态，走 `RuntimeDriver::Process`）；引擎签名包发布在官方 Release `runtime-era-electron-5.1.0`（`https://github.com/Poboking/baka-launcher/releases/download/runtime-era-electron-5.1.0/era-electron-5.1.0.zip`），落 `launcher/runtime/era-electron/5.1.0/`；验签用内置官方 Ed25519 公钥（`baka-launcher-official`，私钥只在仓库外），`files[].sha256` 锁载荷；可执行名 `era-electron.exe`；清单 `RuntimeRef` 钉 **5.1.0**。
+- **在线获取**：`runtime::package::install_official()` 只按固定表拼 Release 地址（不接受外部 URL），已装直接探测返回，`executableFromRuntime` 的游戏在安装流水线末尾自动补齐并经 `GameCatalog::register_runtime_drivers` 当场登记专用驱动，无需重启宿主。
+- **启动方式（源码核实 2026-12-16，4.8.5 与 master 5.2.0 一致）**：
+  - 引擎**不解析任何命令行参数/目录**（`src/background.js` 无 `process.argv`）；游戏目录顺序是 `cwd/game`（存在）→ `electron-store` 的 `last` → `cwd/game`；窗口一加载，preload 自动发 `engineCommand.start()` 开始载入（`src/preload.js` L11）。
+  - 因此驱动只需 **`cwd = 实例根` 且实例根下有 `game/` 目录**（官方 README 支持的布局），不需要改引擎、不需要写 `electron-store`；缺目录时引擎只显示“路径不正确”。
+  - 入口有两套，驱动都放行：官方 3.304 的是 `game/ere/main.js` + `game/ere/era-electron.js` + `game/csv/`；bundle 模式是 `game/` 下 `static.json` + `era.bundle.js` + `main.bundle.js`。仅认 bundle 会拒掉官方发行包。
+- **游戏 = 内容**：新增 `GameDefinition`（`erauma` 或通用 `era-electron`）：
+  - `contentRoots`：`game/csv`、`game/ere`、`game/res`（资源包可选，独立来源）；安装 Base 时用 `game/` 前缀包装，实例运行根仍是 `overlay/`；
+  - `saveRoots`：`game/sav`（见下）；
+  - `runtime`：`era-electron`；
+  - 官方分发分包：游戏包 + 资源包 + 引擎包，均通过同一 MEGA 来源获取；更新只换游戏/资源，不碰 saves。
+- **存档与可写面（真机验证 2026-12-16）**：
+  - 存档在 `<gameRoot>/sav/save<N>.sav` 与 `<gameRoot>/sav/global.sav`（JSON，可选 gzip；`src/era/model/era-api.js` L310、L376、L848-881），**不进 Electron `userData`** → 按 `game/sav` 做 `saveRoots`，可复用现有存档快照/回滚；驱动 `prepare` 在实例写域里预建 `game/sav`（官方包不带该目录）。
+  - **`<gameRoot>/ere.config.json` 每次载入都会 `writeFileSync` 原地重写**；overlay 物化对嵌套 `*.config.json` 用复制而非硬链接，真机冒烟确认只写在 overlay、基座无此文件。
+  - Electron 的 `userData` 用驱动生成的 `--user-data-dir=<实例>/compiled/era-electron-userdata` 隔离（真机 5.1.0 接受该参数并写入 `config.json`/`logs`），首次启动预写 `{"update-game":false,"update-engine":false}`，引擎载入后仍保留这两项 false。
+  - 官方 7z 游戏包为 AES 加密、公开口令 `era`，写在 `games/erauma.json` 的 `install.archivePassword`；`engine/install.rs` 按文件头识别 ZIP/7z，7z 走 `sevenz-rust`（AES）+同一套路径/条目/字节/取消闸，失败清目录。
+- **许可证边界**：EraUma/EraElectron 为 GPL-2.0，我们只做索引 + 启动独立可执行文件（聚合），不合并代码、不 public fork（尊重作者 README 请求）；主仓库仍 GPL-3.0。
+- **验收**：`GameDefinition::validate` 通过；引擎版本约束不满足时确定不可用；MEGA 获取后哈希与清单一致；真实安装后能启动 EraUma 且存档目录落在实例隔离区内；无助手/MEGA 配额超限时给确定指引。已由 `#[ignore]` 真机冒烟 `smoke_real_erauma_install_and_launch` 跑通（真实 MEGA 游戏/资源 + GitHub Release 运行时；7z 解密、资源合入 `game/res`、官方运行时验签安装、真引擎启动、`ere.config.json` 不写穿基座、`update-game=false`、`game/sav` 在 overlay）。
+
+### 21.4 测试门（追加）
+
+- 来源契约：`sources[]` v9→v10 迁移、kind 分支、`ref` 不被解释为路径、错误码映射。
+- MEGA 助手协议：握手版本不符、未知 op、超时/退出归类、取消杀进程、`dest` 限制在暂存目录。
+- 真实冒烟（`#[ignore]`）：一个可用 MEGA 小文件 `list → fetch → 哈希一致`；EraUma 全链（引擎 + 游戏包 + 资源包）安装并启动。
+- 许可证门：主仓库不含 AGPL/GPL-2.0 源码；助手仓库 LICENSE=MIT；EraUma/EraElectron 只以外部来源出现。

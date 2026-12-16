@@ -360,6 +360,51 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     contentRoots: [{ id: 'game', label: '游戏目录', relativePath: '.', accepts: ['erb', 'csv'] }],
     executables: [{ id: 'emuera', file: 'Emuera.exe', arch: 'x64', recommended: true }],
     catalogEntryId: null,
+    installPrefix: null,
+    executableFromRuntime: false,
+    runtimeVersion: null,
+  }),
+  launcher_source_status: () => ({
+    providers: [
+      { id: 'lanzou', status: 'anon' },
+      { id: 'quark', status: 'connected' },
+      { id: 'uc', status: 'disconnected' },
+      { id: 'pan123', status: 'expired' },
+      { id: 'baidu', status: 'disconnected' },
+      { id: 'aliyun', status: 'unavailable' },
+    ],
+    helpers: [
+      { id: 'mega', available: false, version: null },
+      { id: 'yunx', available: true, version: '1.3.4' },
+    ],
+  }),
+  launcher_source_connect: () => ({
+    providers: [
+      { id: 'lanzou', status: 'anon' },
+      { id: 'quark', status: 'connected' },
+      { id: 'uc', status: 'connected' },
+      { id: 'pan123', status: 'connected' },
+      { id: 'baidu', status: 'connected' },
+      { id: 'aliyun', status: 'unavailable' },
+    ],
+    helpers: [
+      { id: 'mega', available: false, version: null },
+      { id: 'yunx', available: true, version: '1.3.4' },
+    ],
+  }),
+  launcher_source_helper_install: () => ({
+    providers: [
+      { id: 'lanzou', status: 'anon' },
+      { id: 'quark', status: 'connected' },
+      { id: 'uc', status: 'disconnected' },
+      { id: 'pan123', status: 'disconnected' },
+      { id: 'baidu', status: 'disconnected' },
+      { id: 'aliyun', status: 'unavailable' },
+    ],
+    helpers: [
+      { id: 'mega', available: true, version: '0.1.0' },
+      { id: 'yunx', available: true, version: '1.3.4' },
+    ],
   }),
   launcher_app_info: () => ({ version: pkg.version, platform: 'win32' }),
   /** 清单夹具：故意让 eraThe World 有两个条目，在线安装的「选版本」分支才有东西可点。 */

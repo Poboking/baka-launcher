@@ -50,6 +50,7 @@ import type {
   RuntimePackState,
   InstalledRuntime,
   TrustedRuntimeKey,
+  SourceStatus,
 } from './types';
 
 const call = invoke;
@@ -122,6 +123,19 @@ export const runtimePack = {
   /** 手动刷新清单：默认绕过 TTL 强制拉取验签，返回刷新后的状态。 */
   refresh: (force = true) =>
     call<RuntimePackState>('launcher_runtime_pack_refresh', { force }),
+};
+
+/* --------------------------- 网盘与来源助手 --------------------------- */
+
+export const sources = {
+  /** 登录网盘状态 + 助手是否可用（不联网；有登录组件时短暂拉起进程查状态）。 */
+  status: () => call<SourceStatus>('launcher_source_status'),
+  /** 触发一个网盘的登录流程；玩家在伴随窗口里完成登录后返回最新状态。 */
+  connect: (provider: string) =>
+    call<SourceStatus>('launcher_source_connect', { provider }),
+  /** 原生对话框选签名助手包并在同一命令内安装；取消选择返回 null。 */
+  installHelper: (helperId: 'mega' | 'yunx') =>
+    call<SourceStatus | null>('launcher_source_helper_install', { helperId }),
 };
 
 /* --------------------------- 前端资源热更（界面包） --------------------------- */

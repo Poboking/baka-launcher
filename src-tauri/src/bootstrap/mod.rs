@@ -64,6 +64,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     // 已安装的第三方运行时也在这里登记：实例声明 runtimeId 时才找得到驱动。
     engine::runtime::package::register_installed(&host.layout);
+    // 专用驱动（EraElectron 不吃 argv，靠 cwd/game 启动）覆盖通用外部运行时驱动。
+    games::register_installed_drivers(&host.layout);
     // 前端资源热更：启动期解析生效版本；指针/目录/清单/签名任何异常都回落内嵌 dist。
     let active_assets = engine::assets::resolve_active(&host.layout.root());
     // 登记本次进程实际加载的版本：后台热更成功后，命令面据此判断「待重启生效」。

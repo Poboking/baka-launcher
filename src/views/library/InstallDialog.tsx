@@ -15,7 +15,7 @@ import type { CatalogEntry, CatalogLang, CatalogPage, TaskDto } from '../../api/
 import Modal from '../../components/Modal';
 import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
-import { eraDefinition, eraProfile, eraRequest } from '../../lib/era';
+import { ERA_GAME_ID, eraDefinition, eraProfile, eraRequest } from '../../lib/era';
 import { formatBytes } from '../../lib/format';
 import { refreshLibrary, refreshTasks, reportFrom, useTasks } from '../../store/launcher';
 import ChangelogDialog from './ChangelogDialog';
@@ -253,13 +253,14 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     if (!entry) return;
     setBusy(true);
     try {
-      const def = await eraDefinition();
+      const gameId = entry.gameId || ERA_GAME_ID;
+      const def = await eraDefinition(gameId);
       // 启动目标**不在这里猜**：包里装的是什么，只有解开来才知道。早先这里传的是
       // eratw 定义里的推荐档文件名，于是所有游戏都被写上一个并不存在的 exe，
       // 宿主只好注入兜底引擎——改名引擎（`eraQueenA+.exe`）就是这样被换掉的。
       const task = await catalog.install(
         entry.id,
-        eraRequest(entry.name, '', '', def.runtimeId),
+        eraRequest(entry.name, '', '', def.runtimeId, gameId),
         eraProfile(def, '', ''),
         channel,
       );

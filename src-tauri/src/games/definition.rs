@@ -29,7 +29,25 @@ pub struct GameDefinition {
     pub layout: LayoutRule,
     pub runtime: RuntimeRule,
     #[serde(default)]
+    pub install: InstallRule,
+    #[serde(default)]
     pub catalog: Option<CatalogRule>,
+}
+
+/// 安装期布局规则（只写盘上事实，不写游戏行为分支）：
+/// - `basePrefix`：解包后把整棵游戏树包进这个前缀目录（如 EraUma 的 `game/`）；
+/// - `executableFromRuntime`：可执行体由运行时包提供，游戏目录里没有 exe，
+///   安装时不要探测/注入内置引擎。
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallRule {
+    #[serde(default)]
+    pub base_prefix: Option<String>,
+    #[serde(default)]
+    pub executable_from_runtime: bool,
+    /// 官方发行包是加密 7z 时的解压密码（公开口令，只用于本游戏官方包）。
+    #[serde(default)]
+    pub archive_password: Option<String>,
 }
 
 /// 根层候选可执行体的识别规则：前缀 / 后缀决定"哪些算候选"，
@@ -94,6 +112,9 @@ pub struct RuntimeRule {
     pub default: String,
     #[serde(default)]
     pub drivers: Vec<String>,
+    /// 钉死的运行时版本（`None` = 用本机已装的最新/直接声明）；EraUma 钉 5.1.0。
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -105,7 +126,10 @@ pub struct CatalogRule {
 /* ------------------------------- 注册表 ------------------------------- */
 
 /// 内嵌定义表。新增游戏只加一行（`include_str!` 编译期校验文件存在）。
-const EMBEDDED: &[(&str, &str)] = &[("eratw", include_str!("eratw.json"))];
+const EMBEDDED: &[(&str, &str)] = &[
+    ("eratw", include_str!("eratw.json")),
+    ("erauma", include_str!("erauma.json")),
+];
 
 static REGISTRY: OnceLock<Result<BTreeMap<String, GameDefinition>, String>> = OnceLock::new();
 
@@ -224,6 +248,22 @@ pub fn validate(def: &GameDefinition) -> Result<(), String> {
     if let Some(catalog) = def.catalog.as_ref() {
         if catalog.entry_id.trim().is_empty() {
             return Err("catalog.entryId 不能为空".to_string());
+        }
+    }
+    if let Some(prefix) = def.install.base_prefix.as_deref() {
+        let normalized = paths::normalize_relative(prefix)
+            .map_err(|err| format!("install.basePrefix 不可用：{}", err.message))?;
+        if normalized.is_empty() || normalized == "." {
+            return Err("install.basePrefix 不能指向游戏根自己".to_string());
+        }
+    }
+    if def.install.executable_from_runtime && def.runtime.version.is_none() {
+        // 外部运行时没有内置兜底，钉版本是“装错版本就跑不起来”的防线。
+        return Err("install.executableFromRuntime 必须同时声明 runtime.version".to_string());
+    }
+    if let Some(password) = def.install.archive_password.as_deref() {
+        if password.is_empty() || password.len() > 256 || password.chars().any(char::is_control) {
+            return Err("install.archivePassword 形状非法".to_string());
         }
     }
     Ok(())

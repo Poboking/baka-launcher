@@ -42,6 +42,12 @@ export interface GameDefinition {
   contentRoots: Required<RootSpec>[];
   executables: { id: string; file: string; arch: string | null; recommended: boolean }[];
   catalogEntryId: string | null;
+  /** 安装期封套前缀（EraUma = `game`）；`null` = 解包根就是游戏根。 */
+  installPrefix: string | null;
+  /** 可执行体由运行时包提供，安装后不写 exe 到游戏根。 */
+  executableFromRuntime: boolean;
+  /** 运行时钉死版本；`null` = 不钉。 */
+  runtimeVersion: string | null;
 }
 
 export interface StoredInstance {
@@ -172,6 +178,10 @@ export interface CatalogEntry {
   commitUrl: string | null;
   /** 多部件条目（代码 + 素材分仓）：空或缺省 = 只有 `downloadUrl` 一个包。 */
   parts?: CatalogPart[];
+  /** 来源列表（网盘/MEGA/直链）：按顺序尝试，同 `into` 的互为备选。 */
+  sources?: CatalogSource[];
+  /** 对应游戏定义 id；缺省 = `eratw`。 */
+  gameId?: string | null;
   /** 打印文本的语言；null/缺省 = 没探到足够样品，不标。 */
   lang?: CatalogLang | null;
   /** 开发通道；null/缺省 = 这个条目没有独立开发分支，界面不提供「抢先体验」。 */
@@ -208,6 +218,37 @@ export interface CatalogPart {
   /** 解到游戏根的哪个子目录；`null` = 游戏根（代码包）。 */
   into: string | null;
   label: string | null;
+}
+
+export interface CatalogSource {
+  schemaVersion: number;
+  id: string;
+  kind: 'http' | 'netdisk' | 'mega';
+  provider: string;
+  url: string;
+  passcode?: string | null;
+  fileId?: string | null;
+  sha1?: string | null;
+  into?: string | null;
+  label?: string | null;
+  size?: number | null;
+}
+
+/** 设置页「网盘」卡：每个登录网盘的状态 + 助手可用性。 */
+export interface SourceProviderStatus {
+  id: string;
+  status: string;
+}
+
+export interface SourceHelperStatus {
+  id: string;
+  available: boolean;
+  version: string | null;
+}
+
+export interface SourceStatus {
+  providers: SourceProviderStatus[];
+  helpers: SourceHelperStatus[];
 }
 
 export interface CatalogPage {

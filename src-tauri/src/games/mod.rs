@@ -8,6 +8,7 @@
 
 pub mod definition;
 pub mod era;
+pub mod erauma;
 
 use std::sync::Arc;
 
@@ -18,6 +19,12 @@ use crate::core::ports::games::{GameCandidate, GameCatalog, GameDefinitionView, 
 /// 为什么注册而不是让引擎直接引用：`engine` 不许 import `games`，游戏知识只往这边沉。
 pub fn register_drivers() {
     era::register_drivers();
+}
+
+/// 组合根在第三方运行时登记**之后**调用：把 EraElectron 专用驱动覆盖上去
+/// （外部通用驱动要求非空 argv 模板，而 EraElectron 不吃参数、靠 cwd/game 启动）。
+pub fn register_installed_drivers(layout: &crate::engine::paths::LauncherLayout) -> bool {
+    erauma::register_installed_drivers(layout)
 }
 
 /// 全部内置游戏定义。
@@ -73,7 +80,15 @@ impl GameCatalog for BuiltinGames {
                 })
                 .collect(),
             catalog_entry_id: def.catalog.as_ref().map(|catalog| catalog.entry_id.clone()),
+            install_prefix: def.install.base_prefix.clone(),
+            executable_from_runtime: def.install.executable_from_runtime,
+            runtime_version: def.runtime.version.clone(),
+            archive_password: def.install.archive_password.clone(),
         })
+    }
+
+    fn register_runtime_drivers(&self, runtime_root: &std::path::Path) {
+        erauma::register_installed_drivers_in(runtime_root);
     }
 }
 

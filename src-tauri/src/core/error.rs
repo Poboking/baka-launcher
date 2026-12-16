@@ -59,6 +59,20 @@ pub enum ErrorCode {
     /// 而真相是**上游删了包**——他无论如何重试都不会成功。单列一档，界面才能给
     /// 「已失效」标签并停止再劝他重试。
     SourceGone,
+    /// 网盘来源一族的稳定码（`DESIGN.md` §20.2 / §21.1）。网盘失败要能被玩家区分成
+    /// 「没登录」「分享失效」「被限流」而不是笼统的「操作失败」。
+    NetdiskUnsupported,
+    NetdiskAuthRequired,
+    NetdiskShareExpired,
+    NetdiskRateLimited,
+    NetdiskParseFailed,
+    NetdiskSidecarUnavailable,
+    NetdiskSidecarVersion,
+    SourceHelperUnavailable,
+    SourceHelperVersion,
+    SourceLinkInvalid,
+    SourceQuotaExceeded,
+    SourceNetwork,
     Internal,
 }
 
@@ -89,6 +103,18 @@ impl ErrorCode {
             Self::WorkshopIndexStale => "LAUNCHER_WORKSHOP_INDEX_STALE",
             Self::CatalogMissing => "LAUNCHER_CATALOG_MISSING",
             Self::SourceGone => "LAUNCHER_SOURCE_GONE",
+            Self::NetdiskUnsupported => "LAUNCHER_NETDISK_UNSUPPORTED",
+            Self::NetdiskAuthRequired => "LAUNCHER_NETDISK_AUTH_REQUIRED",
+            Self::NetdiskShareExpired => "LAUNCHER_NETDISK_SHARE_EXPIRED",
+            Self::NetdiskRateLimited => "LAUNCHER_NETDISK_RATE_LIMITED",
+            Self::NetdiskParseFailed => "LAUNCHER_NETDISK_PARSE_FAILED",
+            Self::NetdiskSidecarUnavailable => "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE",
+            Self::NetdiskSidecarVersion => "LAUNCHER_NETDISK_SIDECAR_VERSION",
+            Self::SourceHelperUnavailable => "LAUNCHER_SOURCE_HELPER_UNAVAILABLE",
+            Self::SourceHelperVersion => "LAUNCHER_SOURCE_HELPER_VERSION",
+            Self::SourceLinkInvalid => "LAUNCHER_SOURCE_LINK_INVALID",
+            Self::SourceQuotaExceeded => "LAUNCHER_SOURCE_QUOTA_EXCEEDED",
+            Self::SourceNetwork => "LAUNCHER_SOURCE_NETWORK",
             Self::Internal => "LAUNCHER_INTERNAL",
         }
     }
@@ -115,7 +141,56 @@ impl ErrorCode {
                 | Self::SaveRestoreFailed
                 | Self::WorkshopIndexStale
                 | Self::CatalogMissing
+                | Self::NetdiskAuthRequired
+                | Self::NetdiskRateLimited
+                | Self::NetdiskSidecarUnavailable
+                | Self::SourceHelperUnavailable
+                | Self::SourceQuotaExceeded
+                | Self::SourceNetwork
         )
+    }
+
+    /// 从契约字面量反解（伴随进程回传稳定码时用）。
+    pub fn from_contract(code: &str) -> Option<Self> {
+        let all = [
+            Self::InstanceNotFound,
+            Self::InstanceBusy,
+            Self::InstanceNotReady,
+            Self::TrustRequired,
+            Self::TrustChanged,
+            Self::ExecutableInvalid,
+            Self::RuntimeMissing,
+            Self::DotnetMissing,
+            Self::SourceNotApproved,
+            Self::PathEscape,
+            Self::ArchiveInvalid,
+            Self::ArchiveLimit,
+            Self::ContentConflict,
+            Self::ContentBroken,
+            Self::PluginDependency,
+            Self::SaveRestoreFailed,
+            Self::TaskBusy,
+            Self::TaskCancelled,
+            Self::SchemaUnsupported,
+            Self::PlatformUnsupported,
+            Self::WorkshopIndexStale,
+            Self::CatalogMissing,
+            Self::SourceGone,
+            Self::NetdiskUnsupported,
+            Self::NetdiskAuthRequired,
+            Self::NetdiskShareExpired,
+            Self::NetdiskRateLimited,
+            Self::NetdiskParseFailed,
+            Self::NetdiskSidecarUnavailable,
+            Self::NetdiskSidecarVersion,
+            Self::SourceHelperUnavailable,
+            Self::SourceHelperVersion,
+            Self::SourceLinkInvalid,
+            Self::SourceQuotaExceeded,
+            Self::SourceNetwork,
+            Self::Internal,
+        ];
+        all.into_iter().find(|item| item.as_str() == code)
     }
 }
 

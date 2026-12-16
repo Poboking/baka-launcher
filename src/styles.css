@@ -995,6 +995,12 @@ body {
   background: var(--color-accent-soft);
 }
 
+.pill.state-warning {
+  color: color-mix(in srgb, var(--color-warning) 72%, var(--color-text-primary));
+  border-color: var(--color-ink);
+  background: var(--color-warning-soft);
+}
+
 /* ------------------------------- 实例详情 ------------------------------- */
 
 /* 英雄区：谁、在不在跑、能不能开。不做卡片背景——它下面是卡片，再套一层就糊了。 */
@@ -3825,6 +3831,7 @@ body {
 }
 
 .runtime-subtitle {
+  margin: 0;
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
   color: var(--color-text-secondary);
@@ -3849,6 +3856,93 @@ body {
 
 .runtime-key-row .mono {
   color: var(--color-text-secondary);
+}
+
+/* 网盘卡：免登录 / 登录网盘 / 待安装助手分组。缺助手时收成一条引导条，
+   不把覆盖的网盘逐行刷成同一种状态；状态用既有药丸语义，扫描比小字变色快。 */
+.netdisk-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.netdisk-group + .netdisk-group {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.netdisk-row {
+  flex-wrap: wrap;
+}
+
+.netdisk-pill {
+  flex: none;
+}
+
+.netdisk-callout {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-3) var(--space-4);
+  border: var(--stroke) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+}
+
+.netdisk-callout .runtime-main {
+  flex: 1 1 220px;
+}
+
+.netdisk-notice {
+  margin: 0;
+  color: var(--color-success);
+  font-size: var(--text-sm);
+}
+
+.netdisk-row .runtime-title {
+  flex-wrap: wrap;
+}
+
+.netdisk-error {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  scroll-margin-top: var(--space-4);
+}
+
+.netdisk-error .update-line {
+  margin: 0;
+}
+
+.netdisk-error-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.netdisk-ready {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  padding-top: var(--space-3);
+  font-size: var(--text-xs);
+  color: var(--color-text-secondary);
+}
+
+.netdisk-ready-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* 已就绪的助手用一颗健康点收束整张卡：比再刷一行小字更快被扫到。 */
+.netdisk-ready-item::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-success);
 }
 
 /* --------------------------- 动效（可折叠） ---------------------------

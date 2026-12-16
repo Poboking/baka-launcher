@@ -213,7 +213,7 @@ pub struct FileEvidence {
     pub is_dir: bool,
 }
 
-/// 从清单条目提取安装指纹：多包条目逐包记录，单包条目用下载地址。
+/// 从清单条目提取安装指纹：多包条目逐包记录，来源条目记录来源地址，单包条目用下载地址。
 pub fn fingerprints_of(entry: &CatalogEntryDto) -> Vec<PartFingerprint> {
     if !entry.parts.is_empty() {
         return entry
@@ -223,6 +223,18 @@ pub fn fingerprints_of(entry: &CatalogEntryDto) -> Vec<PartFingerprint> {
                 url: part.url.clone(),
                 sha1: part.sha1.clone(),
                 into: part.into.clone(),
+            })
+            .collect();
+    }
+    if !entry.sources.is_empty() {
+        return entry
+            .sources
+            .iter()
+            .map(|source| PartFingerprint {
+                // 来源 URL 可能带 MEGA `#key`；来源记录只留脱敏地址。
+                url: source.redacted_url(),
+                sha1: source.sha1.clone(),
+                into: source.into.clone(),
             })
             .collect();
     }
@@ -1117,6 +1129,8 @@ mod tests {
             sha1: Some("111".to_string()),
             commit_url: commit.map(str::to_string),
             parts,
+            sources: Vec::new(),
+            game_id: None,
             lang: None,
             dev: None,
             flags: Vec::new(),

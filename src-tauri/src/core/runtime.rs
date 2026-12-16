@@ -175,4 +175,10 @@ pub trait RuntimeDriver: Send + Sync {
     fn plan(&self, ctx: &PrepareContext) -> Result<RuntimePlan, PrepareError> {
         self.prepare(ctx).map(RuntimePlan::Process)
     }
+
+    /// 运行时是否使用游戏根里的配置/引擎注入（宿主会补字体、传递用 Emuera 引擎）。
+    /// 外部 Electron 运行时返回 `false`：它自己管理 `ere.config.json` 与 userData。
+    fn uses_game_root_config(&self) -> bool {
+        true
+    }
 }

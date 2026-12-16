@@ -2852,6 +2852,184 @@ fn smoke_real_eratw_launch() {
     eprintln!("事件条数：{}", events.lock().unwrap().len());
 }
 
+/// 真机 EraUma 全链冒烟（默认忽略）：需要 `BAKA_SMOKE_MEGA_HELPER_PKG`（签名助手包 ZIP）、
+/// 真实网络（MEGA 游戏/资源 + GitHub Release 运行时包）以及桌面会话。
+///
+/// 判据全是盘上事实：7z 解密解包 + 资源合并进 `game/res`、运行时从官方 Release 验签安装、
+/// 启动后引擎把 `ere.config.json` 只写进 overlay、基座清单逐条不变、存档根落在实例隔离区。
+#[test]
+#[ignore = "真实 EraUma 全链冒烟：需 BAKA_SMOKE_MEGA_HELPER_PKG 与真实网络"]
+fn smoke_real_erauma_install_and_launch() {
+    let Ok(helper_pkg) = std::env::var("BAKA_SMOKE_MEGA_HELPER_PKG") else {
+        eprintln!("跳过：未设置 BAKA_SMOKE_MEGA_HELPER_PKG");
+        return;
+    };
+    let app = TestDir::new("smoke-erauma");
+    let (host, _events) = test_host(app.path());
+    host.layout.ensure_root().unwrap();
+
+    // 1. 安装签名 MEGA 助手：真实来源条目只通过助手取 MEGA 内容。
+    let status = super::source::install_helper(&host.layout, Path::new(&helper_pkg))
+        .expect("安装签名 MEGA 助手");
+    assert!(
+        status
+            .helpers
+            .iter()
+            .any(|helper| helper.id == "mega" && helper.available),
+        "MEGA 助手未就绪：{status:?}"
+    );
+
+    // 2. 用在线清单条目原样安装：游戏包（加密 7z）+ 资源包（ZIP）+ 运行时（官方 Release）。
+    let entry = super::catalog::erauma_entries()
+        .into_iter()
+        .find(|item| item.id == "erauma")
+        .expect("内置 EraUma 条目");
+    let def = host.games.definition("erauma").expect("erauma 定义");
+    let request = crate::engine::request::CreateInstanceRequest {
+        name: String::new(),
+        source_root: String::new(),
+        adapter_id: "erauma".to_string(),
+        game_id: "erauma".to_string(),
+        candidate_id: "erauma".to_string(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: Some(def.runtime_id.clone()),
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::engine::request::LaunchProfileDto {
+        candidate_id: "erauma".to_string(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: String::new(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: def.save_roots.clone(),
+        content_roots: def.content_roots.clone(),
+        warnings: Vec::new(),
+    };
+    let task = super::tasks::enqueue_install(&host, entry, request, profile, "stable".to_string());
+
+    let dump_tasks = || {
+        for item in super::tasks::list(&host) {
+            eprintln!(
+                "任务 {} kind={} state={} progress={:?} error={:?}",
+                item.id, item.kind, item.state, item.progress, item.error
+            );
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(1800);
+    let mut last_log = Instant::now() - Duration::from_secs(30);
+    let ready = loop {
+        let registry = store::load_registry(&host.layout).unwrap_or_default();
+        if registry
+            .instances
+            .first()
+            .map(|entry| entry.state == "ready")
+            .unwrap_or(false)
+        {
+            break true;
+        }
+        // 安装任务失败时立刻收口，不再空等到超时。
+        if super::tasks::list(&host)
+            .iter()
+            .any(|item| item.id == task.id && item.state == "failed")
+        {
+            break false;
+        }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        if last_log.elapsed() >= Duration::from_secs(30) {
+            dump_tasks();
+            last_log = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    if !ready {
+        dump_tasks();
+        if let Ok(entries) = std::fs::read_dir(host.layout.install_root()) {
+            for entry in entries.flatten() {
+                eprintln!("安装暂存残留：{}", entry.path().display());
+                if let Ok(inner) = std::fs::read_dir(entry.path()) {
+                    for child in inner.flatten() {
+                        eprintln!("  {}", child.file_name().to_string_lossy());
+                    }
+                }
+            }
+        }
+    }
+    assert!(ready, "EraUma 安装没有把实例推进到 ready");
+
+    let registry = store::load_registry(&host.layout).unwrap();
+    let instance = store::load_instance(&host.layout, &registry.instances[0].id).unwrap();
+    let root = instance.game_root(&host.layout).unwrap();
+    let game = root.join("game");
+    assert!(game.join("ere").join("main.js").is_file());
+    assert!(game.join("ere").join("era-electron.js").is_file());
+    assert!(game.join("csv").is_dir());
+    assert!(game.join("res").join("audio").join("audio.csv").is_file());
+    assert!(!game.join("res").join("res").exists(), "资源包多套了一层 res");
+
+    let runtime = super::runtime::package::probe(&host.layout, "era-electron", "5.1.0")
+        .expect("官方运行时包必须已安装");
+    assert!(runtime.available, "{runtime:?}");
+    assert_eq!(runtime.signer, "baka-launcher-official");
+
+    let base_id = instance.base_id.clone().expect("overlay 实例必须有基座");
+    let base_files = host.layout.base_files_dir("erauma", &base_id).unwrap();
+    let before = Manifest::build(&base_files).expect("建基座清单");
+
+    // 3. 启动：驱动 cwd 是实例 overlay 根，引擎读 game/ 并只写实例自己的副本。
+    let started = super::process::start_blocking(&host, &instance.id).expect("启动 EraUma");
+    assert_eq!(started.state, "running", "{started:?}");
+    let overlay_ready = wait_until(
+        || {
+            super::process::status(&host, &instance.id).state == "running"
+                && game.join("ere.config.json").is_file()
+        },
+        Duration::from_secs(120),
+    );
+    let status = super::process::status(&host, &instance.id);
+    assert!(overlay_ready, "引擎没有在 overlay 里写出 ere.config.json：{status:?}");
+    std::thread::sleep(Duration::from_secs(5));
+    let status = super::process::status(&host, &instance.id);
+    assert_eq!(status.state, "running", "启动后进程提前退出：{status:?}");
+
+    let user_data = host
+        .layout
+        .instance_root(&instance.id)
+        .unwrap()
+        .join("compiled")
+        .join("era-electron-userdata");
+    let config = std::fs::read_to_string(user_data.join("config.json")).expect("隔离 userData 配置");
+    let config: Value = serde_json::from_str(&config).expect("userData 配置必须是 JSON");
+    assert_eq!(
+        config.get("update-game").and_then(Value::as_bool),
+        Some(false),
+        "游戏内更新必须被关闭：{config}"
+    );
+    assert!(game.join("sav").is_dir(), "存档根必须落在实例隔离区内");
+
+    let stopped =
+        super::process::stop_blocking(&host, &instance.id, false, Some(5000)).expect("停止 EraUma");
+    eprintln!("停止读数：{} reason={:?}", stopped.state, stopped.exit_reason);
+    assert!(!host.running_map().contains_key(&instance.id));
+
+    let findings = before.verify(&base_files).expect("校验基座");
+    assert!(findings.is_empty(), "基座被写：{findings:?}");
+    assert!(
+        !base_files.join("game").join("ere.config.json").exists(),
+        "ere.config.json 被写穿到基座"
+    );
+}
+
 /// 真机内容包 E2E（默认忽略）：`BAKA_SMOKE_GAME` 指向 eraTW 根目录。
 ///
 /// 判据全是**盘上事实**：装包只动 overlay、源目录清单逐条不变、停用/启用可逆、卸载后干净。
@@ -3232,6 +3410,8 @@ fn catalog_install_downloads_and_creates_ready_instance() {
         sha1: Some(sha1),
         commit_url: None,
         parts: Vec::new(),
+        sources: Vec::new(),
+        game_id: None,
         lang: None,
         dev: None,
         flags: Vec::new(),
@@ -3346,6 +3526,8 @@ fn multi_part_install_merges_assets_into_resources() {
         download_url: None,
         sha1: None,
         commit_url: None,
+        sources: Vec::new(),
+        game_id: None,
         parts: vec![
             super::catalog::CatalogPartDto {
                 url: format!("http://{addr}/code.zip"),
@@ -3430,6 +3612,108 @@ fn multi_part_install_merges_assets_into_resources() {
         Duration::from_secs(5),
     );
     assert!(settled, "安装暂存没有被清理");
+}
+
+/// 风险：清单 v10 的 `sources[]` 没接进安装流水线（或素材包落错目录），
+/// 网盘/MEGA 条目会下载成功却装出半截游戏。
+#[test]
+fn install_from_sources_merges_and_commits() {
+    let app = TestDir::new("sources-install");
+    let (host, _events) = test_host(app.path());
+    host.layout.ensure_root().unwrap();
+
+    let code_zip = zip_with_game();
+    let assets_zip = zip_with_assets();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || serve_zips(listener, vec![code_zip, assets_zip]));
+
+    let source = |id: &str, path: &str, into: Option<&str>| crate::core::source::SourceRef {
+        schema_version: crate::core::source::SOURCE_SCHEMA_VERSION,
+        id: id.to_string(),
+        kind: crate::core::source::SourceKind::Http,
+        provider: "http".to_string(),
+        url: format!("http://{addr}/{path}"),
+        passcode: None,
+        file_id: None,
+        sha1: None,
+        into: into.map(str::to_string),
+        label: None,
+        size: None,
+    };
+    let entry = super::catalog::CatalogEntryDto {
+        id: "sources-lite".to_string(),
+        name: "来源测试包".to_string(),
+        version: None,
+        author: None,
+        description: String::new(),
+        file_name: None,
+        size: None,
+        updated_at: None,
+        download_url: None,
+        sha1: None,
+        commit_url: None,
+        parts: Vec::new(),
+        sources: vec![
+            source("code", "code.zip", None),
+            source("assets", "assets.zip", Some("resources")),
+        ],
+        game_id: None,
+        lang: None,
+        dev: None,
+        flags: Vec::new(),
+        dead_reason: None,
+    };
+    let request = crate::engine::request::CreateInstanceRequest {
+        name: String::new(),
+        source_root: String::new(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: "eratw".to_string(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::engine::request::LaunchProfileDto {
+        candidate_id: "eratw".to_string(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: "Emuera_LazyLoadingV3.0_x64.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: Vec::new(),
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+
+    super::tasks::enqueue_install(&host, entry, request, profile, "stable".to_string());
+    let ready = wait_until(
+        || {
+            let registry = store::load_registry(&host.layout).unwrap_or_default();
+            registry
+                .instances
+                .first()
+                .map(|entry| entry.state == "ready")
+                .unwrap_or(false)
+        },
+        Duration::from_secs(20),
+    );
+    server.join().unwrap();
+    assert!(ready, "sources 安装没有把实例推进到 ready");
+
+    let registry = store::load_registry(&host.layout).unwrap();
+    let instance = store::load_instance(&host.layout, &registry.instances[0].id).unwrap();
+    let root = instance.game_root(&host.layout).unwrap();
+    assert!(root.join("Emuera_LazyLoadingV3.0_x64.exe").is_file());
+    assert!(root.join("resources").join("BGI.csv").is_file());
 }
 
 /// 风险：注入兜底引擎时把游戏自带的引擎换掉 —— `EraSQN.exe` / `eraQueenA+.exe` 这类

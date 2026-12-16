@@ -111,6 +111,20 @@
 - 调试分两条回路：`web`（vite + 无头 Edge + 假宿主，不编译 Rust）是前端验收的默认入口；只有真 IPC、窗口行为、打包产物才回 `serve`（真壳 + CDP）。
 - vite 不监视 `src-tauri/`、`dist/`、`copy/`、`.baka-debug/`：`target/` 的几十万个产物会让 chokidar 建索引十几秒，期间 dev server 已 listen 但请求全部不回包（曾长期被误判成 WebView2 渲染器卡死）。
 
+## 7.1 P8 网盘来源与登录（2026-12-16 立项，方案见 `DESIGN.md` §20）
+
+| ID | 任务 | 验收判据 / 落点 | 状态 |
+|---|---|---|---|
+| **P8-1** | `core/source.rs` 来源契约（Resolve + Materialize） | 已落 `core/source.rs`：`SourceRef/RemoteEntry/ResolvedLink`、`schemaVersion`、`#key` 脱敏、稳定错误码（12 个新增 `LAUNCHER_NETDISK_*` / `LAUNCHER_SOURCE_*` + 文案）；单测覆盖路径逃逸/未来 schema/脱敏 | 已完成 |
+| **P8-2** | 清单 v10：网盘来源字段 | 已落 `CatalogEntryDto.sources`（`serde(default)`）与 `gameId`，`CATALOG_REVISION` 9→10；entry_of 接受纯 sources 条目；v10 往返 + 旧缓存夹具测试通过 | 已完成 |
+| **P8-3** | Rust 免登录 provider：蓝奏云 | 已落 `engine/source/lanzou.rs`：分享页 → 签名 → `ajaxfile`/`ajaxm` → `dom/file/url` → 跟重定向出直链+请求头；`download_with_headers` 全程带 Referer/UA/Cookie；fixture 测 + 真实链接（`wwaxl.lanzouc.com/ia62a4fl9qwd` pwd `fwn9`）ignored 冒烟通过 | 已完成 |
+| **P8-4** | 外接 YunX 伴随进程契约 | Rust 侧协议/进程管理已落 `engine/source/sidecar.rs` + `yunx.rs`（`hello/status/connect/resolve/direct/cleanup`、JSONL、Job Object、握手版本闸、错误码映射、状态归一；伴随进程透传代理环境变量）；独立仓库 `Poboking/baka-yunx-bridge`（AGPL-3.0）已 fork 并落 `--baka-rpc`（`rpc/BakaRpcProtocol.kt`、`BakaRpcService.kt`、`BakaRpcLogin.kt`、`BakaRpcServer.kt`、`Main.kt` 入口改道 stdout），`compileKotlin` 通过；主包未内置 | 已完成（真机登录窗/解析待验） |
+| **P8-5** | 安装链路接入 | 安装 worker 支持 `sources[]`（按 `into` 分组、组内备选顺序回退）、Resolve/Materialize 写入事务暂存、复用下载/校验/overlay/回滚；命令仍只认 entryId；失败不产半实例 | 已完成 |
+| **P8-6** | 设置页网盘卡与错误面 | 设置页新增「网盘」卡（蓝奏免登录可用、5 个登录网盘状态 + 唯一动作、缺失助手安装入口），文案全进 `zh-CN.json`（`pnpm copy:export` 640 条） | 已完成 |
+| **P8-7** | 许可证门 | 主仓库不含 AGPL 源码；MEGA 助手为 MIT（`tools/mega-helper/LICENSE` 保留上游版权与来源）；YunX 独立仓库 `Poboking/baka-yunx-bridge`（AGPL-3.0）；伴随进程不随主包分发 | 已完成 |
+| **P8-8** | MEGA 助手 `baka-mega-helper` | 已落 `tools/mega-helper/`（纯 Go 标准库，MIT 归属保留）：`hello/list/fetch/cancel`、10 Hz 进度、509→`SOURCE_QUOTA_EXCEEDED`、`#key` 脱敏；真实 MEGA 大文件 `fetch` 434,544,284 字节 MAC 校验通过；签名包安装复用运行时验签并通过真机全链 | 已完成 |
+| **P8-9** | EraUma / EraElectron 接入 | `games/erauma.json` + `erauma.rs`（5.1.0 钉版、两套入口、`--user-data-dir` 在 `compiled/` 隔离、关 `update-game`、预建 `game/sav`）+ 7z AES 解压 + 在线 EraUma 3.304 条目（游戏包 + 资源包）+ 官方签名运行时包（内置 Ed25519 公钥，GitHub Release `runtime-era-electron-5.1.0`，安装流水线自动补齐并登记驱动）；真机冒烟 `smoke_real_erauma_install_and_launch` 全绿 | 已完成 |
+
 ## 8. 调试（下个会话从这里开始）
 
 **先读这段再动手，别走 `tauri build --debug` 的老路。**

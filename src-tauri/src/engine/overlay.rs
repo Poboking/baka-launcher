@@ -158,7 +158,21 @@ pub(crate) fn build_staging(
 ///
 /// 不看扩展名：Emuera 的 `profile` 没有扩展名，照样每次退出都写。
 fn detach_reason(rel: &Path, bytes: u64) -> bool {
-    bytes <= DETACHED_MAX_BYTES && rel.components().count() == 1
+    if bytes > DETACHED_MAX_BYTES {
+        return false;
+    }
+    if rel.components().count() == 1 {
+        return true;
+    }
+    // 嵌套的 `*.config.json`（如引擎放在 game/ 下的运行时配置）也会被原地重写：
+    // 按形状认，不写具体游戏文件名。
+    rel.file_name()
+        .map(|name| {
+            name.to_string_lossy()
+                .to_ascii_lowercase()
+                .ends_with(".config.json")
+        })
+        .unwrap_or(false)
 }
 
 /// 启动前自愈：老实例的文件是在这条规则之前链接的，就地拆成独立副本。
@@ -431,6 +445,41 @@ mod tests {
             b"base",
             "基座被覆盖写"
         );
+    }
+
+    // 风险：嵌套的运行时配置（如 game/ere.config.json）仍链在基座上，退出时写配置直接改坏基座。
+    #[test]
+    fn nested_config_json_is_copied_not_linked() {
+        let app = TestDir::new("cfg-app");
+        let base = TestDir::new("cfg-base");
+        std::fs::create_dir_all(base.join("game")).unwrap();
+        std::fs::write(base.join("game").join("ere.config.json"), b"{}").unwrap();
+        std::fs::write(base.join("game").join("era.bundle.js"), b"js").unwrap();
+
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        layout.ensure_instance_dirs("id-cfg").unwrap();
+        materialize(&layout, "id-cfg", base.path()).unwrap();
+
+        let overlay = layout.overlay_dir("id-cfg").unwrap();
+        let config = overlay.join("game").join("ere.config.json");
+        let bundle = overlay.join("game").join("era.bundle.js");
+        assert_eq!(
+            crate::platform::fs::link_count(&config).unwrap_or(0),
+            1,
+            "配置必须独立副本"
+        );
+        assert!(
+            crate::platform::fs::link_count(&bundle).unwrap_or(0) > 1,
+            "普通文件仍走硬链接"
+        );
+        std::fs::write(&config, b"changed").unwrap();
+        assert_eq!(
+            std::fs::read(base.join("game").join("ere.config.json")).unwrap(),
+            b"{}",
+            "基座配置被写穿"
+        );
+        let _ = std::fs::remove_dir_all(&overlay);
     }
 
     /// 风险：`sav/` 里的存档还是基座硬链接时，Emuera 原地存档会写穿到基座与源游戏目录。

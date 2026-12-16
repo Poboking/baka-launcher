@@ -84,8 +84,11 @@ const GITHUB_GAMES: &[(&str, &str, &str)] = &[
 /// v4 = 三个世界观分页 + 语言标签；v6 = 内置运行时兜底，四条 .NET 壳包重新上架；
 /// v7 = 蛇版钉 commit（地址不再随分支漂移）+ 简介与真实更新时间；
 /// v8 = 蛇版带开发通道（develop HEAD），老缓存失效一次才会出现「开发版」；
-/// v9 = 四个 GitHub 整合仓（eraBEMANI / eraTW 两个 mod / eraMegaten 韩文版）+ 已失效标签。
-const CATALOG_REVISION: u32 = 9;
+/// v9 = 四个 GitHub 整合仓（eraBEMANI / eraTW 两个 mod / eraMegaten 韩文版）+ 已失效标签；
+/// v10 = 清单条目可挂 `sources[]`（网盘/MEGA 来源）与 `gameId`（非 eratw 游戏定义），
+///       老缓存没有 `sources`/`gameId` 由 `default` 兜住，版本变化只触发一次重拉。
+/// v11 = 内置在线 EraUma 3.304 条目（MEGA 游戏包 + 资源包，`gameId = erauma`）。
+const CATALOG_REVISION: u32 = 11;
 
 /// 条目的健康标签。目前只有一种：**已失效**——下载地址已经不存在（上游删包、仓库改名、
 /// 作者清空 Release）。它不进清单正文，由 `catalog/dead.json` 台账叠加（见 [`mark_dead`]），
@@ -126,6 +129,13 @@ pub struct CatalogEntryDto {
     /// 空 = 就是 `download_url` 那一个包。老缓存没有这个字段，`default` 兜住。
     #[serde(default)]
     pub parts: Vec<CatalogPartDto>,
+    /// 来源列表（§20 / §21）：按顺序尝试，每项先 Resolve/Materialize 成暂存文件，
+    /// 再走既有解包/校验/事务。空 = 用 `parts` / `download_url` 的旧路径。
+    #[serde(default)]
+    pub sources: Vec<crate::core::source::SourceRef>,
+    /// 这条目对应的游戏定义 id（`games/<id>.json`）；缺省 = `eratw`。
+    #[serde(default)]
+    pub game_id: Option<String>,
     /// 打印文本的语言。`None` = 样品不够，界面不标（不猜）。
     #[serde(default)]
     pub lang: Option<LangTag>,
@@ -470,6 +480,8 @@ impl GitgudProject {
             sha1: None,
             commit_url: Some(self.web.clone()),
             parts: Vec::new(),
+            sources: Vec::new(),
+            game_id: None,
             lang: None,
             dev: None,
             flags: Vec::new(),
@@ -684,6 +696,8 @@ fn snake_variant(
                 label: Some(label.to_string()),
             },
         ],
+        sources: Vec::new(),
+        game_id: None,
         lang: None,
         dev: heads.dev.as_ref().map(|head| DevChannelDto {
             provider: "gitlab".to_string(),
@@ -846,8 +860,8 @@ pub fn entry_of(page: &CatalogPageDto, entry_id: &str) -> LauncherResult<Catalog
                 .detail(format!("entryId={entry_id}"))
                 .with_retryable(true)
         })?;
-    // 单包条目看 `downloadUrl`，多部件条目（代码 + 素材）看 `parts`。
-    if entry.download_url.is_none() && entry.parts.is_empty() {
+    // 单包条目看 `downloadUrl`，多部件条目（代码 + 素材）看 `parts`，来源条目看 `sources`。
+    if entry.download_url.is_none() && entry.parts.is_empty() && entry.sources.is_empty() {
         return Err(
             LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "该条目缺少下载地址")
                 .with_retryable(true),
@@ -1076,6 +1090,8 @@ fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
             sha1,
             commit_url,
             parts: Vec::new(),
+            sources: Vec::new(),
+            game_id: None,
             lang: None,
             dev: None,
             flags: Vec::new(),
@@ -1217,6 +1233,7 @@ async fn fetch_remote() -> LauncherResult<CatalogPageDto> {
         Err(message) => warnings.push(message),
     }
     entries.append(&mut github_entries());
+    entries.append(&mut erauma_entries());
 
     // 同一个游戏可能同时出现在 wiki 与群组里（名字不同、id 不同，允许）；
     // 真正重复的是同一 id：先到的（画蛇添足、wiki）赢。
@@ -1417,6 +1434,8 @@ fn github_entries() -> Vec<CatalogEntryDto> {
                 sha1: None,
                 commit_url: Some(format!("https://github.com/{repo}")),
                 parts: Vec::new(),
+                sources: Vec::new(),
+                game_id: None,
                 lang: None,
                 dev: None,
                 flags: Vec::new(),
@@ -1424,6 +1443,73 @@ fn github_entries() -> Vec<CatalogEntryDto> {
             })
         })
         .collect()
+}
+
+/// 内置在线条目：官方只在 MEGA 分发的 EraUma 3.304。
+///
+/// 游戏包（加密 7z，密码在 `games/erauma.json`）与资源包分属两个来源，由安装流水线
+/// 按 `into` 分别落位；`gameId = erauma` 决定 `game/` 封套、存档根与 EraElectron 5.1.0。
+/// 条目 id、大小与 SHA-1 于 2026-12-16 从官方 MEGA 文件夹实测固化。
+pub(super) fn erauma_entries() -> Vec<CatalogEntryDto> {
+    use crate::core::source::{SourceKind, SourceRef, SOURCE_SCHEMA_VERSION};
+    let mega = |id: &str,
+                url: &str,
+                file_id: &str,
+                sha1: &str,
+                into: Option<&str>,
+                label: &str,
+                size: u64| SourceRef {
+        schema_version: SOURCE_SCHEMA_VERSION,
+        id: id.to_string(),
+        kind: SourceKind::Mega,
+        provider: "mega".to_string(),
+        url: url.to_string(),
+        passcode: None,
+        file_id: Some(file_id.to_string()),
+        sha1: Some(sha1.to_string()),
+        into: into.map(str::to_string),
+        label: Some(label.to_string()),
+        size: Some(size),
+    };
+    vec![CatalogEntryDto {
+        id: "erauma".to_string(),
+        name: "EraUma".to_string(),
+        version: Some("3.304".to_string()),
+        author: Some("愛若駑馬".to_string()),
+        description: "era 宇宙的文字冒险游戏，使用 EraElectron 引擎。".to_string(),
+        file_name: None,
+        size: Some("424 MB".to_string()),
+        updated_at: Some("2026-11-29".to_string()),
+        download_url: None,
+        sha1: None,
+        commit_url: Some("https://gitgud.io/umaera/erauma".to_string()),
+        parts: Vec::new(),
+        sources: vec![
+            mega(
+                "game",
+                "https://mega.nz/folder/AVMxyCbY#BVWz4KsDWTlxzNCQVnsfJw",
+                "xd03CSJD",
+                "0ba01e0ae0c91dbfa9c6132d1d9b9b55772d0f3d",
+                None,
+                "游戏包",
+                9_345_591,
+            ),
+            mega(
+                "res",
+                "https://mega.nz/file/QVM12IAT#rpJoVlf9lbyPUnozV6KJUzgI8e2XSLzvl6YnIhuXY1Y",
+                "QVM12IAT",
+                "206623aaf8a77a4d9f6b672d3721c83680c2037a",
+                Some("res"),
+                "资源包",
+                434_544_284,
+            ),
+        ],
+        game_id: Some("erauma".to_string()),
+        lang: None,
+        dev: None,
+        flags: Vec::new(),
+        dead_reason: None,
+    }]
 }
 
 /* ------------------------------ 语言标签 ------------------------------ */
@@ -1696,6 +1782,8 @@ mod tests {
             sha1: None,
             commit_url: None,
             parts: Vec::new(),
+            sources: Vec::new(),
+            game_id: None,
             lang: None,
             dev: None,
             flags: Vec::new(),
@@ -1938,6 +2026,8 @@ mod tests {
                 sha1: None,
                 commit_url: None,
                 parts: Vec::new(),
+                sources: Vec::new(),
+                game_id: None,
                 lang: None,
                 dev: None,
                 flags: Vec::new(),
@@ -1956,6 +2046,8 @@ mod tests {
                 sha1: None,
                 commit_url: None,
                 parts: Vec::new(),
+                sources: Vec::new(),
+                game_id: None,
                 lang: None,
                 dev: None,
                 flags: Vec::new(),
@@ -2023,6 +2115,58 @@ mod tests {
         assert_eq!(cached.fetched_at, first.fetched_at);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // 风险：v10 清单的 sources/gameId 被 serde 丢掉，或旧缓存缺字段读失败，网盘条目会退化成「缺下载地址」。
+    #[test]
+    fn v10_sources_and_game_id_roundtrip_and_legacy_cache_still_parses() {
+        let source = crate::core::source::SourceRef {
+            schema_version: crate::core::source::SOURCE_SCHEMA_VERSION,
+            id: "primary".to_string(),
+            kind: crate::core::source::SourceKind::Mega,
+            provider: "mega".to_string(),
+            url: "https://mega.nz/file/ABC#key".to_string(),
+            passcode: None,
+            file_id: Some("ABC".to_string()),
+            sha1: None,
+            into: None,
+            label: None,
+            size: None,
+        };
+        let entry = CatalogEntryDto {
+            sources: vec![source.clone()],
+            game_id: Some("erauma".to_string()),
+            ..test_entry("source-only")
+        };
+        let page = CatalogPageDto {
+            source: SOURCE.to_string(),
+            series: "zh".to_string(),
+            fetched_at: "2026-12-16T00:00:00Z".to_string(),
+            etag: None,
+            entries: vec![entry],
+            warnings: Vec::new(),
+            revision: CATALOG_REVISION,
+        };
+        let encoded = serde_json::to_string(&page).unwrap();
+        let decoded: CatalogPageDto = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.entries[0].sources, vec![source]);
+        assert_eq!(decoded.entries[0].game_id.as_deref(), Some("erauma"));
+        assert!(entry_of(&decoded, "source-only").is_ok());
+
+        let legacy: CatalogEntryDto = serde_json::from_str(
+            r#"{"id":"old","name":"Old","description":"","downloadUrl":"https://example.com/a.zip"}"#,
+        )
+        .unwrap();
+        assert!(legacy.sources.is_empty());
+        assert!(legacy.game_id.is_none());
+        assert!(entry_of(
+            &CatalogPageDto {
+                entries: vec![legacy],
+                ..decoded
+            },
+            "old",
+        )
+        .is_ok());
     }
 
     static TTL_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

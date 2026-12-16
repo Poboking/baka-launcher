@@ -275,10 +275,12 @@ fn prepare_and_spawn(
     // 持久化的窗口模式非法时，在任何 overlay 写操作（补字体 / 改窗口尺寸 / 补运行时）之前拦下，
     // 避免先改了配置再报错；平台侧只认 hidden，其余值会静默退化成普通窗口。
     validate_window_mode(&working.executable.window_mode)?;
+    let driver = super::runtime::driver_for(instance.runtime.as_ref())?;
+    let uses_game_root_config = driver.uses_game_root_config();
     // 记录里的启动程序不见了（被清理工具删掉、或旧版本装成了作者自带的壳）：
     // 用内置引擎补位再启动，玩家只看到「启动」成功，不用去学什么叫运行时。
     // 只写 overlay 这个写域，只读基座一个字都不动；换引擎后旧参数一并作废。
-    if working.isolation == "overlay" {
+    if working.isolation == "overlay" && uses_game_root_config {
         let root = working.game_root(&host.layout)?;
         let recorded = super::paths::resolve_relative(&root, &working.executable.relative_path).ok();
         if recorded.as_ref().map(|path| path.is_file()) != Some(true) {
@@ -332,17 +334,22 @@ fn prepare_and_spawn(
     }
     let instance = &working;
     let game_root = instance.game_root(&host.layout)?;
-    let exe = resolve_executable(instance, &game_root)?;
-    let at_exe = clock.elapsed();
-    // 启动路径只做廉价的登记摘要比较（size），不读文件内容、不阻塞起进程：
-    // 未登记 / 漂移 / 元数据读不到都丢后台阻塞任务重算，当场不写盘、不报错、不弹窗。
-    // 后台任务自己流式算哈希并在变化时落盘，玩家永远看不到信任确认框。
-    if super::trust::launch_trust_decision(instance, &exe)
-        == super::trust::ExeTrustDecision::Recheck
-    {
-        super::trust::schedule_launch_recheck(host, &instance.id);
+    // 外部运行时（EraElectron）的 exe 不在游戏根里、实例也没登记 relativePath：
+    // 跳过游戏根 exe 解析与信任重算，启动闸交给驱动的 prepare/probe。
+    let external_exe = instance.runtime.is_some()
+        && instance.executable.relative_path.trim().is_empty();
+    if !external_exe {
+        let exe = resolve_executable(instance, &game_root)?;
+        // 启动路径只做廉价的登记摘要比较（size），不读文件内容、不阻塞起进程：
+        // 未登记 / 漂移 / 元数据读不到都丢后台阻塞任务重算，当场不写盘、不报错、不弹窗。
+        // 后台任务自己流式算哈希并在变化时落盘，玩家永远看不到信任确认框。
+        if super::trust::launch_trust_decision(instance, &exe)
+            == super::trust::ExeTrustDecision::Recheck
+        {
+            super::trust::schedule_launch_recheck(host, &instance.id);
+        }
     }
-    let driver = super::runtime::driver_for(instance.runtime.as_ref())?;
+    let at_exe = clock.elapsed();
     let ctx = prepare_context(instance, game_root)?;
     // 预检只进宿主日志：它是给诊断用的读数，不是启动闸（启动闸在 `prepare`）。
     for issue in driver.probe(&ctx) {

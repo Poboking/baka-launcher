@@ -10,17 +10,20 @@ import type { CreateInstanceRequest, GameDefinition, LaunchProfile } from '../ap
 
 export const ERA_GAME_ID = 'eratw';
 
-let cached: Promise<GameDefinition> | null = null;
+const cached = new Map<string, Promise<GameDefinition>>();
 
-/** 定义只取一次；失败不缓存，下次重试。 */
-export function eraDefinition(): Promise<GameDefinition> {
-  if (!cached) {
-    cached = games.define(ERA_GAME_ID).catch((error) => {
-      cached = null;
+/** 按游戏定义 id 取一次；失败不缓存，下次重试。 */
+export function eraDefinition(gameId: string = ERA_GAME_ID): Promise<GameDefinition> {
+  const key = gameId || ERA_GAME_ID;
+  let pending = cached.get(key);
+  if (!pending) {
+    pending = games.define(key).catch((error) => {
+      cached.delete(key);
       throw error;
     });
+    cached.set(key, pending);
   }
-  return cached;
+  return pending;
 }
 
 export function eraProfile(
@@ -49,12 +52,14 @@ export function eraRequest(
   sourceRoot: string,
   candidateId: string,
   runtimeId?: string,
+  gameId: string = ERA_GAME_ID,
 ): CreateInstanceRequest {
+  const resolvedGame = gameId || ERA_GAME_ID;
   return {
     name,
     sourceRoot,
-    adapterId: ERA_GAME_ID,
-    gameId: ERA_GAME_ID,
+    adapterId: resolvedGame,
+    gameId: resolvedGame,
     candidateId,
     isolation: 'overlay',
     includeSaves: true,

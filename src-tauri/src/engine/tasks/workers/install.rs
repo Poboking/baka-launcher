@@ -60,6 +60,29 @@ pub fn enqueue_install(
     }
 }
 
+/// 清掉某个槽位的下载产物与断点（`part-N.zip` / `.part` / `.part.json` / `.part.sM`）。
+fn clear_part_downloads(staging: &std::path::Path, index: usize) {
+    let prefix = format!("part-{index}.");
+    let Ok(entries) = std::fs::read_dir(staging) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&prefix)
+        {
+            continue;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            let _ = std::fs::remove_dir_all(&path);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_install(
     host: Arc<LauncherHost>,
@@ -106,73 +129,185 @@ fn run_install(
     let result: LauncherResult<(String, String)> = (|| {
         std::fs::create_dir_all(&staging)
             .map_err(|err| crate::core::error::io_failure("创建安装暂存目录", &staging, &err))?;
+        let game_def = host.games.definition(&request.game_id).ok();
+        let install_prefix = game_def.as_ref().and_then(|def| def.install_prefix.clone());
+        let exe_from_runtime = game_def
+            .as_ref()
+            .map(|def| def.executable_from_runtime)
+            .unwrap_or(false);
+        let archive_password = game_def
+            .as_ref()
+            .and_then(|def| def.archive_password.clone());
+
         // 一个条目可以是"代码 + 素材"多个包：按 `into` 分别落位，代码包（`into` 为空）必须在前。
-        let mut parts: Vec<crate::engine::catalog::CatalogPartDto> = if entry.parts.is_empty() {
-            vec![crate::engine::catalog::CatalogPartDto {
-                url: entry
-                    .download_url
-                    .clone()
-                    .ok_or_else(|| internal("该条目缺少下载地址"))?,
-                sha1: entry.sha1.clone(),
-                into: None,
-                label: None,
-            }]
-        } else {
-            entry.parts.clone()
-        };
-        if !parts.iter().any(|part| part.into.is_none()) {
-            return Err(internal("该条目缺少游戏本体包"));
+        // `sources[]` 时同一 `into` 的多条来源是**替代顺序**（登录网盘 → 免登录 → 原 http），
+        // 依次尝试直到一条成功；不同 `into` 之间是不同包（代码 + 素材）。
+        struct InstallPart {
+            archive: PathBuf,
+            into: Option<String>,
         }
-        parts.sort_by_key(|part| part.into.is_some());
-
-        // 引擎不在这里预下载：以前按一份人工白名单先拉 24 MB 通用引擎，包里自带引擎的
-        // 条目白烧流量，缺引擎的条目又被塞进蛇版引擎。现在改成"包解开、取证之后才知道
-        // 要不要引擎"，内置的那份 744 KB 落盘即到，见下面 `target_ok` 分支。
-
-        let client = install::client()?;
-        // 多包时进度是累计的：第 2 个包的 300 MB 不会让进度条从 100% 倒回 0。
+        let mut parts: Vec<InstallPart> = Vec::new();
         let mut base_bytes = 0u64;
-        for (index, part) in parts.iter().enumerate() {
-            let archive = staging.join(format!("part-{index}.zip"));
-            let reusable = match (&part.sha1, archive.exists()) {
-                (Some(expected), true) => download::sha1_file(&archive)
-                    .map(|actual| actual.eq_ignore_ascii_case(expected))
-                    .unwrap_or(false),
-                _ => false,
-            };
-            if !reusable {
-                if archive.exists() {
-                    let _ = std::fs::remove_file(&archive);
+        if !entry.sources.is_empty() {
+            let mut groups: Vec<(Option<String>, Vec<crate::core::source::SourceRef>)> = Vec::new();
+            for source in &entry.sources {
+                if let Some((_, list)) = groups
+                    .iter_mut()
+                    .find(|(into, _)| into == &source.into)
+                {
+                    list.push(source.clone());
+                } else {
+                    groups.push((source.into.clone(), vec![source.clone()]));
                 }
-                let progress_task = Arc::new(Mutex::new(dto.clone()));
-                let progress_last = Mutex::new(std::time::Instant::now());
-                let progress_host = host.clone();
-                let offset = base_bytes;
-                let progress = |done: u64, total: u64| {
-                    report_bounded_progress(
-                        &progress_host,
-                        &progress_task,
-                        &progress_last,
-                        offset + done,
-                        if total == 0 { 0 } else { offset + total },
-                        "installDownloading",
-                        "正在下载安装包",
-                    );
-                };
-                tauri::async_runtime::block_on(download::download(
-                    &client,
-                    &part.url,
-                    &archive,
-                    part.sha1.as_deref(),
-                    &cancel,
-                    &progress,
-                ))?;
             }
-            base_bytes += std::fs::metadata(&archive)
-                .map(|meta| meta.len())
-                .unwrap_or(0);
-            if cancel.load(Ordering::SeqCst) {
-                return Err(cancelled());
+            groups.sort_by_key(|(into, _)| into.is_some());
+            if !groups
+                .first()
+                .is_some_and(|(into, _)| into.is_none())
+            {
+                return Err(internal("该条目缺少游戏本体包"));
+            }
+            for (index, (into, candidates)) in groups.iter().enumerate() {
+                let archive = staging.join(format!("part-{index}.zip"));
+                let mut first_error: Option<crate::core::error::LauncherErrorDto> = None;
+                let mut fetched = false;
+                for source in candidates {
+                    let reusable = match (&source.sha1, archive.exists()) {
+                        (Some(expected), true) => download::sha1_file(&archive)
+                            .map(|actual| actual.eq_ignore_ascii_case(expected))
+                            .unwrap_or(false),
+                        _ => false,
+                    };
+                    if reusable {
+                        fetched = true;
+                        break;
+                    }
+                    if archive.exists() {
+                        let _ = std::fs::remove_file(&archive);
+                    }
+                    let progress_task = Arc::new(Mutex::new(dto.clone()));
+                    let progress_last = Mutex::new(std::time::Instant::now());
+                    let progress_host = host.clone();
+                    let offset = base_bytes;
+                    let progress = |done: u64, total: u64| {
+                        report_bounded_progress(
+                            &progress_host,
+                            &progress_task,
+                            &progress_last,
+                            offset + done,
+                            if total == 0 { 0 } else { offset + total },
+                            "installDownloading",
+                            "正在下载安装包",
+                        );
+                    };
+                    match crate::engine::source::fetch_source(
+                        &host.layout,
+                        source,
+                        &archive,
+                        &cancel,
+                        &progress,
+                    ) {
+                        Ok(()) => {
+                            fetched = true;
+                            break;
+                        }
+                        Err(err) => {
+                            if cancel.load(Ordering::SeqCst) {
+                                return Err(cancelled());
+                            }
+                            // 换来源前把上一来源留下的 .part/断点段清干净：不同来源的字节不能拼在一起。
+                            clear_part_downloads(&staging, index);
+                            if first_error.is_none() {
+                                first_error = Some(err);
+                            }
+                        }
+                    }
+                }
+                if !fetched {
+                    return Err(first_error.unwrap_or_else(|| internal("该条目缺少可用来源")));
+                }
+                base_bytes += std::fs::metadata(&archive)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+                parts.push(InstallPart {
+                    archive,
+                    into: into.clone(),
+                });
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(cancelled());
+                }
+            }
+        } else {
+            let mut raw_parts: Vec<crate::engine::catalog::CatalogPartDto> = if entry.parts.is_empty() {
+                vec![crate::engine::catalog::CatalogPartDto {
+                    url: entry
+                        .download_url
+                        .clone()
+                        .ok_or_else(|| internal("该条目缺少下载地址"))?,
+                    sha1: entry.sha1.clone(),
+                    into: None,
+                    label: None,
+                }]
+            } else {
+                entry.parts.clone()
+            };
+            if !raw_parts.iter().any(|part| part.into.is_none()) {
+                return Err(internal("该条目缺少游戏本体包"));
+            }
+            raw_parts.sort_by_key(|part| part.into.is_some());
+
+            // 引擎不在这里预下载：以前按一份人工白名单先拉 24 MB 通用引擎，包里自带引擎的
+            // 条目白烧流量，缺引擎的条目又被塞进蛇版引擎。现在改成"包解开、取证之后才知道
+            // 要不要引擎"，内置的那份 744 KB 落盘即到，见下面 `target_ok` 分支。
+
+            let client = install::client()?;
+            // 多包时进度是累计的：第 2 个包的 300 MB 不会让进度条从 100% 倒回 0。
+            for (index, part) in raw_parts.iter().enumerate() {
+                let archive = staging.join(format!("part-{index}.zip"));
+                let reusable = match (&part.sha1, archive.exists()) {
+                    (Some(expected), true) => download::sha1_file(&archive)
+                        .map(|actual| actual.eq_ignore_ascii_case(expected))
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                if !reusable {
+                    if archive.exists() {
+                        let _ = std::fs::remove_file(&archive);
+                    }
+                    let progress_task = Arc::new(Mutex::new(dto.clone()));
+                    let progress_last = Mutex::new(std::time::Instant::now());
+                    let progress_host = host.clone();
+                    let offset = base_bytes;
+                    let progress = |done: u64, total: u64| {
+                        report_bounded_progress(
+                            &progress_host,
+                            &progress_task,
+                            &progress_last,
+                            offset + done,
+                            if total == 0 { 0 } else { offset + total },
+                            "installDownloading",
+                            "正在下载安装包",
+                        );
+                    };
+                    tauri::async_runtime::block_on(download::download(
+                        &client,
+                        &part.url,
+                        &archive,
+                        part.sha1.as_deref(),
+                        &cancel,
+                        &progress,
+                    ))?;
+                }
+                base_bytes += std::fs::metadata(&archive)
+                    .map(|meta| meta.len())
+                    .unwrap_or(0);
+                parts.push(InstallPart {
+                    archive,
+                    into: part.into.clone(),
+                });
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(cancelled());
+                }
             }
         }
 
@@ -191,7 +326,12 @@ fn run_install(
             let archive = staging.join(format!("part-{index}.zip"));
             let unpacked = staging.join(format!("part-{index}"));
             let _ = std::fs::remove_dir_all(&unpacked);
-            install::extract_into(&archive, &unpacked, Some(&cancel))?;
+            install::extract_into_with_password(
+                &part.archive,
+                &unpacked,
+                archive_password.as_deref(),
+                Some(&cancel),
+            )?;
             let inner = install::strip_single_wrapper(&unpacked)?;
             if cancel.load(Ordering::SeqCst) {
                 return Err(cancelled());
@@ -207,8 +347,12 @@ fn run_install(
                 }
                 (Some(_), None) => return Err(internal("素材包排在了游戏本体之前")),
             }
+            let _ = archive;
         }
-        let root = root.ok_or_else(|| internal("安装包中没有游戏文件"))?;
+        let mut root = root.ok_or_else(|| internal("安装包中没有游戏文件"))?;
+        if let Some(prefix) = install_prefix.as_deref() {
+            root = install::ensure_prefix_root(root, &staging, prefix)?;
+        }
 
         dto.progress = Some(TaskProgressDto {
             done: 0,
@@ -219,43 +363,96 @@ fn run_install(
         });
         emit_task(&host, &dto);
 
-        let relative = profile.executable.relative_path.trim().to_string();
-        let target_ok = !relative.is_empty()
-            && crate::engine::paths::resolve_relative(&root, &relative)
-                .map(|path| path.is_file())
-                .unwrap_or(false);
-        if !target_ok {
-            // 作者自带 .NET 壳启动器、或把引擎改了名（`eraQueenA+.exe`）：先按内容取证
-            // 认出来，认不出才注入内置的通用 Emuera（壳文件原样留着，只是不再当启动目标）。
-            let probed = match install::probe_executable(&root) {
-                Some(relative) => relative,
-                None => {
-                    dto.progress = Some(TaskProgressDto {
-                        done: 0,
-                        total: 0,
-                        unit: "bytes".to_string(),
-                        message: "正在准备游戏程序".to_string(),
-                        message_key: "installEngine".to_string(),
-                    });
-                    emit_task(&host, &dto);
-                    let progress_task = Arc::new(Mutex::new(dto.clone()));
-                    let progress_last = Mutex::new(std::time::Instant::now());
-                    let progress_host = host.clone();
-                    let progress = |done: u64, total: u64| {
-                        report_bounded_progress(
-                            &progress_host,
-                            &progress_task,
-                            &progress_last,
-                            done,
-                            total,
-                            "installEngine",
-                            "正在准备游戏程序",
-                        );
+        if !exe_from_runtime {
+            let relative = profile.executable.relative_path.trim().to_string();
+            let target_ok = !relative.is_empty()
+                && crate::engine::paths::resolve_relative(&root, &relative)
+                    .map(|path| path.is_file())
+                    .unwrap_or(false);
+            if !target_ok {
+                // 作者自带 .NET 壳启动器、或把引擎改了名（`eraQueenA+.exe`）：先按内容取证
+                // 认出来，认不出才注入内置的通用 Emuera（壳文件原样留着，只是不再当启动目标）。
+                let probed = match install::probe_executable(&root) {
+                    Some(relative) => relative,
+                    None => {
+                        dto.progress = Some(TaskProgressDto {
+                            done: 0,
+                            total: 0,
+                            unit: "bytes".to_string(),
+                            message: "正在准备游戏程序".to_string(),
+                            message_key: "installEngine".to_string(),
+                        });
+                        emit_task(&host, &dto);
+                        let progress_task = Arc::new(Mutex::new(dto.clone()));
+                        let progress_last = Mutex::new(std::time::Instant::now());
+                        let progress_host = host.clone();
+                        let progress = |done: u64, total: u64| {
+                            report_bounded_progress(
+                                &progress_host,
+                                &progress_task,
+                                &progress_last,
+                                done,
+                                total,
+                                "installEngine",
+                                "正在准备游戏程序",
+                            );
+                        };
+                        crate::engine::runtime_pack::inject(&host.layout, &root, &cancel, &progress)?
+                    }
+                };
+                profile.executable.relative_path = probed;
+            }
+        } else {
+            // 可执行体由运行时包提供（EraElectron）：游戏目录里没有 exe，也不注入内置引擎。
+            profile.executable.relative_path.clear();
+            if let Some(def) = game_def.as_ref() {
+                if let Some(version) = def.runtime_version.as_deref() {
+                    let runtime_ref = crate::core::runtime::RuntimeRef {
+                        id: def.runtime_id.clone(),
+                        version: version.to_string(),
+                        channel: "installed".to_string(),
                     };
-                    crate::engine::runtime_pack::inject(&host.layout, &root, &cancel, &progress)?
+                    if crate::engine::runtime::package::resolve_installed(
+                        &host.layout,
+                        &runtime_ref,
+                    )
+                    .is_err()
+                    {
+                        dto.progress = Some(TaskProgressDto {
+                            done: 0,
+                            total: 0,
+                            unit: "bytes".to_string(),
+                            message: "正在准备游戏程序".to_string(),
+                            message_key: "installEngine".to_string(),
+                        });
+                        emit_task(&host, &dto);
+                        let progress_task = Arc::new(Mutex::new(dto.clone()));
+                        let progress_last = Mutex::new(std::time::Instant::now());
+                        let progress_host = host.clone();
+                        let progress = |done: u64, total: u64| {
+                            report_bounded_progress(
+                                &progress_host,
+                                &progress_task,
+                                &progress_last,
+                                done,
+                                total,
+                                "installEngine",
+                                "正在准备游戏程序",
+                            );
+                        };
+                        crate::engine::runtime::package::install_official(
+                            &host.layout,
+                            &def.runtime_id,
+                            version,
+                            &cancel,
+                            &progress,
+                        )?;
+                    }
+                    // 专用驱动（EraElectron）要在通用外部驱动登记之后覆盖上去；
+                    // 装完当场登记，不用重启宿主就能启动。
+                    host.games.register_runtime_drivers(&host.layout.runtime_dir());
                 }
-            };
-            profile.executable.relative_path = probed;
+            }
         }
 
         let name = if request.name.trim().is_empty() {
@@ -286,7 +483,13 @@ fn run_install(
             false,
             Some(staging.clone()),
             Some(base::BaseStamp {
-                url: entry.download_url.clone(),
+                url: entry.download_url.clone().or_else(|| {
+                    entry
+                        .sources
+                        .iter()
+                        .find(|source| source.into.is_none())
+                        .map(|source| source.url.clone())
+                }),
                 channel: channel.clone(),
                 sha: crate::engine::catalog::sha_in_url(
                     &entry
@@ -295,6 +498,13 @@ fn run_install(
                         .find(|part| part.into.is_none())
                         .map(|part| part.url.clone())
                         .or_else(|| entry.download_url.clone())
+                        .or_else(|| {
+                            entry
+                                .sources
+                                .iter()
+                                .find(|source| source.into.is_none())
+                                .map(|source| source.url.clone())
+                        })
                         .unwrap_or_default(),
                 ),
             }),

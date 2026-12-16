@@ -52,6 +52,12 @@ pub async fn launcher_catalog_install(
     let entry = catalog::entry_of(&page, &entry_id)?;
     let channel = channel.unwrap_or_else(|| catalog::CHANNEL_STABLE.to_string());
     let entry = catalog::resolve_channel(&entry, &channel).await?;
+    let mut request = request;
+    if let Some(game_id) = entry.game_id.as_deref() {
+        if !game_id.trim().is_empty() {
+            request.game_id = game_id.to_string();
+        }
+    }
     if channel == catalog::CHANNEL_DEV {
         blog!(
             "[catalog] 开发版安装：{} branch={} sha={:?}",

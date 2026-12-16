@@ -87,7 +87,10 @@ pub async fn launcher_runtime_install(
     let archive_path = picked.path().to_path_buf();
     let host = state.inner().clone();
     let dto = block("launcher_runtime_install", move || {
-        package::install(&host.layout, &archive_path)
+        let dto = package::install(&host.layout, &archive_path)?;
+        // 专用驱动（EraElectron）要在通用外部运行时驱动登记之后覆盖上去。
+        crate::games::register_installed_drivers(&host.layout);
+        Ok::<_, crate::core::error::LauncherErrorDto>(dto)
     })
     .await?;
     Ok(Some(dto))

@@ -2,7 +2,8 @@
 //!
 //! 口径：
 //! - 签名覆盖 `runtime.json` 的**字节原样**；`files[].sha256` 覆盖其余一切。
-//! - 未登记公钥一律 `LAUNCHER_TRUST_REQUIRED`，不静默装；公钥由用户**添加一次**后长期有效。
+//! - 官方运行时包用**内置信任锚**验签（`DESIGN.md` §14），玩家不需要先加公钥；
+//!   第三方包未登记公钥一律 `LAUNCHER_TRUST_REQUIRED`，公钥添加一次后长期有效。
 //! - 入口文件必须落在运行时目录内；清单里的相对路径先过 `paths::normalize_relative`。
 //! - 装不上就什么都不留：先写 `runtime/.staging-*`，成功后整目录改名。
 //!
@@ -17,13 +18,36 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
-use crate::core::runtime::RuntimeCapabilities;
+use crate::core::runtime::{RuntimeCapabilities, RuntimeRef};
 use crate::core::runtime_pkg::{
     RuntimeFile, RuntimeHostKind, RuntimePackage, MANIFEST_NAME, PLACEHOLDERS, RUNTIME_PKG_SCHEMA,
     SIGNATURE_NAME,
 };
 use crate::engine::signed;
 use crate::engine::{paths, store, trust};
+
+/// 官方运行时包的内置 Ed25519 公钥（`DESIGN.md` §14：官方签名密钥内置）。
+///
+/// 只放公钥；私钥在仓库外 `D:\DSH\BaKa启动器-keys\runtime\`，不进 Git。
+/// `id` 会写进 `install.json` 的 `signer`，用于诊断是哪个发布者签的。
+const OFFICIAL_RUNTIME_KEYS: &[(&str, &str)] = &[(
+    "baka-launcher-official",
+    "340dcca82ae0b0eb5e404ddcda4280d0b87222ab6a1ed403f38ecb4a1da7154f",
+)];
+
+/// 官方运行时包的发布地址前缀（GitHub Release 资产；不接受外部传入的 URL）。
+const OFFICIAL_RELEASE_BASE: &str =
+    "https://github.com/Poboking/baka-launcher/releases/download";
+
+/// 官方分发的运行时包：`(id, version, release tag, asset name)`。
+///
+/// 只按固定表取地址：命令面与安装流水线都不接受任意 URL（AGENTS §1.5）。
+const OFFICIAL_RUNTIME_PACKAGES: &[(&str, &str, &str, &str)] = &[(
+    "era-electron",
+    "5.1.0",
+    "runtime-era-electron-5.1.0",
+    "era-electron-5.1.0.zip",
+)];
 
 /// 包内条目上限（防 zip 炸弹的第一道闸；运行时包不可能有这么多文件）。
 const MAX_ENTRIES: usize = 4096;
@@ -316,9 +340,24 @@ fn is_sha256(raw: &str) -> bool {
     raw.len() == 64 && raw.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// 参与验签的公钥集合：内置官方锚在前，本机登记的公钥在后。
+fn verify_keys(layout: &paths::LauncherLayout) -> LauncherResult<Vec<signed::TrustedKey>> {
+    let stored = trusted_keys(layout)?;
+    let mut keys: Vec<signed::TrustedKey> = OFFICIAL_RUNTIME_KEYS
+        .iter()
+        .filter_map(|(id, hex_text)| signed::TrustedKey::from_hex(id, hex_text))
+        .collect();
+    keys.extend(
+        stored
+            .iter()
+            .filter_map(|key| signed::TrustedKey::from_hex(&key.id, &key.public_key)),
+    );
+    Ok(keys)
+}
+
 fn signature_problem(
     candidate: &Candidate,
-    keys: &[TrustedKeyDto],
+    keys: &[signed::TrustedKey],
 ) -> LauncherResult<String> {
     if keys.is_empty() {
         return Err(LauncherErrorDto::new(
@@ -328,11 +367,7 @@ fn signature_problem(
         .detail("请先添加发布者公钥（一次），之后的包自动校验".to_string()));
     }
     let signature = signed::signature_from_bytes(&candidate.signature)?;
-    let trusted: Vec<signed::TrustedKey> = keys
-        .iter()
-        .filter_map(|key| signed::TrustedKey::from_hex(&key.id, &key.public_key))
-        .collect();
-    signed::verify(&trusted, &candidate.bytes, signature, "运行时包")
+    signed::verify(keys, &candidate.bytes, signature, "运行时包")
 }
 
 /// 完整校验（不落盘）：签名 → 清单自检 → 包内每个文件的大小与哈希 → 不许有多余条目。
@@ -353,7 +388,7 @@ pub fn verify_archive(
                 .detail(problem),
         );
     }
-    let keys = trusted_keys(layout)?;
+    let keys = verify_keys(layout)?;
     let signer = signature_problem(&candidate, &keys)?;
 
     let file = std::fs::File::open(archive_path)
@@ -690,6 +725,64 @@ pub fn list(layout: &paths::LauncherLayout) -> Vec<InstalledRuntimeDto> {
     out
 }
 
+/// 官方运行时包地址（固定表，不在表内就没有官方分发）。
+fn official_package_url(id: &str, version: &str) -> Option<String> {
+    OFFICIAL_RUNTIME_PACKAGES
+        .iter()
+        .find(|(pkg_id, pkg_version, _, _)| *pkg_id == id && *pkg_version == version)
+        .map(|(_, _, tag, asset)| format!("{OFFICIAL_RELEASE_BASE}/{tag}/{asset}"))
+}
+
+/// 确保官方运行时包在装：已装直接探测返回，缺失则从固定 Release 地址下载、
+/// 走同一套验签/哈希/暂存安装（`DESIGN.md` §9.3）。
+///
+/// 调用方是安装流水线与设置页动作；启动首帧路径不调用它（启动不联网）。
+pub fn install_official(
+    layout: &paths::LauncherLayout,
+    id: &str,
+    version: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> LauncherResult<InstalledRuntimeDto> {
+    if !paths::valid_component(id) || !paths::valid_component(version) {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::PathEscape, "运行时 id / 版本形状非法")
+                .detail(format!("{id}@{version}")),
+        );
+    }
+    let runtime_ref = RuntimeRef {
+        id: id.to_string(),
+        version: version.to_string(),
+        channel: "installed".to_string(),
+    };
+    if resolve_installed(layout, &runtime_ref).is_ok() {
+        return probe(layout, id, version);
+    }
+    let url = official_package_url(id, version).ok_or_else(|| {
+        LauncherErrorDto::new(ErrorCode::RuntimeMissing, "没有官方分发的运行时包")
+            .detail(format!("{id}@{version}"))
+    })?;
+    layout.ensure_root()?;
+    let archive = layout
+        .runtime_dir()
+        .join(format!(".official-{id}-{version}.zip"));
+    if archive.exists() {
+        let _ = std::fs::remove_file(&archive);
+    }
+    let client = crate::engine::install::client()?;
+    tauri::async_runtime::block_on(crate::engine::download::download(
+        &client,
+        &url,
+        &archive,
+        None,
+        cancel,
+        progress,
+    ))?;
+    let result = install(layout, &archive);
+    let _ = std::fs::remove_file(&archive);
+    result
+}
+
 /// 卸载一个版本；目录名先过形状闸，不允许带 `..`。
 pub fn remove(layout: &paths::LauncherLayout, id: &str, version: &str) -> LauncherResult<()> {
     let dir = runtime_root(layout, id, version)?;
@@ -933,6 +1026,22 @@ mod tests {
         let archive = build_package("hash", true, false);
         let err = verify_archive(&layout, &archive).expect_err("改过载荷必须拒");
         assert_eq!(err.code, ErrorCode::ArchiveInvalid.as_str(), "{}", err.message);
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 风险：官方发行的运行时包没被内置信任锚接受，EraUma 安装会卡在「准备运行环境」。
+    #[test]
+    #[ignore = "需要真实签名运行时包：BAKA_SMOKE_RUNTIME_ARCHIVE"]
+    fn smoke_real_official_runtime_package_verifies() {
+        let path = std::env::var("BAKA_SMOKE_RUNTIME_ARCHIVE")
+            .expect("缺少 BAKA_SMOKE_RUNTIME_ARCHIVE（签名运行时包 ZIP 路径）");
+        let layout = temp_layout("official-smoke");
+        let (package, signer) = verify_archive(&layout, Path::new(&path))
+            .expect("内置官方信任锚必须接受官方运行时包");
+        assert_eq!(package.id, "era-electron");
+        assert_eq!(package.version, "5.1.0");
+        assert_eq!(package.entry, "era-electron.exe");
+        assert_eq!(signer, "baka-launcher-official");
         let _ = std::fs::remove_dir_all(layout.root());
     }
 

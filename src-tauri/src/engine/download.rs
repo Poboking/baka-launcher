@@ -469,11 +469,43 @@ async fn drain_body(
     Ok(())
 }
 
+/// 把来源给的请求头挂到请求上。Range/连接类头由下载器自己管，来源不得覆盖；
+/// 头名/头值非法或落在这组保留头里一律当场失败，避免把凭据发错地方或写坏断点。
+fn apply_headers(
+    mut request: reqwest::RequestBuilder,
+    headers: &[(String, String)],
+) -> LauncherResult<reqwest::RequestBuilder> {
+    for (name, value) in headers {
+        let lower = name.trim().to_ascii_lowercase();
+        if lower.is_empty()
+            || matches!(
+                lower.as_str(),
+                "range"
+                    | "if-range"
+                    | "host"
+                    | "content-length"
+                    | "transfer-encoding"
+                    | "connection"
+            )
+        {
+            return Err(internal("来源请求头不受支持")
+                .detail(format!("header={lower}")));
+        }
+        let header_name = reqwest::header::HeaderName::from_bytes(name.trim().as_bytes())
+            .map_err(|err| internal("来源请求头名称非法").detail(err.to_string()))?;
+        let header_value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|err| internal("来源请求头取值非法").detail(err.to_string()))?;
+        request = request.header(header_name, header_value);
+    }
+    Ok(request)
+}
+
 /// 拉取一个尾段（第 1..n 段）。头段复用首份响应，不走这里。
 #[allow(clippy::too_many_arguments)]
 async fn fetch_segment(
     client: &reqwest::Client,
     url: &str,
+    headers: &[(String, String)],
     part: &Path,
     index: usize,
     segment: &Segment,
@@ -492,9 +524,9 @@ async fn fetch_segment(
             internal("分段缺少尾端点").detail(format!("第 {index} 段")),
         )));
     };
-    let mut request = client
-        .get(url)
-        .header(reqwest::header::RANGE, format!("bytes={from}-{end}"));
+    let mut request = apply_headers(client.get(url), headers)
+        .map_err(|err| FetchError::Failure(AttemptFailure::fatal(err)))?;
+    request = request.header(reqwest::header::RANGE, format!("bytes={from}-{end}"));
     if from > segment.start {
         if let Some(etag) = etag {
             request = request.header(reqwest::header::IF_RANGE, etag);
@@ -639,6 +671,30 @@ pub async fn download(
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> LauncherResult<DownloadReport> {
+    download_with_headers(
+        client,
+        url,
+        &[],
+        dest,
+        expected_sha1,
+        cancel,
+        progress,
+    )
+    .await
+}
+
+/// 与 [`download`] 相同，但每个请求（含各分段）都带上来来源要求的请求头
+/// （蓝奏/夸克等直链常要 Referer / User-Agent / Cookie）。请求头只活在内存里。
+#[allow(clippy::too_many_arguments)]
+pub async fn download_with_headers(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> LauncherResult<DownloadReport> {
     if dest.exists() {
         return Err(internal("目标文件已存在").detail(dest.display().to_string()));
     }
@@ -647,7 +703,17 @@ pub async fn download(
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
-        match attempt_download(client, url, dest, expected_sha1, cancel, progress).await {
+        match attempt_download(
+            client,
+            url,
+            headers,
+            dest,
+            expected_sha1,
+            cancel,
+            progress,
+        )
+        .await
+        {
             Ok(report) => return Ok(report),
             Err(failure) => {
                 if !failure.retry || attempt >= MAX_ATTEMPTS {
@@ -671,6 +737,7 @@ type FetchFuture<'a> = Pin<Box<dyn Future<Output = Result<(), FetchError>> + Sen
 async fn attempt_download(
     client: &reqwest::Client,
     url: &str,
+    headers: &[(String, String)],
     dest: &Path,
     expected_sha1: Option<&str>,
     cancel: &AtomicBool,
@@ -724,7 +791,8 @@ async fn attempt_download(
     if let Some(head_index) = head {
         // 首份请求只索取头段的剩余区间：既拿数据，又顺手验证源站的断点口径。
         let from = meta.segments[head_index].start + present[head_index];
-        let mut request = client.get(url);
+        let mut request =
+            apply_headers(client.get(url), headers).map_err(AttemptFailure::fatal)?;
         let wants_range = from > 0 || meta.segments[head_index].end.is_some();
         if wants_range {
             let range = match meta.segments[head_index].end {
@@ -908,6 +976,7 @@ async fn attempt_download(
             running.push(Box::pin(fetch_segment(
                 client,
                 url,
+                headers,
                 &part,
                 index,
                 segment,
@@ -1101,6 +1170,60 @@ mod tests {
             .unwrap()
             .to_ascii_lowercase()
             .contains("range:"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：来源要求的请求头（Referer/Cookie）没带在每个请求上，网盘直链会被 403 拒绝。
+    #[tokio::test]
+    async fn sends_source_headers_on_download_requests() {
+        let dir = temp_dir("headers");
+        let dest = dir.join("from-netdisk.zip");
+        let body = b"netdisk-payload".to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (seen_tx, seen_rx) = mpsc::channel();
+        let payload = body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let request = read_request(&mut socket);
+            let has_header = request
+                .to_ascii_lowercase()
+                .contains("referer: https://wwaxl.lanzouc.com/");
+            seen_tx.send(request).unwrap();
+            if !has_header {
+                let _ = socket.write_all(
+                    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload.len()
+            );
+            socket.write_all(head.as_bytes()).unwrap();
+            socket.write_all(&payload).unwrap();
+        });
+
+        let headers = vec![(
+            "Referer".to_string(),
+            "https://wwaxl.lanzouc.com/".to_string(),
+        )];
+        let report = download_with_headers(
+            &client(),
+            &format!("http://{addr}/file.zip"),
+            &headers,
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+        server.join().unwrap();
+        let request = seen_rx.recv().unwrap();
+        assert!(request.to_ascii_lowercase().contains("referer:"));
+        assert_eq!(report.bytes, body.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

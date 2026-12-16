@@ -178,10 +178,15 @@ fn run_overlay(
                 instance.overlay_mode = "copy".to_string();
             }
             let root = instance.game_root(layout)?;
-            let target = process::resolve_executable(&instance, &root)?;
-            let digest = trust::sha256_file(&target)?;
-            instance.executable.sha256 = Some(digest.sha256.clone());
-            instance.executable_trust = Some(trust::make_auto_trust(&digest, &iso_now()));
+            // 外部运行时（EraElectron）的 exe 由运行时包提供，游戏根里没有可登记的程序。
+            let external_exe = instance.runtime.is_some()
+                && instance.executable.relative_path.trim().is_empty();
+            if !external_exe {
+                let target = process::resolve_executable(&instance, &root)?;
+                let digest = trust::sha256_file(&target)?;
+                instance.executable.sha256 = Some(digest.sha256.clone());
+                instance.executable_trust = Some(trust::make_auto_trust(&digest, &iso_now()));
+            }
             instance.state = "ready".to_string();
             instance.updated_at = iso_now();
             store::save_instance(layout, &instance)?;

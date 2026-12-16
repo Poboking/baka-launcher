@@ -36,6 +36,14 @@ pub struct GameDefinitionView {
     pub content_roots: Vec<serde_json::Value>,
     pub executables: Vec<KnownExecutable>,
     pub catalog_entry_id: Option<String>,
+    /// 安装期封套前缀（EraUma = `game`）；`None` = 游戏根就是解包根。
+    pub install_prefix: Option<String>,
+    /// 可执行体由运行时包提供，安装期不探测/注入内置引擎。
+    pub executable_from_runtime: bool,
+    /// 运行时钉死版本（`None` = 不钉）。
+    pub runtime_version: Option<String>,
+    /// 官方发行包是加密 7z 时的解压密码（公开口令）。
+    pub archive_password: Option<String>,
 }
 
 /// 游戏注册表：定义由组合根登记，调用方按 id 取。
@@ -45,4 +53,8 @@ pub trait GameCatalog: Send + Sync {
 
     /// 取游戏定义；未知 id 是错误，不给默认值。
     fn definition(&self, id: &str) -> Result<GameDefinitionView, String>;
+
+    /// 安装流水线装完运行时后回调：把该目录里的专用驱动登记进引擎注册表。
+    /// 默认空实现（测试替身不需要）；内置实现会覆盖 EraElectron 这类不吃通用模板的驱动。
+    fn register_runtime_drivers(&self, _runtime_root: &std::path::Path) {}
 }
