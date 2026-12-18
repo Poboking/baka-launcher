@@ -1,0 +1,35 @@
+# baka-launcher-content：BaKa 启动器云端内容 Worker。
+# 独立绑定 baka-content R2 桶与 baka-kojo-feedback D1 库；不再复用 eratw-android 的桶/库/Worker。
+# 路由挂唯一域名 eratw-android.asia；更具体路径优先于旧 Worker 的兜底自定义域。
+name = "baka-launcher-content"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+
+routes = [
+  { pattern = "eratw-android.asia/updates/catalog/*", zone_name = "eratw-android.asia" },
+  { pattern = "eratw-android.asia/updates/kojo/*", zone_name = "eratw-android.asia" },
+  { pattern = "eratw-android.asia/kojo/feedback*", zone_name = "eratw-android.asia" },
+]
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "baka-content"
+
+[vars]
+# 口上反馈公开写入口开关；"false" 时 /kojo/feedback/* 写接口 503，管理接口与快照不受影响。
+KOJO_FEEDBACK_ENABLED = "true"
+
+[[d1_databases]]
+binding = "KOJO_DB"
+database_name = "baka-kojo-feedback"
+database_id = "52e5153f-b5cd-4811-ad90-100929985eca"
+
+# 反馈聚合快照 Cron：每 15 分钟构建 kojo/feedback.v1.json 到 baka-content 桶。
+[triggers]
+crons = ["*/15 * * * *"]
+
+# secret（wrangler secret put，不进本文件）：
+#   KOJO_ID_SALT      —— HMAC-SHA256(installId) 匿名键盐，必须与旧 Worker 同值，否则已有投票/评价归属全部失联
+#   KOJO_ADMIN_TOKEN  —— /kojo/feedback/admin/* 的 Bearer 管理令牌
+# 本地值在仓库外 D:\DSH\eratw-安卓移植计划\.local\kojo-feedback.properties，只读导入、不进 Git。

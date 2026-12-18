@@ -3,26 +3,31 @@
 // 每一步上传后从公开 URL 回读并核对 sha256；`latest.json` 永远最后推。
 // 远端 contentHash 未变时整轮跳过，配合客户端「指针未变则不下载快照」的增量路径。
 //
-// 凭据来自 --creds（local.r2.properties）或环境变量 R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY /
-// R2_ACCOUNT_ID（可选 R2_BUCKET，默认 eratw-updates）。纯 Node 内置模块，无第三方依赖。
+// 凭据二选一：
+//   - CATALOG_PUBLISH_TOKEN（或 --token-file，properties 键 kojo_admin_token / 纯文本首行）：
+//     经 baka-launcher-content 的 Bearer PUT 发布，无需新建 R2 S3 token（免费账号推荐）。
+//   - --creds（local.r2.properties）或环境变量 R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY /
+//     R2_ACCOUNT_ID（可选 R2_BUCKET，默认 baka-content）：走 S3 API。
+// 纯 Node 内置模块，无第三方依赖。
 import { createHash, createHmac } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 const DEFAULT_DIST = 'dist-catalog';
-const DEFAULT_BUCKET = 'eratw-updates';
+const DEFAULT_BUCKET = 'baka-content';
 const DEFAULT_PUBLIC_BASE = 'https://eratw-android.asia/updates/catalog/';
 const DEFAULT_KEY_PREFIX = 'catalog/';
 const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
 const MAX_POINTER_BYTES = 64 * 1024;
 
 const USAGE = `用法：
-  node scripts/publish-catalog-snapshot.mjs [--dist <目录>] [--creds <文件>] [--sync-seed <文件>]
+  node scripts/publish-catalog-snapshot.mjs [--dist <目录>] [--creds <文件>] [--token-file <文件>] [--sync-seed <文件>]
                                             [--public-base <URL>] [--key-prefix <前缀>]
                                             [--readback-retries <N>] [--check]
 
   --dist <目录>             catalog-snapshot 产物目录，默认 ${DEFAULT_DIST}
-  --creds <文件>            R2 凭据 properties（r2_access_key_id / r2_secret_access_key / r2_account_id / r2_bucket）
+  --creds <文件>            R2 S3 凭据 properties（r2_access_key_id / r2_secret_access_key / r2_account_id / r2_bucket）
+  --token-file <文件>       发布令牌（properties 的 kojo_admin_token，或整文件即令牌）；也可用环境变量 CATALOG_PUBLISH_TOKEN
   --sync-seed <文件>        发布成功后把快照字节同步写入内置种子（如 src-tauri/data/catalog-seed.v1.json）
   --public-base <URL>       公开只读基址，默认 ${DEFAULT_PUBLIC_BASE}
   --key-prefix <前缀>       R2 对象键前缀，默认 ${DEFAULT_KEY_PREFIX}
@@ -36,6 +41,7 @@ function parseArgs(argv) {
   const opts = {
     dist: DEFAULT_DIST,
     creds: null,
+    tokenFile: null,
     syncSeed: null,
     publicBase: DEFAULT_PUBLIC_BASE,
     keyPrefix: DEFAULT_KEY_PREFIX,
@@ -58,6 +64,10 @@ function parseArgs(argv) {
     } else if (arg === '--creds' || arg.startsWith('--creds=')) {
       const [v, ni] = arg.startsWith('--creds=') ? [arg.slice(8), i] : take(arg, i);
       opts.creds = v;
+      i = ni;
+    } else if (arg === '--token-file' || arg.startsWith('--token-file=')) {
+      const [v, ni] = arg.startsWith('--token-file=') ? [arg.slice(13), i] : take(arg, i);
+      opts.tokenFile = v;
       i = ni;
     } else if (arg === '--sync-seed' || arg.startsWith('--sync-seed=')) {
       const [v, ni] = arg.startsWith('--sync-seed=') ? [arg.slice(12), i] : take(arg, i);
@@ -154,6 +164,36 @@ function readDist(opts) {
     manifestBytes: Buffer.from(manifestBytes),
     entryCount: snapshot.entries.length,
   };
+}
+
+function loadPublishToken(opts) {
+  if (opts.tokenFile) {
+    const text = readFileSync(opts.tokenFile, 'utf8');
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq > 0 && trimmed.slice(0, eq).trim().toLowerCase() === 'kojo_admin_token') {
+        return trimmed.slice(eq + 1).trim();
+      }
+    }
+    return text.trim();
+  }
+  const env = (process.env.CATALOG_PUBLISH_TOKEN || '').trim();
+  return env || null;
+}
+
+async function httpPut(publicBase, relPath, token, body, contentType = 'application/json; charset=utf-8') {
+  const res = await fetch(publicBase + relPath, {
+    method: 'PUT',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': contentType },
+    body,
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) {
+    const detail = (await res.text().catch(() => '')).slice(0, 300);
+    throw new Error(`发布 PUT ${relPath} 失败：HTTP ${res.status} ${detail}`);
+  }
 }
 
 function loadCreds(opts) {
@@ -314,7 +354,17 @@ async function main() {
     return;
   }
 
-  const creds = loadCreds(opts);
+  const publishToken = loadPublishToken(opts);
+  let creds = null;
+  if (!publishToken) creds = loadCreds(opts);
+  const push = async (relPath, body) => {
+    if (publishToken) {
+      if (keyPrefix !== 'catalog/') throw new Error('HTTP 发布模式只支持 --key-prefix catalog/');
+      await httpPut(publicBase, relPath, publishToken, body);
+    } else {
+      await s3Put(creds, keyPrefix + relPath, body);
+    }
+  };
   const latestUrl = `${publicBase}latest.json`;
   const remoteLatest = await readUrlOrNull(latestUrl).catch((err) => {
     throw new Error(`读取线上指针失败：${latestUrl}（${err.message}）`);
@@ -352,21 +402,25 @@ async function main() {
   const manifestUrl = base + 'v1/manifest.json';
   const directUrl = base + 'catalog.v1.json';
 
-  console.log(`[catalog] 上传到 R2：${creds.r2_bucket}/${keyPrefix}（回读 ${base}）`);
-  await s3Put(creds, keyPrefix + dist.pointer.path, dist.snapshotBytes);
+  console.log(
+    publishToken
+      ? `[catalog] 经 HTTP 发布到 ${base}（回读校验）`
+      : `[catalog] 上传到 R2：${creds.r2_bucket}/${keyPrefix}（回读 ${base}）`,
+  );
+  await push(dist.pointer.path, dist.snapshotBytes);
   await verifyRemote(snapshotUrl, dist.snapshotBytes, opts.retries);
   console.log(`  OK 快照 ${dist.pointer.path}`);
 
-  await s3Put(creds, keyPrefix + 'v1/manifest.json', dist.manifestBytes);
+  await push('v1/manifest.json', dist.manifestBytes);
   await verifyRemote(manifestUrl, dist.manifestBytes, opts.retries);
   console.log('  OK v1/manifest.json');
 
-  await s3Put(creds, keyPrefix + 'catalog.v1.json', dist.directBytes);
+  await push('catalog.v1.json', dist.directBytes);
   await verifyRemote(directUrl, dist.directBytes, opts.retries);
   console.log('  OK catalog.v1.json');
 
   // latest.json 最后推：任一前置对象失败，线上指针都不会指向半成品。
-  await s3Put(creds, keyPrefix + 'latest.json', dist.pointerBytes);
+  await push('latest.json', dist.pointerBytes);
   await verifyRemote(latestUrl, dist.pointerBytes, opts.retries);
   console.log('  OK latest.json');
 

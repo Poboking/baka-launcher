@@ -1,7 +1,7 @@
-# 在线安装清单快照：定时/手动抓取上游 → 生成不可变快照 → 发布到 R2 catalog/ 前缀。
+# 在线安装清单快照：定时/手动抓取上游 → 生成不可变快照 → 发布到 baka-content 桶 catalog/ 前缀。
 #
-# 需要仓库 secrets（值在仓库外密钥目录，不进 Git）：
-#   R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_ACCOUNT_ID（R2_BUCKET 走仓库 Variable，默认 eratw-updates）
+# 需要仓库 secret：CATALOG_PUBLISH_TOKEN（baka-launcher-content Worker 的 KOJO_ADMIN_TOKEN），
+# 经 https://eratw-android.asia/updates/catalog/* 的 Bearer PUT 发布，无需 R2 S3 token。
 # 内容未变化时发布脚本直接跳过上传；变化时按 快照 → manifest → 直读回退 → latest.json 顺序发布并回读校验，
 # 同时把最新快照字节同步回 src-tauri/data/catalog-seed.v1.json 并以 PR 形式提交。
 
@@ -50,13 +50,10 @@ jobs:
         shell: pwsh
         run: node scripts/publish-catalog-snapshot.mjs --dist dist-catalog --check
 
-      - name: Publish snapshot to R2
+      - name: Publish snapshot to baka-content
         shell: pwsh
         env:
-          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
-          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
-          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
-          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          CATALOG_PUBLISH_TOKEN: ${{ secrets.CATALOG_PUBLISH_TOKEN }}
         run: node scripts/publish-catalog-snapshot.mjs --dist dist-catalog --sync-seed src-tauri/data/catalog-seed.v1.json
 
       - name: Open seed refresh PR

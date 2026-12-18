@@ -859,7 +859,7 @@ pub struct ResolvedLink { pub url: String, pub headers: Vec<(String, String)>, p
 ## 22. 口上资源标签与评价（P9，2026-12-17 裁定）
 
 > **决策**：不做邮箱/账号登录；用本地随机匿名身份 + 共享聚合。标签按类目独立词表，评价/推荐语走“先本地、后投稿、审核后公开”。读侧继续走缓存快照，不做逐条实时查库。
-> **新增云资源**：仅 1 个免费 D1 数据库（Worker 绑定 `KOJO_DB`）；复用现有 Worker、R2 桶 `eratw-updates` 的 `kojo/` 前缀与 Cron Trigger 免费额度，不新增桶、域名或付费服务。
+> **云资源（2026-12-18 拆分后）**：独立 Worker `baka-launcher-content`（`cloud/baka-content/`，路由 `/updates/catalog/*`、`/updates/kojo/*`、`/kojo/feedback*`），独立 R2 桶 `baka-content` 与既有免费 D1 `baka-kojo-feedback`（绑定 `KOJO_DB`），Cron `*/15 * * * *` 归本 Worker；不再复用 eratw-android 的 Worker / 桶 / KV。清单发布走 `PUT /updates/catalog/*` Bearer（`KOJO_ADMIN_TOKEN`，GitHub secret `CATALOG_PUBLISH_TOKEN`）或新桶 S3 凭据，默认桶 `baka-content`；同一域名 `eratw-android.asia` 内按更具体路径路由拆分，不新增域名或付费服务。
 > **范围外（v1 不做）**：账号、邮箱、跨设备同步、图片/附件、评价回复/点赞、自动探测网盘链接是否有效、按评价自动下架资源。
 
 ### 22.1 不变量
@@ -1013,7 +1013,7 @@ CREATE TABLE meta (
 
 ### 22.5 Worker 接口契约
 
-公开写接口挂在 `/kojo/feedback/...`，**必须放在现有 `REPORT_TOKEN` 校验之前**（与 `/updates/`、`/market/` 同级），但不复用 `REPORT_TOKEN`；读快照继续走 `/updates/kojo/feedback.v1.json` 的既有 `handleUpdates`。所有接口 `Content-Type: application/json; charset=utf-8`，请求体上限 4 KB，错误返回稳定 `code` + 玩家话，细节只进日志且不含正文/`installId`。
+公开写接口挂在 `/kojo/feedback/...`，由独立 Worker `baka-launcher-content` 承接（2026-12-18 拆分后不再经过 `eratw-report-endpoint` 的 `REPORT_TOKEN` 校验），也不复用 `REPORT_TOKEN`；读快照走 `/updates/kojo/feedback.v1.json`（同 Worker 的 `handleContent`，背后为 `baka-content` 桶）。所有接口 `Content-Type: application/json; charset=utf-8`，请求体上限 4 KB，错误返回稳定 `code` + 玩家话，细节只进日志且不含正文/`installId`。
 
 | 方法/路径 | 入参（JSON） | 行为 |
 |---|---|---|
