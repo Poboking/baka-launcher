@@ -62,7 +62,11 @@ export function summarizePlaytime(
       continue;
     }
     if (end <= start) continue;
-    intervals.push([start, Math.min(end, now)]);
+    // 结束时间/当前时间可能早于开始时间（时钟回拨、旧快照的 now 滞后）：
+    // 先夹到 now 再判有效，绝不能把负时长算进总时长。
+    const capped = Math.min(end, now);
+    if (capped <= start) continue;
+    intervals.push([start, capped]);
   }
 
   if (running && status?.startedAt && !activeMatched) {

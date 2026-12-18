@@ -3,7 +3,7 @@
  *
  * 只认 `instanceId`；所有动作回宿主命令，前端不拼路径。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import { library as libraryApi, catalog as catalogApi, changelog as changelogApi, process as processApi, tasks as taskApi } from '../api/client';
 import type {
@@ -26,6 +26,7 @@ import { toneOf } from '../lib/tone';
 import { usePlatformCaps } from '../lib/caps';
 import { notify } from '../store/notice';
 import {
+  refreshCatalog,
   refreshLibrary,
   refreshProcesses,
   refreshTasks,
@@ -101,6 +102,11 @@ export default function InstanceView({
   const [displayFixing, setDisplayFixing] = useState(false);
   /** 上一次修复动了哪几样：空数组 = 修了但没有可改的项。 */
   const [displayFixed, setDisplayFixed] = useState<string[] | null>(null);
+  /** 正在保存的窗口模式；`null` = 没有保存请求在飞。 */
+  const [displayWindowBusy, setDisplayWindowBusy] = useState<
+    'adaptive' | 'fullscreen' | null
+  >(null);
+  const [displayWindowSaved, setDisplayWindowSaved] = useState(false);
   /** 检查更新的结论：`null` = 还没查过。 */
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckDto | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
@@ -116,11 +122,15 @@ export default function InstanceView({
   const [busy, setBusy] = useState(false);
   /** 哪个长操作在跑：按钮上要写清楚，别让界面看起来像卡死。 */
   const [pending, setPending] = useState<'restore' | 'duplicate' | null>(null);
+  /** 详情请求的代次：旧的 `get` 回包晚到不能覆盖新结果。 */
+  const loadSeq = useRef(0);
+  /** 校验的代次：校验期间实例变了（任务结束/退出），旧结论直接丢弃。 */
+  const verifyToken = useRef(0);
   const ask = useAsk();
 
   // 面板重取的信号：任务结束（任务中心是唯一进度源）+ 实例清单被改。
   // 只用任务不行——启停不是任务，退出后存档/日志变了却不重取，玩家看到的是启动前的读数。
-  const revision = `${item?.updatedAt ?? ''}|${all.find((task) => task.instanceId === instanceId)?.endedAt ?? ''}`;
+  const revision = `${item?.updatedAt ?? ''}|${status?.state ?? ''}|${status?.startedAt ?? ''}|${all.find((task) => task.instanceId === instanceId)?.endedAt ?? ''}`;
   const state = status?.state ?? item?.state ?? 'idle';
   const running = state === 'running' || state === 'starting' || state === 'stopping';
   /** 该实例身上正在跑的任务：复制 / 修复 / 移除都用它画进度，不再各自埋一颗灰按钮。 */
@@ -160,9 +170,12 @@ export default function InstanceView({
     // 实例已经从库里消失了就别再问：那只会刷出一条「实例不存在」的错误面，
     // 而页面马上就要退回库，玩家看到的是一句莫名其妙的红字。
     if (gone) return;
+    const seq = ++loadSeq.current;
     try {
-      setInspection(await libraryApi.get(instanceId));
+      const next = await libraryApi.get(instanceId);
+      if (seq === loadSeq.current) setInspection(next);
     } catch (raw) {
+      if (seq !== loadSeq.current) return;
       // 竞态下实例已被删除：不弹错误面，`gone` 副作用会把详情页退回库。
       if (isInstanceNotFound(raw)) return;
       reportFrom(raw);
@@ -252,15 +265,19 @@ export default function InstanceView({
     };
   }, [instanceId, revision, gone]);
 
+  // 修复回执只在当前这一版显示配置上成立：任务结束 / 进程退出 / 换实例后都不再可信。
   useEffect(() => {
     setDisplayFixed(null);
-  }, [instanceId]);
+    setDisplayWindowSaved(false);
+  }, [instanceId, revision]);
 
-  // 换实例就把上一台的校验结论摘掉：那是别人的文件。
+  // 校验结论只对校验那一刻的文件树成立：换实例、任务结束、退出后都作废，
+  // 否则修好了还挂着旧的「有 N 处不一致」和一颗修不完的按钮。
   useEffect(() => {
+    verifyToken.current += 1;
     setVerify(null);
     setVerifyMs(null);
-  }, [instanceId]);
+  }, [instanceId, revision]);
 
   useEffect(() => {
     if (!verifyBusy) return;
@@ -290,16 +307,21 @@ export default function InstanceView({
   };
 
   const runVerify = async (deep: boolean) => {
+    const token = ++verifyToken.current;
     setBusy(true);
     setVerify(null);
     setVerifyMs(null);
     setVerifyBusy(deep ? 'deep' : 'quick');
     const startedAt = performance.now();
     try {
-      setVerify(await libraryApi.verify(instanceId, deep));
-      setVerifyMs(performance.now() - startedAt);
+      const result = await libraryApi.verify(instanceId, deep);
+      // 校验期间任务结束或游戏退出：这棵树的现状已经变了，旧结论不落屏。
+      if (verifyToken.current === token) {
+        setVerify(result);
+        setVerifyMs(performance.now() - startedAt);
+      }
     } catch (raw) {
-      reportFrom(raw);
+      if (verifyToken.current === token) reportFrom(raw);
     } finally {
       setBusy(false);
       setVerifyBusy(null);
@@ -312,6 +334,8 @@ export default function InstanceView({
       // 显式入口就该联网那一侧：玩家点「检查更新」是要真结论，不是再读一遍本地缓存。
       const result = await catalogApi.checkUpdate(instanceId, true);
       setUpdateCheck(result);
+      // 新的结论没有可看的条目时，旧汇报面板不能留在屏上等下次弹出来。
+      if (!result.entryId) setReportOpen(false);
       // 同步进库页列表投影：返回列表时这一行的更新点不必等下一次批量检查。
       applySingleCheck(instanceId, result);
     } catch (raw) {
@@ -323,6 +347,7 @@ export default function InstanceView({
 
   /** 手动指定来源（清单条目 id 或链接）：成功后立刻重跑本实例检查，结论当场刷新。 */
   const submitOrigin = async () => {
+    if (sourceBusy || updateChecking) return;
     const source = sourceDraft.trim();
     if (!source) return;
     setSourceBusy(true);
@@ -343,6 +368,8 @@ export default function InstanceView({
     setCatalogBusy(true);
     try {
       await catalogApi.touhou(true);
+      // 详情页自己拉的新表也要投影回 store，否则库页/工坊仍拿着旧清单。
+      await refreshCatalog(false);
       await checkUpdate();
     } catch (raw) {
       reportFrom(raw);
@@ -352,6 +379,7 @@ export default function InstanceView({
   };
 
   const fixDisplay = async () => {
+    if (running || fileBusy || displayFixing || displayWindowBusy) return;
     setDisplayFixing(true);
     setDisplayFixed(null);
     try {
@@ -363,6 +391,24 @@ export default function InstanceView({
       reportFrom(raw);
     } finally {
       setDisplayFixing(false);
+    }
+  };
+
+  /** 切换窗口模式：写对应引擎的配置，返回值就是写盘后的新读数。 */
+  const changeWindowMode = async (mode: 'adaptive' | 'fullscreen') => {
+    if (!display || display.windowMode === mode) return;
+    if (busy || running || fileBusy || displayFixing || displayWindowBusy) return;
+    setDisplayWindowBusy(mode);
+    setDisplayWindowSaved(false);
+    setDisplayFixed(null);
+    try {
+      const next = await libraryApi.windowSet(instanceId, mode);
+      setDisplay(next);
+      setDisplayWindowSaved(true);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setDisplayWindowBusy(null);
     }
   };
 
@@ -408,7 +454,7 @@ export default function InstanceView({
       }
       if (!(await ask.confirm(copy.confirm.restore))) return;
       await libraryApi.restoreLast(instanceId);
-      await Promise.all([refreshLibrary(), refreshTasks()]);
+      await Promise.all([refreshLibrary(), refreshTasks(), load()]);
       // 恢复不是任务，没有终态事件替它报信：这里自己说一声，否则玩家只看到按钮恢复原样。
       notify('ok', copy.notice.restored);
     } catch (raw) {
@@ -493,6 +539,8 @@ export default function InstanceView({
     if (!item) return;
     if (!(await ask.confirm(f(detailCopy.removeConfirm, { name: item.name }), { danger: true })))
       return;
+    // 命令返回前任务还没落进 store：本地的 busy 挡住这一小段时间里的重复点击。
+    setBusy(true);
     try {
       // 跑着的任务先掐掉：它可能正握着这个实例的目录（复制/修复）。
       const active = all.find(
@@ -511,6 +559,8 @@ export default function InstanceView({
       await refreshTasks();
     } catch (raw) {
       reportFrom(raw);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -521,6 +571,44 @@ export default function InstanceView({
       </div>
     );
   }
+
+  const windowWritable = item.isolation === 'overlay' || item.isolation === 'copy';
+  const windowControlsDisabled =
+    busy ||
+    running ||
+    fileBusy ||
+    displayFixing ||
+    displayWindowBusy !== null ||
+    !windowWritable;
+  const windowLocked =
+    display !== null &&
+    (display.windowLocks.width || display.windowLocks.height || display.windowLocks.maximize);
+  const adaptiveDisabled =
+    windowControlsDisabled ||
+    !display ||
+    !display.adaptiveWindow ||
+    display.windowLocks.width ||
+    display.windowLocks.height ||
+    (display.windowLocks.maximize && display.maximized);
+  const fullscreenDisabled =
+    windowControlsDisabled || !display || display.windowLocks.maximize;
+  const windowModeHint = (() => {
+    if (!display) return null;
+    if (display.windowMode === 'fullscreen') return detailCopy.display.fullscreenHint;
+    if (display.windowMode === 'adaptive' && display.adaptiveWindow) {
+      return f(detailCopy.display.adaptiveActive, {
+        width: display.adaptiveWindow.width,
+        height: display.adaptiveWindow.height,
+      });
+    }
+    if (display.adaptiveWindow) {
+      return f(detailCopy.display.adaptivePreview, {
+        width: display.adaptiveWindow.width,
+        height: display.adaptiveWindow.height,
+      });
+    }
+    return detailCopy.display.adaptiveUnavailable;
+  })();
 
   return (
     <div className="view">
@@ -563,15 +651,17 @@ export default function InstanceView({
             <button
               className="button primary launch"
               onClick={() => void repair()}
-              disabled={busy || removing}
+              disabled={busy || removing || fileBusy}
             >
-              {busy ? detailCopy.repairing : detailCopy.repair}
+              {busy || activeTask?.kind === 'instance-repair'
+                ? detailCopy.repairing
+                : detailCopy.repair}
             </button>
           ) : (
             <button
               className={running ? 'button' : 'button primary launch'}
               onClick={(event) => void toggle(event.currentTarget)}
-              disabled={busy || removing || (item.state !== 'ready' && !running)}
+              disabled={busy || removing || fileBusy || (item.state !== 'ready' && !running)}
             >
               {/* 起进程本身要几百毫秒（映像扫描 + CLR 初始化），按钮不发话就跟点了没反应一样。 */}
               {running
@@ -643,8 +733,8 @@ export default function InstanceView({
 
             {warnings.length > 0 && (
               <ul className="warns">
-                {warnings.map((warning) => (
-                  <li key={warning}>{warning}</li>
+                {warnings.map((warning, index) => (
+                  <li key={`${index}:${warning}`}>{warning}</li>
                 ))}
               </ul>
             )}
@@ -687,24 +777,31 @@ export default function InstanceView({
               </div>
             </div>
 
-            {/* 显示：字体/字号/行高与窗口读数是"看着不对但不会报错"的一类故障，
-                所以把判定结论摆在面板里，修复也是一个按钮。 */}
+            {/* 显示：字体/字号/行高与窗口读数、按引擎区分的窗口模式，
+                都是"看着不对但不会报错"的一类故障，所以判定和动作都摆进面板。 */}
             {display && (
               <section className="panel">
                 <div className="panel-head">
                   <h2 className="panel-title">{detailCopy.display.title}</h2>
-                  <div className="panel-actions">
-                    {/* 没有配置文件就没有可修的东西：与其摆一颗灰按钮，不如不摆。 */}
-                    {display.configPresent && (
+                  {/* 修复只针对 Emuera 的 `emuera.config`；别的引擎没有这些项，也不该出现这个按钮。 */}
+                  {display.engine === 'emuera' && display.configPresent && (
+                    <div className="panel-actions">
                       <button
                         className="button compact"
                         onClick={() => void fixDisplay()}
-                        disabled={busy || running || displayFixing}
+                        disabled={
+                          busy ||
+                          running ||
+                          fileBusy ||
+                          displayFixing ||
+                          displayWindowBusy !== null ||
+                          !windowWritable
+                        }
                       >
                         {displayFixing ? detailCopy.display.fixing : detailCopy.display.fix}
                       </button>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
                 <div className="panel-body">
                   {/* 跑着的时候不能改：游戏退出会把它内存里的设置写回文件，我们的改动白做。 */}
@@ -713,39 +810,54 @@ export default function InstanceView({
                       <span className="muted">{detailCopy.stopFirst}</span>
                     </div>
                   )}
-                  {!display.configPresent ? (
-                    <span className="muted">{detailCopy.display.noConfig}</span>
+                  {!running && fileBusy && display.configPresent && (
+                    <div className="row">
+                      <span className="muted">{detailCopy.busyWait}</span>
+                    </div>
+                  )}
+                  {display.engine === 'unsupported' ? (
+                    <span className="muted">{detailCopy.display.engineUnsupported}</span>
+                  ) : !display.configPresent ? (
+                    <span className="muted">
+                      {display.engine === 'era-electron'
+                        ? detailCopy.display.noConfigAfterLaunch
+                        : detailCopy.display.noConfig}
+                    </span>
                   ) : (
                     <>
-                      <div className="fact-line">
-                        <span className="muted">{detailCopy.display.font}</span>
-                        <span className={display.fontInstalled === false ? 'bad' : undefined}>
-                          {display.font ?? '—'}
-                        </span>
-                        {display.fontInstalled === false && (
-                          <span className="muted">
-                            {display.fontFallback
-                              ? f(detailCopy.display.fontMissing, {
-                                  fallback: display.fontFallback,
-                                })
-                              : detailCopy.display.fontMissingNoFallback}
-                          </span>
-                        )}
-                      </div>
-                      <div className="fact-line">
-                        <span className="muted">{detailCopy.display.size}</span>
-                        <span>{display.fontSize ?? '—'}</span>
-                        <span className="muted">{detailCopy.display.lineHeight}</span>
-                        <span>{display.lineHeight ?? '—'}</span>
-                      </div>
-                      <div className="fact-line">
-                        <span className="muted">{detailCopy.display.aaFont}</span>
-                        {display.aaFont ? (
-                          <span className="mono">{AA_FONT_NAME}</span>
-                        ) : (
-                          <span className="bad">{detailCopy.display.aaMissing}</span>
-                        )}
-                      </div>
+                      {display.engine === 'emuera' && (
+                        <>
+                          <div className="fact-line">
+                            <span className="muted">{detailCopy.display.font}</span>
+                            <span className={display.fontInstalled === false ? 'bad' : undefined}>
+                              {display.font ?? '—'}
+                            </span>
+                            {display.fontInstalled === false && (
+                              <span className="muted">
+                                {display.fontFallback
+                                  ? f(detailCopy.display.fontMissing, {
+                                      fallback: display.fontFallback,
+                                    })
+                                  : detailCopy.display.fontMissingNoFallback}
+                              </span>
+                            )}
+                          </div>
+                          <div className="fact-line">
+                            <span className="muted">{detailCopy.display.size}</span>
+                            <span>{display.fontSize ?? '—'}</span>
+                            <span className="muted">{detailCopy.display.lineHeight}</span>
+                            <span>{display.lineHeight ?? '—'}</span>
+                          </div>
+                          <div className="fact-line">
+                            <span className="muted">{detailCopy.display.aaFont}</span>
+                            {display.aaFont ? (
+                              <span className="mono">{AA_FONT_NAME}</span>
+                            ) : (
+                              <span className="bad">{detailCopy.display.aaMissing}</span>
+                            )}
+                          </div>
+                        </>
+                      )}
                       <div className="fact-line">
                         <span className="muted">{detailCopy.display.window}</span>
                         <span>
@@ -761,6 +873,64 @@ export default function InstanceView({
                             })}
                           </span>
                         )}
+                      </div>
+                      <div className="window-mode">
+                        <div className="fact-line">
+                          <span className="muted">{detailCopy.display.windowMode}</span>
+                          <div
+                            className="segmented"
+                            role="group"
+                            aria-label={detailCopy.display.windowMode}
+                          >
+                            <button
+                              type="button"
+                              className={`seg${display.windowMode === 'adaptive' ? ' is-active' : ''}${
+                                displayWindowBusy === 'adaptive' ? ' is-busy' : ''
+                              }`}
+                              aria-pressed={display.windowMode === 'adaptive'}
+                              disabled={adaptiveDisabled}
+                              data-tip={
+                                display.adaptiveWindow
+                                  ? f(detailCopy.display.adaptivePreview, {
+                                      width: display.adaptiveWindow.width,
+                                      height: display.adaptiveWindow.height,
+                                    })
+                                  : detailCopy.display.adaptiveUnavailable
+                              }
+                              onClick={() => void changeWindowMode('adaptive')}
+                            >
+                              {displayWindowBusy === 'adaptive'
+                                ? detailCopy.display.saving
+                                : detailCopy.display.adaptive}
+                            </button>
+                            <button
+                              type="button"
+                              className={`seg${
+                                display.windowMode === 'fullscreen' ? ' is-active' : ''
+                              }${displayWindowBusy === 'fullscreen' ? ' is-busy' : ''}`}
+                              aria-pressed={display.windowMode === 'fullscreen'}
+                              disabled={fullscreenDisabled}
+                              data-tip={detailCopy.display.fullscreenHint}
+                              onClick={() => void changeWindowMode('fullscreen')}
+                            >
+                              {displayWindowBusy === 'fullscreen'
+                                ? detailCopy.display.saving
+                                : detailCopy.display.fullscreen}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="window-mode-hints">
+                          {windowModeHint && <span className="muted">{windowModeHint}</span>}
+                          {windowLocked && (
+                            <span className="muted">{detailCopy.display.windowLocked}</span>
+                          )}
+                          {!windowWritable && (
+                            <span className="muted">{detailCopy.display.windowReadOnly}</span>
+                          )}
+                          {displayWindowSaved && (
+                            <span className="ok">{detailCopy.display.windowSaved}</span>
+                          )}
+                        </div>
                       </div>
                     </>
                   )}
@@ -821,7 +991,9 @@ export default function InstanceView({
                   ) : fileBusy ? (
                     <span className="muted">{detailCopy.busyTask}</span>
                   ) : verify ? (
-                    verify.ok ? (
+                    !verify.identityMatches ? (
+                      <span className="bad">{detailCopy.verifyIdentity}</span>
+                    ) : verify.ok ? (
                       <>
                         <span className="ok">{detailCopy.verifyOk}</span>
                         {verifyMs !== null && (
@@ -840,7 +1012,10 @@ export default function InstanceView({
                 </div>
                 {verify && !verify.ok && !running && !fileBusy && (
                   <div className="row verify-actions">
-                    {item.isolation === 'overlay' && item.state === 'ready' ? (
+                    {item.isolation === 'overlay' &&
+                    item.state === 'ready' &&
+                    verify.identityMatches &&
+                    verify.findings.length > 0 ? (
                       <button
                         className="button compact primary"
                         onClick={() => void repairFromVerify()}
@@ -1063,9 +1238,10 @@ export default function InstanceView({
                               onKeyDown={(event) => {
                                 if (event.key === 'Enter') {
                                   event.preventDefault();
-                                  void submitOrigin();
+                                  if (!sourceBusy) void submitOrigin();
                                 } else if (event.key === 'Escape') {
                                   event.preventDefault();
+                                  if (sourceBusy) return;
                                   setSourceEditing(false);
                                   setSourceDraft('');
                                 }
@@ -1110,16 +1286,25 @@ export default function InstanceView({
                 {/* 跑着的时候这一排都按不动：切版本 / 恢复 / 复制 / 移除都要在静态文件上做事。
                     灰一排而不说为什么，就是死路——一句话解释放在按钮上方。 */}
                 {running && <span className="panel-note">{detailCopy.stopFirst}</span>}
-                <button className="button compact" onClick={() => void openBases()} disabled={busy || running || removing}>
+                {!running && fileBusy && <span className="panel-note">{detailCopy.busyWait}</span>}
+                <button
+                  className="button compact"
+                  onClick={() => void openBases()}
+                  disabled={busy || running || fileBusy || removing}
+                >
                   {copy.actions.versions}
                 </button>
-                <button className="button compact" onClick={() => void restore()} disabled={busy || running || removing}>
+                <button
+                  className="button compact"
+                  onClick={() => void restore()}
+                  disabled={busy || running || fileBusy || removing}
+                >
                   {pending === 'restore' ? copy.actions.restoring : copy.actions.restore}
                 </button>
                 <button
                   className="button compact ghost"
                   onClick={() => void duplicate()}
-                  disabled={busy || running || removing}
+                  disabled={busy || running || fileBusy || removing}
                 >
                   {pending === 'duplicate' ? copy.actions.duplicating : copy.actions.duplicate}
                 </button>
@@ -1142,6 +1327,7 @@ export default function InstanceView({
             instanceId={instanceId}
             revision={revision}
             running={running}
+            fileBusy={fileBusy}
             onOpenLibrary={onBack}
           />
         )}

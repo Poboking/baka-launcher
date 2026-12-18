@@ -142,6 +142,7 @@ pub fn run() {
             host::commands::launcher_instance_duplicate,
             host::commands::launcher_instance_display,
             host::commands::launcher_instance_display_fix,
+            host::commands::launcher_instance_window_set,
             host::commands::launcher_instance_open_folder,
             host::commands::launcher_base_list,
             host::commands::launcher_base_switch,

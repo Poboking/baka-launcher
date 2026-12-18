@@ -178,7 +178,7 @@ export default function ChangelogDialog({
       {/* 首屏没有旧内容时才占位：有旧内容就让旧内容站着，重拉只在工具条上说一句。 */}
       {loading && !report && <Skeleton />}
 
-      {failure && !report && (
+      {failure && (
         <div className="warn-line">
           <span>{copy.changelog.failed}</span>
           <button className="button tiny ghost" onClick={() => void load(true)}>

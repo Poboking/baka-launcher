@@ -9,7 +9,7 @@ import { logs as logApi } from '../../api/client';
 import type { GameLog, LogPage, LogSession } from '../../api/types';
 import Loading from '../../components/Loading';
 import { copy, errorDetail, errorHeadline, f } from '../../copy';
-import { formatBytes, formatDate } from '../../lib/format';
+import { formatBytes, formatDate, formatExitCode } from '../../lib/format';
 import { notify, reportFrom } from '../../store/launcher';
 
 /** 实时日志在内存里最多留这么多，再多就丢头部（快照还能重新读）。 */
@@ -163,20 +163,24 @@ export default function LogsPanel({
   }, [instanceId, selected, stream]);
 
   const text = live;
+  // 一条流只有真的有内容才算可用：空 chunk 也算存在的话，按钮亮着却点不过去
+  // （自动切换又会立刻把人弹回另一条流）。
   const hasStream = (name: 'stdout' | 'stderr') =>
-    (name === stream && live.length > 0) ||
-    (page?.chunks.some((item) => item.stream === name) ?? false);
+    name === stream
+      ? live.length > 0
+      : (page?.chunks.find((item) => item.stream === name)?.text.length ?? 0) > 0;
 
   // 当前流是空的、另一条有内容（Emuera 的 GUI 运行时几乎只写 stderr 或只写战报文件）：
   // 自动切到有字的那条，别让玩家先看一屏「这次运行没有输出」再自己去点。
   useEffect(() => {
     if (!page) return;
+    if (live.length > 0) return;
     if (page.chunks.some((item) => item.stream === stream && item.text.length > 0)) return;
     const other = page.chunks.find((item) => item.text.length > 0);
     if (other && other.stream !== stream) {
       setStream(other.stream === 'stderr' ? 'stderr' : 'stdout');
     }
-  }, [page, stream]);
+  }, [page, stream, live.length]);
 
   // 跟着新内容走到底——只在玩家本来就在底部时。
   useEffect(() => {
@@ -222,7 +226,7 @@ export default function LogsPanel({
           <Loading />
         ))}
 
-      {sessions !== null && sessions.length === 0 && (
+      {sessions !== null && sessions.length === 0 && gameLog === null && (
         <div className="empty-inline">{copy.logs.empty}</div>
       )}
 
@@ -251,7 +255,7 @@ export default function LogsPanel({
                   </span>
                   {session.exitCode !== null && (
                     <span className="muted">
-                      {f(copy.logs.exitCode, { code: session.exitCode })}
+                      {f(copy.logs.exitCode, { code: formatExitCode(session.exitCode) })}
                     </span>
                   )}
                 </button>
@@ -273,9 +277,9 @@ export default function LogsPanel({
               </button>
             </div>
           )}
-          {page?.truncated && <div className="log-hint">{copy.logs.truncated}</div>}
+          {!pageError && page?.truncated && <div className="log-hint">{copy.logs.truncated}</div>}
           {/* Emuera 这类 GUI 运行时 stdout 恒空：别摆一个空盒子，直接把游戏自己的日志铺在这里。 */}
-          {!text && gameLog && (
+          {!pageError && !text && gameLog && (
             <>
               <div className="log-hint">
                 {copy.logs.gameLog} · {gameLog.name} · {formatBytes(gameLog.bytes)}
@@ -293,7 +297,7 @@ export default function LogsPanel({
               <Loading />
             )
           )}
-          {text.length > 0 && (
+          {text.length > 0 && !pageError && (
             <pre
               className="log-text"
               ref={bodyRef}
@@ -307,12 +311,12 @@ export default function LogsPanel({
               {text}
             </pre>
           )}
-          {text.length > 0 && !stick && (
+          {text.length > 0 && !pageError && !stick && (
             <button type="button" className="log-jump" onClick={jumpToLatest}>
               {copy.logs.jumpLatest}
             </button>
           )}
-          {page && (
+          {!pageError && page && (
             <div className="log-foot muted">
               {f(copy.logs.pages, { count: page.chunks.length })} ·{' '}
               {formatDate(page.session.startedAt)}
@@ -322,7 +326,7 @@ export default function LogsPanel({
       </div>
       )}
 
-      {gameLog && text.length > 0 && (
+      {gameLog && text.length > 0 && !pageError && (
         <div className="stack">
           <h3 className="section-title">
             {copy.logs.gameLog}{' '}

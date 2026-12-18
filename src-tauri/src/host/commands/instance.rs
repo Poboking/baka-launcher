@@ -4,7 +4,8 @@
 //! `engine::instance::service`。
 
 use super::*;
-use crate::engine::display::{self, DisplayDto, DisplayFixDto, WindowSize};
+use crate::engine::display::{self, DisplayDto, DisplayEngine, DisplayFixDto, WindowSize};
+use crate::engine::window;
 use crate::engine::instance::{
     create_instance, duplicate_instance_task, instance_dto, update_instance, verify_instance,
     verify_instance_deep, CreationDto, InstanceDto, InstancePatch, VerifyDto,
@@ -71,10 +72,10 @@ pub async fn launcher_instance_get(
                 warnings.push("可执行文件不存在，启动会被拦下。".to_string());
             }
         }
-        let trusted = match (&instance.executable_trust, &digest) {
-            (Some(trust), Some(digest)) => trust.sha256 == digest.sha256,
-            _ => false,
-        };
+        let trusted = matches!(
+            (&instance.executable_trust, &digest),
+            (Some(trust), Some(actual)) if trust.sha256 == actual.sha256
+        );
         let runtime_capabilities = instance
             .runtime
             .as_ref()
@@ -99,13 +100,18 @@ pub async fn launcher_instance_get(
             executable: ExecutableInspectionDto {
                 absolute_path: absolute.to_string_lossy().to_string(),
                 exists,
-                sha256: instance
-                    .executable
-                    .sha256
-                    .clone()
-                    .or_else(|| digest.as_ref().map(|d| d.sha256.clone())),
+                // 现行的哈希才是「当前程序是什么」的真话；读不到现行摘要时才退回登记值。
+                sha256: digest
+                    .as_ref()
+                    .map(|actual| actual.sha256.clone())
+                    .or_else(|| instance.executable.sha256.clone()),
                 trusted,
-                changed_since_trust: instance.executable_trust.is_some() && exists && !trusted,
+                // 只有真的算出了摘要且与登记不同才算被改；文件被占用读不到摘要不是「被篡改」。
+                changed_since_trust: exists
+                    && matches!(
+                        (&instance.executable_trust, &digest),
+                        (Some(trust), Some(actual)) if trust.sha256 != actual.sha256
+                    ),
             },
             runtime: RuntimeInspectionDto {
                 required: serde_json::to_value(instance.runtime.as_ref())
@@ -357,7 +363,7 @@ pub async fn launcher_instance_display(
         let layout = host.layout.clone();
         let instance = store::load_instance(&layout, &instance_id)?;
         let root = instance.game_root(&layout)?;
-        Ok(read_display(&root))
+        Ok(read_display(&root, instance.runtime_id()))
     })
     .await
 }
@@ -382,6 +388,12 @@ pub async fn launcher_instance_display_fix(
             )
             .detail(format!("isolation={}", instance.isolation)));
         }
+        if window::engine_of(instance.runtime_id()) != DisplayEngine::Emuera {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::PlatformUnsupported,
+                "当前游戏引擎不支持修复显示设置",
+            ));
+        }
         let mut fixed: Vec<String> = Vec::new();
         if crate::engine::font_fallback::ensure(&root).is_some() {
             fixed.push("font".to_string());
@@ -397,24 +409,66 @@ pub async fn launcher_instance_display_fix(
             fixed.push("window".to_string());
         }
         Ok(DisplayFixDto {
-            display: read_display(&root),
+            display: read_display(&root, instance.runtime_id()),
             fixed,
         })
     })
     .await
 }
 
-/// 读一次显示面读数。字体表只在本机取，拿不到就让 `fontInstalled` 为 null（放弃判定）。
-fn read_display(root: &Path) -> DisplayDto {
-    let installed = crate::platform::fonts::families();
-    let work = crate::platform::screen::work_area().map(|rect| WindowSize {
+/// 切换窗口模式（自适应窗口 / 全屏），按运行时写对应引擎的配置文件。
+///
+/// 不在运行中动配置：游戏退出时可能自己回写配置，盖掉我们的修改；也绝不替玩家杀游戏。
+/// 只写可写域（overlay / copy），外部游戏目录与 `display_fix` 同一条边界。
+#[tauri::command]
+pub async fn launcher_instance_window_set(
+    state: HostState<'_>,
+    instance_id: String,
+    mode: String,
+) -> LauncherResult<DisplayDto> {
+    let host = state.inner().clone();
+    block("launcher_instance_window_set", move || {
+        let layout = host.layout.clone();
+        let instance = store::load_instance(&layout, &instance_id)?;
+        let mode = window::parse_mode(&mode)?;
+        let is_running = host.running_map().contains_key(&instance_id);
+        if is_running {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::InstanceBusy,
+                "游戏正在运行，退出后再调整窗口设置",
+            ));
+        }
+        if !matches!(instance.isolation.as_str(), "overlay" | "copy") {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::SourceNotApproved,
+                "这个实例指向外部游戏目录，改动会被拒绝",
+            )
+            .detail(format!("isolation={}", instance.isolation)));
+        }
+        let root = instance.game_root(&layout)?;
+        let work = screen_work_area();
+        let scale = crate::platform::screen::system_scale();
+        window::apply(&root, instance.runtime_id(), mode, work, scale)?;
+        Ok(read_display(&root, instance.runtime_id()))
+    })
+    .await
+}
+
+fn screen_work_area() -> Option<WindowSize> {
+    crate::platform::screen::work_area().map(|rect| WindowSize {
         width: rect.width,
         height: rect.height,
-    });
-    display::report(
+    })
+}
+
+/// 读一次显示面读数。字体表只在本机取，拿不到就让 `fontInstalled` 为 null（放弃判定）。
+fn read_display(root: &Path, runtime_id: Option<&str>) -> DisplayDto {
+    let installed = crate::platform::fonts::families();
+    window::report(
         root,
+        runtime_id,
         &installed,
-        work,
+        screen_work_area(),
         crate::platform::screen::system_scale(),
     )
 }

@@ -30,14 +30,20 @@ function stop() {
   timer = null;
 }
 
-/** 只给"确实在走"的读数用：`active=false` 时不建定时器。 */
+/**
+ * 只给"确实在走"的读数用：`active=false` 时不建定时器。
+ *
+ * 初值与 `active` 变化时都必须刷新成真实当前时间：模块级 `current` 只在
+ * 有订阅者时跳动，拿它当非激活面板的初值会让 `now` 停在应用启动那一刻，
+ * 晚于它的会话被 `Math.min(end, now)` 夹成负数（游玩时长显示 -1 小时）。
+ */
 export function useNow(active = true): number {
-  const [now, setNow] = useState(current);
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
-    if (!active) return;
     current = Date.now();
     setNow(current);
+    if (!active) return;
     const listener = () => setNow(current);
     listeners.add(listener);
     start();

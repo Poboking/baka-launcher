@@ -83,6 +83,48 @@ fn clear_part_downloads(staging: &std::path::Path, index: usize) {
     }
 }
 
+/// 一个 `into` 分组的所有候选（来源 + 公开直链兜底）都失败时，挑一条对玩家最有用的错误。
+///
+/// 只有**每一条**都是确定的「上游删包」（`SourceGone`）才按死链回报 —— 只要还有一条是
+/// 网络/限流/没登录，那就会自己好，不能记进死链台账把条目永久污名化。
+/// 详情按尝试顺序列出每一次失败，排障时不用再猜是哪条来源挂了。
+fn combine_source_failures(
+    failures: &[(String, crate::core::error::LauncherErrorDto)],
+    into: Option<&str>,
+) -> crate::core::error::LauncherErrorDto {
+    use crate::core::error::ErrorCode;
+    if failures.is_empty() {
+        return internal("该条目缺少可用来源");
+    }
+    let gone = |err: &crate::core::error::LauncherErrorDto| {
+        err.code == ErrorCode::SourceGone.as_str()
+    };
+    let all_gone = failures.iter().all(|(_, err)| gone(err));
+    let chosen = if all_gone {
+        &failures[0].1
+    } else {
+        failures
+            .iter()
+            .map(|(_, err)| err)
+            .find(|err| !gone(err))
+            .unwrap_or(&failures[0].1)
+    };
+    let mut detail = String::new();
+    if let Some(into) = into {
+        detail.push_str(&format!("into={into}\n"));
+    }
+    for (label, err) in failures {
+        detail.push_str(&format!(
+            "{label}: {} {}\n",
+            err.code,
+            err.detail.as_deref().unwrap_or(&err.message)
+        ));
+    }
+    let mut out = chosen.clone();
+    out.detail = Some(detail.trim_end().to_string());
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_install(
     host: Arc<LauncherHost>,
@@ -142,6 +184,8 @@ fn run_install(
         // 一个条目可以是"代码 + 素材"多个包：按 `into` 分别落位，代码包（`into` 为空）必须在前。
         // `sources[]` 时同一 `into` 的多条来源是**替代顺序**（登录网盘 → 免登录 → 原 http），
         // 依次尝试直到一条成功；不同 `into` 之间是不同包（代码 + 素材）。
+        // 来源全部失败时，该 `into` 分组末尾还会挂上清单原有的公开直链（`parts` / `downloadUrl`）
+        // 作为兜底 —— DESIGN §20.5：网盘挂了不能把本来能直连的包一起拖死。
         struct InstallPart {
             archive: PathBuf,
             into: Option<String>,
@@ -149,16 +193,46 @@ fn run_install(
         let mut parts: Vec<InstallPart> = Vec::new();
         let mut base_bytes = 0u64;
         if !entry.sources.is_empty() {
-            let mut groups: Vec<(Option<String>, Vec<crate::core::source::SourceRef>)> = Vec::new();
-            for source in &entry.sources {
-                if let Some((_, list)) = groups
-                    .iter_mut()
-                    .find(|(into, _)| into == &source.into)
-                {
-                    list.push(source.clone());
+            use crate::core::source::{SourceKind, SourceRef, SOURCE_SCHEMA_VERSION};
+            let direct = |url: String, sha1: Option<String>, into: Option<String>| SourceRef {
+                schema_version: SOURCE_SCHEMA_VERSION,
+                id: "fallback".to_string(),
+                kind: SourceKind::Http,
+                provider: "http".to_string(),
+                url,
+                passcode: None,
+                file_id: None,
+                sha1,
+                into,
+                label: None,
+                size: None,
+            };
+            // (into, [(尝试标签, 来源)])
+            let mut groups: Vec<(Option<String>, Vec<(String, SourceRef)>)> = Vec::new();
+            let mut push = |into: Option<String>, label: String, source: SourceRef| {
+                if let Some((_, list)) = groups.iter_mut().find(|(key, _)| key == &into) {
+                    list.push((label, source));
                 } else {
-                    groups.push((source.into.clone(), vec![source.clone()]));
+                    groups.push((into, vec![(label, source)]));
                 }
+            };
+            for source in &entry.sources {
+                push(source.into.clone(), source.id.clone(), source.clone());
+            }
+            if !entry.parts.is_empty() {
+                for part in &entry.parts {
+                    push(
+                        part.into.clone(),
+                        "直链".to_string(),
+                        direct(part.url.clone(), part.sha1.clone(), part.into.clone()),
+                    );
+                }
+            } else if let Some(url) = entry.download_url.clone() {
+                push(
+                    None,
+                    "直链".to_string(),
+                    direct(url, entry.sha1.clone(), None),
+                );
             }
             groups.sort_by_key(|(into, _)| into.is_some());
             if !groups
@@ -169,9 +243,12 @@ fn run_install(
             }
             for (index, (into, candidates)) in groups.iter().enumerate() {
                 let archive = staging.join(format!("part-{index}.zip"));
-                let mut first_error: Option<crate::core::error::LauncherErrorDto> = None;
+                let mut failures: Vec<(String, crate::core::error::LauncherErrorDto)> = Vec::new();
                 let mut fetched = false;
-                for source in candidates {
+                for (label, source) in candidates {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(cancelled());
+                    }
                     let reusable = match (&source.sha1, archive.exists()) {
                         (Some(expected), true) => download::sha1_file(&archive)
                             .map(|actual| actual.eq_ignore_ascii_case(expected))
@@ -217,14 +294,12 @@ fn run_install(
                             }
                             // 换来源前把上一来源留下的 .part/断点段清干净：不同来源的字节不能拼在一起。
                             clear_part_downloads(&staging, index);
-                            if first_error.is_none() {
-                                first_error = Some(err);
-                            }
+                            failures.push((label.clone(), err));
                         }
                     }
                 }
                 if !fetched {
-                    return Err(first_error.unwrap_or_else(|| internal("该条目缺少可用来源")));
+                    return Err(combine_source_failures(&failures, into.as_deref()));
                 }
                 base_bytes += std::fs::metadata(&archive)
                     .map(|meta| meta.len())

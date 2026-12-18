@@ -1205,6 +1205,33 @@ body {
   color: var(--color-text-tertiary);
 }
 
+/* 窗口模式并入显示面板：分段控件比重开关矮一点，下面跟一行尺寸/语义提示。
+   选中态或正在保存的格子不吃 disabled 的 0.35 透明度，否则运行中看不出当前模式。 */
+.window-mode {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-1);
+}
+.window-mode .segmented {
+  flex-shrink: 0;
+}
+.window-mode .seg {
+  padding: var(--space-1) var(--space-4);
+}
+.window-mode .seg.is-active:disabled {
+  opacity: 1;
+}
+.window-mode .seg.is-busy:disabled {
+  opacity: 0.8;
+}
+.window-mode-hints {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  font-size: var(--text-sm);
+}
+
 /* 面板里的清单不再自带宽边框：不然就是卡片套卡片。 */
 .panel .findings {
   margin: 0 var(--space-6) var(--space-5);
@@ -2624,6 +2651,30 @@ body {
 .install-row.is-chosen .lang-pill i,
 .install-variant.is-chosen .lang-pill i {
   background: var(--color-on-accent);
+}
+
+/* 网盘来源：游戏本体走 `sources[]` 的条目才挂。与语言胶囊同高同圆角，只换色 ——
+   它是来源标签，不是警告（那是 dead-pill）。 */
+.netdisk-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 17px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-accent);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.install-row.is-chosen .netdisk-pill,
+.install-variant.is-chosen .netdisk-pill {
+  background: color-mix(in srgb, var(--color-on-accent) 20%, transparent);
+  color: var(--color-on-accent);
 }
 
 .install-meta {

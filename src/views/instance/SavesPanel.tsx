@@ -3,7 +3,7 @@
  *
  * 「恢复」永远先自动备份当前存档（宿主保证），所以这里只弹一句确认。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { library as libraryApi, pick, saves as saveApi } from '../../api/client';
 import type { SaveBackup, SaveImportPlan, SaveListing } from '../../api/types';
 import { useAsk } from '../../components/Ask';
@@ -31,14 +31,17 @@ export default function SavesPanel({
   const [backupsFailed, setBackupsFailed] = useState(false);
   const [plan, setPlan] = useState<SaveImportPlan | null>(null);
   const [busy, setBusy] = useState(false);
+  const loadSeq = useRef(0);
   const ask = useAsk();
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     // 两半分开算：备份读失败不该把"当前存档"一起改写成"没有存档"——那是在撒谎。
     const [listingResult, backupsResult] = await Promise.allSettled([
       saveApi.list(instanceId),
       saveApi.backups(instanceId),
     ]);
+    if (seq !== loadSeq.current) return;
     if (listingResult.status === 'fulfilled') {
       setListing(listingResult.value);
       setListingFailed(false);
@@ -62,6 +65,7 @@ export default function SavesPanel({
   }, [load, revision]);
 
   const backup = async () => {
+    if (busy || running) return;
     setBusy(true);
     try {
       await saveApi.backup(instanceId);
@@ -75,6 +79,7 @@ export default function SavesPanel({
   };
 
   const restore = async (backupItem: SaveBackup) => {
+    if (busy || running) return;
     if (!(await ask.confirm(f(savesCopy.restoreConfirm, { label: backupItem.label })))) return;
     setBusy(true);
     try {
@@ -107,6 +112,7 @@ export default function SavesPanel({
   };
 
   const startImport = async () => {
+    if (busy || running) return;
     try {
       const archive = await pick.archive(copy.dialog.pickSaveArchiveTitle);
       if (!archive) return;
@@ -120,7 +126,7 @@ export default function SavesPanel({
   };
 
   const applyImport = async () => {
-    if (!plan) return;
+    if (!plan || busy || running) return;
     setBusy(true);
     try {
       await saveApi.applyImport(plan.planId);
@@ -135,6 +141,8 @@ export default function SavesPanel({
   };
 
   const exportAll = async () => {
+    // 游戏写档途中导出会得到半截存档：与备份/恢复一样只在停止时允许。
+    if (busy || running) return;
     setBusy(true);
     try {
       // 导出成功 = 磁盘上多了一个文件。不把路径说出来，玩家点完只有"什么都没发生"。
@@ -156,11 +164,14 @@ export default function SavesPanel({
   };
 
   const adoptSource = async () => {
+    if (busy || running) return;
     const count = listing?.sourcePending ?? 0;
     if (!(await ask.confirm(f(savesCopy.adoptConfirm, { count })))) return;
     setBusy(true);
     try {
-      await saveApi.adoptSource(instanceId);
+      const result = await saveApi.adoptSource(instanceId);
+      // 静默完成等于没反馈：告诉玩家实际取回了几份（跳过的是内容已一致的）。
+      if (result.adopted > 0) notify('ok', f(savesCopy.adopted, { count: result.adopted }));
       await load();
     } catch (raw) {
       reportFrom(raw);
@@ -173,11 +184,11 @@ export default function SavesPanel({
   // 工具栏汇总用后端分页前的 totalBytes；当前页条目只用于渲染列表。
   const totalBytes =
     listing?.totalBytes ?? entries.reduce((sum, entry) => sum + entry.bytes, 0);
-  if (listing === null) {
-    // 读失败 ≠ 没有存档。前者要给重试，后者才配一句「没有存档」。
-    return (
-      <div className="stack">
-        {listingFailed ? (
+  return (
+    <div className="stack">
+      {listing === null ? (
+        listingFailed ? (
+          // 读失败 ≠ 没有存档。前者要给重试，后者才配一句「没有存档」。
           <div className="empty-inline">
             <div>{savesCopy.readFailed}</div>
             <button className="button ghost tiny" onClick={() => void load()}>
@@ -186,14 +197,9 @@ export default function SavesPanel({
           </div>
         ) : (
           <Loading />
-        )}
-        {ask.node}
-      </div>
-    );
-  }
-
-  return (
-    <div className="stack">
+        )
+      ) : (
+        <>
       <div className="toolbar">
         <button
           className="button primary"
@@ -208,13 +214,13 @@ export default function SavesPanel({
         <button
           className="button ghost"
           onClick={() => void exportAll()}
-          disabled={busy || entries.length === 0}
+          disabled={busy || running || entries.length === 0}
         >
           {copy.actions.export}
         </button>
-        {(listing?.sourcePending ?? 0) > 0 && (
+        {(listing.sourcePending ?? 0) > 0 && (
           <button className="button ghost" onClick={() => void adoptSource()} disabled={busy || running}>
-            {f(savesCopy.adoptSource, { count: listing?.sourcePending ?? 0 })}
+            {f(savesCopy.adoptSource, { count: listing.sourcePending })}
           </button>
         )}
         {canReveal && (
@@ -223,7 +229,7 @@ export default function SavesPanel({
           </button>
         )}
         <span className="muted">
-          {f(savesCopy.entries, { count: listing?.total ?? entries.length })} ·{' '}
+          {f(savesCopy.entries, { count: listing.total ?? entries.length })} ·{' '}
           {formatBytes(totalBytes)}
         </span>
         {running && <span className="muted">{detailCopy.stopFirst}</span>}
@@ -231,8 +237,8 @@ export default function SavesPanel({
 
       {listing.warnings.length > 0 && (
         <ul className="findings">
-          {listing.warnings.map((warning) => (
-            <li key={warning} className="muted">
+          {listing.warnings.map((warning, index) => (
+            <li key={`${index}:${warning}`} className="muted">
               {warning}
             </li>
           ))}
@@ -266,6 +272,8 @@ export default function SavesPanel({
             </li>
           )}
         </ul>
+      )}
+        </>
       )}
 
       <h3 className="section-title">
@@ -331,7 +339,12 @@ export default function SavesPanel({
       )}
 
       {plan && (
-        <Modal label={savesCopy.importTitle} onClose={() => setPlan(null)}>
+        <Modal
+          label={savesCopy.importTitle}
+          onClose={() => {
+            if (!busy) setPlan(null);
+          }}
+        >
           <h2>{savesCopy.importTitle}</h2>
           <div className="plan">
             <div>

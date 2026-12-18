@@ -11,7 +11,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { catalog, changelog as changelogApi, tasks as taskApi } from '../../api/client';
-import type { CatalogEntry, CatalogLang, TaskDto } from '../../api/types';
+import type { CatalogEntry, CatalogLang, CatalogSource, TaskDto } from '../../api/types';
 import Modal from '../../components/Modal';
 import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
@@ -125,6 +125,33 @@ function DeadPill({ reason }: { reason?: string | null }) {
   );
 }
 
+/** 一条来源的展示名：MEGA 直接写名字，登录型网盘查文案表。 */
+function sourceProviderText(source: CatalogSource): string {
+  if (source.kind === 'mega') return 'MEGA';
+  const providers = copy.netdisk.providers as Record<string, string>;
+  return providers[source.provider] ?? source.provider;
+}
+
+function sourceProviders(entry: CatalogEntry): string[] {
+  const seen = new Set<string>();
+  for (const source of entry.sources ?? []) seen.add(sourceProviderText(source));
+  return [...seen];
+}
+
+/** 网盘来源：游戏本体走 `sources[]` 的条目才挂，直链条目不挂。 */
+function NetdiskPill({ entry }: { entry: CatalogEntry }) {
+  const providers = sourceProviders(entry);
+  if (providers.length === 0) return null;
+  return (
+    <span
+      className="netdisk-pill"
+      data-tip={f(copy.install.netdiskTip, { providers: providers.join(' / ') })}
+    >
+      {copy.install.netdiskPill}
+    </span>
+  );
+}
+
 function Bar({ percent }: { percent: number | null }) {
   const ref = useProgressChase(percent);
   return (
@@ -146,7 +173,12 @@ function meta(entry: CatalogEntry, size: string): string {
 /** 变体行只比差异：作者与日期组行已经说过一遍，这里再说就是两行一样的字。
  *  「代码 + 全量素材」是玩家真正要做的决定 —— 两个包都要下，缺一个都开不了。 */
 function variantMeta(entry: CatalogEntry): string {
-  const packs = (entry.parts ?? []).map((part) => part.label).filter(Boolean).join(' + ');
+  const packs = (entry.parts?.length
+    ? entry.parts.map((part) => part.label)
+    : (entry.sources ?? []).map((source) => source.label)
+  )
+    .filter(Boolean)
+    .join(' + ');
   return [packs, entry.size].filter(Boolean).join(' · ');
 }
 
@@ -612,6 +644,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                       {/* 多版之间语言可能不同（蛇版只代码、别的仓带立绘），这时
                           组头不表态 —— 标签的意义是「这行能不能直接玩」，说错更坏。 */}
                       <LangPill lang={sharedLang(item.entries)} />
+                      {item.entries.length === 1 && <NetdiskPill entry={lead} />}
                       {/* 组里每一档都失效了才在组头标一次；部分失效留给变体行说，
                           免得整组看起来像死了却还有一个能装。 */}
                       {item.entries.every((candidate) => candidate.flags?.includes('dead')) && (
@@ -662,6 +695,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                           <span className="install-title">
                             {variantLabel(candidate)}
                             <LangPill lang={candidate.lang} />
+                            <NetdiskPill entry={candidate} />
                             {candidate.flags?.includes('dead') && (
                               <DeadPill reason={candidate.deadReason} />
                             )}

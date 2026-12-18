@@ -661,6 +661,35 @@ pub fn backfill_from_evidence(
     Some(dto)
 }
 
+/// 由清单条目生成手动来源记录。
+///
+/// 开发版实例的「已装版本」是记录里钉住的 dev commit；手动指定来源只是修正
+/// 条目归属，不能顺手把渠道和那颗 commit 冲掉——否则下一次检查会拿稳定包
+/// 指纹去比，弹出假的「可更新」。
+fn manual_entry_origin(
+    entry: &CatalogEntryDto,
+    instance_created: &str,
+    previous: Option<&OriginDto>,
+) -> OriginDto {
+    let mut dto = OriginDto::of(entry, instance_created.to_string());
+    dto.confidence = Some(CONF_MANUAL.to_string());
+    dto.source_url = entry
+        .download_url
+        .clone()
+        .or_else(|| entry.commit_url.clone());
+    dto.evidence = vec!["manual".to_string(), "catalog-entry".to_string()];
+    dto.manual_at = Some(crate::engine::iso_now());
+    if let Some(prev) = previous {
+        if entry.dev.is_some()
+            && channel_of(prev) == crate::engine::catalog::CHANNEL_DEV
+        {
+            dto.channel = Some(crate::engine::catalog::CHANNEL_DEV.to_string());
+            dto.parts = prev.parts.clone();
+        }
+    }
+    dto
+}
+
 /* ------------------------------- 手动指定 ------------------------------- */
 
 /// 玩家手动指定来源（清单条目 id 或 http(s) 链接），写入 `confidence = manual`。
@@ -680,20 +709,14 @@ pub fn set_manual(
     // 清单读取走既有公开接口（缓存优先，不强制联网）；失败时仍允许 URL 形态。
     let page =
         tauri::async_runtime::block_on(crate::engine::catalog::page(&host.layout, false)).ok();
+    // 未来版本的来源记录不能被手动写入静默降级覆盖。
+    let previous = read_checked(&instance_dir)?;
 
     let dto = if let Some(entry) = page
         .as_ref()
         .and_then(|page| page.entries.iter().find(|entry| entry.id == source))
     {
-        let mut dto = OriginDto::of(entry, instance.created_at.clone());
-        dto.confidence = Some(CONF_MANUAL.to_string());
-        dto.source_url = entry
-            .download_url
-            .clone()
-            .or_else(|| entry.commit_url.clone());
-        dto.evidence = vec!["manual".to_string(), "catalog-entry".to_string()];
-        dto.manual_at = Some(crate::engine::iso_now());
-        dto
+        manual_entry_origin(entry, &instance.created_at, previous.as_ref())
     } else if let Ok(url) = reqwest::Url::parse(source) {
         if !matches!(url.scheme(), "http" | "https") {
             return Err(internal("来源必须是 http(s) 链接或清单条目 id"));
@@ -1564,5 +1587,48 @@ mod tests {
         std::fs::write(path_of(&dir), "{not json").unwrap();
         assert!(read(&dir).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：开发版实例手动指定来源时把渠道与钉住的 commit 冲掉，检查更新立刻拿稳定
+    // 指纹去比并弹出假的「可更新」。
+    #[test]
+    fn manual_source_keeps_dev_channel_and_pinned_parts() {
+        let sha_a = "a".repeat(40);
+        let dev_entry = CatalogEntryDto {
+            dev: Some(crate::engine::catalog::DevChannelDto {
+                provider: "gitlab".to_string(),
+                repo: "era-games-zh/touhou/eratw-sub-modding".to_string(),
+                branch: "develop".to_string(),
+                head_sha: Some(sha_a.clone()),
+                head_day: Some("2026-12-14".to_string()),
+            }),
+            ..entry(
+                vec![part(
+                    &format!(
+                        "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/archive/{sha_a}/eratw-sub-modding-{sha_a}.zip"
+                    ),
+                    Some("111"),
+                    None,
+                )],
+                None,
+                None,
+            )
+        };
+        let catalog_page = page(vec![dev_entry.clone()]);
+        let previous = origin(
+            vec![fingerprint(&dev_entry.parts[0].url, "111", None)],
+            "2026-12-14T00:00:00Z",
+        )
+        .with_channel(crate::engine::catalog::CHANNEL_DEV);
+
+        let dto = manual_entry_origin(&dev_entry, "2026-12-14T00:00:00Z", Some(&previous));
+        assert_eq!(dto.confidence.as_deref(), Some(CONF_MANUAL));
+        assert_eq!(
+            dto.channel.as_deref(),
+            Some(crate::engine::catalog::CHANNEL_DEV)
+        );
+        assert_eq!(dto.parts, previous.parts);
+        let out = evaluate_origin(sample_dto("i-dev-manual"), &dto, Some(&catalog_page));
+        assert_eq!(out.state, LATEST, "手动指定来源不该把开发版变成假更新");
     }
 }

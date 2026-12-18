@@ -710,6 +710,8 @@ pub fn adopt_source_saves(
         )
         .detail(format!("isolation={}", instance.isolation)));
     }
+    // 写入实例的存档根之前先停稳游戏：运行中覆盖/换硬链会撞上游戏自己的写句柄。
+    content::ensure_stopped(host, instance_id)?;
     let (skipped, changes) = plan_source_changes(host, &instance)?;
     if changes.is_empty() {
         return Ok(SourceAdoptDto {

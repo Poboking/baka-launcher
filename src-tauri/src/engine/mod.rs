@@ -47,6 +47,7 @@ pub mod tasks;
 pub mod transaction;
 pub mod trust;
 pub mod update;
+pub mod window;
 pub mod workshop;
 
 #[cfg(test)]

@@ -469,18 +469,12 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     }
     return list;
   }, [items, query, sort]);
-  // 首次进库默认展开第一条，让时长统计与口上资源入口可见；之后保持单开手风琴。
+  // 进库默认全部折叠，只露游戏条目；展开由玩家自己点，保持单开手风琴。
   const [expanded, setExpanded] = useState<string | null>(null);
-  const autoOpened = useRef(false);
   const handleToggle = useCallback(
     (id: string) => setExpanded((value) => (value === id ? null : id)),
     [],
   );
-  useEffect(() => {
-    if (!loaded || error || autoOpened.current) return;
-    autoOpened.current = true;
-    if (shown.length > 0) setExpanded((value) => value ?? shown[0].id);
-  }, [loaded, error, shown]);
   // 条目被搜索/删除移出列表时收起，避免清空搜索后又突然弹开旧面板。
   useEffect(() => {
     if (expanded && !shown.some((item) => item.id === expanded)) setExpanded(null);

@@ -344,6 +344,8 @@ pub fn backup(
                 "已取消：未做任何改动",
             ));
         }
+        // 游戏正在写档时取快照会拿到半截文件：先停稳再备。
+        content::ensure_stopped(host, instance_id)?;
         create_backup(
             host,
             &instance,

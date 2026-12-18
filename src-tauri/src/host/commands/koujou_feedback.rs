@@ -4,17 +4,22 @@
 //! 写操作先落本机并排队，立即返回本地状态，不因网络失败阻塞点击。
 
 use super::*;
+use crate::engine::koujou;
 use crate::engine::koujou_feedback::{
     self, FeedbackLocalReview, FeedbackTargetState, KoujouFeedbackLoadDto, KoujouFeedbackReportDto,
 };
 
-/// 仅 eratw 实例支持口上反馈；其余实例写命令报错，读命令返回 `supported:false`。
+/// 仅蛇版 eraTW 实例支持口上反馈；其余实例写命令报错，读命令返回 `supported:false`。
 async fn ensure_eratw(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<()> {
     let layout = host.layout.clone();
     let id = instance_id.to_string();
     let supported = block("launcher_koujou_feedback", move || {
         let instance = store::load_instance(&layout, &id)?;
-        Ok(instance.game_id == "eratw")
+        Ok(koujou::instance_supports_koujou(
+            &layout,
+            &instance.game_id,
+            &instance.id,
+        ))
     })
     .await?;
     if !supported {
@@ -42,7 +47,11 @@ pub async fn launcher_koujou_feedback_load(
     let id = instance_id.clone();
     let supported = block("launcher_koujou_feedback_load", move || {
         let instance = store::load_instance(&layout, &id)?;
-        Ok(instance.game_id == "eratw")
+        Ok(koujou::instance_supports_koujou(
+            &layout,
+            &instance.game_id,
+            &instance.id,
+        ))
     })
     .await?;
     if !supported {

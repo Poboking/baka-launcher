@@ -929,13 +929,17 @@ fn attach(
     {
         let instance_id = instance_id.clone();
         let started_at = started_at.clone();
-        let _ = host.with_manifest(|layout| {
+        let written = host.with_manifest(|layout| {
             let mut latest = store::load_instance(layout, &instance_id)?;
             latest.launch_count = latest.launch_count.saturating_add(1);
             latest.last_launched_at = Some(started_at);
             latest.updated_at = iso_now();
             store::save_instance(layout, &latest)
         });
+        // 清单写入后必须广播：前端库/详情只靠事件拉新，running 事件早于这次写入。
+        if written.is_ok() {
+            host.emit_instance_change("updated", &instance_id);
+        }
     }
 
     // 监视线程起不来时要能回头收拾现场：会话 / 实例 id 先各留一份
@@ -1085,6 +1089,9 @@ fn monitor_loop(
         EVENT_PROCESS,
         json!({ "instanceId": instance_id, "status": status }),
     );
+    // 自然退出/被停止都会写 last_exit 与 updated_at；不广播的话界面只在窗口聚焦时才对回来，
+    // 启动次数、上次退出与日志/存档页会一直停在启动前。
+    host.emit_instance_change("updated", &instance_id);
 }
 
 /// Windows 退出码的中文解释（`0xC0000005` 这类 NTSTATUS 直接说人话，§8.2 铁律 4）。

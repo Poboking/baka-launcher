@@ -62,22 +62,133 @@ const GITGUD_EXTRA_GROUPS: &[u32] = &[8167, 157913, 67163];
 /// `eraTW_Self_Pregnancy` 与 `eratw-with-llm`（两个 eratw mod，根目录各自带 skia 壳）、
 /// `eraMegaten_KR`（韩文版，根带 Emuera1824+v8.1）。判据仍是"根层有引擎 + 有 ERB/CSV"，
 /// 不看仓库描述 —— 描述说能跑不算数。
-const GITHUB_GAMES: &[(&str, &str, &str)] = &[
-    ("syf097/ErArk", "main", "Era 明日方舟"),
-    (
-        "fubuki11/era-Koumakan-protoNTR-Flow",
-        "main",
-        "era 红魔馆 protoNTR·Flow",
-    ),
-    ("DeusSeuca/eratohok", "main", "eratohoK 中文版"),
-    ("CatQOh/eraBEMANI", "本体", "eraBEMANI"),
-    (
-        "minus010001/eraTW_Self_Pregnancy",
-        "master-1",
-        "eraTW 自孕版",
-    ),
-    ("01BreadGuy10/eratw-with-llm", "main", "eraTW LLM 版"),
-    ("cobaltmist/eraMegaten_KR", "main", "eraMegaten 韩文版"),
+///
+/// 2026-12-18 追加七仓（逐个拉根目录树核对过 `EMUERA*.exe` + `ERB/` + `CSV/`）：
+/// eraAkumaMaid 0.214、eratohoTW 自分用、eraTW 暮时雨版、eraTW 韩文版、
+/// eratoho TWKR、eratohoЯeverse 韩文版，以及官方 eratohoK（develop 分支）。
+struct GitHubGame {
+    repo: &'static str,
+    branch: &'static str,
+    name: &'static str,
+    /// 默认 id 是 `gh-<仓库末段 slug>`；两个不同作者的同名仓（`eratohok`）会撞，
+    /// 撞的时候在表里显式写一个。
+    id: Option<&'static str>,
+}
+
+const GITHUB_GAMES: &[GitHubGame] = &[
+    GitHubGame {
+        repo: "syf097/ErArk",
+        branch: "main",
+        name: "Era 明日方舟",
+        id: None,
+    },
+    GitHubGame {
+        repo: "fubuki11/era-Koumakan-protoNTR-Flow",
+        branch: "main",
+        name: "era 红魔馆 protoNTR·Flow",
+        id: None,
+    },
+    GitHubGame {
+        repo: "DeusSeuca/eratohok",
+        branch: "main",
+        name: "eratohoK 中文版",
+        id: None,
+    },
+    GitHubGame {
+        repo: "CatQOh/eraBEMANI",
+        branch: "本体",
+        name: "eraBEMANI",
+        id: None,
+    },
+    GitHubGame {
+        repo: "minus010001/eraTW_Self_Pregnancy",
+        branch: "master-1",
+        name: "eraTW 自孕版",
+        id: None,
+    },
+    GitHubGame {
+        repo: "01BreadGuy10/eratw-with-llm",
+        branch: "main",
+        name: "eraTW LLM 版",
+        id: None,
+    },
+    GitHubGame {
+        repo: "cobaltmist/eraMegaten_KR",
+        branch: "main",
+        name: "eraMegaten 韩文版",
+        id: None,
+    },
+    GitHubGame {
+        repo: "N1142/eraAkumaMaid0.214",
+        branch: "main",
+        name: "eraAkumaMaid 0.214",
+        id: None,
+    },
+    GitHubGame {
+        repo: "RspHimajing/eraTohoTW",
+        branch: "自分用",
+        name: "eratohoTW 自分用",
+        id: None,
+    },
+    GitHubGame {
+        repo: "pkqqbd/eraTW",
+        branch: "master",
+        name: "eraTW 暮时雨版",
+        id: None,
+    },
+    GitHubGame {
+        repo: "tlsdbstn/eraTWKR",
+        branch: "master",
+        name: "eraTW 韩文版",
+        id: None,
+    },
+    GitHubGame {
+        repo: "k3is1/TWKR-Textbung",
+        branch: "master",
+        name: "eratoho TWKR",
+        id: None,
+    },
+    GitHubGame {
+        repo: "wamekukyouzin/eratohoK",
+        branch: "develop",
+        name: "eratohoK",
+        id: Some("gh-wamekukyouzin-eratohok"),
+    },
+    GitHubGame {
+        repo: "ammonia1815/EratohoRK",
+        branch: "master",
+        name: "eratohoЯeverse 韩文版",
+        id: None,
+    },
+];
+
+/// Era Games Wiki（英文圈）的自动构建表：`zips/*.zip` 直链，覆盖中文目录没有的一批游戏。
+const EN_WIKI_PAGE: &str = "https://wiki.eragames.rip/index.php/Main_Page";
+const EN_WIKI_ZIPS: &str = "https://wiki.eragames.rip/zips/";
+
+/// 英文 wiki 上只收中文目录缺的 11 个游戏；同名的英化构建（eraTW / eraMegaten /
+/// eraAkumaMaid / eratohoK 等）中文目录里已有更贴近玩家的版本，不再收第二张同名卡片。
+/// 表值 = 展示名；`-eng-dev` / `-eng-release` / `-master` 后缀决定 `version`。
+const EN_WIKI_GAMES: &[(&str, &str)] = &[
+    ("eraMaou", "eraMaou"),
+    ("eraQueen", "eraQueen"),
+    ("eratohoTW", "eratohoTW"),
+    ("eraMegatenP", "eraMegatenP"),
+    ("eraTW-GENESIS-ReStart", "eraTW GENESIS ReStart"),
+    ("eratohoreverse-pedy", "eratohoЯeverse pedy"),
+    ("eraWiz", "eraWiz"),
+    ("eraKamihama", "eraKamihama"),
+    ("eraPaS", "eraPaS"),
+    ("eraVIPRPG", "eraVIPRPG"),
+    ("eraImasPOFA", "eraImasPOFA"),
+];
+
+/// wiki 自动构建的后缀 → 变体名。只在这个方向查，认不出的后缀不猜。
+const EN_WIKI_BUILDS: &[(&str, &str)] = &[
+    ("-eng-translation", "English"),
+    ("-eng-release", "English release"),
+    ("-eng-dev", "English dev"),
+    ("-master", "master"),
 ];
 
 /// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓；
@@ -88,7 +199,8 @@ const GITHUB_GAMES: &[(&str, &str, &str)] = &[
 /// v10 = 清单条目可挂 `sources[]`（网盘/MEGA 来源）与 `gameId`（非 eratw 游戏定义），
 ///       老缓存没有 `sources`/`gameId` 由 `default` 兜住，版本变化只触发一次重拉。
 /// v11 = 内置在线 EraUma 3.304 条目（MEGA 游戏包 + 资源包，`gameId = erauma`）。
-const CATALOG_REVISION: u32 = 11;
+/// v12 = 追加 Era Games Wiki 英文构建（11 个中文目录缺的游戏）+ 七个 GitHub 整合仓。
+const CATALOG_REVISION: u32 = 12;
 /// 远端快照信封版本（与缓存信封 `CACHE_SCHEMA_VERSION`、清单内容 `CATALOG_REVISION` 正交）。
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 const REMOTE_SOURCES: [&str; 2] = [
@@ -1725,8 +1837,12 @@ pub async fn scrape_upstream() -> LauncherResult<CatalogPageDto> {
         )));
     }
 
-    // era 宇宙群组是**软失败**：wiki 拿到就够用，组里挂了不该整页报错。
+    // era 宇宙群组与英文 wiki 都是**软失败**：中文 wiki 拿到就够用，别的源挂了不该整页报错。
     match fetch_gitgud(&client).await {
+        Ok(mut more) => entries.append(&mut more),
+        Err(message) => warnings.push(message),
+    }
+    match fetch_en_wiki(&client).await {
         Ok(mut more) => entries.append(&mut more),
         Err(message) => warnings.push(message),
     }
@@ -1973,23 +2089,27 @@ fn encode_ref(branch: &str) -> String {
 fn github_entries() -> Vec<CatalogEntryDto> {
     GITHUB_GAMES
         .iter()
-        .filter_map(|(repo, branch, name)| {
-            let (owner, leaf) = repo.split_once('/')?;
+        .filter_map(|game| {
+            let (owner, leaf) = game.repo.split_once('/')?;
             Some(CatalogEntryDto {
-                id: format!("gh-{}", slug(leaf)),
-                name: name.to_string(),
-                version: Some(branch.to_string()),
+                id: game
+                    .id
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("gh-{}", slug(leaf))),
+                name: game.name.to_string(),
+                version: Some(game.branch.to_string()),
                 author: Some(owner.to_string()),
                 description: String::new(),
-                file_name: Some(format!("{leaf}-{branch}.zip")),
+                file_name: Some(format!("{leaf}-{}.zip", game.branch)),
                 size: None,
                 updated_at: None,
                 download_url: Some(format!(
-                    "https://codeload.github.com/{repo}/zip/refs/heads/{}",
-                    encode_ref(branch)
+                    "https://codeload.github.com/{}/zip/refs/heads/{}",
+                    game.repo,
+                    encode_ref(game.branch)
                 )),
                 sha1: None,
-                commit_url: Some(format!("https://github.com/{repo}")),
+                commit_url: Some(format!("https://github.com/{}", game.repo)),
                 parts: Vec::new(),
                 sources: Vec::new(),
                 game_id: None,
@@ -2000,6 +2120,185 @@ fn github_entries() -> Vec<CatalogEntryDto> {
             })
         })
         .collect()
+}
+
+/* ------------------------- Era Games Wiki（英文） ------------------------- */
+
+/// 取英文 wiki 主页面并解析自动构建表。软失败：wiki 挂了不影响中文目录。
+async fn fetch_en_wiki(client: &reqwest::Client) -> Result<Vec<CatalogEntryDto>, String> {
+    let bytes = read_bounded_bytes(client, EN_WIKI_PAGE, MAX_HTML_BYTES as usize, None)
+        .await
+        .map_err(|err| match err {
+            BoundedReadError::Limit { .. } => "英文 wiki 页面超过 4 MB，拒绝解析".to_string(),
+            BoundedReadError::Status(status) => format!("取英文 wiki 清单失败：HTTP {status}"),
+            BoundedReadError::Read(err) => format!("读取英文 wiki 清单失败：{err}"),
+            BoundedReadError::Connect(err) => format!("抓取英文 wiki 清单失败：{err}"),
+        })?;
+    let body =
+        String::from_utf8(bytes).map_err(|err| format!("读取英文 wiki 清单失败：{err}"))?;
+    parse_en_wiki(&body)
+}
+
+/// 解析 `wiki.eragames.rip` 主页面上的自动构建表：每行 `a[href^="/zips/"]` + 日期 + 大小。
+/// 只收 [`EN_WIKI_GAMES`] 里的游戏；重复 id（同名不同大小写）留更新时间较新的那条。
+fn parse_en_wiki(html: &str) -> Result<Vec<CatalogEntryDto>, String> {
+    let document = Html::parse_document(html);
+    let link_sel = Selector::parse("a[href^=\"/zips/\"]").map_err(|e| e.to_string())?;
+    let cell_sel = Selector::parse("td").map_err(|e| e.to_string())?;
+    let mut by_id: HashMap<String, CatalogEntryDto> = HashMap::new();
+    for link in document.select(&link_sel) {
+        let Some(href) = link.attr("href") else {
+            continue;
+        };
+        let Some(file) = href.strip_prefix("/zips/") else {
+            continue;
+        };
+        if file.contains('/')
+            || file.contains("..")
+            || file.chars().any(|c| c.is_control() || c.is_whitespace())
+            || !file.to_ascii_lowercase().ends_with(".zip")
+        {
+            continue;
+        }
+        let Some(mut entry) = en_wiki_entry(file) else {
+            continue;
+        };
+        // 表格行：文件名 / `DD.MM.YYYY HH:MM` / `5416.67kB`；缺格只丢对应字段。
+        if let Some(row) = link
+            .ancestors()
+            .filter_map(scraper::ElementRef::wrap)
+            .find(|node| node.value().name() == "tr")
+        {
+            let cells: Vec<String> = row
+                .select(&cell_sel)
+                .map(|cell| cell.text().collect::<String>().trim().to_string())
+                .collect();
+            entry.updated_at = cells.get(1).and_then(|text| wiki_date(text));
+            entry.size = cells.get(2).and_then(|text| wiki_size(text));
+        }
+        match by_id.get(&entry.id) {
+            Some(existing) if existing.updated_at >= entry.updated_at => {}
+            _ => {
+                by_id.insert(entry.id.clone(), entry);
+            }
+        }
+    }
+    if by_id.is_empty() {
+        return Err("英文 wiki 没有解析到可收录的构建".to_string());
+    }
+    let mut out: Vec<CatalogEntryDto> = by_id.into_values().collect();
+    out.sort_by(|left, right| left.id.cmp(&right.id));
+    Ok(out)
+}
+
+/// 一个 zip 文件名 → 条目；不在 [`EN_WIKI_GAMES`] 的表里就返回 `None`。
+fn en_wiki_entry(file: &str) -> Option<CatalogEntryDto> {
+    let lower = file.to_ascii_lowercase();
+    if !lower.ends_with(".zip") {
+        return None;
+    }
+    // 先确认后缀再切：短文件名直接减 ".zip".len() 会在 debug 下下溢 panic。
+    let stem = file.get(..file.len() - ".zip".len())?;
+    if stem.is_empty() {
+        return None;
+    }
+    let (base, version) = split_en_build(stem);
+    let (_, name) = EN_WIKI_GAMES
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(base))?;
+    Some(CatalogEntryDto {
+        id: format!("en-{}", slug(stem)),
+        name: name.to_string(),
+        version: version.map(str::to_string),
+        author: Some("Era Games Wiki".to_string()),
+        description: "来自 Era Games Wiki 的自动构建。".to_string(),
+        file_name: Some(file.to_string()),
+        size: None,
+        updated_at: None,
+        download_url: Some(format!("{EN_WIKI_ZIPS}{file}")),
+        sha1: None,
+        commit_url: Some("https://wiki.eragames.rip/".to_string()),
+        parts: Vec::new(),
+        sources: Vec::new(),
+        game_id: None,
+        // 只有 `-eng-*` 构建能确定是英化版；`-master` 可能是日文原版，不标。
+        lang: lower.contains("-eng-").then_some(LangTag::En),
+        dev: None,
+        flags: Vec::new(),
+        dead_reason: None,
+    })
+}
+
+fn split_en_build(stem: &str) -> (&str, Option<&str>) {
+    for (suffix, label) in EN_WIKI_BUILDS {
+        // wiki 上存在全大写的构建名（`...-MASTER.ZIP`）：后缀匹配不区分大小写。
+        let Some(start) = stem.len().checked_sub(suffix.len()) else {
+            continue;
+        };
+        if !stem.is_char_boundary(start) || !stem[start..].eq_ignore_ascii_case(suffix) {
+            continue;
+        }
+        let base = &stem[..start];
+        if !base.is_empty() {
+            return (base, Some(label));
+        }
+    }
+    (stem, None)
+}
+
+/// `18.06.2026 18:48` → `2026-06-18`；已是 ISO 日期就取前 10 位。别的形状当没给。
+fn wiki_date(raw: &str) -> Option<String> {
+    let text = raw.trim();
+    if text.len() >= 10 && text.as_bytes()[4] == b'-' && text.as_bytes()[7] == b'-' {
+        let day: String = text.chars().take(10).collect();
+        return (day.chars().count() == 10 && day.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+            .then_some(day);
+    }
+    let head = text.split_whitespace().next()?;
+    let mut parts = head.split('.');
+    let day = parts.next()?;
+    let month = parts.next()?;
+    let year = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let numeric = |value: &str, len: usize| {
+        value.len() == len && value.bytes().all(|b| b.is_ascii_digit())
+    };
+    if !numeric(day, 2) || !numeric(month, 2) || !numeric(year, 4) {
+        return None;
+    }
+    Some(format!("{year}-{month}-{day}"))
+}
+
+/// `5416.67kB` / `88 MB` → 人话体积（10 MB 以下保留一位小数）。
+fn wiki_size(raw: &str) -> Option<String> {
+    let lower = raw.trim().to_ascii_lowercase();
+    let (number, unit) = if let Some(number) = lower.strip_suffix("kb") {
+        (number, "kb")
+    } else if let Some(number) = lower.strip_suffix("mb") {
+        (number, "mb")
+    } else if let Some(number) = lower.strip_suffix("gb") {
+        (number, "gb")
+    } else {
+        return None;
+    };
+    let value: f64 = number.trim().parse().ok()?;
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    let mb = match unit {
+        "kb" => value / 1024.0,
+        "mb" => value,
+        _ => value * 1024.0,
+    };
+    Some(if mb >= 1024.0 {
+        format!("{:.2} GB", mb / 1024.0)
+    } else if mb >= 10.0 {
+        format!("{:.0} MB", mb)
+    } else {
+        format!("{:.1} MB", mb)
+    })
 }
 
 /// 内置在线条目：官方只在 MEGA 分发的 EraUma 3.304。
@@ -2132,11 +2431,16 @@ fn classify_lang(counts: &ScriptCounts) -> Option<LangTag> {
 fn apply_lang(entries: &mut [CatalogEntryDto]) {
     let table = lang_table();
     for entry in entries {
-        entry.lang = table
+        // 探测表没有结论时保留条目自带的静态提示（如 wiki `-eng-*` 构建 = 英文），
+        // 不要把已知事实擦回 None。
+        if let Some(tag) = table
             .entries
             .get(&entry.id)
             .copied()
-            .and_then(|c| classify_lang(&c));
+            .and_then(|c| classify_lang(&c))
+        {
+            entry.lang = Some(tag);
+        }
     }
 }
 
@@ -2388,7 +2692,8 @@ mod tests {
         assert!(!url.contains("本体"), "地址里不许出现原始多字节字符：{url}");
     }
 
-    // 风险：GitHub 整合仓的 codeload 地址拼错，条目点下去 404。
+    // 风险：GitHub 整合仓的 codeload 地址拼错，条目点下去 404；或两个同末段名的仓
+    // 撞了 id，后一条被 `validate_snapshot_page` 的重复 id 检查整页打回。
     #[test]
     fn github_entries_use_codeload_archives() {
         let entries = github_entries();
@@ -2404,6 +2709,133 @@ mod tests {
         );
         assert_eq!(ark.author.as_deref(), Some("syf097"));
         assert!(entries.iter().all(|e| e.parts.is_empty()));
+        let unique: std::collections::HashSet<&str> =
+            entries.iter().map(|entry| entry.id.as_str()).collect();
+        assert_eq!(unique.len(), entries.len(), "github 条目 id 必须唯一");
+        let official = entries
+            .iter()
+            .find(|e| e.name == "eratohoK")
+            .expect("官方 eratohoK 必须在表里");
+        assert_eq!(official.id, "gh-wamekukyouzin-eratohok");
+        assert!(official
+            .download_url
+            .as_deref()
+            .unwrap()
+            .ends_with("/zip/refs/heads/develop"));
+        let jibun = entries
+            .iter()
+            .find(|e| e.name == "eratohoTW 自分用")
+            .unwrap();
+        assert!(jibun.download_url.as_deref().unwrap().is_ascii());
+    }
+
+    // 风险：英文 wiki 的表格结构变了（日期/大小列换了位置）或把不在白名单的包也放进来，
+    // 清单里就会出现一大堆没有体积、或者同游戏重复的条目。
+    #[test]
+    fn en_wiki_parses_whitelisted_builds_and_cells() {
+        let html = r#"<table>
+          <tr class="head"><th>File</th><th>Date</th><th>Size</th></tr>
+          <tr class="body">
+            <td><a href="/zips/eratohoTW-eng-dev.zip">eratohoTW-eng-dev.zip</a></td>
+            <td style="text-align:right">18.06.2026 18:48</td>
+            <td style="text-align:right">82015.54kB</td>
+          </tr>
+          <tr class="body">
+            <td><a href="/zips/eraMaou-master.zip">eraMaou-master.zip</a></td>
+            <td>02.01.2026 19:12</td>
+            <td>5416.67kB</td>
+          </tr>
+          <tr class="body">
+            <td><a href="/zips/eratohoTW-eng-release.zip">eratohoTW-eng-release.zip</a></td>
+            <td>18.06.2026 18:48</td>
+            <td>75366.09kB</td>
+          </tr>
+          <tr class="body">
+            <td><a href="/zips/eraMegaten-master.zip">eraMegaten-master.zip</a></td>
+            <td>08.11.2025 15:50</td>
+            <td>180000kB</td>
+          </tr>
+          <tr class="body">
+            <td><a href="/zips/../evil.zip">evil.zip</a></td>
+            <td>01.01.2026 00:00</td>
+            <td>1kB</td>
+          </tr>
+        </table>"#;
+        let entries = parse_en_wiki(html).unwrap();
+        assert_eq!(entries.len(), 3, "白名单之外的构建必须跳过");
+        let dev = entries
+            .iter()
+            .find(|e| e.id == "en-eratohotw-eng-dev")
+            .unwrap();
+        assert_eq!(dev.name, "eratohoTW");
+        assert_eq!(dev.version.as_deref(), Some("English dev"));
+        assert_eq!(dev.lang, Some(LangTag::En));
+        assert_eq!(dev.updated_at.as_deref(), Some("2026-06-18"));
+        assert_eq!(dev.size.as_deref(), Some("80 MB"));
+        assert_eq!(
+            dev.download_url.as_deref(),
+            Some("https://wiki.eragames.rip/zips/eratohoTW-eng-dev.zip")
+        );
+        let base = entries
+            .iter()
+            .find(|e| e.id == "en-eramaou-master")
+            .unwrap();
+        assert_eq!(base.version.as_deref(), Some("master"));
+        assert_eq!(base.size.as_deref(), Some("5.3 MB"));
+        assert_eq!(base.lang, None, "master 构建可能是日文原版，不能瞎标英文");
+        assert!(!entries.iter().any(|e| e.id.contains("evil")));
+    }
+
+    // 风险：同一个构建在 wiki 上大小写两份（eraOCG2 / eraocg2）时 id 相同，
+    // 去重若随手拿来一条，可能留下已停更的旧包。
+    #[test]
+    fn en_wiki_duplicate_id_keeps_the_newer_row() {
+        let html = r#"<table>
+          <tr><td><a href="/zips/eraPaS-master.zip">a</a></td><td>05.05.2020 10:00</td><td>100kB</td></tr>
+          <tr><td><a href="/zips/ERAPAS-master.ZIP">b</a></td><td>05.05.2024 10:00</td><td>200kB</td></tr>
+        </table>"#;
+        let entries = parse_en_wiki(html).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].updated_at.as_deref(), Some("2024-05-05"));
+        assert_eq!(entries[0].download_url.as_deref(), Some("https://wiki.eragames.rip/zips/ERAPAS-master.ZIP"));
+    }
+
+    // 风险：非法/过短文件名先做 `len - 4` 切片会在 debug 下下溢 panic，把整页目录抓取带崩；
+    // 大小写不同的 `-ENG-` 构建也会漏标英文。
+    #[test]
+    fn en_wiki_entry_rejects_short_names_without_panicking() {
+        for bad in ["", "a", "ab", "abc", "zip", ".zip"] {
+            assert!(en_wiki_entry(bad).is_none(), "{bad:?} 不该成条目");
+        }
+        let entry = en_wiki_entry("eratohoTW-ENG-dev.zip").expect("白名单内应成条目");
+        assert_eq!(entry.lang, Some(LangTag::En));
+    }
+
+    // 风险：`apply_lang` 用探测表把条目自带的语言提示清成 None，英文构建又变成无标签。
+    #[test]
+    fn apply_lang_keeps_static_hint_when_probe_misses() {
+        let mut entries = vec![CatalogEntryDto {
+            id: "en-no-probe".into(),
+            name: "英文构建".into(),
+            version: None,
+            author: None,
+            description: String::new(),
+            file_name: None,
+            size: None,
+            updated_at: None,
+            download_url: Some("https://example.invalid/a.zip".into()),
+            sha1: None,
+            commit_url: None,
+            parts: Vec::new(),
+            sources: Vec::new(),
+            game_id: None,
+            lang: Some(LangTag::En),
+            dev: None,
+            flags: Vec::new(),
+            dead_reason: None,
+        }];
+        apply_lang(&mut entries);
+        assert_eq!(entries[0].lang, Some(LangTag::En));
     }
 
     // 风险：旧的 catalog 缓存没有 `parts` 字段，反序列化失败会让清单整页打不开。

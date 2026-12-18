@@ -870,6 +870,7 @@ pub struct ResolvedLink { pub url: String, pub headers: Vec<(String, String)>, p
 4. **评价先审后发**：`pending` 不进入公开快照；编辑已公开评价必须退回 `pending`，旧正文立即从公开快照摘掉。
 5. **读侧零实时查库**：客户端只读 R2 上的聚合快照 + 本地缓存/本地待同步覆盖层；D1 只服务写入、审核与快照构建。
 6. **目录链路解耦**：反馈不阻塞口上目录读取；反馈接口失败时，目录继续可用，本地标签/草稿继续保留。
+7. **仅蛇版 eraTW**：口上目录与反馈只对蛇版 eraTW（`origin.json` 的 `entryId` 以 `eratw-snake-` 开头）开放；其它 era 游戏与蛇版共用 `eratw` 游戏定义，不看 `game_id`，界面整块不显示口上资源。
 
 ### 22.2 稳定 ID 与标签词表
 

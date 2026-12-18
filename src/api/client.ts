@@ -112,6 +112,9 @@ export const library = {
   /** 一键修复：缺字体换掉、字符画字体补齐、窗口夹回工作区。 */
   displayFix: (instanceId: string) =>
     call<DisplayFixDto>('launcher_instance_display_fix', { instanceId }),
+  /** 切换窗口模式：自适应窗口 / 全屏（按引擎写对应配置文件）。 */
+  windowSet: (instanceId: string, mode: 'adaptive' | 'fullscreen') =>
+    call<DisplayDto>('launcher_instance_window_set', { instanceId, mode }),
 };
 
 /* ----------------------- 系统运行时（.NET 等） ----------------------- */

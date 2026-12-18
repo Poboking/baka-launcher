@@ -1957,9 +1957,8 @@ function KoujouPanel({
     );
   }
 
-  if (loaded && !supported) {
-    return <p className="lib-no-res">{copy.unavailable}</p>;
-  }
+  // 口上资源只对蛇版 eraTW 开放：其它游戏整块不出现，不占一行「不支持」。
+  if (loaded && !supported) return null;
 
   return (
     <section className="lib-res-section" aria-label={copy.title}>

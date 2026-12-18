@@ -2402,6 +2402,50 @@ fn crash_exit_code_is_classified_as_crashed() {
     assert!(final_status.last_error.is_some(), "崩溃必须带人话解释");
 }
 
+/// 风险：自然退出只写清单、不发实例更新事件，前端库/详情/日志会一直停在启动前，
+/// 直到窗口重新聚焦才对回来；跑一次普通退出必须同时收到终态与更新广播。
+#[test]
+fn natural_exit_emits_instance_updated_after_terminal_process() {
+    let app = TestDir::new("natural-exit");
+    let witness = TestDir::new("natural-exit-witness");
+    let (host, events) = test_host(app.path());
+    make_launch_instance(&host, "id-clean", "exit-code", witness.path()).unwrap();
+    {
+        let mut instance = store::load_instance(&host.layout, "id-clean").unwrap();
+        instance
+            .executable
+            .env
+            .insert(EXIT_ENV.to_string(), "0".to_string());
+        store::save_instance(&host.layout, &instance).unwrap();
+    }
+    let _ = super::process::start_blocking(&host, "id-clean").unwrap();
+    let updated_after_terminal = || {
+        let sink = events.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(terminal) = sink.iter().rposition(|(event, payload)| {
+            event == super::EVENT_PROCESS
+                && payload["instanceId"] == "id-clean"
+                && payload["status"]["state"] == "exited"
+        }) else {
+            return false;
+        };
+        sink.iter().skip(terminal + 1).any(|(event, payload)| {
+            event == super::EVENT_INSTANCE
+                && payload["instanceId"] == "id-clean"
+                && payload["kind"] == "updated"
+        })
+    };
+    assert!(
+        wait_until(updated_after_terminal, Duration::from_secs(20)),
+        "自然退出后必须在终态事件之后广播实例更新"
+    );
+    let instance = store::load_instance(&host.layout, "id-clean").unwrap();
+    assert_eq!(instance.launch_count, 1);
+    assert_eq!(
+        instance.last_exit.as_ref().map(|exit| exit.reason.as_str()),
+        Some("clean")
+    );
+}
+
 /* ------------------------------- 实例复制 ------------------------------- */
 
 /// 风险：「重新准备」对好实例也放行，会把玩家手工放进 overlay 的文件抹掉。
@@ -3730,6 +3774,239 @@ fn install_from_sources_merges_and_commits() {
     let root = instance.game_root(&host.layout).unwrap();
     assert!(root.join("Emuera_LazyLoadingV3.0_x64.exe").is_file());
     assert!(root.join("resources").join("BGI.csv").is_file());
+}
+
+/// 按顺序为每个请求回固定状态：200 带 body，其它只回头。给来源失败路径用。
+fn serve_statuses(listener: std::net::TcpListener, replies: Vec<(u16, Vec<u8>)>) {
+    use std::io::{Read, Write};
+    for (status, bytes) in replies {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut buffer = [0u8; 4096];
+        let _ = socket.read(&mut buffer);
+        let header = if status == 200 {
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            )
+        } else {
+            format!("HTTP/1.1 {status} Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        };
+        socket.write_all(header.as_bytes()).unwrap();
+        if status == 200 {
+            socket.write_all(&bytes).unwrap();
+        }
+    }
+}
+
+fn http_source(
+    id: &str,
+    url: String,
+    into: Option<&str>,
+) -> crate::core::source::SourceRef {
+    crate::core::source::SourceRef {
+        schema_version: crate::core::source::SOURCE_SCHEMA_VERSION,
+        id: id.to_string(),
+        kind: crate::core::source::SourceKind::Http,
+        provider: "http".to_string(),
+        url,
+        passcode: None,
+        file_id: None,
+        sha1: None,
+        into: into.map(str::to_string),
+        label: None,
+        size: None,
+    }
+}
+
+fn sources_test_entry(
+    id: &str,
+    sources: Vec<crate::core::source::SourceRef>,
+    download_url: Option<String>,
+    sha1: Option<String>,
+) -> super::catalog::CatalogEntryDto {
+    super::catalog::CatalogEntryDto {
+        id: id.to_string(),
+        name: "来源失败路径测试".to_string(),
+        version: None,
+        author: None,
+        description: String::new(),
+        file_name: None,
+        size: None,
+        updated_at: None,
+        download_url,
+        sha1,
+        commit_url: None,
+        parts: Vec::new(),
+        sources,
+        game_id: None,
+        lang: None,
+        dev: None,
+        flags: Vec::new(),
+        dead_reason: None,
+    }
+}
+
+fn sources_test_profile() -> (
+    crate::engine::request::CreateInstanceRequest,
+    crate::engine::request::LaunchProfileDto,
+) {
+    let request = crate::engine::request::CreateInstanceRequest {
+        name: String::new(),
+        source_root: String::new(),
+        adapter_id: "eratw".to_string(),
+        game_id: "eratw".to_string(),
+        candidate_id: "eratw".to_string(),
+        isolation: "overlay".to_string(),
+        include_saves: false,
+        runtime_id: None,
+        locale: None,
+        encoding: None,
+        notes: None,
+    };
+    let profile = crate::engine::request::LaunchProfileDto {
+        candidate_id: "eratw".to_string(),
+        executable: crate::engine::request::ExecutableInputDto {
+            relative_path: "Emuera_LazyLoadingV3.0_x64.exe".to_string(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            window_mode: "auto".to_string(),
+        },
+        cwd_relative: ".".to_string(),
+        runtime: None,
+        locale: None,
+        encoding: None,
+        save_roots: Vec::new(),
+        content_roots: Vec::new(),
+        warnings: Vec::new(),
+    };
+    (request, profile)
+}
+
+fn wait_task_end(host: &Arc<LauncherHost>, task_id: &str) -> super::tasks::TaskDto {
+    let _ = wait_until(
+        || {
+            super::tasks::list(host)
+                .iter()
+                .any(|task| task.id == task_id && matches!(task.state.as_str(), "failed" | "succeeded"))
+        },
+        Duration::from_secs(20),
+    );
+    super::tasks::list(host)
+        .into_iter()
+        .find(|task| task.id == task_id)
+        .expect("任务必须留下终态记录")
+}
+
+// 风险：`sources[]` 全挂后没有退回公开直链兜底（DESIGN §20.5），本来能装的条目被网盘拖死。
+#[test]
+fn sources_fall_back_to_direct_url_when_netdisk_sources_fail() {
+    use sha1::{Digest, Sha1};
+    let app = TestDir::new("sources-fallback");
+    let (host, _events) = test_host(app.path());
+    host.layout.ensure_root().unwrap();
+
+    let zip = zip_with_game();
+    let mut hasher = Sha1::new();
+    hasher.update(&zip);
+    let sha1 = format!("{:x}", hasher.finalize());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || serve_statuses(listener, vec![(404, Vec::new()), (200, zip)]));
+
+    let entry = sources_test_entry(
+        "sources-fallback",
+        vec![http_source("dead", format!("http://{addr}/dead.zip"), None)],
+        Some(format!("http://{addr}/direct.zip")),
+        Some(sha1),
+    );
+    let (request, profile) = sources_test_profile();
+    let task = super::tasks::enqueue_install(&host, entry, request, profile, "stable".to_string());
+    let done = wait_task_end(&host, &task.id);
+    server.join().unwrap();
+    assert_eq!(done.state, "succeeded", "公开直链兜底必须接管：{:?}", done.error);
+    // 安装任务成功只代表包已落盘；实例要等 overlay 任务提交完才到 ready。
+    let ready = wait_until(
+        || {
+            store::load_registry(&host.layout)
+                .unwrap_or_default()
+                .instances
+                .first()
+                .map(|item| item.state == "ready")
+                .unwrap_or(false)
+        },
+        Duration::from_secs(20),
+    );
+    assert!(ready, "直链兜底安装没有推进到 ready");
+    let registry = store::load_registry(&host.layout).unwrap();
+    let instance = store::load_instance(&host.layout, &registry.instances[0].id).unwrap();
+    let root = instance.game_root(&host.layout).unwrap();
+    assert!(root.join("Emuera_LazyLoadingV3.0_x64.exe").is_file());
+}
+
+// 风险：一条来源 404、另一条只是 403/网络失败时，取第一条错误把条目判成死链 ——
+// 断网/限流的条目会被永久污名化，玩家再也看不到它。
+#[test]
+fn sources_non_gone_failure_outranks_gone_and_does_not_mark_dead() {
+    let app = TestDir::new("sources-not-dead");
+    let (host, _events) = test_host(app.path());
+    host.layout.ensure_root().unwrap();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server =
+        std::thread::spawn(move || serve_statuses(listener, vec![(404, Vec::new()), (403, Vec::new())]));
+
+    let entry = sources_test_entry(
+        "sources-not-dead",
+        vec![
+            http_source("primary", format!("http://{addr}/gone.zip"), None),
+            http_source("backup", format!("http://{addr}/forbidden.zip"), None),
+        ],
+        None,
+        None,
+    );
+    let (request, profile) = sources_test_profile();
+    let task = super::tasks::enqueue_install(&host, entry, request, profile, "stable".to_string());
+    let done = wait_task_end(&host, &task.id);
+    server.join().unwrap();
+    assert_eq!(done.state, "failed");
+    let error = done.error.expect("失败任务必须带错误");
+    assert_ne!(
+        error.code, "LAUNCHER_SOURCE_GONE",
+        "还有非死链失败时不能按死链回报"
+    );
+    let detail = error.detail.unwrap_or_default();
+    assert!(detail.contains("primary") && detail.contains("backup"), "详情要列出每条来源：{detail}");
+    let ledger = host.layout.root().join("catalog").join("dead.json");
+    assert!(!ledger.exists(), "非确定死链不许进死链台账");
+}
+
+// 风险：所有候选都 404 后既不报死链也不记台账，界面会劝玩家对一个永远 404 的条目反复重试。
+#[test]
+fn sources_all_gone_reports_dead_and_writes_ledger() {
+    let app = TestDir::new("sources-all-gone");
+    let (host, _events) = test_host(app.path());
+    host.layout.ensure_root().unwrap();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || serve_statuses(listener, vec![(404, Vec::new()), (404, Vec::new())]));
+
+    let entry = sources_test_entry(
+        "sources-all-gone",
+        vec![http_source("primary", format!("http://{addr}/gone.zip"), None)],
+        Some(format!("http://{addr}/also-gone.zip")),
+        None,
+    );
+    let (request, profile) = sources_test_profile();
+    let task = super::tasks::enqueue_install(&host, entry, request, profile, "stable".to_string());
+    let done = wait_task_end(&host, &task.id);
+    server.join().unwrap();
+    assert_eq!(done.state, "failed");
+    assert_eq!(done.error.unwrap().code, "LAUNCHER_SOURCE_GONE");
+    let ledger = host.layout.root().join("catalog").join("dead.json");
+    let content = std::fs::read_to_string(&ledger).expect("死链台账必须写出");
+    assert!(content.contains("sources-all-gone"), "{content}");
 }
 
 /// 风险：注入兜底引擎时把游戏自带的引擎换掉 —— `EraSQN.exe` / `eraQueenA+.exe` 这类

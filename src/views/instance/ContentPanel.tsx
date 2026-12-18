@@ -3,7 +3,7 @@
  *
  * 冲突决议只在计划里出现；默认 `abort`，玩家点「覆盖冲突并安装」才给 `overwrite`/`replace`。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { content as contentApi, pick, workshop as shopApi } from '../../api/client';
 import type {
   ContentIssue,
@@ -23,11 +23,14 @@ export default function ContentPanel({
   instanceId,
   revision,
   running,
+  fileBusy,
   onOpenLibrary,
 }: {
   instanceId: string;
   revision: string;
   running: boolean;
+  /** 同一实例上另有任务在写文件（修复/复制/切版本/移除）：内容变更必须等它结束。 */
+  fileBusy: boolean;
   onOpenLibrary?: () => void;
 }) {
   const [packs, setPacks] = useState<InstalledContent[] | null>(null);
@@ -36,21 +39,25 @@ export default function ContentPanel({
   const [issues, setIssues] = useState<ContentIssue[] | null>(null);
   const [plan, setPlan] = useState<ContentPlan | null>(null);
   const [busy, setBusy] = useState(false);
+  const loadSeq = useRef(0);
   const ask = useAsk();
   // 锁里只留了源 id；玩家认得的是源名，取不到就退回 id。
   const [sourceNames, setSourceNames] = useState<Record<string, string>>({});
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const [list, locked] = await Promise.all([
         contentApi.list(instanceId),
         shopApi.lock(instanceId).catch(() => null),
       ]);
+      if (seq !== loadSeq.current) return;
       setPacks(list);
       setLoadFailed(false);
       setIssues(null);
       setLock(locked?.packages ?? []);
     } catch {
+      if (seq !== loadSeq.current) return;
       // 这一页自己写着「内容包读不出来」并给着重试；不再弹第二张失败卡。
       // 读失败不能退化成「没有内容包」：玩家会以为自己的包被删了。
       setPacks(null);
@@ -71,7 +78,10 @@ export default function ContentPanel({
       .catch(() => setSourceNames({}));
   }, []);
 
+  const blocked = busy || running || fileBusy;
+
   const install = async () => {
+    if (blocked) return;
     try {
       const archive = await pick.archive(copy.dialog.pickArchiveTitle);
       if (!archive) return;
@@ -90,7 +100,7 @@ export default function ContentPanel({
    * 每一条冲突显式写出来——skip 也是决定。
    */
   const apply = async (mode: 'skip' | 'overwrite') => {
-    if (!plan) return;
+    if (!plan || blocked) return;
     setBusy(true);
     try {
       const resolutions = plan.conflicts.map((conflict) => ({
@@ -115,6 +125,7 @@ export default function ContentPanel({
   };
 
   const toggle = async (pack: InstalledContent) => {
+    if (blocked) return;
     setBusy(true);
     try {
       await contentApi.setEnabled(instanceId, pack.manifest.id, !pack.enabled);
@@ -128,7 +139,7 @@ export default function ContentPanel({
   };
 
   const move = async (index: number, delta: number) => {
-    if (!packs) return;
+    if (!packs || blocked) return;
     const ordered = [...packs].sort((a, b) => a.order - b.order);
     const target = index + delta;
     if (target < 0 || target >= ordered.length) return;
@@ -146,6 +157,7 @@ export default function ContentPanel({
   };
 
   const uninstall = async (pack: InstalledContent) => {
+    if (blocked) return;
     if (
       !(await ask.confirm(f(contentCopy.confirmUninstall, { name: pack.manifest.name }), {
         danger: true,
@@ -166,6 +178,7 @@ export default function ContentPanel({
   };
 
   const diagnose = async () => {
+    if (blocked) return;
     setBusy(true);
     try {
       const result = await contentApi.diagnose(instanceId);
@@ -191,11 +204,11 @@ export default function ContentPanel({
   return (
     <div className="stack">
       <div className="toolbar">
-        <button className="button primary" onClick={() => void install()} disabled={busy || running}>
+        <button className="button primary" onClick={() => void install()} disabled={blocked}>
           {copy.actions.installPack}
         </button>
         {issueTotal > 0 && (
-          <button className="button ghost" onClick={() => void diagnose()} disabled={busy}>
+          <button className="button ghost" onClick={() => void diagnose()} disabled={blocked}>
             {copy.actions.diagnose}
           </button>
         )}
@@ -208,6 +221,7 @@ export default function ContentPanel({
         )}
         {/* 跑着的时候装包会撞上被占用的文件：先说明，再让按钮自己灰着。 */}
         {running && <span className="muted">{detailCopy.stopFirst}</span>}
+        {!running && fileBusy && <span className="muted">{detailCopy.busyWait}</span>}
       </div>
       <p className="install-note">{contentCopy.subtitle}</p>
 
@@ -278,7 +292,7 @@ export default function ContentPanel({
                 <button
                   className="button tiny"
                   onClick={() => void move(index, -1)}
-                  disabled={busy || running || index === 0}
+                  disabled={blocked || index === 0}
                   aria-label={copy.actions.moveUp}
                 >
                   ↑
@@ -286,7 +300,7 @@ export default function ContentPanel({
                 <button
                   className="button tiny"
                   onClick={() => void move(index, 1)}
-                  disabled={busy || running || index === ordered.length - 1}
+                  disabled={blocked || index === ordered.length - 1}
                   aria-label={copy.actions.moveDown}
                 >
                   ↓
@@ -294,14 +308,14 @@ export default function ContentPanel({
                 <button
                   className="button tiny"
                   onClick={() => void toggle(pack)}
-                  disabled={busy || running}
+                  disabled={blocked}
                 >
                   {pack.enabled ? copy.actions.disable : copy.actions.enable}
                 </button>
                 <button
                   className="button tiny danger"
                   onClick={() => void uninstall(pack)}
-                  disabled={busy || running}
+                  disabled={blocked}
                 >
                   {copy.actions.uninstall}
                 </button>
@@ -324,7 +338,9 @@ export default function ContentPanel({
         <Modal
           wide
           label={f(contentCopy.planTitle, { name: plan.manifest.name || plan.manifest.id })}
-          onClose={() => setPlan(null)}
+          onClose={() => {
+            if (!blocked) setPlan(null);
+          }}
         >
           <h2>{f(contentCopy.planTitle, { name: plan.manifest.name || plan.manifest.id })}</h2>
           <div className="plan">
@@ -386,14 +402,14 @@ export default function ContentPanel({
                 <button
                   className="button primary"
                   onClick={() => void apply('skip')}
-                  disabled={busy || running || plan.missingRequirements.length > 0}
+                  disabled={blocked || plan.missingRequirements.length > 0}
                 >
                   {contentCopy.applySkip}
                 </button>
                 <button
                   className="button danger"
                   onClick={() => void apply('overwrite')}
-                  disabled={busy || running || plan.missingRequirements.length > 0}
+                  disabled={blocked || plan.missingRequirements.length > 0}
                 >
                   {contentCopy.applyOverwrite}
                 </button>
@@ -402,12 +418,16 @@ export default function ContentPanel({
               <button
                 className="button primary"
                 onClick={() => void apply('skip')}
-                disabled={busy || running || plan.missingRequirements.length > 0}
+                disabled={blocked || plan.missingRequirements.length > 0}
               >
                 {contentCopy.apply}
               </button>
             )}
-            <button className="button ghost" onClick={() => setPlan(null)}>
+            <button
+              className="button ghost"
+              onClick={() => setPlan(null)}
+              disabled={busy}
+            >
               {copy.actions.cancel}
             </button>
           </div>

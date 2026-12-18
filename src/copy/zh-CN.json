@@ -451,6 +451,8 @@
     },
     "updated": "更新于 {time}",
     "variants": "{count} 个版本",
+    "netdiskPill": "网盘",
+    "netdiskTip": "网盘来源：{providers}",
     "more": "展开",
     "less": "收起",
     "pickHint": "选择一个版本，然后点击「开始安装」。",

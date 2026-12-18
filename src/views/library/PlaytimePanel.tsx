@@ -24,7 +24,9 @@ function PlaytimePanel({
   const [sessions, setSessions] = useState<LogSession[] | null>(null);
   const [failed, setFailed] = useState(false);
   // 折叠时连计时器都不订：隐藏的统计面板不该跟着 10 秒一跳重渲染。
-  const now = useNow(open && running && Boolean(status?.startedAt));
+  // 展开时必须持续拿到真实当前时间（不只在运行中）：否则启动前的会话会被旧
+  // `now` 夹掉或算成负数。`open` 一变为 true 就先同步一次真实时间。
+  const now = useNow(open);
 
   const load = useCallback(async () => {
     setFailed(false);

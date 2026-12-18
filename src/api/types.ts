@@ -864,13 +864,23 @@ export interface WindowSize {
   height: number;
 }
 
+export type DisplayEngine = 'emuera' | 'era-electron' | 'unsupported';
+export type WindowMode = 'custom' | 'adaptive' | 'fullscreen';
+
+export interface WindowLocks {
+  width: boolean;
+  height: boolean;
+  maximize: boolean;
+}
+
 /**
- * 一个实例当前生效的显示设置（读自游戏根的 `emuera.config`）。
+ * 一个实例当前生效的显示设置（Emuera 读 `emuera.config`，EraElectron 读 `game/ere.config.json`）。
  *
  * 这些键改坏了不报错，只表现为"字全是方块"或"窗口开到屏幕外"，
  * 所以前端必须拿到读数与判定结果，而不是让玩家自己去找配置文件。
  */
 export interface DisplayDto {
+  engine: DisplayEngine;
   /** 配置文件在不在。不在时下面全是 null。 */
   configPresent: boolean;
   font: string | null;
@@ -885,6 +895,14 @@ export interface DisplayDto {
   aaFont: boolean;
   /** 窗口超出工作区时会被夹到的尺寸；不越界就是 null。 */
   fittedWindow: WindowSize | null;
+  /** 配置里是否启用了启动全屏（Emuera 最大化 / EraElectron autoMax）。 */
+  maximized: boolean;
+  /** 按当前屏幕工作区算出的自适应窗口尺寸；拿不到屏幕时 null。 */
+  adaptiveWindow: WindowSize | null;
+  /** 当前配置对应的窗口模式。 */
+  windowMode: WindowMode;
+  /** 游戏强制配置锁住的窗口键；锁住后写入不会生效。 */
+  windowLocks: WindowLocks;
 }
 
 /** 一键修复动了哪几样（`font` / `aaFont` / `window`）。 */
