@@ -157,7 +157,12 @@ pub fn sha1_file(path: &Path) -> LauncherResult<String> {
 
 fn quarantine(part: &Path) -> PathBuf {
     let bad = part.with_extension("bad");
-    let _ = std::fs::rename(part, &bad);
+    // Windows 的 rename 不会覆盖已存在的 `.bad`：先清掉旧隔离文件，避免新的坏包
+    // 继续留在 `.part` 上被下一次尝试当作完好数据重新采纳。
+    let _ = std::fs::remove_file(&bad);
+    if std::fs::rename(part, &bad).is_err() {
+        let _ = std::fs::remove_file(part);
+    }
     let _ = std::fs::remove_file(meta_path(part));
     bad
 }
@@ -167,6 +172,15 @@ fn clear_segments(part: &Path) {
     for index in 0..MAX_TUNED_SEGMENTS {
         let _ = std::fs::remove_file(segment_path(part, index));
     }
+}
+
+/// 源内容变化或断点失效：把段文件、断点信封一起清掉，下一次尝试必须从零重新协商，
+/// 否则旧 `total`/`end` 会让每次重试都撞上同一个总长不符/416 死循环。
+fn reset_resume(part: &Path, meta_file: &Path, meta: &mut ResumeMeta) {
+    clear_segments(part);
+    let _ = std::fs::remove_file(meta_file);
+    *meta = ResumeMeta::default();
+    meta.schema = META_SCHEMA;
 }
 
 /// 404 / 410 = 上游把包删了：重试永远不会成功，单列一档让界面能标「已失效」。
@@ -234,7 +248,7 @@ pub(crate) async fn read_bounded_bytes(
         return Err(BoundedReadError::Status(status));
     }
     if let Some(length) = response.content_length() {
-        if length as usize > limit {
+        if length > limit as u64 {
             return Err(BoundedReadError::Limit {
                 declared: Some(length),
                 received: 0,
@@ -285,6 +299,8 @@ impl AttemptFailure {
 enum FetchError {
     Failure(AttemptFailure),
     RangeIgnored,
+    /// 响应显示源文件总长/区间已变化：清断点后整轮重来，不能拿旧区间继续重试。
+    SourceChanged,
 }
 
 /// 弱网重试上限（含首次）：4 次足够跨过一次镜像抖动，又不让玩家干等。
@@ -385,6 +401,12 @@ impl<'a> ProgressSink<'a> {
     }
 
     fn set_total(&self, total: u64) {
+        self.total.store(total, Ordering::Relaxed);
+    }
+
+    /// 丢弃已下载字节重新开始时，进度也必须回到 0，否则 resumed_from 会和新下载量叠加。
+    fn reset(&self, total: u64) {
+        self.done.store(0, Ordering::Relaxed);
         self.total.store(total, Ordering::Relaxed);
     }
 
@@ -520,7 +542,7 @@ async fn fetch_segment(
     index: usize,
     segment: &Segment,
     from: u64,
-    etag: Option<&str>,
+    validator: Option<&str>,
     expect_total: Option<u64>,
     sink: &ProgressSink<'_>,
     cancel: &AtomicBool,
@@ -538,8 +560,8 @@ async fn fetch_segment(
         .map_err(|err| FetchError::Failure(AttemptFailure::fatal(err)))?;
     request = request.header(reqwest::header::RANGE, format!("bytes={from}-{end}"));
     if from > segment.start {
-        if let Some(etag) = etag {
-            request = request.header(reqwest::header::IF_RANGE, etag);
+        if let Some(validator) = validator {
+            request = request.header(reqwest::header::IF_RANGE, validator);
         }
     }
     let response = request.send().await.map_err(|err| {
@@ -566,9 +588,7 @@ async fn fetch_segment(
             }
             if let (Some(expected), Some(actual)) = (expect_total, total) {
                 if expected != actual {
-                    return Err(FetchError::Failure(AttemptFailure::transient(
-                        internal("安装包在下载过程中变化了").with_retryable(true),
-                    )));
+                    return Err(FetchError::SourceChanged);
                 }
             }
             let path = segment_path(part, index);
@@ -578,6 +598,8 @@ async fn fetch_segment(
         }
         // 源不认 Range：整包从 0 开始发过来，这一段拿不到自己要的区间。
         reqwest::StatusCode::OK => Err(FetchError::RangeIgnored),
+        // 尾段续传的起点已越过新文件末尾：说明源在下载期间变短/换包了，清断点重来。
+        reqwest::StatusCode::RANGE_NOT_SATISFIABLE if from > 0 => Err(FetchError::SourceChanged),
         status => Err(FetchError::Failure(classify_status(url, status))),
     }
 }
@@ -648,8 +670,18 @@ fn assemble(part: &Path, segments: &[Segment]) -> LauncherResult<()> {
         }
     }
     if segments.len() == 1 {
+        let segment = segment_path(part, 0);
+        let handle = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&segment)
+            .map_err(|err| crate::core::error::io_failure("打开分段文件", &segment, &err))?;
+        handle
+            .sync_all()
+            .map_err(|err| crate::core::error::io_failure("同步分段文件", &segment, &err))?;
+        drop(handle);
         let _ = std::fs::remove_file(part);
-        std::fs::rename(segment_path(part, 0), part)
+        std::fs::rename(&segment, part)
             .map_err(|err| crate::core::error::io_failure("提交下载文件", part, &err))?;
         return Ok(());
     }
@@ -664,6 +696,8 @@ fn assemble(part: &Path, segments: &[Segment]) -> LauncherResult<()> {
     }
     std::io::Write::flush(&mut out)
         .map_err(|err| crate::core::error::io_failure("刷新下载文件", part, &err))?;
+    out.sync_all()
+        .map_err(|err| crate::core::error::io_failure("同步下载文件", part, &err))?;
     drop(out);
     clear_segments(part);
     Ok(())
@@ -829,7 +863,7 @@ async fn attempt_download(
         .enumerate()
         .map(|(index, segment)| segment_present(&segment_path(&part, index), segment.len()))
         .collect();
-    let resumed_from: u64 = present.iter().sum();
+    let mut resumed_from: u64 = present.iter().sum();
 
     let sink = ProgressSink::new(meta.total.unwrap_or(0), progress);
     if resumed_from > 0 {
@@ -866,8 +900,12 @@ async fn attempt_download(
             request = request.header(reqwest::header::RANGE, range);
         }
         if from > meta.segments[head_index].start {
-            if let Some(etag) = meta.etag.as_deref() {
-                request = request.header(reqwest::header::IF_RANGE, etag);
+            if let Some(validator) = meta
+                .etag
+                .as_deref()
+                .or(meta.last_modified.as_deref())
+            {
+                request = request.header(reqwest::header::IF_RANGE, validator);
             }
         }
 
@@ -901,7 +939,7 @@ async fn attempt_download(
             }
             if let (Some(expected), Some(actual)) = (meta.total, total) {
                 if expected != actual {
-                    clear_segments(&part);
+                    reset_resume(&part, &meta_file, &mut meta);
                     return Err(AttemptFailure::transient(
                         internal("安装包在下载过程中变化了").with_retryable(true),
                     ));
@@ -929,7 +967,7 @@ async fn attempt_download(
                 meta.single_stream = true;
             }
             clear_segments(&part);
-            let total = response.content_length().or(meta.total);
+            let total = response.content_length();
             meta.total = total;
             meta.segments = vec![Segment {
                 start: 0,
@@ -947,10 +985,12 @@ async fn attempt_download(
                 .map(str::to_string);
             present = vec![0];
             served = 0;
+            resumed_from = 0;
+            sink.reset(total.unwrap_or(0));
         } else if status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE
             && meta.segments[head_index].start + present[head_index] > 0
         {
-            clear_segments(&part);
+            reset_resume(&part, &meta_file, &mut meta);
             return Err(AttemptFailure::transient(
                 internal("断点已失效，已重新开始").with_retryable(true),
             ));
@@ -1014,7 +1054,10 @@ async fn attempt_download(
 
         // 快照：下面要在并发里读段表，而失败分支会改 `meta.segments`。
         let head_path = segment_path(&part, served);
-        let etag = meta.etag.clone();
+        let validator = meta
+            .etag
+            .clone()
+            .or_else(|| meta.last_modified.clone());
         let total = meta.total;
         let segments = meta.segments.clone();
 
@@ -1045,7 +1088,7 @@ async fn attempt_download(
                 index,
                 segment,
                 from,
-                etag.as_deref(),
+                validator.as_deref(),
                 total,
                 &sink,
                 cancel,
@@ -1062,14 +1105,25 @@ async fn attempt_download(
                     abort.store(true, Ordering::SeqCst);
                     while running.next().await.is_some() {}
                     clear_segments(&part);
+                    meta = ResumeMeta::default();
+                    meta.schema = META_SCHEMA;
                     meta.single_stream = true;
+                    // 旧 total/etag 属于可能已经换掉的响应；清空后下一轮发无 Range 原始 GET。
                     meta.segments = vec![Segment {
                         start: 0,
-                        end: meta.total.map(|total| total.saturating_sub(1)),
+                        end: None,
                     }];
                     write_meta(&meta_file, &meta).map_err(AttemptFailure::fatal)?;
                     return Err(AttemptFailure::transient(
                         internal("源不支持分段，已改为单流").with_retryable(true),
+                    ));
+                }
+                Err(FetchError::SourceChanged) => {
+                    abort.store(true, Ordering::SeqCst);
+                    while running.next().await.is_some() {}
+                    reset_resume(&part, &meta_file, &mut meta);
+                    return Err(AttemptFailure::transient(
+                        internal("安装包在下载过程中变化了").with_retryable(true),
                     ));
                 }
                 Err(FetchError::Failure(failure)) => {
@@ -1997,6 +2051,75 @@ mod tests {
 
         assert_eq!(err.code, "LAUNCHER_TASK_CANCELLED");
         assert!(!dest.exists(), "取消不能留下目标文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：源在续传期间换包（总长变化），旧的 total/end 如果不随断点信封清掉，
+    /// 后续重试每次都撞同一个总长不符，4 次后整单失败，玩家永远下不到新包。
+    #[tokio::test]
+    async fn changed_source_total_resets_resume_and_downloads_fresh() {
+        let dir = temp_dir("changed-total");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let digest = sha1(&body);
+        let part = dest.with_extension("part");
+        std::fs::write(segment_path(&part, 0), vec![b'x'; 100]).unwrap();
+        let stale = ResumeMeta {
+            schema: META_SCHEMA,
+            etag: Some("\"old\"".to_string()),
+            last_modified: None,
+            total: Some(1000),
+            segments: vec![Segment {
+                start: 0,
+                end: Some(999),
+            }],
+            single_stream: false,
+        };
+        std::fs::write(meta_path(&part), serde_json::to_vec(&stale).unwrap()).unwrap();
+        let server = RangeServer::start(body.clone(), true, true);
+
+        let report = download(
+            &client(),
+            &format!("http://{}/eraTW.zip", server.addr),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.bytes, body.len() as u64);
+        assert_eq!(report.resumed_from, 0);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let requests = server.requests();
+        assert!(
+            requests.len() >= 2,
+            "第一轮撞总长不符后必须重开一轮：{requests:?}"
+        );
+        assert!(
+            !requests[1].to_ascii_lowercase().contains("range:"),
+            "清掉断点后第二轮必须无 Range 从零请求：{}",
+            requests[1]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：`.bad` 已存在时 Windows rename 失败，坏包留在 `.part` 被下一轮重新采纳，永远校验失败。
+    #[test]
+    fn quarantine_replaces_existing_bad_file_and_removes_part() {
+        let dir = temp_dir("quarantine");
+        let dest = dir.join("eraTW.zip");
+        let part = dest.with_extension("part");
+        let bad = part.with_extension("bad");
+        std::fs::write(&part, b"new-bad").unwrap();
+        std::fs::write(&bad, b"old-bad").unwrap();
+
+        let isolated = quarantine(&part);
+
+        assert_eq!(isolated, bad);
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(&bad).unwrap(), b"new-bad");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

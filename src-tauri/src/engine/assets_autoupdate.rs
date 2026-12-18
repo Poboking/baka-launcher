@@ -159,7 +159,8 @@ pub async fn run_check(
 
     // 1) 持久化节流：TTL 内不联网。
     if state.last_checked_at > 0
-        && now_ms.saturating_sub(state.last_checked_at) < CHECK_TTL_MS
+        && now_ms >= state.last_checked_at
+        && now_ms - state.last_checked_at < CHECK_TTL_MS
     {
         return CheckOutcome::SkippedFresh;
     }
@@ -184,8 +185,8 @@ pub async fn run_check(
         }
     };
 
-    // 3) 拉指针（含镜像回退）。
-    let pointer = match fetch_pointer(client, pointer_url).await {
+    // 3) 拉指针（默认地址先按正式版 tag 钉死发现，避免被同仓非版本 Release 顶走；含镜像回退）。
+    let (pointer, resolved_pointer_url) = match fetch_pointer(client, pointer_url).await {
         Ok(pointer) => pointer,
         Err(err) => {
             record_failure(&assets_dir, &mut state, now_ms, None, &err.code, &err.message);
@@ -223,7 +224,23 @@ pub async fn run_check(
         );
         return CheckOutcome::Failed;
     }
-    let package_url = match resolve_package_url(pointer_url, &pointer.url) {
+    if let Some(sha) = pointer.sha256.as_deref() {
+        let sha = sha.trim();
+        if sha.len() != 64 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            let err = LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源指针校验和非法")
+                .detail(sha.to_string());
+            record_failure(
+                &assets_dir,
+                &mut state,
+                now_ms,
+                Some(&pointer.version),
+                &err.code,
+                &err.message,
+            );
+            return CheckOutcome::Failed;
+        }
+    }
+    let package_url = match resolve_package_url(&resolved_pointer_url, &pointer.url) {
         Ok(url) if is_http_url(&url) => url,
         Ok(url) => {
             let err = LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源包地址必须是 http(s)")
@@ -267,6 +284,8 @@ pub async fn run_check(
     if let Some(current) = current_version.as_deref() {
         if version_cmp(&pointer.version, current) == Some(std::cmp::Ordering::Less) {
             state.last_checked_at = now_ms;
+            state.last_error_code = None;
+            state.last_error_at = None;
             save_state(&assets_dir, &state);
             crate::blog!(
                 "[assets-auto] 远端版本 {} 低于当前 {}，跳过",
@@ -319,8 +338,13 @@ pub async fn run_check(
         return CheckOutcome::Failed;
     }
 
-    // 7) 复用接收端安装：验签 + 清单 + 落版本目录 + 原子切 current.json。
-    let report = match assets::install_package(data_root, &zip_path, &keys) {
+    // 7) 复用接收端安装：验签 + 版本约束 + 清单 + 落版本目录 + 原子切 current.json。
+    let report = match assets::install_package_for_version(
+        data_root,
+        &zip_path,
+        &keys,
+        &pointer.version,
+    ) {
         Ok(report) => report,
         Err(err) => {
             record_failure(
@@ -354,39 +378,93 @@ pub async fn run_check(
 
 /* ------------------------------- 网络 ------------------------------- */
 
-async fn fetch_pointer(client: &reqwest::Client, pointer_url: &str) -> LauncherResult<WebAssetsPointer> {
-    let mut last_error = String::new();
-    for url in candidate_urls(pointer_url) {
-        // 指针只含版本/包地址/哈希，流式累计 64 KiB 即中止，不先整包缓冲。
-        match crate::engine::download::read_bounded_bytes(
-            client,
-            &url,
-            MAX_POINTER_BYTES as usize,
-            Some(POINTER_TIMEOUT),
-        )
-        .await
-        {
-            Ok(bytes) => {
-                let pointer: WebAssetsPointer = serde_json::from_slice(&bytes).map_err(|err| {
-                    LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源指针无法解析")
-                        .detail(err.to_string())
-                })?;
-                return Ok(pointer);
+async fn fetch_pointer(
+    client: &reqwest::Client,
+    pointer_url: &str,
+) -> LauncherResult<(WebAssetsPointer, String)> {
+    if pointer_url == DEFAULT_POINTER_URL {
+        let tags = crate::engine::update::discover_release_tags(client).await;
+        if !tags.is_empty() {
+            let mut urls = Vec::new();
+            for tag in tags.iter().take(3) {
+                let pinned =
+                    crate::engine::update::release_asset_url_for_tag(tag, "latest-web.json");
+                urls.extend(candidate_urls(&pinned));
             }
-            Err(crate::engine::download::BoundedReadError::Limit { .. }) => {
-                // 超限是响应体本身畸形，与旧行为一致立即失败，不换镜像重试。
-                return Err(LauncherErrorDto::new(
-                    ErrorCode::ArchiveLimit,
-                    "资源指针过大",
-                ));
-            }
-            Err(err) => {
-                last_error = err.to_string();
+            if let Ok(hit) = race_pointer(client, urls).await {
+                return Ok(hit);
             }
         }
     }
-    Err(LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败")
-        .detail(last_error))
+    race_pointer(client, candidate_urls(pointer_url)).await
+}
+
+async fn race_pointer(
+    client: &reqwest::Client,
+    urls: Vec<String>,
+) -> LauncherResult<(WebAssetsPointer, String)> {
+    use std::future::Future;
+    use std::pin::Pin;
+    type PointerFuture<'a> =
+        Pin<Box<dyn Future<Output = LauncherResult<(WebAssetsPointer, String)>> + Send + 'a>>;
+    let mut futures: Vec<PointerFuture<'_>> = Vec::with_capacity(urls.len());
+    for url in urls {
+        let client = client.clone();
+        futures.push(Box::pin(async move {
+            let pointer = fetch_pointer_one(&client, &url).await?;
+            Ok((pointer, url))
+        }));
+    }
+    if futures.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::Internal,
+            "没有可用的资源指针地址",
+        ));
+    }
+    match tokio::time::timeout(
+        POINTER_TIMEOUT,
+        futures_util::future::select_ok(futures),
+    )
+    .await
+    {
+        Ok(Ok((hit, _remaining))) => Ok(hit),
+        Ok(Err(err)) if err.code == ErrorCode::ArchiveLimit.as_str() => Err(err),
+        Ok(Err(err)) => Err(LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败")
+            .detail(format!("{}：{}", err.code, err.message))),
+        Err(_) => Err(LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败")
+            .detail("请求超时")),
+    }
+}
+
+async fn fetch_pointer_one(
+    client: &reqwest::Client,
+    url: &str,
+) -> LauncherResult<WebAssetsPointer> {
+    // 指针只含版本/包地址/哈希，流式累计 64 KiB 即中止，不先整包缓冲。
+    let bytes = match crate::engine::download::read_bounded_bytes(
+        client,
+        url,
+        MAX_POINTER_BYTES as usize,
+        Some(POINTER_TIMEOUT),
+    )
+    .await
+    {
+        Ok(bytes) => bytes,
+        Err(crate::engine::download::BoundedReadError::Limit { .. }) => {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ArchiveLimit,
+                "资源指针过大",
+            ));
+        }
+        Err(err) => {
+            return Err(LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败")
+                .detail(err.to_string()));
+        }
+    };
+    serde_json::from_slice(&bytes).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源指针无法解析")
+            .detail(err.to_string())
+    })
 }
 
 async fn download_package(
@@ -489,33 +567,51 @@ fn candidate_urls(url: &str) -> Vec<String> {
 }
 
 fn is_github_host(url: &str) -> bool {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .unwrap_or(url);
-    let host = rest.split('/').next().unwrap_or("").to_ascii_lowercase();
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let host = host.to_ascii_lowercase();
     host == "github.com" || host.ends_with(".githubusercontent.com")
 }
 
 fn is_http_url(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://")
+    reqwest::Url::parse(url).ok().is_some_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+    })
 }
 
 /// 把指针里的包地址解析成绝对 URL：绝对地址原样；`/path` 拼 origin；相对路径拼指针目录。
 fn resolve_package_url(pointer_url: &str, package_url: &str) -> LauncherResult<String> {
     let package_url = package_url.trim();
-    if package_url.starts_with("http://") || package_url.starts_with("https://") {
-        return Ok(package_url.to_string());
+    if package_url.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::ArchiveInvalid,
+            "资源包地址为空",
+        ));
     }
-    if package_url.starts_with('/') {
-        let scheme_end = pointer_url.find("://").map(|i| i + 3).unwrap_or(0);
-        let rest = &pointer_url[scheme_end..];
-        let host_end = rest.find('/').unwrap_or(rest.len());
-        let origin = &pointer_url[..scheme_end + host_end];
-        return Ok(format!("{origin}{package_url}"));
+    let absolute = if package_url.starts_with("http://") || package_url.starts_with("https://") {
+        reqwest::Url::parse(package_url)
+    } else {
+        reqwest::Url::parse(pointer_url)
+            .and_then(|base| base.join(package_url))
     }
-    let base = pointer_url.rsplit_once('/').map(|(base, _)| base).unwrap_or("");
-    Ok(format!("{base}/{package_url}"))
+    .map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源包地址非法").detail(err.to_string())
+    })?;
+    if !matches!(absolute.scheme(), "http" | "https") || absolute.host_str().is_none() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::ArchiveInvalid,
+            "资源包地址必须是 http(s)",
+        )
+        .detail(absolute.to_string()));
+    }
+    Ok(absolute.to_string())
 }
 
 /// 纯数字点分版本比较；任一形态不可解析返回 `None`（不阻断非 semver 版本的安装）。
@@ -527,7 +623,21 @@ fn version_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
             .collect::<Option<Vec<_>>>()?;
         if parts.is_empty() { None } else { Some(parts) }
     }
-    Some(parse(a)?.cmp(&parse(b)?))
+    let left = parse(a)?;
+    let right = parse(b)?;
+    let width = left.len().max(right.len());
+    for index in 0..width {
+        match left
+            .get(index)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&right.get(index).copied().unwrap_or(0))
+        {
+            std::cmp::Ordering::Equal => continue,
+            ordering => return Some(ordering),
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
 }
 
 /* ------------------------------- 持久化台账 ------------------------------- */

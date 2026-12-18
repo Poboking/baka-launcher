@@ -97,8 +97,8 @@ fn write_state(layout: &LauncherLayout, state: &WorkshopUpdatesStateDto) -> Laun
 
 /// 缓存是否仍在 TTL 内。`now_ms` 由调用方注入，判定不依赖真实时钟（测试可钉边界）。
 fn cache_is_fresh(checked_at: u64, now_ms: u128) -> bool {
-    let age = now_ms.saturating_sub(u128::from(checked_at));
-    age < u128::from(CHECK_TTL_MS)
+    now_ms >= u128::from(checked_at)
+        && now_ms - u128::from(checked_at) < u128::from(CHECK_TTL_MS)
 }
 
 /// 要不要联网重查：`force` 跳过 TTL；无结论或结论过期才刷新。
@@ -307,6 +307,7 @@ pub(crate) async fn check_all(
     }
 
     let source_ids = installed_source_ids(layout)?;
+    let mut refreshable = 0usize;
     let mut failures = 0usize;
     for source_id in &source_ids {
         let source = match source::get(layout, source_id) {
@@ -317,14 +318,16 @@ pub(crate) async fn check_all(
                 continue;
             }
         };
+        refreshable += 1;
         if let Err(err) = refresh_source(layout, &source).await {
             failures += 1;
             eprintln!("[workshop-updates] 源 {source_id} 刷新失败：{}", err.message);
         }
     }
 
-    let attempted = source_ids.len();
-    if attempted > 0 && failures == attempted {
+    // 只按仍然存在的源判「全部失败」：锁里残留的已删除源不能把全失败稀释成成功，
+    // 否则会把旧缓存结论误标成新鲜并推进 checkedAt。
+    if refreshable > 0 && failures == refreshable {
         let state = persist_failure(layout, old.as_ref(), now_ms)?;
         emit_updates_event(&emit, &state);
         return Ok(state);

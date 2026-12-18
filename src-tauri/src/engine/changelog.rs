@@ -132,7 +132,8 @@ fn read_cache(layout: &LauncherLayout, source: &Source, now_ms: u64) -> Option<C
     let fresh = file.schema_version == SCHEMA_VERSION
         && file.branch == source.branch
         && file.repo == source.repo
-        && now_ms.saturating_sub(file.cached_at) < CACHE_TTL_MS;
+        && now_ms >= file.cached_at
+        && now_ms - file.cached_at < CACHE_TTL_MS;
     fresh.then_some(file)
 }
 
@@ -156,7 +157,7 @@ fn write_cache(layout: &LauncherLayout, source: &Source, commits: Vec<ChangelogI
     let Ok(bytes) = serde_json::to_vec_pretty(&file) else {
         return;
     };
-    let _ = std::fs::write(path, bytes);
+    let _ = super::store::atomic_write(&path, &bytes);
 }
 
 /// GitLab `repository/commits` 的一条（只取用得到的字段）。
@@ -205,8 +206,10 @@ fn split_title(title: &str) -> (String, Option<String>, String) {
 }
 
 fn day_of(stamp: &str) -> String {
-    if stamp.len() >= 10 {
-        stamp[..10].to_string()
+    // 外部 API 文本按字符截取，不能按字节切片：坏日期里的多字节字符会让切片 panic。
+    let day: String = stamp.chars().take(10).collect();
+    if day.chars().count() == 10 && day.bytes().all(|b| b.is_ascii()) {
+        day
     } else {
         String::new()
     }

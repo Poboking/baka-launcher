@@ -276,6 +276,26 @@ pub fn install_package(
     package_path: &Path,
     keys: &[TrustedKey],
 ) -> LauncherResult<InstallReport> {
+    install_package_inner(data_root, package_path, keys, None)
+}
+
+/// 与 [`install_package`] 相同，但要求包内清单版本必须等于 `expected_version`。
+/// 远端热更通道用指针版本约束包版本，避免合法的旧签名包在未带 sha256 的指针下被误装成降级。
+pub fn install_package_for_version(
+    data_root: &Path,
+    package_path: &Path,
+    keys: &[TrustedKey],
+    expected_version: &str,
+) -> LauncherResult<InstallReport> {
+    install_package_inner(data_root, package_path, keys, Some(expected_version))
+}
+
+fn install_package_inner(
+    data_root: &Path,
+    package_path: &Path,
+    keys: &[TrustedKey],
+    expected_version: Option<&str>,
+) -> LauncherResult<InstallReport> {
     let root = assets_root(data_root);
     std::fs::create_dir_all(&root).map_err(|e| io_failure("创建资源目录", &root, &e))?;
 
@@ -295,6 +315,12 @@ pub fn install_package(
     let manifest: AssetManifest = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| invalid("资源清单无法解析").detail(e.to_string()))?;
     validate_manifest(&manifest)?;
+    if let Some(expected) = expected_version {
+        if manifest.version != expected {
+            return Err(invalid("资源包版本与指针不符")
+                .detail(format!("指针 {expected} / 包内 {}", manifest.version)));
+        }
+    }
     verify_tree_hash(&manifest)?;
 
     // 第一遍：逐条路径/扩展名/大小/哈希闸，全部不动盘。

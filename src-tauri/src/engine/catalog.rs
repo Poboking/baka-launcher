@@ -1107,12 +1107,15 @@ fn atom_head(body: &str) -> Option<SnakeHead> {
 /// 只要 40 位 sha + 可解析日期；别的形状一律当没取到 —— 半个 sha 拼出来的地址是 404。
 fn head_from(sha: &str, stamp: &str) -> Option<SnakeHead> {
     let sha_ok = sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit());
-    if !sha_ok || stamp.len() < 10 {
+    // 外部 API 文本按字符截取；坏日期里的多字节字符若按字节切片会 panic。
+    let day: String = stamp.trim().chars().take(10).collect();
+    let day_ok = day.chars().count() == 10 && day.bytes().all(|b| b.is_ascii());
+    if !sha_ok || !day_ok {
         return None;
     }
     Some(SnakeHead {
         sha: sha.to_ascii_lowercase(),
-        day: stamp[..10].to_string(),
+        day,
     })
 }
 
@@ -1643,6 +1646,15 @@ async fn fetch_snapshot_from_source(
     }
     let page = parse_snapshot_bytes(&snapshot)
         .map_err(|err| format!("{}（{:?}）", err.message, err.detail))?;
+    if let Some(expected) = pointer.content_hash.as_deref() {
+        let actual = content_hash(&page);
+        if !actual.eq_ignore_ascii_case(expected.trim()) {
+            return Err(format!(
+                "快照 contentHash 与指针不符：期望 {} 实际 {actual}",
+                expected.trim()
+            ));
+        }
+    }
     if let Some(expected) = pointer.revision {
         if expected != page.revision {
             return Err(format!(

@@ -73,6 +73,15 @@ pub(crate) fn sync(
     let url = checkout_url(&source.location)?.to_string();
     let dir = workdir(layout, &source.id)?;
     if dir.join(".git").is_dir() {
+        // 来源配置可能被用户改过地址；沿用旧 origin 会让同步永远拉旧仓库。
+        run_git(&[
+            OsStr::new("-C"),
+            dir.as_os_str(),
+            OsStr::new("remote"),
+            OsStr::new("set-url"),
+            OsStr::new("origin"),
+            OsStr::new(&url),
+        ])?;
         run_git(&[
             OsStr::new("-C"),
             dir.as_os_str(),

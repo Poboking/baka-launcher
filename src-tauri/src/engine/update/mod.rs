@@ -521,6 +521,21 @@ impl UpdateManager {
                 .clone()
                 .or_else(|| inner.store.manifest.clone())
                 .ok_or_else(|| internal("没有可下载的更新清单"))?;
+            // 命令面再次过策略闸：缓存的清单可能已被跳过、拉黑、低于当前版本或灰度外，
+            // UI 误触发 / 旧页面调用不能绕过 decide 直接下载。
+            if !inner.current_version.is_empty() {
+                let cohort = inner.store.cohort_id.clone().unwrap_or_default();
+                if decide(
+                    &manifest,
+                    &inner.current_version,
+                    &cohort,
+                    inner.store.skip_version.as_deref(),
+                ) != OfferDecision::Available
+                {
+                    return Err(internal("当前版本不需要下载此更新")
+                        .detail(manifest.version.clone()));
+                }
+            }
             let (_, platform) = manifest
                 .windows_platform()
                 .ok_or_else(|| internal("清单缺少 Windows 平台条目"))?;
@@ -1179,6 +1194,11 @@ fn manifest_url_for_tag(tag: &str) -> String {
     format!("https://github.com/{REPO_SLUG}/releases/download/{tag}/latest.json")
 }
 
+/// 指定正式版 tag 的任意 Release 资产地址；供前端资源热更等同仓通道复用 tag 钉死策略。
+pub(crate) fn release_asset_url_for_tag(tag: &str, asset: &str) -> String {
+    format!("https://github.com/{REPO_SLUG}/releases/download/{tag}/{asset}")
+}
+
 /// 竞速拉一组清单地址：任一成功即返回。
 async fn race_manifest_urls(
     client: &reqwest::Client,
@@ -1200,7 +1220,7 @@ async fn race_manifest_urls(
 }
 
 /// 从发布列表发现最新启动器版本 tag（直连 + 镜像竞速）；全失败返回空表，交给旧地址兜底。
-async fn discover_release_tags(client: &reqwest::Client) -> Vec<String> {
+pub(crate) async fn discover_release_tags(client: &reqwest::Client) -> Vec<String> {
     let mut futures: Vec<Pin<Box<dyn Future<Output = LauncherResult<Vec<String>>> + Send>>> =
         Vec::new();
     for url in with_mirror_variants(RELEASES_ATOM_URL) {
@@ -1305,8 +1325,27 @@ async fn fetch_manifest(
     };
     let manifest: UpdateManifest = serde_json::from_slice(&bytes)
         .map_err(|err| internal("更新清单解析失败").detail(format!("{url}：{err}")))?;
-    if manifest.version.is_empty() || manifest.windows_platform().is_none() {
-        return Err(internal("更新清单缺少版本号或 Windows 平台条目").detail(url.to_string()));
+    let Some((_, platform)) = manifest.windows_platform() else {
+        return Err(
+            internal("更新清单缺少版本号或 Windows 平台条目").detail(url.to_string()),
+        );
+    };
+    if !valid_version_token(&manifest.version) {
+        return Err(internal("更新清单版本号形状非法").detail(url.to_string()));
+    }
+    let package_url = platform.url.trim();
+    let signature_ok = platform
+        .signature
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|signature| !signature.is_empty());
+    let url_ok = reqwest::Url::parse(package_url)
+        .ok()
+        .is_some_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+        });
+    if !url_ok || !signature_ok {
+        return Err(internal("更新清单缺少有效的安装包地址或签名").detail(url.to_string()));
     }
     Ok((manifest, url.to_string()))
 }

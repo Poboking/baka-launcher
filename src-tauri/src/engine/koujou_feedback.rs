@@ -1857,7 +1857,7 @@ fn apply_terminal_failure(local: &mut FeedbackLocalFile, entry: &OutboxEntry) {
 
 impl FeedbackRuntime {
     async fn run_worker(self: Arc<Self>, layout: LauncherLayout, emit: Option<EmitFn>) {
-        let Ok(client) = super::koujou::client() else {
+        let Ok(client) = feedback_client() else {
             return;
         };
         // 身份只在 worker 启动时取一次；失败则本轮不发送（条目保留，下次 kick 重试）。

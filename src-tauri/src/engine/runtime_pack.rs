@@ -296,7 +296,21 @@ pub fn save_manifest(
     layout: &LauncherLayout,
     manifest: &RuntimePackManifest,
 ) -> LauncherResult<()> {
-    crate::engine::store::write_json(&layout.root().join(MANIFEST_FILE), manifest)
+    let path = layout.root().join(MANIFEST_FILE);
+    // `sourceUrl` 是本地配置而非远端清单字段；刷新覆盖清单时必须保留，否则远端刷新
+    // 跑一次就把用户的来源配置抹掉，后续刷新永久进入 Disabled。
+    let existing_source = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|value| value.get("sourceUrl").cloned());
+    let mut value = serde_json::to_value(manifest)
+        .map_err(|err| crate::core::error::internal("序列化运行时清单失败").detail(err.to_string()))?;
+    if let (Some(source), Some(object)) = (existing_source, value.as_object_mut()) {
+        object.insert("sourceUrl".to_string(), source);
+    }
+    let bytes = serde_json::to_vec_pretty(&value)
+        .map_err(|err| crate::core::error::internal("序列化运行时清单失败").detail(err.to_string()))?;
+    crate::engine::store::atomic_write(&path, &bytes)
 }
 
 /// 拉取并验签远端运行时包清单，通过后原子落盘；下次 [`ensure`] 按新清单分桶重下。
@@ -325,12 +339,14 @@ pub fn refresh_manifest(
         url,
         MAX_REMOTE_MANIFEST_BYTES,
         "运行时清单",
+        cancel,
     ))?;
     let signature_bytes = tauri::async_runtime::block_on(fetch_remote_bytes(
         &client,
         &format!("{url}{MANIFEST_SIGNATURE_SUFFIX}"),
         MAX_REMOTE_SIGNATURE_BYTES,
         "运行时清单签名",
+        cancel,
     ))?;
     let signature_text = std::str::from_utf8(&signature_bytes).map_err(|_| {
         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时清单签名不是文本")
@@ -349,31 +365,57 @@ async fn fetch_remote_bytes(
     url: &str,
     limit: usize,
     what: &str,
+    cancel: &AtomicBool,
 ) -> LauncherResult<Vec<u8>> {
-    use crate::engine::download::BoundedReadError;
-    // install client 自带 600s 总超时，这里不另设 per-request 超时。
-    match crate::engine::download::read_bounded_bytes(client, url, limit, None).await {
-        Ok(bytes) => Ok(bytes),
-        Err(BoundedReadError::Limit { .. }) => Err(LauncherErrorDto::new(
-            ErrorCode::ArchiveLimit,
-            format!("{what}过大"),
-        )),
-        Err(BoundedReadError::Status(status)) => Err(LauncherErrorDto::new(
-            ErrorCode::RuntimeMissing,
-            format!("拉取{what}失败"),
-        )
-        .detail(format!("{url} 返回 HTTP {status}"))),
-        Err(BoundedReadError::Connect(err)) => Err(LauncherErrorDto::new(
-            ErrorCode::RuntimeMissing,
-            format!("拉取{what}失败"),
-        )
-        .detail(format!("{url}：{err}"))),
-        Err(BoundedReadError::Read(err)) => Err(LauncherErrorDto::new(
-            ErrorCode::RuntimeMissing,
-            format!("读取{what}失败"),
-        )
-        .detail(format!("{url}：{err}"))),
+    use futures_util::StreamExt;
+    // 清单/签名都是小文件：独立 30s 超时，并在流式接收中响应取消，
+    // 不被 install client 的 600s 总超时拖住取消与失败反馈。
+    let response = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|err| {
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, format!("拉取{what}失败"))
+                .detail(format!("{url}：{err}"))
+        })?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, format!("拉取{what}失败"))
+                .detail(format!("{url} 返回 HTTP {status}")),
+        );
     }
+    if let Some(length) = response.content_length() {
+        if length > limit as u64 {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ArchiveLimit,
+                format!("{what}过大"),
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::RuntimeMissing,
+                "运行时清单刷新已取消",
+            ));
+        }
+        let chunk = chunk.map_err(|err| {
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, format!("读取{what}失败"))
+                .detail(format!("{url}：{err}"))
+        })?;
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ArchiveLimit,
+                format!("{what}过大"),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }
 
 /* --------------------- 节流状态 / 来源 / 触发编排 --------------------- */
@@ -439,7 +481,8 @@ fn refresh_due(last_refresh_at: u64, now_ms: u128, force: bool) -> bool {
     if force || last_refresh_at == 0 {
         return true;
     }
-    now_ms.saturating_sub(u128::from(last_refresh_at)) >= u128::from(REFRESH_TTL_MS)
+    now_ms < u128::from(last_refresh_at)
+        || now_ms - u128::from(last_refresh_at) >= u128::from(REFRESH_TTL_MS)
 }
 
 /// 本地覆盖源：数据根 `runtime-pack.json` 里可选的 `sourceUrl`。该文件本身就是受信的
@@ -1028,9 +1071,9 @@ fn ensure_fonts(
         if file_intact(&dir, font) {
             continue;
         }
-        if dest.exists() {
-            let _ = std::fs::remove_file(&dest);
-        }
+        crate::platform::fs::remove_path_force(&dest).map_err(|err| {
+            crate::core::error::io_failure("清理损坏的字体文件", &dest, &err)
+        })?;
         tauri::async_runtime::block_on(crate::engine::download::download(
             &client,
             &font.url,

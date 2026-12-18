@@ -284,7 +284,8 @@ fn write_cache(layout: &LauncherLayout, catalog: &KoujouCatalogData) -> Launcher
 }
 
 fn cache_is_fresh(cached_at: u64, now_ms: u128) -> bool {
-    now_ms.saturating_sub(u128::from(cached_at)) < u128::from(CACHE_TTL_MS)
+    now_ms >= u128::from(cached_at)
+        && now_ms - u128::from(cached_at) < u128::from(CACHE_TTL_MS)
 }
 
 pub(crate) fn client() -> LauncherResult<Client> {
