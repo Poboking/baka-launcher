@@ -16,11 +16,7 @@ pub async fn launcher_koujou_list(
     let id = instance_id.clone();
     let supported = block("launcher_koujou_list", move || {
         let instance = store::load_instance(&layout, &id)?;
-        Ok(koujou::instance_supports_koujou(
-            &layout,
-            &instance.game_id,
-            &instance.id,
-        ))
+        Ok(koujou::instance_supports_koujou(&instance.game_id))
     })
     .await?;
     if !supported {

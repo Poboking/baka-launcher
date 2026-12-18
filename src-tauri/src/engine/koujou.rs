@@ -100,24 +100,10 @@ pub struct KoujouCatalogDto {
     pub stale: bool,
 }
 
-/// 口上目录只收录蛇版 eraTW（画蛇添足两个变体）。其它 era 游戏与蛇版共用 `eratw`
-/// 游戏定义（同为 Emuera + ERB/CSV 布局），只看 `game_id` 会把整个 era 系都放进来；
-/// 以 `origin.json` 登记的条目 id 为准，没有来源记录的实例一律不支持。
-pub fn instance_supports_koujou(
-    layout: &LauncherLayout,
-    game_id: &str,
-    instance_id: &str,
-) -> bool {
-    if game_id != "eratw" {
-        return false;
-    }
-    let Ok(dir) = layout.instance_root(instance_id) else {
-        return false;
-    };
-    match crate::engine::origin::read_checked(&dir) {
-        Ok(Some(origin)) => origin.entry_id.starts_with("eratw-snake-"),
-        _ => false,
-    }
+/// 口上目录面向 eraTW（含蛇版与本地导入的 eraTW）。其它 era 游戏与 eraTW 共用
+/// `eratw` 游戏定义（同为 Emuera + ERB/CSV 布局），入口仍按 `game_id` 拦住它们。
+pub fn instance_supports_koujou(game_id: &str) -> bool {
+    game_id == "eratw"
 }
 
 impl KoujouCatalogDto {
@@ -537,28 +523,14 @@ mod tests {
         assert!(read_cache(&layout).is_some());
     }
 
-    // 风险：其它 era 游戏与蛇版共用 `eratw` 定义但入口只认 game_id，会把口上资源开给整个 era 系。
-#[test]
-fn only_snake_eratw_instances_support_koujou() {
-    let dir = tempfile::tempdir().unwrap();
-    let layout = LauncherLayout::new(dir.path());
-    let write_origin = |instance: &str, entry: &str| {
-        let root = layout.instance_root(instance).unwrap();
-        std::fs::create_dir_all(&root).unwrap();
-        let json = format!(
-            r#"{{"schemaVersion":3,"entryId":"{entry}","entryName":"x","parts":[],"installedAt":"2026-01-01T00:00:00Z"}}"#
-        );
-        std::fs::write(root.join("origin.json"), json).unwrap();
-    };
-    write_origin("full", "eratw-snake-full");
-    write_origin("lite", "eratw-snake-lite");
-    write_origin("other", "gh-eratw");
-    assert!(instance_supports_koujou(&layout, "eratw", "full"));
-    assert!(instance_supports_koujou(&layout, "eratw", "lite"));
-    assert!(!instance_supports_koujou(&layout, "eratw", "other"));
-    assert!(!instance_supports_koujou(&layout, "erauma", "full"));
-    assert!(!instance_supports_koujou(&layout, "eratw", "missing"));
-}
+    // 风险：本地导入的 eraTW 没有 `origin.json`，只认蛇版来源会让口上入口整块消失；
+    // 其它共用定义的 era 游戏仍不能拿到口上入口。
+    #[test]
+    fn only_eratw_instances_support_koujou() {
+        assert!(instance_supports_koujou("eratw"));
+        assert!(!instance_supports_koujou("erauma"));
+        assert!(!instance_supports_koujou("eratw-android"));
+    }
 
 // 风险：latest.json 指针若允许绝对路径或 `..`，会把客户端引到任意 URL。
     #[test]
