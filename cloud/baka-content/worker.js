@@ -71,7 +71,7 @@ async function handleCatalogPut(request, env, key) {
   if (bytes.byteLength > maxBytes) return contentJson({ error: "对象过大" }, 413);
   try {
     await env.BUCKET.put(key, bytes, {
-      httpMetadata: { contentType: request.headers.get("content-type") || "application/json; charset=utf-8" },
+      httpMetadata: { contentType: "application/json; charset=utf-8" },
     });
   } catch {
     return contentJson({ error: "存储暂时不可用" }, 503);
@@ -129,7 +129,11 @@ async function handleContent(request, env, url) {
   if (key === KOJO_SNAPSHOT_KEY) {
     headers["Cache-Control"] = "no-store";
   } else if (key.startsWith("catalog/")) {
-    if (key === "catalog/latest.json" || key === "catalog/catalog.v1.json") {
+    if (
+      key === "catalog/latest.json" ||
+      key === "catalog/catalog.v1.json" ||
+      key === "catalog/v1/manifest.json"
+    ) {
       headers["Cache-Control"] = "no-store";
     } else if (key.startsWith("catalog/v1/snapshots/")) {
       headers["Cache-Control"] = "public, max-age=31536000, immutable";

@@ -114,6 +114,7 @@ async function call(env, method, path, body, headers = {}) {
 const bucket = makeR2({
   "catalog/latest.json": '{"schemaVersion":1}',
   "catalog/catalog.v1.json": '{"schemaVersion":1}',
+  "catalog/v1/manifest.json": '{"schemaVersion":1}',
   "catalog/v1/snapshots/a.json": '{"schemaVersion":1}',
   "kojo/feedback.v1.json": '{"schemaVersion":1}',
   "site/rollup.json": '{"days":{}}',
@@ -123,6 +124,8 @@ const bucket = makeR2({
 const env0 = makeEnv(makeD1(), bucket);
 const latest = await call(env0, "GET", "/updates/catalog/latest.json");
 expect(latest.status === 200 && latest.headers.get("cache-control") === "no-store", "目录指针 200 + no-store");
+const manifestHead = await call(env0, "GET", "/updates/catalog/v1/manifest.json");
+expect(manifestHead.status === 200 && manifestHead.headers.get("cache-control") === "no-store", "v1/manifest.json 200 + no-store");
 expect(latest.headers.get("access-control-allow-origin") === "*", "内容面 CORS 全开");
 const direct = await call(env0, "GET", "/updates/catalog/catalog.v1.json");
 expect(direct.status === 200 && direct.headers.get("cache-control") === "no-store", "目录直读回退 200 + no-store");
