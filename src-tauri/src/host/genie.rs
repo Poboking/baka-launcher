@@ -169,7 +169,10 @@ fn release_gate(app: &AppHandle) {
 /// 这台机器上任务栏是自动隐藏的，`rcWork` 直接等于整屏（实测 0,0 2560×1440）。
 fn dock_of(mon: screen::PhysRect) -> ((f32, f32), GenieEdge) {
     let fallback = (
-        (mon.x as f32 + mon.width as f32 / 2.0, (mon.y + mon.height as i32) as f32),
+        (
+            mon.x as f32 + mon.width as f32 / 2.0,
+            (mon.y + mon.height as i32) as f32,
+        ),
         GenieEdge::Bottom,
     );
     let Some(bar) = screen::taskbar_rect().filter(|bar| bar.width > 8 && bar.height > 8) else {
@@ -210,12 +213,8 @@ fn flight_of(
     // 覆盖层 = 窗口 ∪ 落点小团，再夹到显示器内。
     let left = (win.x as f32).min(anchor.0 - blob.0 / 2.0).floor();
     let top = (win.y as f32).min(anchor.1 - blob.1 / 2.0).floor();
-    let right = (win.x as f32 + src_w)
-        .max(anchor.0 + blob.0 / 2.0)
-        .ceil();
-    let bottom = (win.y as f32 + src_h)
-        .max(anchor.1 + blob.1 / 2.0)
-        .ceil();
+    let right = (win.x as f32 + src_w).max(anchor.0 + blob.0 / 2.0).ceil();
+    let bottom = (win.y as f32 + src_h).max(anchor.1 + blob.1 / 2.0).ceil();
     let mon_left = mon.x as f32;
     let mon_top = mon.y as f32;
     let mon_right = mon_left + mon.width as f32;
@@ -544,7 +543,11 @@ fn plan(scratch: &mut Scratch, flight: &Flight, t: f32) {
         for row in start..=d {
             // 拉伸区按行的位置在"上一行的宽度/中心"和"这一行的宽度/中心"之间插值，
             // 这样锥体两侧的轮廓还是连续的，而不是一级级台阶。
-            let f = if gap > 0.0 { (row - start) as f32 / (gap + 1.0) } else { 1.0 };
+            let f = if gap > 0.0 {
+                (row - start) as f32 / (gap + 1.0)
+            } else {
+                1.0
+            };
             let live = row == d;
             let (row_w, row_cx) = if live {
                 (w, cx)
@@ -595,71 +598,69 @@ fn render(
         return;
     }
     crate::core::parallel::render_pool().install(|| {
-            out.par_chunks_mut(dst_w)
-            .enumerate()
-            .for_each(|(d, row)| {
-                if d < clear.0 || d > clear.1 {
-                    return;
-                }
-                row.fill(0);
-                if d < scratch.band.0 || d > scratch.band.1 {
-                    return;
-                }
-                let sy_last = scratch.from_row[d];
-                if sy_last == u32::MAX {
-                    return;
-                }
-                let row_w = scratch.width[d];
-                if row_w < 1.0 {
-                    return;
-                }
-                let center = scratch.center[d];
-                let left_f = center - row_w / 2.0;
-                let right_f = center + row_w / 2.0;
-                let x0 = left_f.floor().max(0.0) as usize;
-                let x1 = (right_f.ceil().max(0.0) as usize).min(dst_w);
-                if x1 <= x0 {
-                    return;
-                }
-                let sy_first = scratch.first_row[d].min(sy_last) as usize;
-                let span = (sy_last as usize - sy_first + 1) as f32;
-                // 一条目标行吃掉几条源行，就在这几条里均匀采几个点：只采一条会把整段
-                // 内容压成一道亮线，画面上是一层层横向条纹。
-                let taps_y = (span.round() as usize).clamp(1, 6);
-                let step_y = span / taps_y as f32;
-                let step_x = row_w.recip() * src_w as f32;
-                let pair = step_x > 1.6;
-                let taps = taps_y as u32 * if pair { 2 } else { 1 };
+        out.par_chunks_mut(dst_w).enumerate().for_each(|(d, row)| {
+            if d < clear.0 || d > clear.1 {
+                return;
+            }
+            row.fill(0);
+            if d < scratch.band.0 || d > scratch.band.1 {
+                return;
+            }
+            let sy_last = scratch.from_row[d];
+            if sy_last == u32::MAX {
+                return;
+            }
+            let row_w = scratch.width[d];
+            if row_w < 1.0 {
+                return;
+            }
+            let center = scratch.center[d];
+            let left_f = center - row_w / 2.0;
+            let right_f = center + row_w / 2.0;
+            let x0 = left_f.floor().max(0.0) as usize;
+            let x1 = (right_f.ceil().max(0.0) as usize).min(dst_w);
+            if x1 <= x0 {
+                return;
+            }
+            let sy_first = scratch.first_row[d].min(sy_last) as usize;
+            let span = (sy_last as usize - sy_first + 1) as f32;
+            // 一条目标行吃掉几条源行，就在这几条里均匀采几个点：只采一条会把整段
+            // 内容压成一道亮线，画面上是一层层横向条纹。
+            let taps_y = (span.round() as usize).clamp(1, 6);
+            let step_y = span / taps_y as f32;
+            let step_x = row_w.recip() * src_w as f32;
+            let pair = step_x > 1.6;
+            let taps = taps_y as u32 * if pair { 2 } else { 1 };
 
-                for (offset, slot) in row.iter_mut().take(x1).skip(x0).enumerate() {
-                    let x = x0 + offset;
-                    let sx = (x as f32 - left_f + 0.5) * step_x;
-                    let i = (sx.max(0.0) as usize).min(src_w - 1);
-                    let j = if pair { (i + 1).min(src_w - 1) } else { i };
-                    let (mut sr, mut sg, mut sb) = (0_u32, 0_u32, 0_u32);
-                    for k in 0..taps_y {
-                        let off = ((k as f32 + 0.5) * step_y) as usize;
-                        let sy = (sy_first + off.min(span as usize - 1)).min(src_h - 1);
-                        let base = sy * src_w;
-                        let a = src[base + i];
-                        sr += (a >> 16) & 0xFF;
-                        sg += (a >> 8) & 0xFF;
-                        sb += a & 0xFF;
-                        if pair {
-                            let b = src[base + j];
-                            sr += (b >> 16) & 0xFF;
-                            sg += (b >> 8) & 0xFF;
-                            sb += b & 0xFF;
-                        }
+            for (offset, slot) in row.iter_mut().take(x1).skip(x0).enumerate() {
+                let x = x0 + offset;
+                let sx = (x as f32 - left_f + 0.5) * step_x;
+                let i = (sx.max(0.0) as usize).min(src_w - 1);
+                let j = if pair { (i + 1).min(src_w - 1) } else { i };
+                let (mut sr, mut sg, mut sb) = (0_u32, 0_u32, 0_u32);
+                for k in 0..taps_y {
+                    let off = ((k as f32 + 0.5) * step_y) as usize;
+                    let sy = (sy_first + off.min(span as usize - 1)).min(src_h - 1);
+                    let base = sy * src_w;
+                    let a = src[base + i];
+                    sr += (a >> 16) & 0xFF;
+                    sg += (a >> 8) & 0xFF;
+                    sb += a & 0xFF;
+                    if pair {
+                        let b = src[base + j];
+                        sr += (b >> 16) & 0xFF;
+                        sg += (b >> 8) & 0xFF;
+                        sb += b & 0xFF;
                     }
-                    let px = 0xFF00_0000 | ((sr / taps) << 16) | ((sg / taps) << 8) | (sb / taps);
-                    // 曲线边按覆盖率混到**透明**上：漏斗两侧才不会是一级级的台阶。
-                    let lo = (x as f32).max(left_f);
-                    let hi = (x as f32 + 1.0).min(right_f);
-                    let cov = (hi - lo).clamp(0.0, 1.0);
-                    *slot = if cov < 0.99 { premul(px, cov) } else { px };
                 }
-            });
+                let px = 0xFF00_0000 | ((sr / taps) << 16) | ((sg / taps) << 8) | (sb / taps);
+                // 曲线边按覆盖率混到**透明**上：漏斗两侧才不会是一级级的台阶。
+                let lo = (x as f32).max(left_f);
+                let hi = (x as f32 + 1.0).min(right_f);
+                let cov = (hi - lo).clamp(0.0, 1.0);
+                *slot = if cov < 0.99 { premul(px, cov) } else { px };
+            }
+        });
     });
 }
 
@@ -831,10 +832,7 @@ fn run(mut surface: Surface, pending: Pending, clicked: Instant, handle: AppHand
         plan(&mut scratch, &flight, t);
         // 上一帧画过的那一段也要清：不清就会留下上一帧的漏斗残迹。
         let band = scratch.band;
-        let clear = (
-            previous_band.0.min(band.0),
-            previous_band.1.max(band.1),
-        );
+        let clear = (previous_band.0.min(band.0), previous_band.1.max(band.1));
         render(surface.pixels(), &source, dst_w, src_w, &scratch, clear);
         previous_band = band;
         let cost = paint_at.elapsed().as_secs_f32() * 1000.0;
@@ -977,7 +975,11 @@ mod tests {
                 // 起手必须铺满整窗（否则第一帧盖不住真窗口，藏窗时会闪）。
                 // 最大化窗口的物理矩形比屏幕还大（-8,-8 2576×1456），多出来的那圈
                 // 本来就落在屏幕外，能铺到的是屏幕那么多行。
-                let covered = scratch.from_row.iter().filter(|sy| **sy != u32::MAX).count();
+                let covered = scratch
+                    .from_row
+                    .iter()
+                    .filter(|sy| **sy != u32::MAX)
+                    .count();
                 if t == 0.0 {
                     let full = (flight.src_h as usize).min(flight.overlay.height as usize);
                     assert_eq!(covered, full, "t=0 必须铺满整窗");
@@ -1169,7 +1171,8 @@ mod tests {
     #[test]
     #[ignore]
     fn dump_funnel_frames() {
-        let dir = std::env::var("BAKA_FUNNEL_DIR").unwrap_or_else(|_| "../.baka-debug/funnel".into());
+        let dir =
+            std::env::var("BAKA_FUNNEL_DIR").unwrap_or_else(|_| "../.baka-debug/funnel".into());
         std::fs::create_dir_all(&dir).expect("建不出调试目录");
 
         for (tag, flight) in [("win", windowed()), ("max", maximized())] {
@@ -1185,7 +1188,10 @@ mod tests {
                     if y < 46 {
                         v = 58 + (y as u32 % 2) as u8;
                     }
-                    if (src_h / 3..src_h / 3 + 60).contains(&y) && x > src_w / 5 && x < src_w * 4 / 5 {
+                    if (src_h / 3..src_h / 3 + 60).contains(&y)
+                        && x > src_w / 5
+                        && x < src_w * 4 / 5
+                    {
                         v = 96;
                     }
                     if (src_h * 2 / 3..src_h * 2 / 3 + 40).contains(&y) {

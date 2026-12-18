@@ -19,8 +19,8 @@ pub use service::{
     verify_instance, verify_instance_deep,
 };
 pub use view::{
-    instance_dto, instance_summary_dto, CreationDto, InstanceDto, InstancePatch, InstanceSummaryDto,
-    VerifyDto,
+    instance_dto, instance_summary_dto, CreationDto, InstanceDto, InstancePatch,
+    InstanceSummaryDto, VerifyDto,
 };
 
 use std::path::PathBuf;
@@ -91,8 +91,8 @@ pub(crate) fn register_overlay_instance(
 
     // 先在只读源根上确认 exe 路径合法；真正登记信任要等 overlay 物化后再算。
     // 外部运行时（EraElectron）没有游戏根 exe，路径由运行时驱动负责。
-    let external_exe = instance.runtime.is_some()
-        && instance.executable.relative_path.trim().is_empty();
+    let external_exe =
+        instance.runtime.is_some() && instance.executable.relative_path.trim().is_empty();
     if !external_exe {
         process::resolve_executable(&instance, &source)?;
     }
@@ -142,10 +142,9 @@ pub(crate) fn register_duplicate(
     name: String,
 ) -> LauncherResult<(StoredInstance, DuplicateSpec)> {
     let layout = host.layout.clone();
-    let base_id = source
-        .base_id
-        .as_deref()
-        .ok_or_else(|| crate::core::error::internal("overlay 实例缺少 baseId").detail(source.id.clone()))?;
+    let base_id = source.base_id.as_deref().ok_or_else(|| {
+        crate::core::error::internal("overlay 实例缺少 baseId").detail(source.id.clone())
+    })?;
     let base = store::load_base(&layout, &source.game_id, base_id)?;
     let base_files = layout.base_files_dir(&base.game_id, &base.id)?;
     let source_overlay = layout.overlay_dir(&source.id)?;
@@ -200,7 +199,10 @@ pub(crate) fn finish_duplicate(
 ) -> LauncherResult<()> {
     let layout = host.layout.clone();
     let cancelled_err = || {
-        crate::core::error::LauncherErrorDto::new(crate::core::error::ErrorCode::TaskCancelled, "已取消")
+        crate::core::error::LauncherErrorDto::new(
+            crate::core::error::ErrorCode::TaskCancelled,
+            "已取消",
+        )
     };
     if cancelled() {
         return Err(cancelled_err());
@@ -321,11 +323,13 @@ pub(crate) fn copy_own_files(from: &std::path::Path, to: &std::path::Path) -> La
             // 覆盖前必须先 unlink：新 overlay 已用基座硬链铺好，target 可能就是基座硬链，
             // 直接 fs::copy 会原地写穿共享基座（波及同一 base 的所有实例）。
             if target.exists() || target.is_symlink() {
-                std::fs::remove_file(&target)
-                    .map_err(|err| crate::core::error::io_failure("断开副本目标硬链接", &target, &err))?;
+                std::fs::remove_file(&target).map_err(|err| {
+                    crate::core::error::io_failure("断开副本目标硬链接", &target, &err)
+                })?;
             }
-            std::fs::copy(&source_path, &target)
-                .map_err(|err| crate::core::error::io_failure("复制实例自有文件", &source_path, &err))?;
+            std::fs::copy(&source_path, &target).map_err(|err| {
+                crate::core::error::io_failure("复制实例自有文件", &source_path, &err)
+            })?;
         }
         Ok(())
     }
@@ -365,7 +369,10 @@ mod tests {
         copy_own_files(&source_overlay, &new_overlay).expect("复制实例自有文件");
 
         // 副本拿到源实例内容。
-        assert_eq!(std::fs::read(&new_target).unwrap(), b"OWN-PAYLOAD-LONGER-CONTENT");
+        assert_eq!(
+            std::fs::read(&new_target).unwrap(),
+            b"OWN-PAYLOAD-LONGER-CONTENT"
+        );
         // 基座必须原样：覆盖前已 unlink，写入落在新 inode，没有写穿共享基座。
         assert_eq!(std::fs::read(&base_file).unwrap(), b"BASE-ORIGINAL");
     }

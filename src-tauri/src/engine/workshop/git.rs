@@ -46,7 +46,10 @@ pub(crate) fn checkout_url(location: &str) -> LauncherResult<&str> {
                 .detail(location.to_string()),
         );
     }
-    if location.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+    if location
+        .chars()
+        .any(|ch| ch.is_control() || ch.is_whitespace())
+    {
         return Err(
             LauncherErrorDto::new(ErrorCode::SourceNotApproved, "git 源地址不合法")
                 .detail("地址含空白或控制字符".to_string()),
@@ -146,7 +149,8 @@ fn read_index(dir: &Path) -> LauncherResult<(Vec<u8>, String)> {
             );
         }
     }
-    let bytes = std::fs::read(&index_path).map_err(|err| io_failure("读取索引", &index_path, &err))?;
+    let bytes =
+        std::fs::read(&index_path).map_err(|err| io_failure("读取索引", &index_path, &err))?;
     if bytes.len() > MAX_INDEX_BYTES {
         return Err(
             LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
@@ -217,10 +221,8 @@ fn run_git(args: &[&OsStr]) -> LauncherResult<()> {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(internal("git 同步超时").detail(format!(
-                        "git {shown}：超过 {} 秒",
-                        GIT_TIMEOUT.as_secs()
-                    )));
+                    return Err(internal("git 同步超时")
+                        .detail(format!("git {shown}：超过 {} 秒", GIT_TIMEOUT.as_secs())));
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }

@@ -58,4 +58,3 @@ fn protocol_error(status: u16, message: &str) -> tauri::http::Response<Vec<u8>> 
         .body(message.as_bytes().to_vec())
         .unwrap_or_else(|_| tauri::http::Response::new(Vec::new()))
 }
-

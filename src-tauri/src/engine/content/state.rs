@@ -91,10 +91,16 @@ pub(super) fn check_requirement_version(
         return Ok(());
     }
     let Some(range) = crate::engine::workshop::resolve::VersionReq::parse(range_raw) else {
-        return Err(format!("依赖要求无法解析：{} {}", requirement.id, requirement.version));
+        return Err(format!(
+            "依赖要求无法解析：{} {}",
+            requirement.id, requirement.version
+        ));
     };
     let Some(version) = crate::engine::workshop::resolve::Version::parse(&manifest.version) else {
-        return Err(format!("{} 已装版本 {} 无法识别", requirement.id, manifest.version));
+        return Err(format!(
+            "{} 已装版本 {} 无法识别",
+            requirement.id, manifest.version
+        ));
     };
     if range.matches(&version) {
         Ok(())

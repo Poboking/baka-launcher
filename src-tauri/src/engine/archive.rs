@@ -28,7 +28,9 @@ pub(crate) fn cap_staging_limits(limits: StagingLimits) -> StagingLimits {
     StagingLimits {
         max_entries: limits.max_entries.min(MARKET_HARD_MAX_ENTRIES),
         max_depth: limits.max_depth.min(MARKET_HARD_MAX_DEPTH),
-        max_unpacked_bytes: limits.max_unpacked_bytes.min(MARKET_HARD_MAX_UNPACKED_BYTES),
+        max_unpacked_bytes: limits
+            .max_unpacked_bytes
+            .min(MARKET_HARD_MAX_UNPACKED_BYTES),
     }
 }
 
@@ -116,7 +118,10 @@ impl ZipRoundtripContract {
         if rule.suffix.is_empty() || rule.suffix.len() >= rule.max_bytes {
             return Err(format!("共享表的容器名后缀不可信：{:?}", rule.suffix));
         }
-        if self.limits.max_entries == 0 || self.limits.max_depth == 0 || self.limits.max_unpacked_bytes == 0 {
+        if self.limits.max_entries == 0
+            || self.limits.max_depth == 0
+            || self.limits.max_unpacked_bytes == 0
+        {
             return Err(format!(
                 "共享表的限额含 0：entries={} depth={} bytes={}",
                 self.limits.max_entries, self.limits.max_depth, self.limits.max_unpacked_bytes
@@ -253,7 +258,9 @@ pub(crate) fn central_directory<R: Read + Seek>(reader: &mut R) -> Result<RawCon
         .seek(SeekFrom::End(0))
         .map_err(|e| structure(format!("读容器长度失败: {e}")))?;
     if file_len < EOCD_SIZE {
-        return Err(structure(format!("容器只有 {file_len} 字节，装不下一个 EOCD")));
+        return Err(structure(format!(
+            "容器只有 {file_len} 字节，装不下一个 EOCD"
+        )));
     }
     let window = (EOCD_SIZE + EOCD_COMMENT_MAX).min(file_len) as usize;
     let tail = read_range(reader, file_len - window as u64, window)?;
@@ -328,7 +335,8 @@ pub(crate) fn central_directory<R: Read + Seek>(reader: &mut R) -> Result<RawCon
         let raw_name = central[p + CENTRAL_HEADER..p + CENTRAL_HEADER + name_len].to_vec();
         // 名字先按 UTF-8 解一次交给路径闸判；判不出来（非 UTF-8）时保留 lossy 形态，
         // 由 `entry_name_encoding_problem` 用原始字节拒掉
-        let name = String::from_utf8(raw_name.clone()).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        let name = String::from_utf8(raw_name.clone())
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
         total = total.saturating_add(u64::from(uncompressed_size));
 
         // 回到本地头核互指字段（这一条只有读侧能证伪，写侧看不见自己写出的字节）
@@ -456,7 +464,10 @@ fn entry_path_problem(name: &str, max_depth: usize) -> Option<&'static str> {
     // 尾随 `.` / 空格：Windows 落盘时会静默剥掉（`a.txt.` → `a.txt`），包内名字与落盘
     // 名字从此不是同一串 ⇒ 与 TS `zipEntryContractProblem` 同判（码复用市场侧既有的
     // `path-windows-unsafe`，不新造码）。
-    if segments.iter().any(|s| s.ends_with('.') || s.ends_with(' ')) {
+    if segments
+        .iter()
+        .any(|s| s.ends_with('.') || s.ends_with(' '))
+    {
         return Some("path-windows-unsafe");
     }
     // Windows 保留设备名段：与 TS 同码（归既有 `entry-name-encoding`，与 NUL 同款先例——
@@ -520,7 +531,8 @@ fn container_contract_problem(
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     for entry in &container.entries {
         let name = &entry.name;
-        if let Some(code) = entry_contract_problem(name, &entry.raw_name, Some(entry.flags), limits.max_depth)
+        if let Some(code) =
+            entry_contract_problem(name, &entry.raw_name, Some(entry.flags), limits.max_depth)
         {
             return Err(format!(
                 "{code}：条目路径非法 {name:?}（容器 {}）",
@@ -663,10 +675,7 @@ pub(crate) fn container_name_problem(name: &str) -> Option<String> {
 /// ⇒ `unix_mode()` 为 `None`，此时靠路径闸（尾斜杠=空段）兜目录条目。
 /// 硬链接在 zip 容器里**没有独立表示**（zip 4.6.1 全文无 hardlink 概念，链接关系只能落成
 /// 重复路径的普通条目），因此由 `entry-duplicate` 与本题闸共同覆盖。
-pub(crate) fn entry_type_problem(
-    is_symlink: bool,
-    unix_mode: Option<u32>,
-) -> Option<&'static str> {
+pub(crate) fn entry_type_problem(is_symlink: bool, unix_mode: Option<u32>) -> Option<&'static str> {
     if is_symlink {
         return Some("entry-symlink");
     }
@@ -749,7 +758,9 @@ pub(crate) fn declared_entry_count(file: &mut std::fs::File) -> DeclaredEntries 
     }
     // 从后往前找签名，并要求注释长度不越过文件末尾（口径照 crate：容忍"注释后还有垃圾"）。
     // 假签名（注释里恰好这四个字节）会因条目数/长度读不出或后续定位失败而落到 Unknown。
-    let Some(eocd_at) = (0..=win - EOCD32_LEN).rev().find(|i| tail[*i..*i + 4] == EOCD32_SIGNATURE)
+    let Some(eocd_at) = (0..=win - EOCD32_LEN)
+        .rev()
+        .find(|i| tail[*i..*i + 4] == EOCD32_SIGNATURE)
     else {
         return unknown;
     };
@@ -774,7 +785,9 @@ pub(crate) fn declared_entry_count(file: &mut std::fs::File) -> DeclaredEntries 
         return unknown;
     }
     let mut locator = [0u8; EOCD64_LOCATOR_LEN as usize];
-    if file.seek(SeekFrom::Start(eocd_abs - EOCD64_LOCATOR_LEN)).is_err()
+    if file
+        .seek(SeekFrom::Start(eocd_abs - EOCD64_LOCATOR_LEN))
+        .is_err()
         || file.read_exact(&mut locator).is_err()
         || locator[..4] != EOCD64_LOCATOR_SIGNATURE
     {
@@ -844,7 +857,10 @@ pub(crate) fn extract_staging(
         declared_entry_count(&mut file),
         limits.max_entries.min(MARKET_HARD_MAX_ENTRIES),
     ) {
-        return Err(format!("market_extract: {problem}（容器 {}）", archive_path.display()));
+        return Err(format!(
+            "market_extract: {problem}（容器 {}）",
+            archive_path.display()
+        ));
     }
     // 天花板闸在动盘与打开容器之前：入参宽于共享表 = 直接拒（不是"按入参加宽"）
     if let Some(problem) = limits_ceiling_problem(limits) {
@@ -866,10 +882,7 @@ pub(crate) fn extract_staging(
         // 失败（含"一个字节都没写出去"的情形）一律清扫目标目录：暂存区不许留残壳。
         if let Err(e) = std::fs::remove_dir_all(&target) {
             if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "[market_extract] 残壳清理失败 {}: {e}",
-                    target.display()
-                );
+                eprintln!("[market_extract] 残壳清理失败 {}: {e}", target.display());
             }
         }
         return outcome;
@@ -898,16 +911,18 @@ fn extract_into<R: Read + std::io::Seek>(
             .by_index(index)
             .map_err(|e| format!("读中央目录条目 {index} 失败: {e}"))?;
         let name = entry.name().to_string();
-        if let Some(code) = entry_contract_problem(
-            &name,
-            entry.name_raw(),
-            None,
-            limits.max_depth,
-        ) {
-            return Err(format!("{code}：条目路径非法 {name:?}（容器 {}）", archive_path.display()));
+        if let Some(code) = entry_contract_problem(&name, entry.name_raw(), None, limits.max_depth)
+        {
+            return Err(format!(
+                "{code}：条目路径非法 {name:?}（容器 {}）",
+                archive_path.display()
+            ));
         }
         if let Some(code) = entry_type_problem(entry.is_symlink(), entry.unix_mode()) {
-            return Err(format!("{code}：条目不是普通文件 {name:?}（容器 {}）", archive_path.display()));
+            return Err(format!(
+                "{code}：条目不是普通文件 {name:?}（容器 {}）",
+                archive_path.display()
+            ));
         }
         // 去重键大小写折叠（与写允许域 `lowered_components` 同款 `to_lowercase` 口径）：
         // Windows 文件系统大小写不敏感，`A.erb` 与 `a.erb` 落盘互覆，清单还虚报条目数；
@@ -939,8 +954,8 @@ fn extract_into<R: Read + std::io::Seek>(
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
         }
-        let mut out = std::fs::File::create(&path)
-            .map_err(|e| format!("create {}: {e}", path.display()))?;
+        let mut out =
+            std::fs::File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
         let budget = limits.max_unpacked_bytes - written_total;
         let mut limited = (&mut entry).take(budget + 1);
         let mut written: u64 = 0;
@@ -962,11 +977,13 @@ fn extract_into<R: Read + std::io::Seek>(
             ));
         }
         written_total += written;
-        entries.push(ExtractedEntryDto { path: name, bytes: written });
+        entries.push(ExtractedEntryDto {
+            path: name,
+            bytes: written,
+        });
     }
     Ok(MarketExtractResultDto {
         entries,
         total_bytes: written_total,
     })
 }
-

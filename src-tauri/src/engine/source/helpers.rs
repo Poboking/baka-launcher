@@ -35,8 +35,7 @@ const MEGA_BUILTIN_ENTRY: &str = "baka-mega-helper.exe";
 const MEGA_BUILTIN_BYTES: &[u8] = include_bytes!("../../../resources/baka-mega-helper.exe");
 
 /// YunX 助手包的发布地址前缀：它有自己的仓库，Release 也归它。
-const YUNX_RELEASE_BASE: &str =
-    "https://github.com/Poboking/baka-yunx-bridge/releases/download";
+const YUNX_RELEASE_BASE: &str = "https://github.com/Poboking/baka-yunx-bridge/releases/download";
 /// 官方分发的助手包：`(id, version, release tag, asset name)`，与运行时包同一官方信任锚。
 ///
 /// 只按固定表取地址：命令面不接受任意 URL（AGENTS §1.5），玩家也不该自己找包。
@@ -78,15 +77,61 @@ impl HelperDownloadDto {
 static DOWNLOADS: Mutex<BTreeMap<String, HelperDownloadDto>> = Mutex::new(BTreeMap::new());
 
 fn downloads_lock() -> MutexGuard<'static, BTreeMap<String, HelperDownloadDto>> {
-    DOWNLOADS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    DOWNLOADS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HelperStatusDto {
     pub id: String,
+    /// 只有「入口文件在盘上且版本不低于要求」才为 true；旧版按不可用处理，界面须给安装/更新入口。
     pub available: bool,
     pub version: Option<String>,
+    #[serde(default)]
+    pub required_version: Option<String>,
+    /// `ready` / `missing` / `outdated`（稳定枚举，前端据此门控助手弹窗）。
+    pub state: String,
+}
+
+/// 每个助手被本机主程序要求的版本；内置 MEGA 固定随主程序版本，YunX 跟随官方包表。
+pub fn required_version(id: &str) -> Option<&'static str> {
+    if id == MEGA_HELPER {
+        return Some(MEGA_BUILTIN_VERSION);
+    }
+    OFFICIAL_HELPERS
+        .iter()
+        .find(|(helper_id, _, _, _)| *helper_id == id)
+        .map(|(_, version, _, _)| *version)
+}
+
+/// 极简点分数字版本比较（`1.3.4` ≥ `1.3.2`）；解析不了按不满足处理，失败关闭。
+pub fn version_at_least(installed: &str, required: &str) -> bool {
+    fn parts(raw: &str) -> Option<Vec<u64>> {
+        let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+        let mut out = Vec::new();
+        for piece in trimmed.split('.') {
+            let digits: String = piece.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() {
+                return None;
+            }
+            out.push(digits.parse::<u64>().ok()?);
+        }
+        (!out.is_empty()).then_some(out)
+    }
+    let (Some(installed), Some(required)) = (parts(installed), parts(required)) else {
+        return false;
+    };
+    let len = installed.len().max(required.len());
+    for index in 0..len {
+        let left = installed.get(index).copied().unwrap_or(0);
+        let right = required.get(index).copied().unwrap_or(0);
+        if left != right {
+            return left > right;
+        }
+    }
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,7 +182,8 @@ pub fn helper_program(layout: &LauncherLayout, id: &str) -> Option<(PathBuf, Str
             }
         }
     }
-    materialize_builtin_helper(layout, id).map(|program| (program, MEGA_BUILTIN_VERSION.to_string()))
+    materialize_builtin_helper(layout, id)
+        .map(|program| (program, MEGA_BUILTIN_VERSION.to_string()))
 }
 
 /// 把内置的 MEGA 助手写到 `helpers/mega/<version>/` 并记一条安装记录。
@@ -182,16 +228,26 @@ fn materialize_builtin_helper(layout: &LauncherLayout, id: &str) -> Option<PathB
 }
 
 pub fn status_of(layout: &LauncherLayout, id: &str) -> HelperStatusDto {
+    let required = required_version(id).map(str::to_string);
     match helper_program(layout, id) {
-        Some((_, version)) => HelperStatusDto {
-            id: id.to_string(),
-            available: true,
-            version: Some(version),
-        },
+        Some((_, version)) => {
+            let ready = required
+                .as_deref()
+                .is_none_or(|needed| version_at_least(&version, needed));
+            HelperStatusDto {
+                id: id.to_string(),
+                available: ready,
+                version: Some(version),
+                required_version: required,
+                state: if ready { "ready" } else { "outdated" }.to_string(),
+            }
+        }
         None => HelperStatusDto {
             id: id.to_string(),
             available: false,
             version: None,
+            required_version: required,
+            state: "missing".to_string(),
         },
     }
 }
@@ -221,8 +277,16 @@ pub fn ensure_helper(
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> LauncherResult<HelperStatusDto> {
-    if helper_program(layout, id).is_some() {
-        return Ok(status_of(layout, id));
+    let current = status_of(layout, id);
+    if current.available {
+        return Ok(current);
+    }
+    if id == MEGA_HELPER {
+        // MEGA 随主程序内置，只做本地落盘，不联网；落不下去说明本机目录/权限坏了。
+        return Err(
+            LauncherErrorDto::new(ErrorCode::SourceHelperUnavailable, "下载助手不可用")
+                .detail("内置 MEGA 下载助手无法落盘"),
+        );
     }
     let Some((version, _, _)) = OFFICIAL_HELPERS
         .iter()
@@ -240,7 +304,28 @@ pub fn ensure_helper(
     let root = helpers_root(layout);
     std::fs::create_dir_all(&root).map_err(|err| io_failure("创建助手目录", &root, &err))?;
     let archive = root.join(format!(".official-{id}-{version}.zip"));
-    if archive.exists() {
+    let require_available = |status: HelperStatusDto| -> LauncherResult<HelperStatusDto> {
+        if !status.available {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::SourceHelperUnavailable,
+                "下载助手版本不匹配",
+            )
+            .detail(format!(
+                "id={id} installed={:?} required={:?}",
+                status.version, status.required_version
+            )));
+        }
+        Ok(status)
+    };
+    // 上次已经下完（验过签）但装到一半失败/进程退出：直接复用本地签名包，不再重下 200 MB。
+    if archive.is_file() {
+        if crate::engine::runtime::package::verify_archive(layout, &archive).is_ok() {
+            let result = install_helper(layout, &archive);
+            if result.is_ok() {
+                let _ = std::fs::remove_file(&archive);
+            }
+            return require_available(result?);
+        }
         let _ = std::fs::remove_file(&archive);
     }
     let client = crate::engine::install::client()?;
@@ -258,17 +343,19 @@ pub fn ensure_helper(
         return Err(err);
     }
     let result = install_helper(layout, &archive);
-    let _ = std::fs::remove_file(&archive);
-    result
+    if result.is_ok() {
+        let _ = std::fs::remove_file(&archive);
+    }
+    require_available(result?)
 }
 
-/// 两个助手的下载状态快照（与 `HELPERS` 同序）；盘上已有的直接算 `done`。
+/// 两个助手的下载状态快照（与 `HELPERS` 同序）；盘上已就绪的直接算 `done`。
 pub fn download_states(layout: &LauncherLayout) -> Vec<HelperDownloadDto> {
     let stored = downloads_lock().clone();
     HELPERS
         .iter()
         .map(|id| {
-            if helper_program(layout, id).is_some() {
+            if status_of(layout, id).available {
                 HelperDownloadDto::new(id, "done")
             } else {
                 stored
@@ -298,11 +385,36 @@ fn write_state(emit: &EmitFn, dto: HelperDownloadDto) {
 pub fn start_downloads(
     layout: &LauncherLayout,
     emit: EmitFn,
+    only: Option<&str>,
 ) -> LauncherResult<Vec<HelperDownloadDto>> {
-    for (id, _, _, _) in OFFICIAL_HELPERS {
-        let id = *id;
-        if helper_program(layout, id).is_some() {
+    if let Some(id) = only {
+        if !HELPERS.contains(&id) {
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "不认识的助手")
+                    .detail(format!("id={id}")),
+            );
+        }
+    }
+    for id in HELPERS {
+        if only.is_some_and(|wanted| wanted != id) {
+            continue;
+        }
+        if status_of(layout, id).available {
             downloads_lock().insert(id.to_string(), HelperDownloadDto::new(id, "done"));
+            continue;
+        }
+        if id == MEGA_HELPER {
+            // 内置助手不需要下载；落盘失败直接报终态，不能让界面永远等 downloading。
+            write_state(
+                &emit,
+                HelperDownloadDto {
+                    error: Some(
+                        LauncherErrorDto::new(ErrorCode::SourceHelperUnavailable, "下载助手不可用")
+                            .detail("内置 MEGA 下载助手无法落盘"),
+                    ),
+                    ..HelperDownloadDto::new(id, "failed")
+                },
+            );
             continue;
         }
         {
@@ -355,7 +467,14 @@ fn run_download(layout: LauncherLayout, emit: EmitFn, id: String) {
     };
     let cancel = AtomicBool::new(false);
     let terminal = match ensure_helper(&layout, &id, &cancel, &progress) {
-        Ok(_) => HelperDownloadDto::new(&id, "done"),
+        Ok(status) if status.available => HelperDownloadDto::new(&id, "done"),
+        Ok(status) => HelperDownloadDto {
+            error: Some(
+                LauncherErrorDto::new(ErrorCode::SourceHelperUnavailable, "下载助手版本不匹配")
+                    .detail(format!("id={id} version={:?}", status.version)),
+            ),
+            ..HelperDownloadDto::new(&id, "failed")
+        },
         Err(err) => HelperDownloadDto {
             error: Some(err),
             ..HelperDownloadDto::new(&id, "failed")
@@ -548,6 +667,65 @@ mod tests {
             Some("builtin".to_string())
         );
         assert!(!status_of(&layout, YUNX_HELPER).available);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：盘上装着旧版助手仍被判 ready，玩家点安装永远等不到，也不弹升级入口。
+    #[test]
+    fn outdated_installed_helper_reports_outdated_and_not_downloaded() {
+        let dir = std::env::temp_dir().join(format!("baka-helper-old-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+        layout.ensure_root().unwrap();
+        let old = helpers_root(&layout).join(YUNX_HELPER).join("1.0.0");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("yunx.exe"), b"MZfake").unwrap();
+        let doc = HelperInstallDoc {
+            schema_version: INSTALL_SCHEMA_VERSION,
+            id: YUNX_HELPER.to_string(),
+            version: "1.0.0".to_string(),
+            entry: "yunx.exe".to_string(),
+            signer: "test".to_string(),
+            installed_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        store::write_json(&install_file(&layout, YUNX_HELPER), &doc).unwrap();
+
+        let status = status_of(&layout, YUNX_HELPER);
+        assert!(!status.available);
+        assert_eq!(status.state, "outdated");
+        assert_eq!(status.version.as_deref(), Some("1.0.0"));
+        assert_eq!(status.required_version.as_deref(), Some("1.3.4"));
+        assert!(version_at_least("1.3.4", "1.3.4"));
+        assert!(version_at_least("1.4", "1.3.4"));
+        assert!(!version_at_least("1.3.3", "1.3.4"));
+        assert!(!version_at_least("garbage", "1.3.4"));
+
+        let state = download_states(&layout)
+            .into_iter()
+            .find(|dto| dto.id == YUNX_HELPER)
+            .unwrap();
+        assert_eq!(state.state, "idle", "旧版不能算 done");
+        // 未知助手 id 必须直接拒绝，不能静默成功让界面空等。
+        assert!(start_downloads(&layout, std::sync::Arc::new(|_, _| {}), Some("../evil")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：无法下载助手时，启动下载后状态永不终结（卡在 downloading）。
+    #[test]
+    fn unsupported_helper_download_does_not_stay_downloading() {
+        let dir = std::env::temp_dir().join(format!("baka-helper-bad-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+        layout.ensure_root().unwrap();
+        let err = start_downloads(
+            &layout,
+            std::sync::Arc::new(|_, _| {}),
+            Some("unknown-helper"),
+        )
+        .expect_err("未知助手必须拒绝");
+        assert_eq!(err.code, "LAUNCHER_ARCHIVE_INVALID");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

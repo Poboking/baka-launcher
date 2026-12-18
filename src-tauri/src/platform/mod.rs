@@ -15,6 +15,7 @@ pub mod job;
 pub mod overlay;
 pub mod pe;
 pub mod process;
+pub mod proxy;
 pub mod screen;
 pub mod shell;
 pub mod single_instance;

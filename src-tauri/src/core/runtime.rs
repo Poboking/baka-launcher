@@ -9,9 +9,9 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use super::error::ErrorCode;
 /// 实例声明的运行时（`instance.json` 里的 `runtime`，形状见 `core::model`）。
 pub use super::model::RuntimeRef;
-use super::error::ErrorCode;
 
 /// 宿主形态：驱动只描述"以什么形态跑起来"，**怎么跑**归 `engine`。
 ///

@@ -496,7 +496,10 @@ impl LauncherLayout {
 
     /// 口上目录缓存：`cache/koujou/catalog.json`。只存目录元数据，不存下载文件。
     pub fn koujou_cache_file(&self) -> PathBuf {
-        self.root.join(CACHE_DIR).join("koujou").join("catalog.json")
+        self.root
+            .join(CACHE_DIR)
+            .join("koujou")
+            .join("catalog.json")
     }
 
     /// 口上反馈数据根：`koujou/`（身份与本机反馈状态，非缓存）。
@@ -759,7 +762,10 @@ mod sweep_tests {
     #[test]
     fn verbatim_local_path_is_not_network() {
         let verbatim = Path::new(r"\\?\D:\Game\eraTW4.981");
-        assert!(!is_network_path(verbatim), "本机盘的 verbatim 形态不是网络路径");
+        assert!(
+            !is_network_path(verbatim),
+            "本机盘的 verbatim 形态不是网络路径"
+        );
         assert_eq!(
             strip_verbatim(verbatim),
             PathBuf::from(r"D:\Game\eraTW4.981")
@@ -810,7 +816,10 @@ mod sweep_tests {
     fn path_prefix_holds_across_verbatim_forms() {
         let dos = Path::new(r"D:\BakaLauncher");
         let verbatim = Path::new(r"\\?\D:\BakaLauncher\instances\a");
-        assert!(path_has_prefix(dos, verbatim), "canonical 形态必须在数据根内");
+        assert!(
+            path_has_prefix(dos, verbatim),
+            "canonical 形态必须在数据根内"
+        );
         assert!(
             path_has_prefix(verbatim, Path::new(r"D:\BakaLauncher\instances\a\overlay")),
             "根在外层用 canonical 形态时，内层 DOS 形态也要认得出"

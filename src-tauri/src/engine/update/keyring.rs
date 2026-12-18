@@ -224,7 +224,8 @@ mod tests {
              RUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\n\
              trusted comment: timestamp:1556193335\tfile:test\n\
              y/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
-        let minisign_key = MinisignPublicKey::from_base64(public_key_b64).expect("测试向量公钥可解码");
+        let minisign_key =
+            MinisignPublicKey::from_base64(public_key_b64).expect("测试向量公钥可解码");
         let keyring = UpdateKeyring {
             keys: vec![TrustedKey::Minisign {
                 id: "vector".to_string(),

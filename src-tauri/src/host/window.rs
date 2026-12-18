@@ -125,18 +125,27 @@ pub fn load(path: &Path) -> Option<WindowGeometry> {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
         Err(err) => {
-            crate::blog!("[window] 读取 window.json 失败（{err}），回默认几何：{}", path.display());
+            crate::blog!(
+                "[window] 读取 window.json 失败（{err}），回默认几何：{}",
+                path.display()
+            );
             return None;
         }
     };
     match parse_geometry(&bytes) {
         Ok(geometry) => Some(geometry),
         Err(GeometryError::InvalidJson) => {
-            crate::blog!("[window] window.json 不是合法 JSON，回默认几何：{}", path.display());
+            crate::blog!(
+                "[window] window.json 不是合法 JSON，回默认几何：{}",
+                path.display()
+            );
             None
         }
         Err(GeometryError::MissingFields) => {
-            crate::blog!("[window] window.json 字段缺失或类型错误，回默认几何：{}", path.display());
+            crate::blog!(
+                "[window] window.json 字段缺失或类型错误，回默认几何：{}",
+                path.display()
+            );
             None
         }
         Err(GeometryError::UnknownSchema(version)) => {
@@ -269,7 +278,12 @@ mod tests {
     /// 风险：保存的位置在屏外（换显示器/拔外接屏），起壳后窗口完全不可见或只剩一条边。
     #[test]
     fn converge_pulls_offscreen_position_back_into_monitor() {
-        let monitor = MonitorArea { x: 0.0, y: 0.0, width: 2560.0, height: 1440.0 };
+        let monitor = MonitorArea {
+            x: 0.0,
+            y: 0.0,
+            width: 2560.0,
+            height: 1440.0,
+        };
         let base = WindowGeometry {
             width: 1084.0,
             height: 751.0,
@@ -284,7 +298,14 @@ mod tests {
             "x=99999 要整窗进屏：{far_right:?}"
         );
 
-        let far_left = converge(WindowGeometry { x: -99999.0, ..base }, &[monitor]).unwrap();
+        let far_left = converge(
+            WindowGeometry {
+                x: -99999.0,
+                ..base
+            },
+            &[monitor],
+        )
+        .unwrap();
         assert!(
             far_left.x >= monitor.x && far_left.x + far_left.width <= monitor.x + monitor.width,
             "x=-99999 要整窗进屏：{far_left:?}"
@@ -301,7 +322,12 @@ mod tests {
     /// 风险：保存尺寸大于当前屏（换了小显示器），窗口开成比屏幕还大、标题栏在屏外。
     #[test]
     fn converge_clamps_oversized_size_to_monitor() {
-        let monitor = MonitorArea { x: 0.0, y: 0.0, width: 1366.0, height: 768.0 };
+        let monitor = MonitorArea {
+            x: 0.0,
+            y: 0.0,
+            width: 1366.0,
+            height: 768.0,
+        };
         let stored = WindowGeometry {
             width: 3200.0,
             height: 1800.0,
@@ -310,7 +336,10 @@ mod tests {
             maximized: false,
         };
         let out = converge(stored, &[monitor]).unwrap();
-        assert!(out.width <= monitor.width && out.height <= monitor.height, "尺寸要夹到屏内：{out:?}");
+        assert!(
+            out.width <= monitor.width && out.height <= monitor.height,
+            "尺寸要夹到屏内：{out:?}"
+        );
         assert!(out.x >= monitor.x && out.x + out.width <= monitor.x + monitor.width);
         assert!(out.y >= monitor.y && out.y + out.height <= monitor.y + monitor.height);
     }
@@ -318,7 +347,12 @@ mod tests {
     /// 风险：正常几何被收敛函数误改，或最大化标志丢失导致还原不成最大化。
     #[test]
     fn converge_keeps_normal_geometry_and_maximized_flag() {
-        let monitor = MonitorArea { x: 0.0, y: 0.0, width: 2560.0, height: 1440.0 };
+        let monitor = MonitorArea {
+            x: 0.0,
+            y: 0.0,
+            width: 2560.0,
+            height: 1440.0,
+        };
         let stored = WindowGeometry {
             width: 1084.0,
             height: 751.0,
@@ -337,7 +371,12 @@ mod tests {
     /// 风险：没有显示器信息（枚举失败）或数值非有限时不能硬摆窗口。
     #[test]
     fn converge_returns_none_without_monitors_or_non_finite() {
-        let monitor = MonitorArea { x: 0.0, y: 0.0, width: 2560.0, height: 1440.0 };
+        let monitor = MonitorArea {
+            x: 0.0,
+            y: 0.0,
+            width: 2560.0,
+            height: 1440.0,
+        };
         let base = WindowGeometry {
             width: 1084.0,
             height: 751.0,
@@ -346,16 +385,29 @@ mod tests {
             maximized: false,
         };
         assert!(converge(base, &[]).is_none());
-        assert!(converge(WindowGeometry { x: f64::NAN, ..base }, &[monitor]).is_none());
-        assert!(converge(WindowGeometry { width: f64::INFINITY, ..base }, &[monitor]).is_none());
+        assert!(converge(
+            WindowGeometry {
+                x: f64::NAN,
+                ..base
+            },
+            &[monitor]
+        )
+        .is_none());
+        assert!(converge(
+            WindowGeometry {
+                width: f64::INFINITY,
+                ..base
+            },
+            &[monitor]
+        )
+        .is_none());
     }
 
     /// 风险：损坏 JSON / 缺字段 / 未来 schema 版本都不能 panic，且要能区分原因留日志。
     #[test]
     fn parse_geometry_handles_corrupt_missing_and_unknown_schema() {
         // 旧文件没有 schemaVersion：按 v1 正常解析（迁移幂等）。
-        let legacy =
-            br#"{"width":1084.0,"height":751.0,"x":150.0,"y":120.0,"maximized":false}"#;
+        let legacy = br#"{"width":1084.0,"height":751.0,"x":150.0,"y":120.0,"maximized":false}"#;
         assert!(parse_geometry(legacy).is_ok());
 
         // 当前版本带 schemaVersion。
@@ -363,7 +415,10 @@ mod tests {
         assert!(parse_geometry(current).is_ok());
 
         // 非法 JSON。
-        assert_eq!(parse_geometry(b"{not json"), Err(GeometryError::InvalidJson));
+        assert_eq!(
+            parse_geometry(b"{not json"),
+            Err(GeometryError::InvalidJson)
+        );
         // 字段缺失。
         assert_eq!(
             parse_geometry(br#"{"width":1084.0}"#),

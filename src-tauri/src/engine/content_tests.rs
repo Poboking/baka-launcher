@@ -1033,7 +1033,10 @@ fn disabled_pack_is_not_flagged_for_withdrawn_files() {
     assert_eq!(listed[0].issue_count, 0, "停用撤文件是预期行为，不该计问题");
     assert_eq!(listed[0].status, "ok", "停用包不应被标 conflict");
     let report = content::diagnose(&host, "inst-di").expect("诊断");
-    assert!(report.issues.is_empty(), "列表与诊断同源：停用包不应报撤下的文件");
+    assert!(
+        report.issues.is_empty(),
+        "列表与诊断同源：停用包不应报撤下的文件"
+    );
 
     content::set_enabled(&host, "inst-di", "demo.di", true).expect("启用");
     let listed = content::list(&host, "inst-di").expect("列表");
@@ -1294,7 +1297,10 @@ fn make_dep_pack(
         "conflicts": conflicts,
     });
     let entries = vec![
-        ("pack.json".to_string(), serde_json::to_vec_pretty(&manifest).expect("清单序列化")),
+        (
+            "pack.json".to_string(),
+            serde_json::to_vec_pretty(&manifest).expect("清单序列化"),
+        ),
         (format!("data/{file_path}"), payload),
     ];
     let path = dir.join(&format!("{pack_id}.zip"));
@@ -1323,7 +1329,12 @@ fn content_dependency_version_mismatch_blocks_apply() {
         "版本不满足必须进 missingRequirements"
     );
     let err = content::apply(&host, &plan.plan_id, None).expect_err("apply 必须兜底拒绝");
-    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::PluginDependency.as_str(),
+        "{}",
+        err.message
+    );
 }
 
 /// 风险：依赖版本约束为 `*`/空时被当成“可缺失”，依赖包未装也被静默装成功（w63 C1）。
@@ -1340,7 +1351,12 @@ fn content_missing_dependency_with_wildcard_blocks_apply() {
         "依赖未安装（含 * 约束）必须进 missingRequirements"
     );
     let err = content::apply(&host, &plan.plan_id, None).expect_err("apply 必须兜底拒绝");
-    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::PluginDependency.as_str(),
+        "{}",
+        err.message
+    );
 }
 
 /// 风险：自依赖被静默跳过并装成功，形成永远解不开的环。
@@ -1352,7 +1368,12 @@ fn content_self_dependency_is_rejected() {
     let pack = make_dep_pack(&dir, "depself-a", "1.0.0", &[("depself-a", "*")], &[]);
     let err = content::plan(&host, "inst-depself", &pack.to_string_lossy(), None)
         .expect_err("自依赖必须在预检拒绝");
-    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::PluginDependency.as_str(),
+        "{}",
+        err.message
+    );
     assert!(err.message.contains("自身"), "{}", err.message);
 }
 
@@ -1369,7 +1390,12 @@ fn uninstall_dependency_blocked_while_dependent_installed() {
 
     let err = content::uninstall(&host, "inst-depu", "depu-b", None)
         .expect_err("被依赖的 B 卸载必须拒绝");
-    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::PluginDependency.as_str(),
+        "{}",
+        err.message
+    );
     assert!(err.message.contains("依赖"), "{}", err.message);
 
     content::uninstall(&host, "inst-depu", "depu-a", None).expect("先卸载依赖方 A");
@@ -1389,14 +1415,24 @@ fn disable_and_enable_dependency_guard_state_machine() {
 
     let err = content::set_enabled(&host, "inst-depd", "depd-b", false)
         .expect_err("A 启用时停用 B 必须拒绝");
-    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::PluginDependency.as_str(),
+        "{}",
+        err.message
+    );
 
     content::set_enabled(&host, "inst-depd", "depd-a", false).expect("先停用 A");
     content::set_enabled(&host, "inst-depd", "depd-b", false).expect("A 已停，B 可停");
 
     let err = content::set_enabled(&host, "inst-depd", "depd-a", true)
         .expect_err("B 未启用时启用 A 必须拒绝");
-    assert_eq!(err.code, ErrorCode::PluginDependency.as_str(), "{}", err.message);
+    assert_eq!(
+        err.code,
+        ErrorCode::PluginDependency.as_str(),
+        "{}",
+        err.message
+    );
 
     content::set_enabled(&host, "inst-depd", "depd-b", true).expect("先启用 B");
     content::set_enabled(&host, "inst-depd", "depd-a", true).expect("再启用 A");

@@ -290,14 +290,13 @@ fn write_cache(layout: &LauncherLayout, catalog: &KoujouCatalogData) -> Launcher
 }
 
 fn cache_is_fresh(cached_at: u64, now_ms: u128) -> bool {
-    now_ms >= u128::from(cached_at)
-        && now_ms - u128::from(cached_at) < u128::from(CACHE_TTL_MS)
+    now_ms >= u128::from(cached_at) && now_ms - u128::from(cached_at) < u128::from(CACHE_TTL_MS)
 }
 
 pub(crate) fn client() -> LauncherResult<Client> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    Client::builder()
+    crate::engine::http::with_system_proxy(Client::builder())
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
         .connect_timeout(Duration::from_secs(4))
         .timeout(FETCH_TIMEOUT)
@@ -312,7 +311,8 @@ async fn fetch_from_source(client: &Client, source_url: &str) -> Result<KoujouCa
     let value: Value = serde_json::from_slice(&bytes).map_err(|err| format!("JSON 无效：{err}"))?;
     let is_pointer = value.get("path").is_some() || value.get("sha256").is_some();
     if !is_pointer {
-        return parse_catalog_bytes(&bytes).map_err(|err| format!("{}（{:?}）", err.message, err.detail));
+        return parse_catalog_bytes(&bytes)
+            .map_err(|err| format!("{}（{:?}）", err.message, err.detail));
     }
 
     // 指针体积远小于目录：先单独解析，避免把损坏的 latest 当完整目录读。
@@ -340,9 +340,14 @@ async fn fetch_from_source(client: &Client, source_url: &str) -> Result<KoujouCa
         .map(|(base, _)| base)
         .ok_or_else(|| "latest.json 地址没有目录前缀".to_string())?;
     let snapshot_url = format!("{base}/{}", pointer.path);
-    let snapshot = read_bounded_bytes(client, &snapshot_url, MAX_CATALOG_BYTES, Some(FETCH_TIMEOUT))
-        .await
-        .map_err(|err| format!("快照读取失败：{err}"))?;
+    let snapshot = read_bounded_bytes(
+        client,
+        &snapshot_url,
+        MAX_CATALOG_BYTES,
+        Some(FETCH_TIMEOUT),
+    )
+    .await
+    .map_err(|err| format!("快照读取失败：{err}"))?;
     if let Some(expected) = pointer.bytes {
         if expected != snapshot.len() as u64 {
             return Err(format!(
@@ -532,7 +537,7 @@ mod tests {
         assert!(!instance_supports_koujou("eratw-android"));
     }
 
-// 风险：latest.json 指针若允许绝对路径或 `..`，会把客户端引到任意 URL。
+    // 风险：latest.json 指针若允许绝对路径或 `..`，会把客户端引到任意 URL。
     #[test]
     fn snapshot_pointer_path_must_stay_inside_snapshots_prefix() {
         assert!(valid_snapshot_path("v1/snapshots/2026-12-17-abc.json"));

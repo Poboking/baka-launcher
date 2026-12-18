@@ -185,7 +185,9 @@ fn detach_nested_configs_once(
     base_id: &str,
     overlay: &Path,
 ) -> LauncherResult<u64> {
-    let marker = layout.instance_root(&instance.id)?.join(CONFIG_DETACHED_MARKER);
+    let marker = layout
+        .instance_root(&instance.id)?
+        .join(CONFIG_DETACHED_MARKER);
     if marker.is_file() {
         return Ok(0);
     }
@@ -209,9 +211,7 @@ fn detach_nested_configs_once(
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if !meta.is_file()
-            || crate::platform::fs::link_count_of(&path, &meta).unwrap_or(0) <= 1
-        {
+        if !meta.is_file() || crate::platform::fs::link_count_of(&path, &meta).unwrap_or(0) <= 1 {
             continue;
         }
         let content =
@@ -314,39 +314,37 @@ pub fn detach_linked_files(
         }
         let walked = crate::core::walk::walk_tree_lenient(&dir);
         let count = AtomicU64::new(0);
-        crate::core::parallel::bulk_pool()
-            .install(|| -> LauncherResult<()> {
-                walked
-                    .files
-                    .par_iter()
-                    .try_for_each(|file| -> LauncherResult<()> {
-                        if crate::platform::fs::link_count_of(&file.absolute, &file.metadata)
-                            .unwrap_or(0)
-                            <= 1
-                        {
-                            return Ok(());
-                        }
-                        let path = &file.absolute;
-            // 先把内容落进同目录的新文件，再断链、改名顶上：
-                        // 中途失败时原链接还在，存档不会凭空消失。
-                        // persist 走裸 Win32，长 overlay 路径下需 verbatim 前缀，否则 os error 3。
-                        let dir_v = crate::platform::fs::verbatim(&dir);
-                        let path_v = crate::platform::fs::verbatim(path);
-                        let tmp = tempfile::NamedTempFile::new_in(&dir_v)
-                            .map_err(|err| io_failure("创建拆链临时文件", &dir, &err))?;
-                        std::fs::copy(path, tmp.path())
-                            .map_err(|err| io_failure("复制 overlay 存档文件", path, &err))?;
-                        crate::platform::fs::clear_readonly(tmp.path()).map_err(|err| {
-                            io_failure("清除拆链存档只读属性", path, &err)
-                        })?;
-                        crate::platform::fs::remove_path_force(path)
-                            .map_err(|err| io_failure("拆开 overlay 存档文件", path, &err))?;
-                        tmp.persist(&path_v)
-                            .map_err(|err| io_failure("替换 overlay 存档文件", path, &err.error))?;
-                        count.fetch_add(1, Ordering::Relaxed);
-                        Ok(())
-                    })
-            })?;
+        crate::core::parallel::bulk_pool().install(|| -> LauncherResult<()> {
+            walked
+                .files
+                .par_iter()
+                .try_for_each(|file| -> LauncherResult<()> {
+                    if crate::platform::fs::link_count_of(&file.absolute, &file.metadata)
+                        .unwrap_or(0)
+                        <= 1
+                    {
+                        return Ok(());
+                    }
+                    let path = &file.absolute;
+                    // 先把内容落进同目录的新文件，再断链、改名顶上：
+                    // 中途失败时原链接还在，存档不会凭空消失。
+                    // persist 走裸 Win32，长 overlay 路径下需 verbatim 前缀，否则 os error 3。
+                    let dir_v = crate::platform::fs::verbatim(&dir);
+                    let path_v = crate::platform::fs::verbatim(path);
+                    let tmp = tempfile::NamedTempFile::new_in(&dir_v)
+                        .map_err(|err| io_failure("创建拆链临时文件", &dir, &err))?;
+                    std::fs::copy(path, tmp.path())
+                        .map_err(|err| io_failure("复制 overlay 存档文件", path, &err))?;
+                    crate::platform::fs::clear_readonly(tmp.path())
+                        .map_err(|err| io_failure("清除拆链存档只读属性", path, &err))?;
+                    crate::platform::fs::remove_path_force(path)
+                        .map_err(|err| io_failure("拆开 overlay 存档文件", path, &err))?;
+                    tmp.persist(&path_v)
+                        .map_err(|err| io_failure("替换 overlay 存档文件", path, &err.error))?;
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })
+        })?;
         detached += count.load(Ordering::Relaxed);
     }
     Ok(detached)
@@ -388,8 +386,7 @@ pub fn adopt_save_roots(
                     internal("遍历源存档目录失败").detail(format!("{}：{err}", path.display()))
                 },
             )?;
-            let dirs: Vec<std::path::PathBuf> =
-                tree.dirs.iter().map(|rel| to.join(rel)).collect();
+            let dirs: Vec<std::path::PathBuf> = tree.dirs.iter().map(|rel| to.join(rel)).collect();
             crate::core::parallel::bulk_pool().install(|| {
                 dirs.par_iter().try_for_each(|dir| {
                     std::fs::create_dir_all(dir)
@@ -406,22 +403,19 @@ pub fn adopt_save_roots(
                 .filter(|(_, target)| !target.exists())
                 .collect();
             let count = AtomicU64::new(0);
-            crate::core::parallel::bulk_pool()
-                .install(|| -> LauncherResult<()> {
-                    files.par_iter().try_for_each(|(source, target)| {
-                        if let Some(parent) = target.parent() {
-                            std::fs::create_dir_all(parent).map_err(|err| {
-                                io_failure("创建 overlay 存档目录", parent, &err)
-                            })?;
-                        }
-                        std::fs::copy(source, target).map_err(|err| {
-                            io_failure("复制 overlay 存档文件", target, &err)
-                        })?;
-                        let _ = crate::platform::fs::clear_readonly(target);
-                        count.fetch_add(1, Ordering::Relaxed);
-                        Ok(())
-                    })
-                })?;
+            crate::core::parallel::bulk_pool().install(|| -> LauncherResult<()> {
+                files.par_iter().try_for_each(|(source, target)| {
+                    if let Some(parent) = target.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|err| io_failure("创建 overlay 存档目录", parent, &err))?;
+                    }
+                    std::fs::copy(source, target)
+                        .map_err(|err| io_failure("复制 overlay 存档文件", target, &err))?;
+                    let _ = crate::platform::fs::clear_readonly(target);
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                })
+            })?;
             copied += count.load(Ordering::Relaxed);
         } else if from.is_file() {
             if !to.exists() {
@@ -652,9 +646,7 @@ mod tests {
             Vec::new(),
         )
         .unwrap();
-        let base_files = layout
-            .base_files_dir("test-game", "legacy-base")
-            .unwrap();
+        let base_files = layout.base_files_dir("test-game", "legacy-base").unwrap();
         std::fs::create_dir_all(base_files.join("game")).unwrap();
         let base_config = base_files.join("game").join("ere.config.json");
         std::fs::write(&base_config, b"base-config").unwrap();

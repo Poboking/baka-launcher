@@ -680,9 +680,7 @@ fn manual_entry_origin(
     dto.evidence = vec!["manual".to_string(), "catalog-entry".to_string()];
     dto.manual_at = Some(crate::engine::iso_now());
     if let Some(prev) = previous {
-        if entry.dev.is_some()
-            && channel_of(prev) == crate::engine::catalog::CHANNEL_DEV
-        {
+        if entry.dev.is_some() && channel_of(prev) == crate::engine::catalog::CHANNEL_DEV {
             dto.channel = Some(crate::engine::catalog::CHANNEL_DEV.to_string());
             dto.parts = prev.parts.clone();
         }

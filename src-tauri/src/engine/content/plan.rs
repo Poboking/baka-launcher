@@ -346,11 +346,10 @@ fn build_plan(
     for requirement in manifest.requires.iter().flatten() {
         // 自依赖就是环：直接拒，不进"缺依赖"列表（否则玩家永远装不上也看不懂）。
         if requirement.id == manifest.id {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::PluginDependency,
-                "内容包不能依赖自身",
-            )
-            .detail(format!("packId={}", manifest.id)));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::PluginDependency, "内容包不能依赖自身")
+                    .detail(format!("packId={}", manifest.id)),
+            );
         }
         let installed_pack = packs.iter().find(|p| p.pack_id == requirement.id);
         match check_requirement_version(
@@ -544,7 +543,10 @@ mod tests {
 
         let resolved = validate_archive_argument(&format!(r"\\?\{}", archive.display()))
             .expect("本机盘上的压缩包必须通过");
-        assert_eq!(resolved, archive, "返回值要归一成 DOS 形态，别把前缀带进计划");
+        assert_eq!(
+            resolved, archive,
+            "返回值要归一成 DOS 形态，别把前缀带进计划"
+        );
 
         let err = validate_archive_argument(r"\\?\UNC\server\share\pack.zip")
             .expect_err("verbatim UNC 仍然要拒");

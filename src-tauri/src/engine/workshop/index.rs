@@ -122,7 +122,9 @@ pub(crate) fn accept(
     let index: WorkshopIndexDto = serde_json::from_slice(bytes)
         .map_err(|err| internal("工坊索引无法解析").detail(err.to_string()))?;
     if let Some(problem) = index_problem(&index, &source.id) {
-        return Err(LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "工坊索引不可用").detail(problem));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "工坊索引不可用").detail(problem),
+        );
     }
     write_cache(layout, &source.id, bytes, signature_text)?;
     Ok(index)
@@ -161,7 +163,10 @@ fn index_problem(index: &WorkshopIndexDto, source_id: &str) -> Option<String> {
             return Some(format!("包 id 形状非法：{}", package.id));
         }
         if !paths::valid_component(&package.version) {
-            return Some(format!("{} 的版本形状非法：{}", package.id, package.version));
+            return Some(format!(
+                "{} 的版本形状非法：{}",
+                package.id, package.version
+            ));
         }
         if package.download_url.trim().is_empty() {
             return Some(format!("{} 没有下载地址", package.id));
@@ -170,7 +175,10 @@ fn index_problem(index: &WorkshopIndexDto, source_id: &str) -> Option<String> {
             return Some(format!("{} 的 sha256 形状非法", package.id));
         }
         if !seen.insert(format!("{}@{}", package.id, package.version)) {
-            return Some(format!("索引里重复的版本：{}@{}", package.id, package.version));
+            return Some(format!(
+                "索引里重复的版本：{}@{}",
+                package.id, package.version
+            ));
         }
     }
     None
@@ -190,9 +198,11 @@ fn write_cache(
     let sig_tmp = sig_path.with_extension("sig.tmp");
     std::fs::write(&sig_tmp, signature_text.trim().as_bytes())
         .map_err(|err| io_failure("写入索引签名", &sig_tmp, &err))?;
-    std::fs::rename(&sig_tmp, &sig_path).map_err(|err| io_failure("替换索引签名", &sig_path, &err))?;
+    std::fs::rename(&sig_tmp, &sig_path)
+        .map_err(|err| io_failure("替换索引签名", &sig_path, &err))?;
     let index_tmp = index_path.with_extension("json.tmp");
-    std::fs::write(&index_tmp, bytes).map_err(|err| io_failure("写入索引缓存", &index_tmp, &err))?;
+    std::fs::write(&index_tmp, bytes)
+        .map_err(|err| io_failure("写入索引缓存", &index_tmp, &err))?;
     std::fs::rename(&index_tmp, &index_path)
         .map_err(|err| io_failure("替换索引缓存", &index_path, &err))
 }
@@ -230,13 +240,16 @@ pub(crate) fn read_cached_arc(
     if let Some(index) = cache_get(&cache_key, &stamp) {
         return Ok(Some(index));
     }
-    let bytes = std::fs::read(&index_path).map_err(|err| io_failure("读取索引缓存", &index_path, &err))?;
+    let bytes =
+        std::fs::read(&index_path).map_err(|err| io_failure("读取索引缓存", &index_path, &err))?;
     let keys = super::source::keys_of(layout, &source.id)?;
     verify(keys, &bytes, &signature_text, &source.id)?;
     let index: WorkshopIndexDto = serde_json::from_slice(&bytes)
         .map_err(|err| internal("索引缓存无法解析").detail(err.to_string()))?;
     if let Some(problem) = index_problem(&index, &source.id) {
-        return Err(LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "索引缓存不可用").detail(problem));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "索引缓存不可用").detail(problem),
+        );
     }
     let index = Arc::new(index);
     cache_put(cache_key, stamp, Arc::clone(&index));
@@ -251,7 +264,8 @@ struct Stamp {
 }
 
 fn cache() -> &'static Mutex<HashMap<String, (Stamp, Arc<WorkshopIndexDto>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (Stamp, Arc<WorkshopIndexDto>)>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<String, (Stamp, Arc<WorkshopIndexDto>)>>> =
+        OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -290,10 +304,11 @@ pub(crate) async fn fetch_https(
     url: &str,
 ) -> LauncherResult<(Vec<u8>, String)> {
     if !url.starts_with("https://") {
-        return Err(
-            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "远端源只接受 https:// 地址")
-                .detail(url.to_string()),
-        );
+        return Err(LauncherErrorDto::new(
+            ErrorCode::SourceNotApproved,
+            "远端源只接受 https:// 地址",
+        )
+        .detail(url.to_string()));
     }
     let body = http_text(client, url, MAX_INDEX_BYTES).await?;
     let signature = http_text(client, &format!("{url}.sig"), 4096).await?;
@@ -302,11 +317,7 @@ pub(crate) async fn fetch_https(
     Ok((body, signature))
 }
 
-async fn http_text(
-    client: &reqwest::Client,
-    url: &str,
-    limit: usize,
-) -> LauncherResult<Vec<u8>> {
+async fn http_text(client: &reqwest::Client, url: &str, limit: usize) -> LauncherResult<Vec<u8>> {
     // 流式累计上限：Content-Length 预检 + 逐块累计，超限在接收过程中中止，不先整包缓冲。
     match crate::engine::download::read_bounded_bytes(
         client,
@@ -319,12 +330,14 @@ async fn http_text(
         Ok(bytes) => Ok(bytes),
         Err(crate::engine::download::BoundedReadError::Limit { declared, received }) => {
             let length = declared.unwrap_or(received);
-            Err(LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
-                .detail(format!("{url}：{length} 字节")))
+            Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
+                    .detail(format!("{url}：{length} 字节")),
+            )
         }
-        Err(crate::engine::download::BoundedReadError::Status(status)) => Err(
-            internal("取工坊索引失败").detail(format!("{url} 返回 HTTP {status}")),
-        ),
+        Err(crate::engine::download::BoundedReadError::Status(status)) => {
+            Err(internal("取工坊索引失败").detail(format!("{url} 返回 HTTP {status}")))
+        }
         Err(crate::engine::download::BoundedReadError::Connect(err)) => {
             Err(internal("取工坊索引失败").detail(format!("{url}：{err}")))
         }
@@ -340,7 +353,11 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     fn key_hex() -> String {
-        hex::encode(SigningKey::from_bytes(&[11u8; 32]).verifying_key().to_bytes())
+        hex::encode(
+            SigningKey::from_bytes(&[11u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        )
     }
 
     fn layout(tag: &str) -> LauncherLayout {
@@ -404,7 +421,12 @@ mod tests {
         let mut tampered = bytes.clone();
         tampered.push(b' ');
         let err = accept(&layout, &source, &tampered, &signature).expect_err("改过索引必须拒");
-        assert_eq!(err.code, ErrorCode::TrustRequired.as_str(), "{}", err.message);
+        assert_eq!(
+            err.code,
+            ErrorCode::TrustRequired.as_str(),
+            "{}",
+            err.message
+        );
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
@@ -428,20 +450,25 @@ mod tests {
         let bytes = index_bytes(&source.id);
         let signature = hex::encode(SigningKey::from_bytes(&[11u8; 32]).sign(&bytes).to_bytes());
         accept(&layout, &source, &bytes, &signature).expect("落缓存");
-        let first = read_cached_arc(&layout, &source).expect("读缓存").expect("有缓存");
+        let first = read_cached_arc(&layout, &source)
+            .expect("读缓存")
+            .expect("有缓存");
         assert_eq!(first.packages.len(), 1);
 
         // 同步拿到新索引：多了一个包、签名也换了，缓存必须跟着换。
         let mut doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let mut extra = doc["packages"][0].clone();
         extra["id"] = serde_json::Value::String("era-second-mod".to_string());
-        extra["downloadUrl"] = serde_json::Value::String("packages/era-second-mod-1.0.0.zip".to_string());
+        extra["downloadUrl"] =
+            serde_json::Value::String("packages/era-second-mod-1.0.0.zip".to_string());
         doc["packages"].as_array_mut().unwrap().push(extra);
         let newer = serde_json::to_vec(&doc).unwrap();
         let newer_sig = hex::encode(SigningKey::from_bytes(&[11u8; 32]).sign(&newer).to_bytes());
         accept(&layout, &source, &newer, &newer_sig).expect("落新缓存");
 
-        let second = read_cached_arc(&layout, &source).expect("读缓存").expect("有缓存");
+        let second = read_cached_arc(&layout, &source)
+            .expect("读缓存")
+            .expect("有缓存");
         assert_eq!(second.packages.len(), 2, "同步后的索引不能还读旧缓存");
         let _ = std::fs::remove_dir_all(layout.root());
     }
@@ -454,7 +481,9 @@ mod tests {
         let bytes = index_bytes(&source.id);
         let signature = hex::encode(SigningKey::from_bytes(&[11u8; 32]).sign(&bytes).to_bytes());
         accept(&layout, &source, &bytes, &signature).expect("落缓存");
-        let cached = read_cached_arc(&layout, &source).expect("读缓存").expect("有缓存");
+        let cached = read_cached_arc(&layout, &source)
+            .expect("读缓存")
+            .expect("有缓存");
         assert_eq!(cached.packages.len(), 1);
         assert_eq!(cached.packages[0].load_order, 10);
         let (_, sig_path) = cache_pair(&layout, &source.id).unwrap();

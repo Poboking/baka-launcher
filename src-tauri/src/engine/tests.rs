@@ -1677,7 +1677,10 @@ fn command_surface_never_takes_a_target_path() {
             crate::host::commands::COMMAND_NAMES.contains(&name),
             "缺少命令 {name}"
         );
-        assert!(!name.contains("path") && !name.contains("url"), "{name} 不得携带路径/URL 语义");
+        assert!(
+            !name.contains("path") && !name.contains("url"),
+            "{name} 不得携带路径/URL 语义"
+        );
     }
     // 注册表必须把上面每一条都登记进 invoke_handler（少一条就红）
     let lib_rs = std::fs::read_to_string(
@@ -3035,7 +3038,10 @@ fn smoke_real_erauma_install_and_launch() {
     assert!(game.join("ere").join("era-electron.js").is_file());
     assert!(game.join("csv").is_dir());
     assert!(game.join("res").join("audio").join("audio.csv").is_file());
-    assert!(!game.join("res").join("res").exists(), "资源包多套了一层 res");
+    assert!(
+        !game.join("res").join("res").exists(),
+        "资源包多套了一层 res"
+    );
 
     let runtime = super::runtime::package::probe(&host.layout, "era-electron", "5.1.0")
         .expect("官方运行时包必须已安装");
@@ -3057,7 +3063,10 @@ fn smoke_real_erauma_install_and_launch() {
         Duration::from_secs(120),
     );
     let status = super::process::status(&host, &instance.id);
-    assert!(overlay_ready, "引擎没有在 overlay 里写出 ere.config.json：{status:?}");
+    assert!(
+        overlay_ready,
+        "引擎没有在 overlay 里写出 ere.config.json：{status:?}"
+    );
     std::thread::sleep(Duration::from_secs(5));
     let status = super::process::status(&host, &instance.id);
     assert_eq!(status.state, "running", "启动后进程提前退出：{status:?}");
@@ -3068,7 +3077,8 @@ fn smoke_real_erauma_install_and_launch() {
         .unwrap()
         .join("compiled")
         .join("era-electron-userdata");
-    let config = std::fs::read_to_string(user_data.join("config.json")).expect("隔离 userData 配置");
+    let config =
+        std::fs::read_to_string(user_data.join("config.json")).expect("隔离 userData 配置");
     let config: Value = serde_json::from_str(&config).expect("userData 配置必须是 JSON");
     assert_eq!(
         config.get("update-game").and_then(Value::as_bool),
@@ -3079,7 +3089,10 @@ fn smoke_real_erauma_install_and_launch() {
 
     let stopped =
         super::process::stop_blocking(&host, &instance.id, false, Some(5000)).expect("停止 EraUma");
-    eprintln!("停止读数：{} reason={:?}", stopped.state, stopped.exit_reason);
+    eprintln!(
+        "停止读数：{} reason={:?}",
+        stopped.state, stopped.exit_reason
+    );
     assert!(!host.running_map().contains_key(&instance.id));
 
     let findings = before.verify(&base_files).expect("校验基座");
@@ -3798,11 +3811,7 @@ fn serve_statuses(listener: std::net::TcpListener, replies: Vec<(u16, Vec<u8>)>)
     }
 }
 
-fn http_source(
-    id: &str,
-    url: String,
-    into: Option<&str>,
-) -> crate::core::source::SourceRef {
+fn http_source(id: &str, url: String, into: Option<&str>) -> crate::core::source::SourceRef {
     crate::core::source::SourceRef {
         schema_version: crate::core::source::SOURCE_SCHEMA_VERSION,
         id: id.to_string(),
@@ -3885,9 +3894,9 @@ fn sources_test_profile() -> (
 fn wait_task_end(host: &Arc<LauncherHost>, task_id: &str) -> super::tasks::TaskDto {
     let _ = wait_until(
         || {
-            super::tasks::list(host)
-                .iter()
-                .any(|task| task.id == task_id && matches!(task.state.as_str(), "failed" | "succeeded"))
+            super::tasks::list(host).iter().any(|task| {
+                task.id == task_id && matches!(task.state.as_str(), "failed" | "succeeded")
+            })
         },
         Duration::from_secs(20),
     );
@@ -3911,7 +3920,8 @@ fn sources_fall_back_to_direct_url_when_netdisk_sources_fail() {
     let sha1 = format!("{:x}", hasher.finalize());
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || serve_statuses(listener, vec![(404, Vec::new()), (200, zip)]));
+    let server =
+        std::thread::spawn(move || serve_statuses(listener, vec![(404, Vec::new()), (200, zip)]));
 
     let entry = sources_test_entry(
         "sources-fallback",
@@ -3923,7 +3933,11 @@ fn sources_fall_back_to_direct_url_when_netdisk_sources_fail() {
     let task = super::tasks::enqueue_install(&host, entry, request, profile, "stable".to_string());
     let done = wait_task_end(&host, &task.id);
     server.join().unwrap();
-    assert_eq!(done.state, "succeeded", "公开直链兜底必须接管：{:?}", done.error);
+    assert_eq!(
+        done.state, "succeeded",
+        "公开直链兜底必须接管：{:?}",
+        done.error
+    );
     // 安装任务成功只代表包已落盘；实例要等 overlay 任务提交完才到 ready。
     let ready = wait_until(
         || {
@@ -3953,8 +3967,9 @@ fn sources_non_gone_failure_outranks_gone_and_does_not_mark_dead() {
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let server =
-        std::thread::spawn(move || serve_statuses(listener, vec![(404, Vec::new()), (403, Vec::new())]));
+    let server = std::thread::spawn(move || {
+        serve_statuses(listener, vec![(404, Vec::new()), (403, Vec::new())])
+    });
 
     let entry = sources_test_entry(
         "sources-not-dead",
@@ -3976,7 +3991,10 @@ fn sources_non_gone_failure_outranks_gone_and_does_not_mark_dead() {
         "还有非死链失败时不能按死链回报"
     );
     let detail = error.detail.unwrap_or_default();
-    assert!(detail.contains("primary") && detail.contains("backup"), "详情要列出每条来源：{detail}");
+    assert!(
+        detail.contains("primary") && detail.contains("backup"),
+        "详情要列出每条来源：{detail}"
+    );
     let ledger = host.layout.root().join("catalog").join("dead.json");
     assert!(!ledger.exists(), "非确定死链不许进死链台账");
 }
@@ -3990,11 +4008,17 @@ fn sources_all_gone_reports_dead_and_writes_ledger() {
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let server = std::thread::spawn(move || serve_statuses(listener, vec![(404, Vec::new()), (404, Vec::new())]));
+    let server = std::thread::spawn(move || {
+        serve_statuses(listener, vec![(404, Vec::new()), (404, Vec::new())])
+    });
 
     let entry = sources_test_entry(
         "sources-all-gone",
-        vec![http_source("primary", format!("http://{addr}/gone.zip"), None)],
+        vec![http_source(
+            "primary",
+            format!("http://{addr}/gone.zip"),
+            None,
+        )],
         Some(format!("http://{addr}/also-gone.zip")),
         None,
     );

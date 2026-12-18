@@ -58,6 +58,17 @@ function mockTransformCallback(cb: (payload: unknown) => void): number {
   return id;
 }
 
+/** 假宿主内部发事件（任务进度 / 助手下载进度）：走与 `__bakaMock.emit` 同一条回调桥。 */
+function emitMockEvent(event: string, payload: unknown): boolean {
+  const callbackId = eventListeners.get(event);
+  const cb = callbackId != null ? eventCallbacks.get(callbackId) : undefined;
+  if (cb) {
+    cb({ payload });
+    return true;
+  }
+  return false;
+}
+
 /**
  * 窗口形态：`?frame=fullscreen|maximized` 让预览一开始就是那个形态。
  *
@@ -295,6 +306,365 @@ function findLocalReview(reviewId: string): KoujouFeedbackLocalReview | undefine
  *  与真宿主的行为一致（命令返回的快照 + 任务表里的同一条）。 */
 let removeTask: Record<string, unknown> | null = null;
 
+/* ----------------- P9 口上安装 / 助手门控 mock 状态机 ----------------- */
+
+type MockTask = Record<string, any>;
+
+/** 运行期动态任务（口上安装 / 在线安装），与静态种子任务一起出现在 task_list。 */
+const dynamicTasks: MockTask[] = [];
+let taskSeq = 0;
+
+/** 助手内存态：默认 yunx 缺失；helper-required 场景同样缺失，走「安装」主按钮。 */
+const mockHelpers: Record<
+  string,
+  {
+    id: string;
+    state: 'idle' | 'downloading' | 'done' | 'failed';
+    available: boolean;
+    version: string | null;
+    requiredVersion: string;
+    done: number;
+    total: number;
+    error: { code: string; message: string; detail?: string } | null;
+  }
+> = {
+  mega: { id: 'mega', state: 'done', available: true, version: '0.1.0', requiredVersion: '0.1.0', done: 0, total: 0, error: null },
+  yunx: { id: 'yunx', state: 'idle', available: false, version: null, requiredVersion: '1.3.4', done: 0, total: 230_000_000, error: null },
+};
+
+function helperDownloadDtos() {
+  return Object.values(mockHelpers).map((h) => ({
+    id: h.id,
+    state: h.state,
+    done: h.done,
+    total: h.total,
+    error: h.error,
+  }));
+}
+
+function emitHelper(id: string) {
+  const dto = helperDownloadDtos().find((item) => item.id === id);
+  if (dto) emitMockEvent('baka:helper-download', dto);
+}
+
+function startHelperDownload(id: string) {
+  const h = mockHelpers[id];
+  if (!h || h.state === 'downloading') return;
+  if (id === 'mega') {
+    h.state = 'done';
+    h.available = true;
+    h.version = h.requiredVersion;
+    h.done = 0;
+    h.error = null;
+    emitHelper(id);
+    return;
+  }
+  h.state = 'downloading';
+  h.done = 0;
+  h.error = null;
+  emitHelper(id);
+  const ratios = [0.25, 0.5, 0.75, 1];
+  ratios.forEach((ratio, index) => {
+    window.setTimeout(() => {
+      if (h.state !== 'downloading') return;
+      h.done = Math.round(h.total * ratio);
+      if (index === ratios.length - 1) {
+        h.state = 'done';
+        h.available = true;
+        h.version = h.requiredVersion;
+        h.done = h.total;
+      }
+      emitHelper(id);
+    }, 260 * (index + 1));
+  });
+}
+
+/** 链接/来源分类，口径对齐 Rust 映射：直链/蓝奏免助手，mega 内置，其余网盘走 yunx。 */
+type MockLinkKind = 'direct' | 'yunx' | 'mega' | 'unsupported';
+function classifyMockLink(link: { kind?: unknown; provider?: unknown }): MockLinkKind {
+  const key = `${String(link.kind ?? '')} ${String(link.provider ?? '')}`.toLowerCase();
+  if (/139yun|other_repo/.test(key)) return 'unsupported';
+  if (/lanzou|http|direct/.test(key)) return 'direct';
+  if (/mega/.test(key)) return 'mega';
+  if (/baidu|quark|uc|pan123|123pan|aliyun|aliyundrive/.test(key)) return 'yunx';
+  return 'yunx';
+}
+
+function buildHelperRequirements(needed: Set<MockLinkKind>): Record<string, unknown> {
+  const requirements: Record<string, unknown>[] = [];
+  let needsInstall = false;
+  for (const id of needed) {
+    if (id !== 'yunx' && id !== 'mega') continue;
+    const h = mockHelpers[id];
+    if (!h) continue;
+    const ready = h.available && h.state === 'done';
+    if (!ready) needsInstall = true;
+    requirements.push({
+      id,
+      requiredVersion: h.requiredVersion,
+      installedVersion: h.version,
+      state: ready ? 'ready' : h.version ? 'outdated' : 'missing',
+      ready,
+    });
+  }
+  return {
+    requiresHelper: requirements.length > 0,
+    needsInstall,
+    requirements,
+  };
+}
+
+/** 在线安装条目夹具：默认三条直链；helper-required 场景追加直链/蓝奏/百度网盘三条。 */
+function mockCatalogEntries(): Record<string, any>[] {
+  const entries: Record<string, any>[] = [
+    {
+      id: 'eraTheWorld',
+      name: 'eraThe World',
+      version: null,
+      author: '一彌',
+      description: '东方世界观',
+      fileName: 'eraTheWorld.zip',
+      size: '88 MB',
+      updatedAt: '2022-08-24T13:42:25Z',
+      downloadUrl: 'https://cdn.erag.eu.org/eraTheWorld.zip',
+      sha1: 'c575bdbb2a9b9997f03e08f6e9b3072b52840bd5',
+      commitUrl: null,
+    },
+    {
+      id: 'eraTheWorld-snake',
+      name: 'eraThe World',
+      version: null,
+      author: '蛇版',
+      description: '社区版本',
+      fileName: 'eraTheWorld-snake.zip',
+      size: '92 MB',
+      updatedAt: '2025-03-26T00:00:00Z',
+      downloadUrl: 'https://cdn.erag.eu.org/eraTheWorld-snake.zip',
+      sha1: '0000000000000000000000000000000000000000',
+      commitUrl: null,
+      dev: {
+        provider: 'gitlab',
+        repo: 'era-games-zh/touhou/eratw-sub-modding',
+        branch: 'develop',
+        headSha: '4028ae41ee386264bd073ac11c31d0dcc75a70e5',
+        headDay: '2026-12-14',
+      },
+    },
+    {
+      id: 'eratohoK',
+      name: 'eratohoK',
+      version: null,
+      author: '一彌',
+      description: '红魔馆',
+      fileName: 'eratohoK.zip',
+      size: '41 MB',
+      updatedAt: '2021-11-02T10:00:00Z',
+      downloadUrl: 'https://cdn.erag.eu.org/eratohoK.zip',
+      sha1: '1111111111111111111111111111111111111111',
+      commitUrl: null,
+    },
+  ];
+  if (scene === 'helper-required') {
+    entries.push(
+      {
+        id: 'mock-direct-http',
+        name: '直链测试游戏',
+        version: null,
+        author: 'mock',
+        description: '纯直链来源，不应弹出助手窗。',
+        fileName: 'direct.zip',
+        size: '12 MB',
+        updatedAt: '2026-12-01T00:00:00Z',
+        downloadUrl: 'https://cdn.example.com/direct.zip',
+        sha1: 'a'.repeat(40),
+        commitUrl: null,
+      },
+      {
+        id: 'mock-lanzou-entry',
+        name: '蓝奏测试游戏',
+        version: null,
+        author: 'mock',
+        description: '蓝奏云免助手。',
+        fileName: 'lanzou.zip',
+        size: '18 MB',
+        updatedAt: '2026-12-01T00:00:00Z',
+        downloadUrl: null,
+        sha1: null,
+        commitUrl: null,
+        sources: [
+          { schemaVersion: 1, id: 'lz', kind: 'lanzou', provider: 'lanzou', url: 'https://lanzou.example.com/mock' },
+        ],
+      },
+      {
+        id: 'mock-netdisk-baidu',
+        name: '网盘测试游戏',
+        version: null,
+        author: 'mock',
+        description: '百度网盘来源，需要云析助手。',
+        fileName: 'baidu.zip',
+        size: '220 MB',
+        updatedAt: '2026-12-01T00:00:00Z',
+        downloadUrl: null,
+        sha1: null,
+        commitUrl: null,
+        sources: [
+          { schemaVersion: 1, id: 'bd', kind: 'baidu', provider: 'baidu', url: 'https://pan.baidu.com/s/mock' },
+        ],
+      },
+    );
+  }
+  return entries;
+}
+
+function requirementsForEntry(entryId: string): Record<string, unknown> {
+  const entry = mockCatalogEntries().find((item) => item.id === entryId);
+  if (!entry) throw { code: 'LAUNCHER_NOT_FOUND', message: `mock: 条目不存在 ${entryId}` };
+  // 有直链下载地址：后端按直链兜底，恒免助手。
+  if (entry.downloadUrl) return { requiresHelper: false, needsInstall: false, requirements: [] };
+  const needed = new Set<MockLinkKind>();
+  for (const source of entry.sources ?? []) {
+    const kind = classifyMockLink(source);
+    if (kind === 'unsupported') throw { code: 'LAUNCHER_NETDISK_UNSUPPORTED', message: 'mock: 不支持的网盘来源' };
+    if (kind === 'yunx' || kind === 'mega') needed.add(kind);
+  }
+  return buildHelperRequirements(needed);
+}
+
+function requirementsForKoujou(resourceId: string, indices: number[]): Record<string, unknown> {
+  const resource = koujouResources.find((item) => item.id === resourceId);
+  if (!resource) throw { code: 'LAUNCHER_NOT_FOUND', message: `mock: 口上资源不存在 ${resourceId}` };
+  const needed = new Set<MockLinkKind>();
+  for (const index of indices) {
+    const link = resource.links[index];
+    if (!link) continue;
+    const kind = classifyMockLink(link);
+    if (kind === 'unsupported') throw { code: 'LAUNCHER_NETDISK_UNSUPPORTED', message: 'mock: 该网盘暂不支持自动下载' };
+    if (kind === 'yunx' || kind === 'mega') needed.add(kind);
+  }
+  return buildHelperRequirements(needed);
+}
+
+function emitTask(task: MockTask) {
+  emitMockEvent('baka:launcher-task', { task });
+}
+
+/** 口上安装任务状态机：queued → running（下载/校验/安装阶段）→ succeeded；koujou-fail 场景首次失败。 */
+function startKoujouInstall(resourceId: string, indices: number[]): MockTask {
+  const resource = koujouResources.find((item) => item.id === resourceId);
+  if (!resource) throw { code: 'LAUNCHER_NOT_FOUND', message: 'mock: 口上资源不存在' };
+  const task: MockTask = {
+    id: `task-koujou-${++taskSeq}`,
+    kind: 'koujou-install',
+    instanceId: '265d8a23',
+    state: 'queued',
+    progress: null,
+    createdAt: ISO,
+    startedAt: ISO,
+    endedAt: null,
+    error: null,
+    cancellable: true,
+    koujouIntent: { resourceId: resource.id, linkIndices: indices, label: resource.name },
+  };
+  dynamicTasks.unshift(task);
+  emitTask(task);
+  const total = 12_000_000;
+  const setProgress = (done: number, messageKey: string) => {
+    if (task.state === 'cancelled') return;
+    task.state = 'running';
+    task.progress = { done, total, unit: 'bytes', message: messageKey, messageKey };
+    emitTask(task);
+  };
+  window.setTimeout(() => setProgress(1_200_000, 'koujouDownloading'), 250);
+  window.setTimeout(() => setProgress(5_400_000, 'koujouDownloading'), 700);
+  window.setTimeout(() => setProgress(total, 'koujouVerifying'), 1100);
+  window.setTimeout(() => setProgress(total, 'koujouApplying'), 1400);
+  window.setTimeout(() => {
+    if (task.state === 'cancelled') return;
+    if (scene === 'koujou-fail' && !koujouFailedOnce.has(resource.id)) {
+      koujouFailedOnce.add(resource.id);
+      task.state = 'failed';
+      task.endedAt = ISO;
+      task.cancellable = false;
+      task.error = { code: 'LAUNCHER_SOURCE_NETWORK', message: 'mock: 下载失败', detail: 'mock 首次失败，重试可成功' };
+      task.progress = { done: 6_000_000, total, unit: 'bytes', message: 'koujouDownloading', messageKey: 'koujouDownloading' };
+      emitTask(task);
+      return;
+    }
+    task.state = 'succeeded';
+    task.endedAt = ISO;
+    task.cancellable = false;
+    task.progress = { done: total, total, unit: 'bytes', message: 'koujouDone', messageKey: 'koujouDone' };
+    emitTask(task);
+  }, 1850);
+  return task;
+}
+
+const koujouFailedOnce = new Set<string>();
+
+/** 在线安装任务状态机：queued → running(installDownloading) → succeeded。 */
+function startCatalogInstall(entryId: string): MockTask {
+  const task: MockTask = {
+    id: `task-catalog-${++taskSeq}`,
+    kind: 'install',
+    instanceId: null,
+    state: 'queued',
+    progress: null,
+    createdAt: ISO,
+    startedAt: ISO,
+    endedAt: null,
+    error: null,
+    cancellable: true,
+    intent: { kind: 'install', entryId, label: entryId },
+  };
+  dynamicTasks.unshift(task);
+  emitTask(task);
+  const total = 91_781_309;
+  window.setTimeout(() => {
+    if (task.state === 'cancelled') return;
+    task.state = 'running';
+    task.progress = { done: 21_000_000, total, unit: 'bytes', message: 'installDownloading', messageKey: 'installDownloading' };
+    emitTask(task);
+  }, 250);
+  window.setTimeout(() => {
+    if (task.state === 'cancelled') return;
+    task.progress = { done: 60_000_000, total, unit: 'bytes', message: 'installDownloading', messageKey: 'installDownloading' };
+    emitTask(task);
+  }, 900);
+  window.setTimeout(() => {
+    if (task.state === 'cancelled') return;
+    task.state = 'succeeded';
+    task.endedAt = ISO;
+    task.cancellable = false;
+    task.progress = { done: total, total, unit: 'bytes', message: 'installDone', messageKey: 'installDone' };
+    emitTask(task);
+  }, 2200);
+  return task;
+}
+
+function cancelDynamicTask(taskId: string): MockTask | null {
+  const task = dynamicTasks.find((item) => item.id === taskId);
+  if (!task) return null;
+  if (task.state === 'queued' || task.state === 'running') {
+    task.state = 'cancelled';
+    task.endedAt = ISO;
+    task.cancellable = false;
+    emitTask(task);
+  }
+  return task;
+}
+
+function retryDynamicTask(taskId: string): MockTask | null {
+  const task = dynamicTasks.find((item) => item.id === taskId);
+  if (!task) return null;
+  if (task.koujouIntent) {
+    return startKoujouInstall(task.koujouIntent.resourceId, task.koujouIntent.linkIndices ?? []);
+  }
+  if (task.intent?.entryId) {
+    return startCatalogInstall(task.intent.entryId);
+  }
+  return null;
+}
+
 const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   launcher_instance_list: () => instances,
   launcher_instance_get: (args) => {
@@ -389,6 +759,7 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   launcher_storage_migrate: () => null,
   launcher_process_list: () => (scene === 'running' ? [runningProcess] : []),
   launcher_task_list: () => [
+    ...dynamicTasks,
     ...(removeTask ? [removeTask] : []),
     // 游戏跑着时不会有导入任务压在同一实例上；两个同时出现是自相矛盾的画面。
     ...(scene === 'running'
@@ -505,7 +876,21 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     args.instanceId === '265d8a23'
       ? {
           supported: true,
-          resources: koujouResources.map((item) => ({ ...item, links: item.links.map((link) => ({ ...link })) })),
+          resources: koujouResources.map((item) => {
+            const links = item.links.map((link) => ({ ...link }));
+            // 夹具：给仅蓝奏的卡片补一条不支持的网盘链接，验证详情行禁用与标注。
+            if (item.id === 'kojo:10000003' && !links.some((link) => link.kind === '139yun')) {
+              links.push({
+                provider: '139云盘',
+                kind: '139yun',
+                url: 'https://yun.139.com/share/unsupported-mock',
+                codes: [],
+                floor: 9,
+                linkId: 'mock-link-unsupported-139',
+              });
+            }
+            return { ...item, links };
+          }),
           generatedAt: ISO,
           source: args.force ? 'remote' : 'bundled',
           stale: !args.force,
@@ -601,10 +986,13 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       { id: 'baidu', status: 'disconnected' },
       { id: 'aliyun', status: 'unavailable' },
     ],
-    helpers: [
-      { id: 'mega', available: true, version: '0.1.0' },
-      { id: 'yunx', available: false, version: null },
-    ],
+    helpers: Object.values(mockHelpers).map((h) => ({
+      id: h.id,
+      available: h.available,
+      version: h.version,
+      requiredVersion: h.requiredVersion,
+      state: h.state === 'done' ? 'ready' : h.version ? 'outdated' : 'missing',
+    })),
   }),
   launcher_source_connect: () => ({
     providers: [
@@ -615,19 +1003,39 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       { id: 'baidu', status: 'connected' },
       { id: 'aliyun', status: 'unavailable' },
     ],
-    helpers: [
-      { id: 'mega', available: true, version: '0.1.0' },
-      { id: 'yunx', available: false, version: null },
-    ],
+    helpers: Object.values(mockHelpers).map((h) => ({
+      id: h.id,
+      available: h.available,
+      version: h.version,
+      requiredVersion: h.requiredVersion,
+      state: h.state === 'done' ? 'ready' : h.version ? 'outdated' : 'missing',
+    })),
   }),
-  launcher_source_helpers_state: () => [
-    { id: 'mega', state: 'done', done: 0, total: 0, error: null },
-    { id: 'yunx', state: 'idle', done: 0, total: 0, error: null },
-  ],
-  launcher_source_helpers_download: () => [
-    { id: 'mega', state: 'done', done: 0, total: 0, error: null },
-    { id: 'yunx', state: 'downloading', done: 96_000_000, total: 230_000_000, error: null },
-  ],
+  launcher_source_helpers_state: () => helperDownloadDtos(),
+  launcher_source_helpers_download: (args) => {
+    // 客户端把 helperId 平铺在参数里；兼容包在 request 里的写法。
+    const helperId = String(args.helperId ?? (args.request as Record<string, unknown> | undefined)?.helperId ?? '');
+    if (helperId) {
+      startHelperDownload(helperId);
+    } else {
+      startHelperDownload('mega');
+      startHelperDownload('yunx');
+    }
+    return helperDownloadDtos();
+  },
+  launcher_source_helper_requirements: (args) => {
+    const request = (args.request ?? args) as Record<string, unknown>;
+    if (typeof request.entryId === 'string' && request.entryId) {
+      return requirementsForEntry(request.entryId);
+    }
+    if (typeof request.resourceId === 'string' && request.resourceId) {
+      const indices = Array.isArray(request.linkIndices)
+        ? request.linkIndices.map((value) => Number(value)).filter((value) => Number.isInteger(value))
+        : [];
+      return requirementsForKoujou(request.resourceId, indices);
+    }
+    return { requiresHelper: false, needsInstall: false, requirements: [] };
+  },
   launcher_app_info: () => ({ version: pkg.version, platform: 'win32' }),
   /** 清单夹具：故意让 eraThe World 有两个条目，在线安装的「选版本」分支才有东西可点。 */
   launcher_catalog_touhou: () => ({
@@ -638,69 +1046,20 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     warnings: [],
     origin: 'bundled',
     stale: true,
-    entries: [
-      {
-        id: 'eraTheWorld',
-        name: 'eraThe World',
-        version: null,
-        author: '一彌',
-        description: '东方世界观',
-        fileName: 'eraTheWorld.zip',
-        size: '88 MB',
-        updatedAt: '2022-08-24T13:42:25Z',
-        downloadUrl: 'https://cdn.erag.eu.org/eraTheWorld.zip',
-        sha1: 'c575bdbb2a9b9997f03e08f6e9b3072b52840bd5',
-        commitUrl: null,
-      },
-      {
-        id: 'eraTheWorld-snake',
-        name: 'eraThe World',
-        version: null,
-        author: '蛇版',
-        description: '社区版本',
-        fileName: 'eraTheWorld-snake.zip',
-        size: '92 MB',
-        updatedAt: '2025-03-26T00:00:00Z',
-        downloadUrl: 'https://cdn.erag.eu.org/eraTheWorld-snake.zip',
-        sha1: '0000000000000000000000000000000000000000',
-        commitUrl: null,
-        // 夹具：蛇版带开发通道，安装页的渠道开关与汇报入口才有得看。
-        dev: {
-          provider: 'gitlab',
-          repo: 'era-games-zh/touhou/eratw-sub-modding',
-          branch: 'develop',
-          headSha: '4028ae41ee386264bd073ac11c31d0dcc75a70e5',
-          headDay: '2026-12-14',
-        },
-      },
-      {
-        id: 'eratohoK',
-        name: 'eratohoK',
-        version: null,
-        author: '一彌',
-        description: '红魔馆',
-        fileName: 'eratohoK.zip',
-        size: '41 MB',
-        updatedAt: '2021-11-02T10:00:00Z',
-        downloadUrl: 'https://cdn.erag.eu.org/eratohoK.zip',
-        sha1: '1111111111111111111111111111111111111111',
-        commitUrl: null,
-      },
-    ],
+    entries: mockCatalogEntries(),
   }),
-  launcher_catalog_install: () => ({
-    id: 'task-install-1',
-    kind: 'install',
-    instanceId: null,
-    state: 'running',
-    progress: { done: 21_000_000, total: 91_781_309, unit: 'bytes', message: '正在下载安装包', messageKey: 'installDownloading' },
-    createdAt: ISO,
-    startedAt: ISO,
-    endedAt: null,
-    error: null,
-    cancellable: true,
-  }),
-  launcher_task_cancel: () => null,
+  launcher_catalog_install: (args) => startCatalogInstall(String(args.entryId ?? 'mock-entry')),
+  launcher_task_cancel: (args) => cancelDynamicTask(String(args.taskId ?? '')),
+  launcher_task_retry: (args) => retryDynamicTask(String(args.taskId ?? '')),
+  /** 口上资源下载安装：queued→running→succeeded/failed，支持取消与 retry 重放 koujouIntent。 */
+  launcher_koujou_install: (args) => {
+    const resourceId = String(args.resourceId ?? '');
+    const linkIndices = Array.isArray(args.linkIndices)
+      ? [...new Set(args.linkIndices.map((value) => Number(value)).filter((value) => Number.isInteger(value)))]
+          .slice(0, 8)
+      : [];
+    return startKoujouInstall(resourceId, linkIndices);
+  },
   /** 设置页的「本地运行时」面板：一份可用、一份缺依赖，顺带把告警行撑出来。 */
   launcher_runtime_list: () => [
     {
@@ -862,6 +1221,14 @@ export function installMock() {
     transformCallback: mockTransformCallback,
     metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
   };
+  // 真实 Tauri 由宿主注入事件插件内部对象；浏览器 mock 缺它会在监听卸载时抛
+  // “Cannot read properties of undefined (reading 'unregisterListener')”。这里补齐回调表清理。
+  (window as unknown as Record<string, unknown>).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    unregisterListener: (event: string, eventId: number) => {
+      eventCallbacks.delete(eventId);
+      eventListeners.delete(event);
+    },
+  };
   // 页内开关：`__bakaMock.fail('launcher_save_list')` → 点「重试」前 `ok(...)` 回来，
   // 一条失败 → 重试 → 成功的回路不用重载页面就能走完。
   (window as unknown as Record<string, unknown>).__bakaMock = {
@@ -877,15 +1244,7 @@ export function installMock() {
     ok: (command: string) => failing.delete(command),
     list: () => [...failing],
     /** 模拟服务端事件（如 baka:koujou-feedback）；返回是否有监听者。 */
-    emit: (event: string, payload: unknown) => {
-      const callbackId = eventListeners.get(event);
-      const cb = callbackId != null ? eventCallbacks.get(callbackId) : undefined;
-      if (cb) {
-        cb({ payload });
-        return true;
-      }
-      return false;
-    },
+    emit: (event: string, payload: unknown) => emitMockEvent(event, payload),
   };
   console.info(`[mock] 假宿主已装：scene=${scene || 'default'}，数据全部来自夹具`);
 }

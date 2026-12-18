@@ -176,10 +176,7 @@ pub fn gc_stale_report(layout: &LauncherLayout, max_age: Duration) -> LauncherRe
                     let staging = base.path().join("files.staging");
                     if staging.is_dir() && stale(&staging, max_age) {
                         let base_id = base.file_name().to_string_lossy().to_string();
-                        report.remove(
-                            &staging,
-                            format!("games/{game_id}/{base_id}/files.staging"),
-                        );
+                        report.remove(&staging, format!("games/{game_id}/{base_id}/files.staging"));
                     }
                 }
             }
@@ -194,7 +191,11 @@ pub fn gc_stale_report(layout: &LauncherLayout, max_age: Duration) -> LauncherRe
     remove_stale_overlay_staging(layout, max_age, &mut report);
     // 无主实例目录的门槛单独抬到 24h：调用方传 0（测试或激进清理）也不能
     // 把刚建了一半的目录当垃圾删掉。
-    remove_orphan_instances(layout, max_age.max(Duration::from_secs(24 * 60 * 60)), &mut report);
+    remove_orphan_instances(
+        layout,
+        max_age.max(Duration::from_secs(24 * 60 * 60)),
+        &mut report,
+    );
     remove_junk_transactions(layout, max_age, &mut report);
     Ok(report)
 }
@@ -314,7 +315,8 @@ mod tests {
     }
 
     #[test]
-    fn keeps_fresh_staging() {        let layout = temp_layout("fresh");
+    fn keeps_fresh_staging() {
+        let layout = temp_layout("fresh");
         let fresh = layout.install_root().join("eratw");
         std::fs::create_dir_all(&fresh).unwrap();
         let removed = gc_stale(&layout, Duration::from_secs(3600)).unwrap();

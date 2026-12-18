@@ -29,6 +29,7 @@ pub fn enqueue_install(
             profile: profile.clone(),
             channel: Some(channel.clone()),
         }),
+        koujou_intent: None,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -60,26 +61,95 @@ pub fn enqueue_install(
     }
 }
 
-/// 清掉某个槽位的下载产物与断点（`part-N.zip` / `.part` / `.part.json` / `.part.sM`）。
-fn clear_part_downloads(staging: &std::path::Path, index: usize) {
-    let prefix = format!("part-{index}.");
-    let Ok(entries) = std::fs::read_dir(staging) else {
-        return;
+/// `into` 是清单/网盘包给的目标子目录：先过与解压同一套相对路径闸，拒绝 `..`、盘符、
+/// 绝对路径与 Windows 保留名。多包合并前必须先校验，不能等落盘时再拼路径。
+fn normalize_into(
+    raw: Option<&str>,
+    context: &str,
+) -> crate::core::error::LauncherResult<Option<String>> {
+    match raw {
+        None => Ok(None),
+        Some(value) => crate::engine::paths::normalize_relative(value)
+            .map(Some)
+            .map_err(|_| {
+                crate::core::error::LauncherErrorDto::new(
+                    crate::core::error::ErrorCode::ArchiveInvalid,
+                    "安装包路径非法",
+                )
+                .detail(format!("{context}.into={value}"))
+            }),
+    }
+}
+
+fn validate_part_url(raw: &str, context: &str) -> crate::core::error::LauncherResult<()> {
+    let text = raw.trim();
+    let parsed = reqwest::Url::parse(text).ok();
+    let valid = parsed
+        .as_ref()
+        .map(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.host_str().is_some_and(|host| !host.is_empty())
+        })
+        .unwrap_or(false);
+    if !valid {
+        return Err(crate::core::error::LauncherErrorDto::new(
+            crate::core::error::ErrorCode::SourceLinkInvalid,
+            "下载地址无效",
+        )
+        .detail(format!("{context}.url={raw}")));
+    }
+    Ok(())
+}
+
+/// 归档旁边的来源标记：无 SHA-1 的包也能判断暂存里这个 zip 是否还是同一条来源的完整产物。
+fn archive_source_path(archive: &std::path::Path) -> std::path::PathBuf {
+    let name = archive
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "archive.zip".to_string());
+    archive.with_file_name(format!("{name}.source"))
+}
+
+fn archive_reusable(archive: &std::path::Path, sha1: Option<&str>, identity: &str) -> bool {
+    if !archive.is_file() {
+        return false;
+    }
+    if let Some(expected) = sha1 {
+        return crate::engine::download::sha1_file(archive)
+            .map(|actual| actual.eq_ignore_ascii_case(expected))
+            .unwrap_or(false);
+    }
+    std::fs::read_to_string(archive_source_path(archive))
+        .map(|saved| saved == identity)
+        .unwrap_or(false)
+}
+
+fn mark_archive_source(archive: &std::path::Path, identity: &str) {
+    let _ = std::fs::write(archive_source_path(archive), identity);
+}
+
+fn clear_archive(archive: &std::path::Path) {
+    let _ = std::fs::remove_file(archive);
+    let _ = std::fs::remove_file(archive_source_path(archive));
+}
+
+/// 把清单展示用的体积（如 `938 MB`）换算成字节预算；只用于进度分母，解析不了就不做假百分比。
+fn parse_display_size(text: Option<&str>) -> Option<u64> {
+    let mut fields = text?.trim().split_whitespace();
+    let number: f64 = fields.next()?.parse().ok()?;
+    let unit = fields.next()?.to_ascii_uppercase();
+    let multiplier = match unit.as_str() {
+        "B" => 1u64,
+        "KB" => 1024,
+        "MB" => 1024 * 1024,
+        "GB" => 1024 * 1024 * 1024,
+        _ => return None,
     };
-    for entry in entries.flatten() {
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(&prefix)
-        {
-            continue;
-        }
-        let path = entry.path();
-        if path.is_dir() {
-            let _ = std::fs::remove_dir_all(&path);
-        } else {
-            let _ = std::fs::remove_file(&path);
-        }
+    let bytes = number * multiplier as f64;
+    if bytes.is_finite() && bytes >= 0.0 {
+        Some(bytes.round() as u64)
+    } else {
+        None
     }
 }
 
@@ -96,9 +166,8 @@ fn combine_source_failures(
     if failures.is_empty() {
         return internal("该条目缺少可用来源");
     }
-    let gone = |err: &crate::core::error::LauncherErrorDto| {
-        err.code == ErrorCode::SourceGone.as_str()
-    };
+    let gone =
+        |err: &crate::core::error::LauncherErrorDto| err.code == ErrorCode::SourceGone.as_str();
     let all_gone = failures.iter().all(|(_, err)| gone(err));
     let chosen = if all_gone {
         &failures[0].1
@@ -180,6 +249,30 @@ fn run_install(
         let archive_password = game_def
             .as_ref()
             .and_then(|def| def.archive_password.clone());
+        // 在下载第一个字节之前先把所有目标子目录与直链形状验完：坏条目不该先骗玩家下完一个包才报错。
+        let source_intos: Vec<Option<String>> = entry
+            .sources
+            .iter()
+            .enumerate()
+            .map(|(index, source)| {
+                normalize_into(
+                    source.into.as_deref(),
+                    &format!("sources[{index}]({})", source.id),
+                )
+            })
+            .collect::<crate::core::error::LauncherResult<_>>()?;
+        let part_intos: Vec<Option<String>> = entry
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(index, part)| normalize_into(part.into.as_deref(), &format!("parts[{index}]")))
+            .collect::<crate::core::error::LauncherResult<_>>()?;
+        if let Some(url) = entry.download_url.as_deref() {
+            validate_part_url(url, "downloadUrl")?;
+        }
+        for (index, part) in entry.parts.iter().enumerate() {
+            validate_part_url(&part.url, &format!("parts[{index}]"))?;
+        }
 
         // 一个条目可以是"代码 + 素材"多个包：按 `into` 分别落位，代码包（`into` 为空）必须在前。
         // `sources[]` 时同一 `into` 的多条来源是**替代顺序**（登录网盘 → 免登录 → 原 http），
@@ -216,15 +309,18 @@ fn run_install(
                     groups.push((into, vec![(label, source)]));
                 }
             };
-            for source in &entry.sources {
-                push(source.into.clone(), source.id.clone(), source.clone());
+            for (index, source) in entry.sources.iter().enumerate() {
+                let mut source = source.clone();
+                source.into = source_intos[index].clone();
+                push(source.into.clone(), source.id.clone(), source);
             }
             if !entry.parts.is_empty() {
-                for part in &entry.parts {
+                for (index, part) in entry.parts.iter().enumerate() {
+                    let into = part_intos[index].clone();
                     push(
-                        part.into.clone(),
+                        into.clone(),
                         "直链".to_string(),
-                        direct(part.url.clone(), part.sha1.clone(), part.into.clone()),
+                        direct(part.url.clone(), part.sha1.clone(), into),
                     );
                 }
             } else if let Some(url) = entry.download_url.clone() {
@@ -235,44 +331,94 @@ fn run_install(
                 );
             }
             groups.sort_by_key(|(into, _)| into.is_some());
-            if !groups
-                .first()
-                .is_some_and(|(into, _)| into.is_none())
-            {
+            if !groups.first().is_some_and(|(into, _)| into.is_none()) {
                 return Err(internal("该条目缺少游戏本体包"));
             }
+            // 进度总预算：每条来源候选自带 size 时按固定总长分摊；缺 size 的多包条目
+            // 只报累计字节（total=0），绝不出现第二包开始时百分比从 100% 倒回 2%。
+            let shares: Vec<Option<u64>> = groups
+                .iter()
+                .map(|(_, candidates)| {
+                    candidates
+                        .iter()
+                        .find_map(|(_, source)| source.size.filter(|size| *size > 0))
+                })
+                .collect();
+            let planned_budget: Option<(u64, Vec<u64>, Vec<u64>)> =
+                if shares.iter().all(|s| s.is_some()) && !shares.is_empty() {
+                    let mut offsets = Vec::with_capacity(shares.len());
+                    let mut values = Vec::with_capacity(shares.len());
+                    let mut total = 0u64;
+                    for share in shares {
+                        let share = share.unwrap_or(0);
+                        offsets.push(total);
+                        values.push(share);
+                        total = total.saturating_add(share);
+                    }
+                    (total > 0).then_some((total, offsets, values))
+                } else {
+                    None
+                };
+            let multi_group = groups.len() > 1;
+            let reported_max = std::sync::atomic::AtomicU64::new(0);
             for (index, (into, candidates)) in groups.iter().enumerate() {
                 let archive = staging.join(format!("part-{index}.zip"));
+                let group_offset = planned_budget
+                    .as_ref()
+                    .map(|(_, offsets, _)| offsets[index])
+                    .unwrap_or(base_bytes);
+                let group_share = planned_budget
+                    .as_ref()
+                    .map(|(_, _, shares)| shares[index])
+                    .unwrap_or(0);
+                let planned_total = planned_budget.as_ref().map(|(total, _, _)| *total);
                 let mut failures: Vec<(String, crate::core::error::LauncherErrorDto)> = Vec::new();
                 let mut fetched = false;
                 for (label, source) in candidates {
                     if cancel.load(Ordering::SeqCst) {
                         return Err(cancelled());
                     }
-                    let reusable = match (&source.sha1, archive.exists()) {
-                        (Some(expected), true) => download::sha1_file(&archive)
-                            .map(|actual| actual.eq_ignore_ascii_case(expected))
-                            .unwrap_or(false),
-                        _ => false,
-                    };
+                    let identity = source.url.as_str();
+                    let reusable = archive_reusable(&archive, source.sha1.as_deref(), identity);
                     if reusable {
                         fetched = true;
                         break;
                     }
                     if archive.exists() {
-                        let _ = std::fs::remove_file(&archive);
+                        clear_archive(&archive);
                     }
                     let progress_task = Arc::new(Mutex::new(dto.clone()));
                     let progress_last = Mutex::new(std::time::Instant::now());
                     let progress_host = host.clone();
-                    let offset = base_bytes;
                     let progress = |done: u64, total: u64| {
+                        let (mut emit_done, emit_total) = if let Some(grand) = planned_total {
+                            let scaled = if total == 0 {
+                                done.min(group_share)
+                            } else {
+                                ((done.min(total) as u128 * group_share as u128) / total as u128)
+                                    as u64
+                            };
+                            (group_offset.saturating_add(scaled.min(group_share)), grand)
+                        } else if multi_group {
+                            (group_offset.saturating_add(done), 0)
+                        } else if total == 0 {
+                            (group_offset.saturating_add(done), 0)
+                        } else {
+                            (
+                                group_offset.saturating_add(done),
+                                group_offset.saturating_add(total),
+                            )
+                        };
+                        if planned_total.is_some() || multi_group {
+                            let previous = reported_max.fetch_max(emit_done, Ordering::SeqCst);
+                            emit_done = emit_done.max(previous);
+                        }
                         report_bounded_progress(
                             &progress_host,
                             &progress_task,
                             &progress_last,
-                            offset + done,
-                            if total == 0 { 0 } else { offset + total },
+                            emit_done,
+                            emit_total,
                             "installDownloading",
                             "正在下载安装包",
                         );
@@ -285,6 +431,7 @@ fn run_install(
                         &progress,
                     ) {
                         Ok(()) => {
+                            mark_archive_source(&archive, identity);
                             fetched = true;
                             break;
                         }
@@ -292,8 +439,11 @@ fn run_install(
                             if cancel.load(Ordering::SeqCst) {
                                 return Err(cancelled());
                             }
-                            // 换来源前把上一来源留下的 .part/断点段清干净：不同来源的字节不能拼在一起。
-                            clear_part_downloads(&staging, index);
+                            // 失败的候选不留下半成品归档；`.part` 断点留给 downloader 按来源身份判断
+                            // 能否续传（换来源时它会自动清掉旧来源的字节，不混拼）。
+                            if archive.exists() {
+                                clear_archive(&archive);
+                            }
                             failures.push((label.clone(), err));
                         }
                     }
@@ -313,53 +463,76 @@ fn run_install(
                 }
             }
         } else {
-            let mut raw_parts: Vec<crate::engine::catalog::CatalogPartDto> = if entry.parts.is_empty() {
-                vec![crate::engine::catalog::CatalogPartDto {
-                    url: entry
-                        .download_url
-                        .clone()
-                        .ok_or_else(|| internal("该条目缺少下载地址"))?,
-                    sha1: entry.sha1.clone(),
-                    into: None,
-                    label: None,
-                }]
-            } else {
-                entry.parts.clone()
-            };
-            if !raw_parts.iter().any(|part| part.into.is_none()) {
+            // 每个包连它校验后的 `into` 一起参与排序，避免排序后 index 与 part_intos 错位。
+            let mut raw_parts: Vec<(crate::engine::catalog::CatalogPartDto, Option<String>)> =
+                if entry.parts.is_empty() {
+                    vec![(
+                        crate::engine::catalog::CatalogPartDto {
+                            url: entry
+                                .download_url
+                                .clone()
+                                .ok_or_else(|| internal("该条目缺少下载地址"))?,
+                            sha1: entry.sha1.clone(),
+                            into: None,
+                            label: None,
+                        },
+                        None,
+                    )]
+                } else {
+                    entry
+                        .parts
+                        .iter()
+                        .enumerate()
+                        .map(|(index, part)| (part.clone(), part_intos[index].clone()))
+                        .collect()
+                };
+            if !raw_parts.iter().any(|(part, _)| part.into.is_none()) {
                 return Err(internal("该条目缺少游戏本体包"));
             }
-            raw_parts.sort_by_key(|part| part.into.is_some());
+            raw_parts.sort_by_key(|(part, _)| part.into.is_some());
 
             // 引擎不在这里预下载：以前按一份人工白名单先拉 24 MB 通用引擎，包里自带引擎的
             // 条目白烧流量，缺引擎的条目又被塞进蛇版引擎。现在改成"包解开、取证之后才知道
             // 要不要引擎"，内置的那份 744 KB 落盘即到，见下面 `target_ok` 分支。
 
             let client = install::client()?;
-            // 多包时进度是累计的：第 2 个包的 300 MB 不会让进度条从 100% 倒回 0。
-            for (index, part) in raw_parts.iter().enumerate() {
+            let multi_part = raw_parts.len() > 1;
+            let fixed_budget = if multi_part {
+                parse_display_size(entry.size.as_deref()).filter(|budget| *budget > 0)
+            } else {
+                None
+            };
+            let reported_max = std::sync::atomic::AtomicU64::new(0);
+            for (index, (part, into)) in raw_parts.iter().enumerate() {
                 let archive = staging.join(format!("part-{index}.zip"));
-                let reusable = match (&part.sha1, archive.exists()) {
-                    (Some(expected), true) => download::sha1_file(&archive)
-                        .map(|actual| actual.eq_ignore_ascii_case(expected))
-                        .unwrap_or(false),
-                    _ => false,
-                };
+                let identity = part.url.as_str();
+                let reusable = archive_reusable(&archive, part.sha1.as_deref(), identity);
                 if !reusable {
                     if archive.exists() {
-                        let _ = std::fs::remove_file(&archive);
+                        clear_archive(&archive);
                     }
                     let progress_task = Arc::new(Mutex::new(dto.clone()));
                     let progress_last = Mutex::new(std::time::Instant::now());
                     let progress_host = host.clone();
-                    let offset = base_bytes;
                     let progress = |done: u64, total: u64| {
+                        let (mut emit_done, emit_total) = if let Some(budget) = fixed_budget {
+                            (base_bytes.saturating_add(done).min(budget), budget)
+                        } else if multi_part {
+                            // 没有可用总体积（只可能是未来清单缺 size）：报累计字节，不画假百分比。
+                            (base_bytes.saturating_add(done), 0)
+                        } else {
+                            (done, total)
+                        };
+                        if fixed_budget.is_some() || multi_part {
+                            let previous = reported_max.fetch_max(emit_done, Ordering::SeqCst);
+                            emit_done = emit_done.max(previous);
+                        }
                         report_bounded_progress(
                             &progress_host,
                             &progress_task,
                             &progress_last,
-                            offset + done,
-                            if total == 0 { 0 } else { offset + total },
+                            emit_done,
+                            emit_total,
                             "installDownloading",
                             "正在下载安装包",
                         );
@@ -372,13 +545,14 @@ fn run_install(
                         &cancel,
                         &progress,
                     ))?;
+                    mark_archive_source(&archive, identity);
                 }
                 base_bytes += std::fs::metadata(&archive)
                     .map(|meta| meta.len())
                     .unwrap_or(0);
                 parts.push(InstallPart {
                     archive,
-                    into: part.into.clone(),
+                    into: into.clone(),
                 });
                 if cancel.load(Ordering::SeqCst) {
                     return Err(cancelled());
@@ -401,12 +575,16 @@ fn run_install(
             let archive = staging.join(format!("part-{index}.zip"));
             let unpacked = staging.join(format!("part-{index}"));
             let _ = std::fs::remove_dir_all(&unpacked);
-            install::extract_into_with_password(
+            if let Err(err) = install::extract_into_with_password(
                 &part.archive,
                 &unpacked,
                 archive_password.as_deref(),
                 Some(&cancel),
-            )?;
+            ) {
+                // 无法解压的归档不再留到下一轮重试：否则无 SHA-1 的包会每次复用同一份坏 zip 死循环。
+                clear_archive(&part.archive);
+                return Err(err);
+            }
             let inner = install::strip_single_wrapper(&unpacked)?;
             if cancel.load(Ordering::SeqCst) {
                 return Err(cancelled());
@@ -539,7 +717,8 @@ fn run_install(
                     }
                     // 专用驱动（EraElectron）要在通用外部驱动登记之后覆盖上去；
                     // 装完当场登记，不用重启宿主就能启动。
-                    host.games.register_runtime_drivers(&host.layout.runtime_dir());
+                    host.games
+                        .register_runtime_drivers(&host.layout.runtime_dir());
                 }
             }
         }
@@ -635,5 +814,70 @@ fn run_install(
             }
             finish_install_error(&host, dto, err, &cancel, Some(&staging))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 风险：多部件 `into` 未校验就把 `../` 拼到游戏根，zip slip 之外再多一条清单驱动的路径逃逸。
+    #[test]
+    fn part_into_rejects_escape_and_keeps_nested_path() {
+        for bad in [
+            "..",
+            "../escape",
+            "res/../../x",
+            "/abs",
+            "C:/win",
+            "a\\b",
+            "res/",
+        ] {
+            assert!(
+                normalize_into(Some(bad), "parts[0]").is_err(),
+                "必须拒绝非法 into：{bad}"
+            );
+        }
+        assert_eq!(
+            normalize_into(Some("res/sub"), "parts[1]")
+                .unwrap()
+                .as_deref(),
+            Some("res/sub")
+        );
+        assert!(normalize_into(None, "parts[0]").unwrap().is_none());
+    }
+
+    // 风险：无 SHA-1 的 900 MB 多部件包失败重试时无条件重下，或换 URL 后误用旧包。
+    #[test]
+    fn archive_without_sha_reuses_only_the_same_source_url() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-install-reuse-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("part-0.zip");
+        std::fs::write(&archive, b"complete-archive").unwrap();
+        assert!(!archive_reusable(&archive, None, "https://a/1.zip"));
+        mark_archive_source(&archive, "https://a/1.zip");
+        assert!(archive_reusable(&archive, None, "https://a/1.zip"));
+        assert!(!archive_reusable(&archive, None, "https://a/2.zip"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：展示体积换算错单位，进度分母大 1000 倍，百分比永远停在 1%。
+    #[test]
+    fn display_size_parses_catalog_units() {
+        assert_eq!(parse_display_size(Some("938 MB")), Some(938 * 1024 * 1024));
+        assert_eq!(parse_display_size(Some("481 KB")), Some(481 * 1024));
+        assert_eq!(
+            parse_display_size(Some("1.5 GB")),
+            Some(3 * 512 * 1024 * 1024)
+        );
+        assert_eq!(parse_display_size(Some("")), None);
+        assert_eq!(parse_display_size(Some("many MB")), None);
     }
 }

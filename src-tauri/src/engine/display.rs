@@ -158,10 +158,9 @@ pub fn settings_of(text: &str) -> Settings {
             number_of(text, WINDOW_WIDTH_KEY),
             number_of(text, WINDOW_HEIGHT_KEY),
         ) {
-            (Some(width), Some(height)) if width > 0 && height > 0 => Some(WindowSize {
-                width,
-                height,
-            }),
+            (Some(width), Some(height)) if width > 0 && height > 0 => {
+                Some(WindowSize { width, height })
+            }
             _ => None,
         },
     }
@@ -171,9 +170,7 @@ fn value_of(text: &str, key: &str) -> Option<String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     text.lines()
         .map(|line| line.trim_end_matches('\r'))
-        .find_map(|line| {
-            key_prefix_len(line, key).map(|len| line[len..].trim().to_string())
-        })
+        .find_map(|line| key_prefix_len(line, key).map(|len| line[len..].trim().to_string()))
 }
 
 fn number_of(text: &str, key: &str) -> Option<u32> {
@@ -190,9 +187,7 @@ pub fn rewrite(text: &str, patch: &[(&str, String)]) -> Option<String> {
     };
     let mut pending: Vec<(&str, &String)> = patch
         .iter()
-        .filter(|(key, want)| {
-            value_of(body, key).as_deref().map(str::trim) != Some(want.trim())
-        })
+        .filter(|(key, want)| value_of(body, key).as_deref().map(str::trim) != Some(want.trim()))
         .map(|(key, want)| (*key, want))
         .collect();
     if pending.is_empty() {
@@ -208,9 +203,10 @@ pub fn rewrite(text: &str, patch: &[(&str, String)]) -> Option<String> {
                 None => (segment, ""),
             },
         };
-        let hit = pending.iter().enumerate().find_map(|(index, (key, _))| {
-            key_prefix_len(line, key).map(|len| (index, len))
-        });
+        let hit = pending
+            .iter()
+            .enumerate()
+            .find_map(|(index, (key, _))| key_prefix_len(line, key).map(|len| (index, len)));
         match hit {
             Some((index, prefix_len)) => {
                 let (_, value) = pending.remove(index);
@@ -244,7 +240,12 @@ fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
-        .find(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(name)
+        })
         .map(|entry| entry.path())
 }
 
@@ -295,7 +296,12 @@ fn effective_window(root: &Path, text: &str) -> (Option<WindowSize>, bool, Windo
 /// 本机读数：配置值 + 字体可用性 + 字符画字体 + 窗口是否越界。
 ///
 /// `installed` 是系统字体族清单；空表示这个平台拿不到，字体判定一律给 `None`。
-pub fn report(root: &Path, installed: &[String], work_area: Option<WindowSize>, scale: f32) -> DisplayDto {
+pub fn report(
+    root: &Path,
+    installed: &[String],
+    work_area: Option<WindowSize>,
+    scale: f32,
+) -> DisplayDto {
     let Some(text) = read_text(root) else {
         return DisplayDto {
             engine: DisplayEngine::Emuera,
@@ -469,10 +475,7 @@ pub fn apply_window(
             vec![(MAXIMIZE_KEY, "YES".to_string())]
         }
         WindowMode::Custom => {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::Internal,
-                "未知的窗口模式",
-            ));
+            return Err(LauncherErrorDto::new(ErrorCode::Internal, "未知的窗口模式"));
         }
     };
     if let Some(next) = rewrite(&text, &next) {
@@ -516,8 +519,16 @@ pub fn fit_root(root: &Path) -> Option<WindowSize> {
     super::store::atomic_write(&config_path(root), next.as_bytes()).ok()?;
     let window = window?;
     Some(WindowSize {
-        width: if locks.width { window.width } else { fitted.width },
-        height: if locks.height { window.height } else { fitted.height },
+        width: if locks.width {
+            window.width
+        } else {
+            fitted.width
+        },
+        height: if locks.height {
+            window.height
+        } else {
+            fitted.height
+        },
     })
 }
 
@@ -536,7 +547,10 @@ mod tests {
         let text = settings_text();
         let out = rewrite(&text, &[(FONT_KEY, "宋体".into())]).expect("应当改写");
         assert_eq!(out, text.replace("黑体", "宋体"));
-        assert!(rewrite(&text, &[(FONT_KEY, "黑体".into())]).is_none(), "值相同就不写盘");
+        assert!(
+            rewrite(&text, &[(FONT_KEY, "黑体".into())]).is_none(),
+            "值相同就不写盘"
+        );
     }
 
     // 风险：老配置里没有 `LINE HEIGHT:` 这一行，改写走了「找不到就跳过」，
@@ -580,8 +594,19 @@ mod tests {
         assert_eq!(fitted.width, MIN_WINDOW_WIDTH);
         assert_eq!(fitted.height, MIN_WINDOW_HEIGHT);
 
-        assert!(fit_window(window, Some(WindowSize { width: 3840, height: 2160 }), 1.0).is_none());
-        assert!(fit_window(window, None, 1.0).is_none(), "拿不到工作区就不猜");
+        assert!(fit_window(
+            window,
+            Some(WindowSize {
+                width: 3840,
+                height: 2160
+            }),
+            1.0
+        )
+        .is_none());
+        assert!(
+            fit_window(window, None, 1.0).is_none(),
+            "拿不到工作区就不猜"
+        );
     }
 
     // 风险：字体名带空格或大小写不同（`MS Gothic` vs `ms gothic`）被判成缺失，
@@ -608,7 +633,11 @@ mod tests {
         assert_eq!(dto.font_installed, Some(true));
         assert!(!dto.aa_font, "font/ 里没有字符画字体");
 
-        std::fs::write(config_path(&dir), settings_text().replace("黑体", "不存在的字体")).unwrap();
+        std::fs::write(
+            config_path(&dir),
+            settings_text().replace("黑体", "不存在的字体"),
+        )
+        .unwrap();
         let dto = report(&dir, &installed, None, 1.0);
         assert_eq!(dto.font_installed, Some(false));
         assert_eq!(dto.font_fallback.as_deref(), Some("黑体"));
@@ -642,27 +671,57 @@ mod tests {
         assert_eq!(dto.font.as_deref(), Some("黑体"));
         assert_eq!(dto.font_size, Some(16));
         assert_eq!(dto.line_height, Some(18));
-        assert_eq!(dto.window, Some(WindowSize { width: 1400, height: 1319 }));
+        assert_eq!(
+            dto.window,
+            Some(WindowSize {
+                width: 1400,
+                height: 1319
+            })
+        );
         assert_eq!(dto.window_mode, WindowMode::Custom);
-        assert_eq!(dto.adaptive_window, Some(WindowSize { width: 1872, height: 992 }));
+        assert_eq!(
+            dto.adaptive_window,
+            Some(WindowSize {
+                width: 1872,
+                height: 992
+            })
+        );
 
         apply_window(&dir, WindowMode::Adaptive, work, 1.0).unwrap();
         let written = read_text(&dir).unwrap();
         assert!(written.contains("ウィンドウ幅:1872"), "{written}");
         assert!(written.contains("ウィンドウ高さ:992"), "{written}");
-        assert!(written.contains("起動時にウィンドウを最大化する:NO"), "{written}");
-        assert!(!written.contains("WINDOW WIDTH:"), "不能追加重复英文键：{written}");
-        assert!(written.contains("フォント名:黑体"), "其他日语键要原样保留：{written}");
+        assert!(
+            written.contains("起動時にウィンドウを最大化する:NO"),
+            "{written}"
+        );
+        assert!(
+            !written.contains("WINDOW WIDTH:"),
+            "不能追加重复英文键：{written}"
+        );
+        assert!(
+            written.contains("フォント名:黑体"),
+            "其他日语键要原样保留：{written}"
+        );
         let dto = report(&dir, &[], work, 1.0);
         assert_eq!(dto.window_mode, WindowMode::Adaptive);
         assert_eq!(dto.window, dto.adaptive_window);
 
         apply_window(&dir, WindowMode::Fullscreen, work, 1.0).unwrap();
         let written = read_text(&dir).unwrap();
-        assert!(written.contains("起動時にウィンドウを最大化する:YES"), "{written}");
+        assert!(
+            written.contains("起動時にウィンドウを最大化する:YES"),
+            "{written}"
+        );
         let dto = report(&dir, &[], work, 1.0);
         assert_eq!(dto.window_mode, WindowMode::Fullscreen);
-        assert_eq!(dto.window, Some(WindowSize { width: 1872, height: 992 }));
+        assert_eq!(
+            dto.window,
+            Some(WindowSize {
+                width: 1872,
+                height: 992
+            })
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -679,20 +738,32 @@ mod tests {
             "ウィンドウ高さ:700\r\n起動時にウィンドウを最大化する:NO\r\n",
         )
         .unwrap();
-        let main = "ウィンドウ幅:1400\r\nウィンドウ高さ:1319\r\n起動時にウィンドウを最大化する:NO\r\n";
+        let main =
+            "ウィンドウ幅:1400\r\nウィンドウ高さ:1319\r\n起動時にウィンドウを最大化する:NO\r\n";
         std::fs::write(config_path(&dir), main).unwrap();
-        let work = Some(WindowSize { width: 1920, height: 1040 });
+        let work = Some(WindowSize {
+            width: 1920,
+            height: 1040,
+        });
 
         let dto = report(&dir, &[], work, 1.0);
-        assert_eq!(dto.window, Some(WindowSize { width: 1400, height: 700 }));
+        assert_eq!(
+            dto.window,
+            Some(WindowSize {
+                width: 1400,
+                height: 700
+            })
+        );
         assert!(!dto.maximized);
         assert!(dto.window_locks.height);
         assert!(!dto.window_locks.width);
         assert!(dto.window_locks.maximize);
 
-        let err = apply_window(&dir, WindowMode::Adaptive, work, 1.0).expect_err("锁了高度不能自适应");
+        let err =
+            apply_window(&dir, WindowMode::Adaptive, work, 1.0).expect_err("锁了高度不能自适应");
         assert!(err.message.contains("锁定"), "{}", err.message);
-        let err = apply_window(&dir, WindowMode::Fullscreen, work, 1.0).expect_err("锁了最大化不能全屏");
+        let err =
+            apply_window(&dir, WindowMode::Fullscreen, work, 1.0).expect_err("锁了最大化不能全屏");
         assert!(err.message.contains("锁定"), "{}", err.message);
         assert_eq!(read_text(&dir).as_deref(), Some(main), "拒绝时不能动文件");
 

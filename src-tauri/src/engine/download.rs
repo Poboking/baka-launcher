@@ -88,6 +88,54 @@ fn meta_path(part: &Path) -> PathBuf {
     part.with_file_name(format!("{name}.json"))
 }
 
+/// 断点归属标记：记录这段 `.part` 来自哪个 URL / 期望哈希。
+/// 同一暂存位置上换来源时，旧来源的字节绝不能拼进新来源。
+fn origin_path(part: &Path) -> PathBuf {
+    let name = part
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "download.part".to_string());
+    part.with_file_name(format!("{name}.origin"))
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DownloadOrigin {
+    url: String,
+    sha1: Option<String>,
+}
+
+/// 断点是否属于这一次的来源。没有标记文件的旧断点按兼容口径认领一次。
+fn origin_accepts(path: &Path, url: &str, expected_sha1: Option<&str>) -> bool {
+    match std::fs::read(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Ok(bytes) => serde_json::from_slice::<DownloadOrigin>(&bytes)
+            .map(|origin| origin.url == url && origin.sha1.as_deref() == expected_sha1)
+            .unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+fn write_origin(path: &Path, url: &str, expected_sha1: Option<&str>) -> LauncherResult<()> {
+    let bytes = serde_json::to_vec(&DownloadOrigin {
+        url: url.to_string(),
+        sha1: expected_sha1.map(str::to_string),
+    })
+    .map_err(|err| internal("写入断点信息失败").detail(err.to_string()))?;
+    std::fs::write(path, bytes)
+        .map_err(|err| crate::core::error::io_failure("写入断点信息", path, &err))
+}
+
+/// 清掉一份下载目标的所有临时产物（`.part`、断点信封、分段、归属与坏包隔离），
+/// 不删除目标本身。自更新重下损坏安装包时也必须清干净，否则旧分段会复活同一份坏包。
+pub fn clear_download_artifacts(dest: &Path) {
+    let part = dest.with_extension("part");
+    let _ = std::fs::remove_file(&part);
+    let _ = std::fs::remove_file(meta_path(&part));
+    let _ = std::fs::remove_file(origin_path(&part));
+    clear_segments(&part);
+    let _ = std::fs::remove_file(dest.with_extension("bad"));
+}
+
 /// 第 `index` 段的落盘文件：`<name>.part.s<index>`。
 fn segment_path(part: &Path, index: usize) -> PathBuf {
     let name = part
@@ -164,6 +212,7 @@ fn quarantine(part: &Path) -> PathBuf {
         let _ = std::fs::remove_file(part);
     }
     let _ = std::fs::remove_file(meta_path(part));
+    let _ = std::fs::remove_file(origin_path(part));
     bad
 }
 
@@ -520,8 +569,7 @@ fn apply_headers(
                     | "connection"
             )
         {
-            return Err(internal("来源请求头不受支持")
-                .detail(format!("header={lower}")));
+            return Err(internal("来源请求头不受支持").detail(format!("header={lower}")));
         }
         let header_name = reqwest::header::HeaderName::from_bytes(name.trim().as_bytes())
             .map_err(|err| internal("来源请求头名称非法").detail(err.to_string()))?;
@@ -559,10 +607,10 @@ async fn fetch_segment(
     let mut request = apply_headers(client.get(url), headers)
         .map_err(|err| FetchError::Failure(AttemptFailure::fatal(err)))?;
     request = request.header(reqwest::header::RANGE, format!("bytes={from}-{end}"));
-    if from > segment.start {
-        if let Some(validator) = validator {
-            request = request.header(reqwest::header::IF_RANGE, validator);
-        }
+    // 任何 Range 请求都必须带校验器（即使恰好从段首开始）：总长不变但内容变了时，
+    // 源站应回 200 让我们整包重来，而不是把新旧字节拼在一起。
+    if let Some(validator) = validator {
+        request = request.header(reqwest::header::IF_RANGE, validator);
     }
     let response = request.send().await.map_err(|err| {
         FetchError::Failure(AttemptFailure::transient(
@@ -649,7 +697,9 @@ fn adopt_legacy_part(part: &Path, meta: &mut ResumeMeta) {
         meta.schema = META_SCHEMA;
         meta.segments = vec![Segment {
             start: 0,
-            end: meta.total.map(|total| total.saturating_sub(1)),
+            end: meta
+                .total
+                .and_then(|total| (total > 0).then_some(total.saturating_sub(1))),
         }];
     }
 }
@@ -843,6 +893,12 @@ async fn attempt_download(
 ) -> Result<DownloadReport, AttemptFailure> {
     let part = dest.with_extension("part");
     let meta_file = meta_path(&part);
+    let origin_file = origin_path(&part);
+    if !origin_accepts(&origin_file, url, expected_sha1) {
+        // 换了来源或期望哈希：上一来源的分段/整包残留一律作废，不能续拼。
+        clear_download_artifacts(dest);
+    }
+    write_origin(&origin_file, url, expected_sha1).map_err(AttemptFailure::fatal)?;
     let mut meta = read_meta(&meta_file);
     adopt_legacy_part(&part, &mut meta);
 
@@ -889,8 +945,7 @@ async fn attempt_download(
     if let Some(head_index) = head {
         // 首份请求只索取头段的剩余区间：既拿数据，又顺手验证源站的断点口径。
         let from = meta.segments[head_index].start + present[head_index];
-        let mut request =
-            apply_headers(client.get(url), headers).map_err(AttemptFailure::fatal)?;
+        let mut request = apply_headers(client.get(url), headers).map_err(AttemptFailure::fatal)?;
         let wants_range = from > 0 || meta.segments[head_index].end.is_some();
         if wants_range {
             let range = match meta.segments[head_index].end {
@@ -899,12 +954,10 @@ async fn attempt_download(
             };
             request = request.header(reqwest::header::RANGE, range);
         }
-        if from > meta.segments[head_index].start {
-            if let Some(validator) = meta
-                .etag
-                .as_deref()
-                .or(meta.last_modified.as_deref())
-            {
+        // 只要有 Range 就带上 If-Range：多段续传时头段从段首（from == start）开始时，
+        // 源站换包但总长相同的话，不带校验器会把新旧字节续拼成坏包。
+        if wants_range {
+            if let Some(validator) = meta.etag.as_deref().or(meta.last_modified.as_deref()) {
                 request = request.header(reqwest::header::IF_RANGE, validator);
             }
         }
@@ -971,7 +1024,7 @@ async fn attempt_download(
             meta.total = total;
             meta.segments = vec![Segment {
                 start: 0,
-                end: total.map(|total| total.saturating_sub(1)),
+                end: total.and_then(|total| (total > 0).then_some(total.saturating_sub(1))),
             }];
             meta.etag = response
                 .headers()
@@ -1019,9 +1072,11 @@ async fn attempt_download(
                     served = 0;
                 }
             }
-            for segment in meta.segments.iter_mut() {
-                if segment.end.is_none() {
-                    segment.end = Some(total.saturating_sub(1));
+            if total > 0 {
+                for segment in meta.segments.iter_mut() {
+                    if segment.end.is_none() {
+                        segment.end = Some(total.saturating_sub(1));
+                    }
                 }
             }
         }
@@ -1054,10 +1109,7 @@ async fn attempt_download(
 
         // 快照：下面要在并发里读段表，而失败分支会改 `meta.segments`。
         let head_path = segment_path(&part, served);
-        let validator = meta
-            .etag
-            .clone()
-            .or_else(|| meta.last_modified.clone());
+        let validator = meta.etag.clone().or_else(|| meta.last_modified.clone());
         let total = meta.total;
         let segments = meta.segments.clone();
 
@@ -1157,6 +1209,7 @@ async fn attempt_download(
         AttemptFailure::fatal(crate::core::error::io_failure("提交下载文件", dest, &err))
     })?;
     let _ = std::fs::remove_file(&meta_file);
+    let _ = std::fs::remove_file(&origin_file);
     clear_segments(&part);
     sink.force();
     Ok(DownloadReport {
@@ -2120,6 +2173,169 @@ mod tests {
         assert_eq!(isolated, bad);
         assert!(!part.exists());
         assert_eq!(std::fs::read(&bad).unwrap(), b"new-bad");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：多段续传头段恰好从第 1 段段首开始时，不带 If-Range 会把旧包的已下段
+    // 和新包的新字节拼成一个长度恰好正确的坏包。
+    #[tokio::test]
+    async fn resume_at_segment_boundary_sends_if_range() {
+        let dir = temp_dir("if-range-boundary");
+        let dest = dir.join("eraTW.zip");
+        let part = dest.with_extension("part");
+        let body = big_body();
+        let half = body.len() / 2;
+        std::fs::write(segment_path(&part, 0), &body[..half]).unwrap();
+        let meta = ResumeMeta {
+            schema: META_SCHEMA,
+            etag: Some("\"v1\"".to_string()),
+            last_modified: None,
+            total: Some(body.len() as u64),
+            segments: vec![
+                Segment {
+                    start: 0,
+                    end: Some(half as u64 - 1),
+                },
+                Segment {
+                    start: half as u64,
+                    end: Some(body.len() as u64 - 1),
+                },
+            ],
+            single_stream: false,
+        };
+        std::fs::write(meta_path(&part), serde_json::to_vec(&meta).unwrap()).unwrap();
+        let server = RangeServer::start(body.clone(), true, true);
+
+        let report = download(
+            &client(),
+            &format!("http://{}/eraTW.zip", server.addr),
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.resumed_from, half as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let ranged: Vec<String> = server
+            .requests()
+            .into_iter()
+            .filter(|request| request.to_ascii_lowercase().contains("\nrange:"))
+            .collect();
+        assert!(!ranged.is_empty(), "必须有 Range 请求");
+        for request in ranged {
+            assert!(
+                request.to_ascii_lowercase().contains("if-range: \"v1\""),
+                "每个 Range 请求都必须带 If-Range：{request}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：暂存位置复用时沿用另一条来源的 `.part` 断点，把两条来源的字节拼在一起。
+    #[tokio::test]
+    async fn different_source_discards_old_resume_bytes() {
+        let dir = temp_dir("source-switch");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let digest = sha1(&body);
+        let part = dest.with_extension("part");
+        std::fs::write(&part, vec![b'x'; 1000]).unwrap();
+        let stale = ResumeMeta {
+            schema: META_SCHEMA,
+            etag: Some("\"v1\"".to_string()),
+            last_modified: None,
+            total: Some(body.len() as u64),
+            ..Default::default()
+        };
+        std::fs::write(meta_path(&part), serde_json::to_vec(&stale).unwrap()).unwrap();
+        let origin = DownloadOrigin {
+            url: "http://old.example/other.zip".to_string(),
+            sha1: None,
+        };
+        std::fs::write(origin_path(&part), serde_json::to_vec(&origin).unwrap()).unwrap();
+        let server = RangeServer::start(body.clone(), true, true);
+
+        let report = download(
+            &client(),
+            &format!("http://{}/eraTW.zip", server.addr),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.resumed_from, 0, "换来源后必须从零重下");
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let requests = server.requests();
+        assert!(
+            !requests[0].to_ascii_lowercase().contains("range:"),
+            "旧来源断点不能续到新来源：{}",
+            requests[0]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：0 字节响应把段尾算成 0，被当成缺 1 字节无限重试。
+    #[tokio::test]
+    async fn zero_length_source_completes() {
+        let dir = temp_dir("zero-length");
+        let dest = dir.join("empty.zip");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _request = read_request(&mut socket);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+        });
+
+        download(
+            &client(),
+            &format!("http://{addr}/empty.zip"),
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        server.join().unwrap();
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：清残留只删 `.part`，旧分段和断点信封留下，下一轮仍会复活坏包。
+    #[test]
+    fn clear_download_artifacts_removes_every_partial_file() {
+        let dir = temp_dir("clear-artifacts");
+        let dest = dir.join("setup.exe");
+        let part = dest.with_extension("part");
+        std::fs::write(&dest, b"target-kept").unwrap();
+        std::fs::write(&part, b"part").unwrap();
+        std::fs::write(meta_path(&part), b"{}").unwrap();
+        std::fs::write(origin_path(&part), b"{}").unwrap();
+        for index in 0..MAX_TUNED_SEGMENTS {
+            std::fs::write(segment_path(&part, index), b"seg").unwrap();
+        }
+        std::fs::write(dest.with_extension("bad"), b"bad").unwrap();
+
+        clear_download_artifacts(&dest);
+
+        assert!(dest.is_file(), "不能连目标本身一起删");
+        assert!(!part.exists());
+        assert!(!meta_path(&part).exists());
+        assert!(!origin_path(&part).exists());
+        assert!(!dest.with_extension("bad").exists());
+        for index in 0..MAX_TUNED_SEGMENTS {
+            assert!(!segment_path(&part, index).exists());
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

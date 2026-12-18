@@ -21,12 +21,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use baka_launcher_lib::paths;
 use baka_launcher_lib::{
     blake3_of, compute_tree_hash, forbidden_extension, validate_manifest, AssetFileEntry,
     AssetManifest, ENTRY_FILE, MANIFEST_FILE, MAX_ENTRIES, MAX_ENTRY_BYTES, MAX_UNPACKED_BYTES,
     SCHEMA_VERSION, SIGNATURE_FILE,
 };
-use baka_launcher_lib::paths;
 use ed25519_dalek::{Signer, SigningKey};
 use zip::write::SimpleFileOptions;
 use zip::CompressionMethod;
@@ -73,16 +73,17 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             Some((n, v)) => (n.to_string(), Some(v.to_string())),
             None => (arg.clone(), None),
         };
-        let take_value = |i: &mut usize, name: &str, inline: Option<String>| -> Result<String, String> {
-            if let Some(v) = inline {
-                return Ok(v);
-            }
-            if *i + 1 >= argv.len() {
-                return Err(format!("{name} 缺少值"));
-            }
-            *i += 1;
-            Ok(argv[*i].clone())
-        };
+        let take_value =
+            |i: &mut usize, name: &str, inline: Option<String>| -> Result<String, String> {
+                if let Some(v) = inline {
+                    return Ok(v);
+                }
+                if *i + 1 >= argv.len() {
+                    return Err(format!("{name} 缺少值"));
+                }
+                *i += 1;
+                Ok(argv[*i].clone())
+            };
         match name.as_str() {
             "--help" | "-h" => args.help = true,
             "--check" => args.check = true,
@@ -118,7 +119,8 @@ fn read_source_version() -> Result<String, String> {
     for candidate in ["src-tauri/tauri.conf.json", "tauri.conf.json"] {
         let path = Path::new(candidate);
         if path.is_file() {
-            let raw = fs::read_to_string(path).map_err(|e| format!("读取 {candidate} 失败：{e}"))?;
+            let raw =
+                fs::read_to_string(path).map_err(|e| format!("读取 {candidate} 失败：{e}"))?;
             let value: serde_json::Value =
                 serde_json::from_str(&raw).map_err(|e| format!("解析 {candidate} 失败：{e}"))?;
             let version = value
@@ -154,7 +156,11 @@ fn walk_files(dir: &Path, root: &Path, out: &mut Vec<ScannedFile>) -> std::io::R
                 .collect::<Vec<_>>()
                 .join("/");
             let size = entry.metadata()?.len();
-            out.push(ScannedFile { rel, abs: path, size });
+            out.push(ScannedFile {
+                rel,
+                abs: path,
+                size,
+            });
         }
     }
     Ok(())
@@ -168,7 +174,8 @@ struct ScanReport {
 /// 扫描 dist 并跑客户端同一套红线；任一不过即返回全部问题（不写盘）。
 fn scan_dist(dist: &Path) -> Result<ScanReport, Vec<String>> {
     let mut walked = Vec::new();
-    walk_files(dist, dist, &mut walked).map_err(|e| vec![format!("读取 dist 目录失败 {}：{e}", dist.display())])?;
+    walk_files(dist, dist, &mut walked)
+        .map_err(|e| vec![format!("读取 dist 目录失败 {}：{e}", dist.display())])?;
 
     let mut problems = Vec::new();
     let mut seen_lower = std::collections::HashSet::new();
@@ -185,7 +192,10 @@ fn scan_dist(dist: &Path) -> Result<ScanReport, Vec<String>> {
             continue;
         }
         if let Some(ext) = forbidden_extension(&file.rel) {
-            problems.push(format!("资源包内带可执行文件，已拒绝：{}（.{ext}）", file.rel));
+            problems.push(format!(
+                "资源包内带可执行文件，已拒绝：{}（.{ext}）",
+                file.rel
+            ));
             continue;
         }
         if !seen_lower.insert(file.rel.to_lowercase()) {
@@ -197,7 +207,10 @@ fn scan_dist(dist: &Path) -> Result<ScanReport, Vec<String>> {
             continue;
         }
         if file.size > MAX_ENTRY_BYTES {
-            problems.push(format!("文件超过 64MiB：{}（{} 字节）", file.rel, file.size));
+            problems.push(format!(
+                "文件超过 64MiB：{}（{} 字节）",
+                file.rel, file.size
+            ));
             continue;
         }
         total_bytes = total_bytes.saturating_add(file.size);
@@ -213,8 +226,7 @@ fn scan_dist(dist: &Path) -> Result<ScanReport, Vec<String>> {
     if total_bytes > MAX_UNPACKED_BYTES {
         problems.push(format!(
             "解压后总字节 {} 超过上限 {}",
-            total_bytes,
-            MAX_UNPACKED_BYTES
+            total_bytes, MAX_UNPACKED_BYTES
         ));
     }
     if !files.iter().any(|f| f.rel == ENTRY_FILE) {
@@ -240,8 +252,12 @@ fn print_check(dist: &Path, version: &str, out_dir: &Path, signer: &str, report:
     println!("  总字节         : {}", report.total_bytes);
     println!("  签名者         : {signer}");
     println!("  清单字段计划   : schemaVersion={SCHEMA_VERSION}, version, treeHash=<打包时 BLAKE3>, files[].{{path,blake3,size}}");
-    println!("  签名文件       : {SIGNATURE_FILE}（64 字节原始 ed25519，覆盖 {MANIFEST_FILE} 字节原样）");
-    println!("  签名密钥       : 打包时从 --key 或环境变量 BAKA_ASSETS_SIGNING_KEY 读取（64hex 种子）");
+    println!(
+        "  签名文件       : {SIGNATURE_FILE}（64 字节原始 ed25519，覆盖 {MANIFEST_FILE} 字节原样）"
+    );
+    println!(
+        "  签名密钥       : 打包时从 --key 或环境变量 BAKA_ASSETS_SIGNING_KEY 读取（64hex 种子）"
+    );
     println!("  CI 上传计划    : gh release upload <tag> {asset_name} --clobber --repo $env:GITHUB_REPOSITORY");
     println!("  CI 跳过策略    : 未配置 BAKA_ASSETS_SIGNING_KEY 或 BAKA_ASSETS_SIGNER 时该步骤跳过、不阻断发版");
     println!("  红线复核       : 路径归一化/拒绝 .. 与绝对路径、无 exe/dll 等可执行扩展、入口 index.html、大小与数量上限");
@@ -278,7 +294,9 @@ fn execute(args: Args) -> Result<(), String> {
 
     let out_dir = match args.out {
         Some(p) if p.is_absolute() => p,
-        Some(p) => std::env::current_dir().map_err(|e| format!("取当前工作目录失败：{e}"))?.join(p),
+        Some(p) => std::env::current_dir()
+            .map_err(|e| format!("取当前工作目录失败：{e}"))?
+            .join(p),
         None => std::env::current_dir().map_err(|e| format!("取当前工作目录失败：{e}"))?,
     };
 
@@ -303,15 +321,20 @@ fn execute(args: Args) -> Result<(), String> {
     let key_hex = args
         .key
         .or_else(|| std::env::var("BAKA_ASSETS_SIGNING_KEY").ok())
-        .ok_or_else(|| "缺少签名密钥：用 --key <64hex 种子> 或设置 BAKA_ASSETS_SIGNING_KEY".to_string())?;
+        .ok_or_else(|| {
+            "缺少签名密钥：用 --key <64hex 种子> 或设置 BAKA_ASSETS_SIGNING_KEY".to_string()
+        })?;
     if signer.is_empty() {
         return Err("缺少签名者标识：用 --signer <id> 或设置 BAKA_ASSETS_SIGNER".into());
     }
-    let seed_bytes = hex::decode(key_hex.trim()).map_err(|e| format!("签名密钥不是合法 hex：{e}"))?;
-    let seed: [u8; 32] = seed_bytes
-        .as_slice()
-        .try_into()
-        .map_err(|_| format!("签名密钥必须是 32 字节（64 hex）种子，实际 {} 字节", seed_bytes.len()))?;
+    let seed_bytes =
+        hex::decode(key_hex.trim()).map_err(|e| format!("签名密钥不是合法 hex：{e}"))?;
+    let seed: [u8; 32] = seed_bytes.as_slice().try_into().map_err(|_| {
+        format!(
+            "签名密钥必须是 32 字节（64 hex）种子，实际 {} 字节",
+            seed_bytes.len()
+        )
+    })?;
     let signing_key = SigningKey::from_bytes(&seed);
     let public_hex = hex::encode(signing_key.verifying_key().to_bytes());
 
@@ -320,8 +343,8 @@ fn execute(args: Args) -> Result<(), String> {
     for file in &report.files {
         let mut reader = fs::File::open(&file.abs)
             .map_err(|e| format!("打开待打包文件 {} 失败：{e}", file.rel))?;
-        let digest = blake3_of(&mut reader)
-            .map_err(|e| format!("计算 {} 的 BLAKE3 失败：{e}", file.rel))?;
+        let digest =
+            blake3_of(&mut reader).map_err(|e| format!("计算 {} 的 BLAKE3 失败：{e}", file.rel))?;
         packed.push((
             // 重新借用：file 是 &ScannedFile，clone 出 owned 副本供写 zip 阶段使用。
             ScannedFile {
@@ -347,8 +370,13 @@ fn execute(args: Args) -> Result<(), String> {
         files: entries,
     };
     // 签名前先过客户端同款清单闸，保证产出的清单不会被安装侧拒。
-    validate_manifest(&manifest)
-        .map_err(|e| format!("清单自检失败：{} {}", e.message, e.detail.unwrap_or_default()))?;
+    validate_manifest(&manifest).map_err(|e| {
+        format!(
+            "清单自检失败：{} {}",
+            e.message,
+            e.detail.unwrap_or_default()
+        )
+    })?;
 
     let manifest_bytes =
         serde_json::to_vec(&manifest).map_err(|e| format!("清单序列化失败：{e}"))?;
@@ -356,7 +384,8 @@ fn execute(args: Args) -> Result<(), String> {
     let signature_bytes = signature.to_bytes();
     debug_assert_eq!(signature_bytes.len(), 64);
 
-    fs::create_dir_all(&out_dir).map_err(|e| format!("创建输出目录 {} 失败：{e}", out_dir.display()))?;
+    fs::create_dir_all(&out_dir)
+        .map_err(|e| format!("创建输出目录 {} 失败：{e}", out_dir.display()))?;
     let zip_path = out_dir.join(format!("web-assets-{version}.zip"));
     let zip_file = fs::File::create(&zip_path)
         .map_err(|e| format!("创建 zip {} 失败：{e}", zip_path.display()))?;
@@ -377,14 +406,16 @@ fn execute(args: Args) -> Result<(), String> {
     for (scanned, _entry) in &packed {
         zip.start_file(&scanned.rel, options)
             .map_err(|e| format!("写入 {} 失败：{e}", scanned.rel))?;
-        let mut reader = fs::File::open(&scanned.abs)
-            .map_err(|e| format!("打开 {} 失败：{e}", scanned.rel))?;
+        let mut reader =
+            fs::File::open(&scanned.abs).map_err(|e| format!("打开 {} 失败：{e}", scanned.rel))?;
         std::io::copy(&mut reader, &mut zip)
             .map_err(|e| format!("写入 {} 失败：{e}", scanned.rel))?;
     }
     zip.finish().map_err(|e| format!("收尾 zip 失败：{e}"))?;
 
-    let zip_len = fs::metadata(&zip_path).map_err(|e| format!("读取产物大小失败：{e}"))?.len();
+    let zip_len = fs::metadata(&zip_path)
+        .map_err(|e| format!("读取产物大小失败：{e}"))?
+        .len();
 
     println!("前端资源包签名打包完成");
     println!("  资产名         : web-assets-{version}.zip");

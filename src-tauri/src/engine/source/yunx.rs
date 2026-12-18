@@ -15,7 +15,7 @@ use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::core::source::{RemoteEntry, ResolvedLink, SourceKind, SourceRef};
 use crate::engine::paths::LauncherLayout;
 
-use super::helpers::{helper_program, YUNX_HELPER};
+use super::helpers::{helper_program, status_of, YUNX_HELPER};
 use super::mega::choose_entry;
 use super::sidecar::SidecarClient;
 
@@ -26,6 +26,12 @@ const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(300);
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 会话收尾：无论解析成功、失败还是取消都要 best-effort 通知助手清理临时直链/缓存。
+fn cleanup_session(client: &mut SidecarClient) {
+    let _ = client.call("cleanup", json!({}), None, None, Some(CLEANUP_TIMEOUT));
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -83,6 +89,20 @@ pub fn unavailable_statuses() -> Vec<ProviderStatusDto> {
 }
 
 fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>> {
+    let status = status_of(layout, YUNX_HELPER);
+    if !status.available {
+        if status.state == "outdated" {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::NetdiskSidecarVersion,
+                "网盘登录组件版本不匹配",
+            )
+            .detail(format!(
+                "installed={:?} required={:?}",
+                status.version, status.required_version
+            )));
+        }
+        return Ok(None);
+    }
     let Some((program, _)) = helper_program(layout, YUNX_HELPER) else {
         return Ok(None);
     };
@@ -100,17 +120,30 @@ fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>
 }
 
 pub fn statuses(layout: &LauncherLayout) -> LauncherResult<Vec<ProviderStatusDto>> {
-    let Some(mut client) = spawn_helper(layout)? else {
+    // 助手缺失/版本不符只代表「网盘不可用」，不能把整个设置页状态命令打挂。
+    let helper = match spawn_helper(layout) {
+        Ok(client) => client,
+        Err(err)
+            if matches!(
+                err.code.as_str(),
+                "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE" | "LAUNCHER_NETDISK_SIDECAR_VERSION"
+            ) =>
+        {
+            return Ok(unavailable_statuses());
+        }
+        Err(err) => return Err(err),
+    };
+    let Some(mut client) = helper else {
         return Ok(unavailable_statuses());
     };
-    let response = client.call("status", json!({}), None, None, Some(STATUS_TIMEOUT))?;
-    let _ = client.call(
-        "cleanup",
-        json!({}),
-        None,
-        None,
-        Some(Duration::from_secs(5)),
-    );
+    let response = match client.call("status", json!({}), None, None, Some(STATUS_TIMEOUT)) {
+        Ok(response) => response,
+        Err(_) => {
+            cleanup_session(&mut client);
+            return Ok(unavailable_statuses());
+        }
+    };
+    cleanup_session(&mut client);
     Ok(collect_statuses(&response))
 }
 
@@ -129,24 +162,21 @@ pub fn connect(layout: &LauncherLayout, provider: &str) -> LauncherResult<Vec<Pr
         )
         .detail("需要先安装云析助手"));
     };
-    client.call(
+    let connected = client.call(
         "connect",
         json!({ "provider": provider }),
         None,
         None,
         Some(CONNECT_TIMEOUT),
-    )?;
-    let response = client
-        .call("status", json!({}), None, None, Some(STATUS_TIMEOUT))
-        .unwrap_or_else(|_| json!({ "providers": [{ "id": provider, "status": "connected" }] }));
-    let _ = client.call(
-        "cleanup",
-        json!({}),
-        None,
-        None,
-        Some(Duration::from_secs(5)),
     );
-    Ok(collect_statuses(&response))
+    if let Err(err) = connected {
+        cleanup_session(&mut client);
+        return Err(err);
+    }
+    // status 失败不能伪造 connected：否则玩家看到"已连接"，点下载却解析失败。
+    let response = client.call("status", json!({}), None, None, Some(STATUS_TIMEOUT));
+    cleanup_session(&mut client);
+    Ok(collect_statuses(&response?))
 }
 
 fn parse_headers(value: Option<&Value>) -> LauncherResult<Vec<(String, String)>> {
@@ -226,60 +256,58 @@ pub fn resolve_direct(
         .detail("需要先安装云析助手"));
     };
 
-    let entry_id = if let Some(id) = source.file_id.as_deref() {
-        id.to_string()
-    } else {
-        let resolved = client.call(
-            "resolve",
+    let result = (|| -> LauncherResult<ResolvedLink> {
+        let entry_id = if let Some(id) = source.file_id.as_deref() {
+            id.to_string()
+        } else {
+            let resolved = client.call(
+                "resolve",
+                json!({
+                    "provider": source.provider,
+                    "shareUrl": source.url,
+                    "passcode": source.passcode,
+                }),
+                Some(cancel),
+                None,
+                Some(RESOLVE_TIMEOUT),
+            )?;
+            let entries = parse_entries(&resolved)?;
+            choose_entry(&entries, None)?.entry_id
+        };
+
+        let direct = client.call(
+            "direct",
             json!({
                 "provider": source.provider,
+                "entryId": entry_id,
                 "shareUrl": source.url,
-                "passcode": source.passcode,
             }),
             Some(cancel),
             None,
-            Some(RESOLVE_TIMEOUT),
+            Some(DIRECT_TIMEOUT),
         )?;
-        let entries = parse_entries(&resolved)?;
-        choose_entry(&entries, None)?.entry_id
-    };
 
-    let direct = client.call(
-        "direct",
-        json!({
-            "provider": source.provider,
-            "entryId": entry_id,
-            "shareUrl": source.url,
-        }),
-        Some(cancel),
-        None,
-        Some(DIRECT_TIMEOUT),
-    )?;
-    let _ = client.call(
-        "cleanup",
-        json!({}),
-        None,
-        None,
-        Some(Duration::from_secs(5)),
-    );
-
-    let url = direct
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|text| text.starts_with("https://") || text.starts_with("http://"))
-        .ok_or_else(|| {
-            LauncherErrorDto::new(ErrorCode::NetdiskParseFailed, "网盘链接解析失败")
-                .detail("direct 响应缺少合法的 url")
-        })?
-        .to_string();
-    let headers = parse_headers(direct.get("headers"))?;
-    let expires_at_ms = direct.get("expiresAtMs").and_then(Value::as_u64);
-    Ok(ResolvedLink {
-        url,
-        headers,
-        expires_at_ms,
-    })
+        let url = direct
+            .get("url")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| text.starts_with("https://") || text.starts_with("http://"))
+            .ok_or_else(|| {
+                LauncherErrorDto::new(ErrorCode::NetdiskParseFailed, "网盘链接解析失败")
+                    .detail("direct 响应缺少合法的 url")
+            })?
+            .to_string();
+        let headers = parse_headers(direct.get("headers"))?;
+        let expires_at_ms = direct.get("expiresAtMs").and_then(Value::as_u64);
+        Ok(ResolvedLink {
+            url,
+            headers,
+            expires_at_ms,
+        })
+    })();
+    // resolve/direct 失败、响应非法、取消都会走这里：直链带有临时凭据，不能留在助手缓存里。
+    cleanup_session(&mut client);
+    result
 }
 
 #[cfg(test)]

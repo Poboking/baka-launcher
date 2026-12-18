@@ -39,10 +39,7 @@ const RUNTIME_DOWNLOADS: &[(&str, &str)] = &[
 ];
 
 #[tauri::command]
-pub async fn launcher_runtime_download(
-    app: tauri::AppHandle,
-    which: String,
-) -> LauncherResult<()> {
+pub async fn launcher_runtime_download(app: tauri::AppHandle, which: String) -> LauncherResult<()> {
     let url = RUNTIME_DOWNLOADS
         .iter()
         .find(|(id, _)| *id == which)
@@ -52,16 +49,15 @@ pub async fn launcher_runtime_download(
                 .detail(format!("which={which}"))
         })?;
     use tauri_plugin_opener::OpenerExt;
-    app.opener()
-        .open_url(url, None::<&str>)
-        .map_err(|err| {
-            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "打不开浏览器")
-                .detail(err.to_string())
-        })
+    app.opener().open_url(url, None::<&str>).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::RuntimeMissing, "打不开浏览器").detail(err.to_string())
+    })
 }
 
 #[tauri::command]
-pub async fn launcher_runtime_list(state: HostState<'_>) -> LauncherResult<Vec<InstalledRuntimeDto>> {
+pub async fn launcher_runtime_list(
+    state: HostState<'_>,
+) -> LauncherResult<Vec<InstalledRuntimeDto>> {
     let host = state.inner().clone();
     block("launcher_runtime_list", move || {
         Ok(package::list(&host.layout))

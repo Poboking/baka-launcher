@@ -67,22 +67,22 @@ pub fn driver_for(runtime: Option<&RuntimeRef>) -> LauncherResult<Arc<dyn Runtim
     {
         return Ok(driver);
     }
-    Err(LauncherErrorDto::new(
-        ErrorCode::RuntimeMissing,
-        "实例声明的运行时在本机不可用",
+    Err(
+        LauncherErrorDto::new(ErrorCode::RuntimeMissing, "实例声明的运行时在本机不可用").detail(
+            format!(
+                "runtimeId={} version={} channel={}（已登记：{}）",
+                runtime.id,
+                runtime.version,
+                runtime.channel,
+                {
+                    let ids = registered_ids();
+                    if ids.is_empty() {
+                        "无".to_string()
+                    } else {
+                        ids.join("、")
+                    }
+                }
+            ),
+        ),
     )
-    .detail(format!(
-        "runtimeId={} version={} channel={}（已登记：{}）",
-        runtime.id,
-        runtime.version,
-        runtime.channel,
-        {
-            let ids = registered_ids();
-            if ids.is_empty() {
-                "无".to_string()
-            } else {
-                ids.join("、")
-            }
-        }
-    )))
 }

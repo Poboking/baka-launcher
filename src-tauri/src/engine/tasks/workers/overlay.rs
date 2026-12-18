@@ -29,6 +29,7 @@ pub fn enqueue_overlay(
         result: None,
         cancellable: true,
         intent: None,
+        koujou_intent: None,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -179,8 +180,8 @@ fn run_overlay(
             }
             let root = instance.game_root(layout)?;
             // 外部运行时（EraElectron）的 exe 由运行时包提供，游戏根里没有可登记的程序。
-            let external_exe = instance.runtime.is_some()
-                && instance.executable.relative_path.trim().is_empty();
+            let external_exe =
+                instance.runtime.is_some() && instance.executable.relative_path.trim().is_empty();
             if !external_exe {
                 let target = process::resolve_executable(&instance, &root)?;
                 let digest = trust::sha256_file(&target)?;

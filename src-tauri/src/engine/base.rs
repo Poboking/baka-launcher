@@ -69,11 +69,7 @@ where
     let tree = crate::core::walk::walk_tree_strict(source, &prune).map_err(|(path, err)| {
         internal("遍历源目录失败").detail(format!("{}：{err}", path.display()))
     })?;
-    let dirs: Vec<PathBuf> = tree
-        .dirs
-        .iter()
-        .map(|rel| dest.join(rel))
-        .collect();
+    let dirs: Vec<PathBuf> = tree.dirs.iter().map(|rel| dest.join(rel)).collect();
     let files: Vec<(PathBuf, PathBuf, u64)> = tree
         .files
         .into_iter()
@@ -337,10 +333,7 @@ mod tests {
         assert_eq!(saved.source.channel.as_deref(), Some("dev"));
         assert_eq!(saved.source.sha.as_deref(), Some("a".repeat(40).as_str()));
         // 导入基座没有这道来源，切回稳定版后不会带着一条假的开发版标记。
-        assert_eq!(
-            crate::core::base::BaseSource::imported().channel,
-            None
-        );
+        assert_eq!(crate::core::base::BaseSource::imported().channel, None);
     }
 
     #[test]

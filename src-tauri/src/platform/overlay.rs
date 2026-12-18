@@ -11,7 +11,6 @@
 //! 生命周期：`Surface::create` 建窗口与 DIB，`commit` 每帧交给 DWM，`Drop` 收拾。
 //! 一个 `Surface` 只能在创建它的那个线程里用（窗口属于创建线程），所以它不实现 `Send`。
 
-
 #[cfg(not(windows))]
 pub struct Surface;
 
@@ -39,18 +38,18 @@ pub use imp::Surface;
 
 #[cfg(windows)]
 mod imp {
-        use std::ffi::c_void;
+    use std::ffi::c_void;
 
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT, SIZE};
     use windows_sys::Win32::Graphics::Gdi::{
         CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC,
-        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BI_RGB, DIB_RGB_COLORS, HBITMAP,
+        SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP,
         HDC, HGDIOBJ,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, UpdateLayeredWindow, UpdateLayeredWindowIndirect,
-        UPDATELAYEREDWINDOWINFO, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        UPDATELAYEREDWINDOWINFO, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     /// `AC_SRC_OVER` / `AC_SRC_ALPHA` / `ULW_ALPHA`：windows-sys 里散在 Graphics 模块，
@@ -161,7 +160,10 @@ mod imp {
                     bits: bits.cast::<u32>(),
                     width,
                     height,
-                    origin: POINT { x: rect.x, y: rect.y },
+                    origin: POINT {
+                        x: rect.x,
+                        y: rect.y,
+                    },
                     blend: BLENDFUNCTION {
                         BlendOp: AC_SRC_OVER,
                         BlendFlags: 0,
@@ -204,7 +206,10 @@ mod imp {
                 right: self.width,
                 bottom: bottom as i32 + 1,
             };
-            let size = SIZE { cx: self.width, cy: self.height };
+            let size = SIZE {
+                cx: self.width,
+                cy: self.height,
+            };
             let source = POINT { x: 0, y: 0 };
             self.blend.SourceConstantAlpha = 255;
             let info = UPDATELAYEREDWINDOWINFO {
@@ -227,7 +232,10 @@ mod imp {
         /// 交给 DWM。`alpha` 是整层的常量透明度（0 = 全透明，255 = 照 DIB 的 alpha）。
         pub fn commit(&mut self, alpha: u8) {
             self.blend.SourceConstantAlpha = alpha;
-            let size = SIZE { cx: self.width, cy: self.height };
+            let size = SIZE {
+                cx: self.width,
+                cy: self.height,
+            };
             let source = POINT { x: 0, y: 0 };
             // SAFETY: 句柄都还活着（`Drop` 之前不会释放）；`pixels()` 写的就是这块 DIB。
             unsafe {

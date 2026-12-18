@@ -5,13 +5,13 @@
 
 use super::*;
 use crate::engine::display::{self, DisplayDto, DisplayEngine, DisplayFixDto, WindowSize};
-use crate::engine::window;
 use crate::engine::instance::{
     create_instance, duplicate_instance_task, instance_dto, update_instance, verify_instance,
     verify_instance_deep, CreationDto, InstanceDto, InstancePatch, VerifyDto,
 };
 use crate::engine::origin::{self, OriginDto};
 use crate::engine::tasks::{self, enqueue_remove, TaskDto};
+use crate::engine::window;
 use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;

@@ -23,20 +23,47 @@ use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::core::ports::process::ProcessContainment;
 
 pub const PROTOCOL_VERSION: u32 = 1;
-/// 仅向伴随进程透传的代理环境变量（不改配置文件、不读其它环境）。
-const PROXY_ENV_KEYS: [&str; 8] = [
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-];
 /// 伴随进程在宿主退出/取消时的退出码（与 `STOP_EXIT_CODE` 同源语义）。
 const KILL_EXIT_CODE: u32 = 0x4C41_554E;
 const STDERR_TAIL_LIMIT: usize = 20;
+
+/// 当前可用的伴随进程网络出口，按尝试顺序排列：环境代理 → 系统手动代理 → PAC/WPAD → 直连。
+///
+/// 每一跳都是合法形态，失败时由调用方换下一跳（见 `mega::materialize`）。
+pub fn sidecar_routes_for(target: &str) -> Vec<crate::platform::proxy::ProxyEnv> {
+    use crate::platform::proxy::{
+        auto_system_proxy, candidate_reachable, env_proxy, manual_system_proxy, ProxyEnv,
+        SystemProxyDecision,
+    };
+    let mut routes: Vec<ProxyEnv> = Vec::new();
+    if let Some(env) = env_proxy() {
+        if candidate_reachable(&env) {
+            routes.push(env);
+        }
+    }
+    // 手动系统代理零延迟，优先；它可用时不再触发 WinHTTP 的 PAC/WPAD 解析（可能阻塞数秒）。
+    let mut manual_ready = false;
+    if let Some(manual) = manual_system_proxy() {
+        if candidate_reachable(&manual) {
+            manual_ready = true;
+            if !routes.contains(&manual) {
+                routes.push(manual);
+            }
+        }
+    }
+    if !manual_ready {
+        if let Some(SystemProxyDecision::Forward(env)) = auto_system_proxy(target) {
+            if !env.is_empty() && candidate_reachable(&env) && !routes.contains(&env) {
+                routes.push(env);
+            }
+        }
+    }
+    let direct = ProxyEnv::default();
+    if !routes.contains(&direct) {
+        routes.push(direct);
+    }
+    routes
+}
 
 pub struct SidecarClient {
     child: Child,
@@ -63,21 +90,45 @@ impl SidecarClient {
         version_code: ErrorCode,
         timeout: Duration,
     ) -> LauncherResult<Self> {
+        // 单次选择的默认出口：环境代理 → 系统代理（PAC 按通用目标解析）→ 直连。
+        let proxy = sidecar_routes_for("https://www.baidu.com/")
+            .into_iter()
+            .next()
+            .unwrap_or_default();
+        Self::spawn_with_proxy(
+            program,
+            args,
+            label,
+            verify_kind,
+            unavailable_code,
+            version_code,
+            timeout,
+            &proxy,
+        )
+    }
+
+    /// 用指定网络出口启动并握手；出口只通过环境变量交给伴随进程（不落配置、不读其它环境）。
+    pub fn spawn_with_proxy(
+        program: &Path,
+        args: &[String],
+        label: &str,
+        verify_kind: &str,
+        unavailable_code: ErrorCode,
+        version_code: ErrorCode,
+        timeout: Duration,
+        proxy: &crate::platform::proxy::ProxyEnv,
+    ) -> LauncherResult<Self> {
         if !program.is_file() {
             return Err(
                 LauncherErrorDto::new(unavailable_code, format!("{label}不可用"))
                     .detail(format!("helper={}", program.display())),
             );
         }
-        // 伴随进程不继承宿主全部环境（避免令牌/私有变量外泄），只留最低需要 + 代理变量：
-        // 助手自己发 HTTPS 请求，用户经 Clash 等代理访问 MEGA/YunX 时需要沿用当前进程的代理。
+        // 伴随进程不继承宿主全部环境（避免令牌/私有变量外泄），只留最低需要 + 本次选定的代理变量：
+        // 助手自己发 HTTPS 请求，用户经 Clash 等代理访问 MEGA/YunX 时需要把出口带进去。
         let mut env = crate::engine::process::build_env(&Default::default())?;
-        for key in PROXY_ENV_KEYS {
-            if let Ok(value) = std::env::var(key) {
-                if !value.is_empty() {
-                    env.insert(key.to_string(), value);
-                }
-            }
+        for (key, value) in proxy.to_child_env() {
+            env.insert(key, value);
         }
         let mut command = Command::new(program);
         command
@@ -94,23 +145,30 @@ impl SidecarClient {
                 .detail(format!("{}：{err}", program.display()))
         })?;
         let pid = child.id();
-        crate::platform::process::adopt(&*job, &mut child, pid)?;
+        if let Err(err) = crate::platform::process::adopt(&*job, &mut child, pid) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(err);
+        }
 
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| crate::core::error::internal("伴随进程标准输入不可用"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| crate::core::error::internal("伴随进程标准输出不可用"))?;
-        let stderr = child
-            .stderr
-            .take()
-            .ok_or_else(|| crate::core::error::internal("伴随进程标准错误不可用"))?;
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::core::error::internal("伴随进程标准输入不可用"));
+        };
+        let Some(stdout) = child.stdout.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::core::error::internal("伴随进程标准输出不可用"));
+        };
+        let Some(stderr) = child.stderr.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(crate::core::error::internal("伴随进程标准错误不可用"));
+        };
 
         let (tx, rx) = mpsc::channel::<Result<String, String>>();
-        thread::Builder::new()
+        if let Err(err) = thread::Builder::new()
             .name(format!("{label}-stdout"))
             .spawn(move || {
                 let reader = BufReader::new(stdout);
@@ -129,9 +187,14 @@ impl SidecarClient {
                 }
                 let _ = tx.send(Err("eof".to_string()));
             })
-            .map_err(|err| {
+        {
+            // 子进程还没交给 SidecarClient 托管，spawn 失败必须在这里收尸，不能留给操作系统。
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(
                 crate::core::error::internal("伴随进程读线程启动失败").detail(err.to_string())
-            })?;
+            );
+        }
 
         let stderr_tail = Arc::new(Mutex::new(VecDeque::new()));
         let stderr_sink = stderr_tail.clone();
@@ -396,5 +459,19 @@ mod tests {
         let cut = truncate(&text, 10);
         assert!(cut.chars().count() <= 11);
         assert!(cut.ends_with('…'));
+    }
+
+    // 风险：伴随进程出口列表漏掉直连或重复注入同一条出口，代理失效时无处回退。
+    #[test]
+    fn routes_always_end_with_direct_and_dedupe() {
+        let routes = sidecar_routes_for("https://g.api.mega.co.nz/cs");
+        assert!(!routes.is_empty(), "至少要有一条出口");
+        assert!(
+            routes.last().is_some_and(|route| route.is_empty()),
+            "最后一跳必须是直连"
+        );
+        let mut unique = routes.clone();
+        unique.dedup();
+        assert_eq!(routes.len(), unique.len(), "出口不能重复");
     }
 }

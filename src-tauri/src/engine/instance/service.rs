@@ -17,9 +17,7 @@ use crate::engine::{base, iso_now, new_instance_id, paths, process, tasks, trust
 use super::view::{
     clamp_name, instance_dto, save_root_paths, CreationDto, InstancePatch, VerifyDto,
 };
-use super::{
-    discard_duplicate, finish_duplicate, register_duplicate, register_overlay_instance,
-};
+use super::{discard_duplicate, finish_duplicate, register_duplicate, register_overlay_instance};
 
 /* ------------------------------- 新建 ------------------------------- */
 
@@ -296,14 +294,7 @@ pub fn remove_instance(
     delete_files: bool,
     keep_backups: bool,
 ) -> LauncherResult<()> {
-    remove_instance_with_progress(
-        host,
-        instance_id,
-        delete_files,
-        keep_backups,
-        None,
-        None,
-    )
+    remove_instance_with_progress(host, instance_id, delete_files, keep_backups, None, None)
 }
 
 /// 带条目进度的移除。1.2 GB / 数千个文件在机械盘上能有十几秒，
@@ -431,7 +422,10 @@ pub fn remove_instance_with_progress(
 ///
 /// 先收集再倒序删：`read_dir` 的顺序是父先子，倒过来就是子先父，父目录空了才删得掉。
 /// 单项失败不中止——中止会留半截目录，比尽力删更难看；由调用方看残留决定摘不摘索引。
-fn remove_tree(root: &std::path::Path, progress: Option<&dyn Fn(u64, u64)>) -> LauncherResult<usize> {
+fn remove_tree(
+    root: &std::path::Path,
+    progress: Option<&dyn Fn(u64, u64)>,
+) -> LauncherResult<usize> {
     let mut entries: Vec<PathBuf> = Vec::new();
     collect_entries(root, &mut entries);
     let total = entries.len() as u64;
@@ -478,7 +472,6 @@ fn collect_entries(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
-
 
 /// 回收目录只留最近 20 份：玩家要翻旧存档还翻得到，磁盘不会无限长。
 ///
@@ -660,7 +653,10 @@ fn verify_instance_mode(
     let layout = host.layout.clone();
     let instance = store::load_instance(&layout, instance_id)?;
     let base_id = instance.base_id.clone().ok_or_else(|| {
-        LauncherErrorDto::new(ErrorCode::InstanceNotReady, "该实例未使用基座，无法校验文件")
+        LauncherErrorDto::new(
+            ErrorCode::InstanceNotReady,
+            "该实例未使用基座，无法校验文件",
+        )
     })?;
     let base = store::load_base(&layout, &instance.game_id, &base_id)?;
     let manifest_path = layout.base_manifest_file(&instance.game_id, &base_id)?;
@@ -675,8 +671,7 @@ fn verify_instance_mode(
     let cache_path = layout.base_verify_cache_file(&instance.game_id, &base_id)?;
     let (mut findings, next_cache) = if deep {
         let findings = manifest.verify(&files_dir).map_err(|err| {
-            internal("校验基座失败")
-                .detail(format!("{}：{err}", files_dir.display()))
+            internal("校验基座失败").detail(format!("{}：{err}", files_dir.display()))
         })?;
         (findings, None)
     } else {
@@ -686,8 +681,7 @@ fn verify_instance_mode(
         let (findings, cache) = manifest
             .verify_with_cache(&files_dir, cache.as_ref())
             .map_err(|err| {
-                internal("校验基座失败")
-                    .detail(format!("{}：{err}", files_dir.display()))
+                internal("校验基座失败").detail(format!("{}：{err}", files_dir.display()))
             })?;
         (findings, Some(cache))
     };
@@ -739,10 +733,8 @@ fn verify_instance_mode(
                 }
                 overlay_findings
             };
-            let mut seen: std::collections::HashSet<(FindingKind, String)> = findings
-                .iter()
-                .map(|f| (f.kind, f.path.clone()))
-                .collect();
+            let mut seen: std::collections::HashSet<(FindingKind, String)> =
+                findings.iter().map(|f| (f.kind, f.path.clone())).collect();
             for finding in overlay_findings {
                 if seen.insert((finding.kind, finding.path.clone())) {
                     findings.push(finding);

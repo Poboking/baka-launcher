@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult, io_failure};
+use crate::core::error::{io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths;
 use crate::engine::signed::{self, TrustedKey};
 use crate::engine::store;
@@ -167,7 +167,8 @@ fn write_pointer(root: &Path, pointer: &AssetsPointer) -> LauncherResult<()> {
 /// 入参为数据根，内部拼 `webview-assets/`。
 pub fn load_trusted_keys(data_root: &Path) -> LauncherResult<Vec<TrustedKey>> {
     let root = assets_root(data_root);
-    let doc = match store::read_json::<AssetTrustDoc>(&trust_path(&root), "前端资源信任清单")? {
+    let doc = match store::read_json::<AssetTrustDoc>(&trust_path(&root), "前端资源信任清单")?
+    {
         Some(doc) => doc,
         None => return Ok(Vec::new()),
     };
@@ -325,7 +326,8 @@ fn install_package_inner(
 
     // 第一遍：逐条路径/扩展名/大小/哈希闸，全部不动盘。
     // 清单路径统一归一化后作键，避免 `./a.js` 与 zip 内 `a.js` 匹配不上。
-    let mut declared: std::collections::BTreeMap<String, AssetFileEntry> = std::collections::BTreeMap::new();
+    let mut declared: std::collections::BTreeMap<String, AssetFileEntry> =
+        std::collections::BTreeMap::new();
     for file in &manifest.files {
         let key = paths::normalize_relative(&file.path)
             .map_err(|_| LauncherErrorDto::new(ErrorCode::PathEscape, "资源清单内路径非法"))?;
@@ -406,10 +408,9 @@ fn install_package_inner(
             std::fs::create_dir_all(parent)
                 .map_err(|e| io_failure("创建资源子目录", parent, &e))?;
         }
-        let mut out = std::fs::File::create(&target)
-            .map_err(|e| io_failure("写入资源文件", &target, &e))?;
-        std::io::copy(&mut entry, &mut out)
-            .map_err(|e| io_failure("解压资源文件", &target, &e))?;
+        let mut out =
+            std::fs::File::create(&target).map_err(|e| io_failure("写入资源文件", &target, &e))?;
+        std::io::copy(&mut entry, &mut out).map_err(|e| io_failure("解压资源文件", &target, &e))?;
     }
     std::fs::write(staging_path.join(MANIFEST_FILE), &manifest_bytes)
         .map_err(|e| io_failure("写入资源清单", &staging_path.join(MANIFEST_FILE), &e))?;
@@ -439,9 +440,9 @@ fn install_package_inner(
     drop(staging);
 
     // 指针最后切换：旧 current 合法且目录还在 → 记为 previous 供回滚。
-    let previous = read_pointer(&root)
-        .and_then(|p| p.current)
-        .filter(|v| paths::valid_component(v) && version_dir(&root, v).is_dir() && v != &manifest.version);
+    let previous = read_pointer(&root).and_then(|p| p.current).filter(|v| {
+        paths::valid_component(v) && version_dir(&root, v).is_dir() && v != &manifest.version
+    });
     let pointer = AssetsPointer {
         schema_version: SCHEMA_VERSION,
         current: Some(manifest.version.clone()),
@@ -545,7 +546,8 @@ fn read_embedded_entry<R: std::io::Read + std::io::Seek>(
     package_path: &Path,
 ) -> LauncherResult<Vec<u8>> {
     let mut entry = zip.by_name(name).map_err(|_| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源包缺少清单或签名").detail(name.to_string())
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源包缺少清单或签名")
+            .detail(name.to_string())
     })?;
     if entry.size() > MAX_MANIFEST_BYTES {
         return Err(archive_limit("资源清单过大"));
@@ -561,7 +563,9 @@ fn read_embedded_entry<R: std::io::Read + std::io::Seek>(
 /// 保证产出的清单与客户端安装时的判定完全一致。
 pub fn validate_manifest(manifest: &AssetManifest) -> LauncherResult<()> {
     if manifest.schema_version != SCHEMA_VERSION {
-        return Err(invalid("资源清单 schemaVersion 不受支持").detail(manifest.schema_version.to_string()));
+        return Err(
+            invalid("资源清单 schemaVersion 不受支持").detail(manifest.schema_version.to_string())
+        );
     }
     if !paths::valid_component(&manifest.version) {
         return Err(invalid("资源版本号形状非法"));
@@ -575,7 +579,8 @@ pub fn validate_manifest(manifest: &AssetManifest) -> LauncherResult<()> {
     let mut seen = std::collections::BTreeSet::new();
     for file in &manifest.files {
         paths::normalize_relative(&file.path).map_err(|_| {
-            LauncherErrorDto::new(ErrorCode::PathEscape, "资源清单内路径非法").detail(file.path.clone())
+            LauncherErrorDto::new(ErrorCode::PathEscape, "资源清单内路径非法")
+                .detail(file.path.clone())
         })?;
         if !is_hex64(&file.blake3) {
             return Err(invalid("资源文件哈希形状非法").detail(file.path.clone()));
@@ -700,7 +705,10 @@ mod tests {
             "..%2f..%2fetc%2fpasswd",
             "assets/../../secret",
         ] {
-            assert!(resolve_protocol_file(dir.path(), bad).is_none(), "逃逸路径必须被拒：{bad}");
+            assert!(
+                resolve_protocol_file(dir.path(), bad).is_none(),
+                "逃逸路径必须被拒：{bad}"
+            );
         }
     }
 
@@ -746,8 +754,15 @@ mod tests {
 
         // 好包 1.0.0
         let zip_path = root.path().join("assets-1.0.0.zip");
-        build_signed_zip(&zip_path, "1.0.0", &key, &[("index.html", b"<html>v1</html>")], &[]);
-        let report = install_package(root.path(), &zip_path, std::slice::from_ref(&trusted)).unwrap();
+        build_signed_zip(
+            &zip_path,
+            "1.0.0",
+            &key,
+            &[("index.html", b"<html>v1</html>")],
+            &[],
+        );
+        let report =
+            install_package(root.path(), &zip_path, std::slice::from_ref(&trusted)).unwrap();
         assert_eq!(report.version, "1.0.0");
         assert_eq!(report.signer, "test");
         let st = state(root.path());
@@ -756,8 +771,15 @@ mod tests {
 
         // 升级 1.1.0，旧版留作回滚
         let zip_path2 = root.path().join("assets-1.1.0.zip");
-        build_signed_zip(&zip_path2, "1.1.0", &key, &[("index.html", b"<html>v2</html>")], &[]);
-        let report2 = install_package(root.path(), &zip_path2, std::slice::from_ref(&trusted)).unwrap();
+        build_signed_zip(
+            &zip_path2,
+            "1.1.0",
+            &key,
+            &[("index.html", b"<html>v2</html>")],
+            &[],
+        );
+        let report2 =
+            install_package(root.path(), &zip_path2, std::slice::from_ref(&trusted)).unwrap();
         assert_eq!(report2.previous_version.as_deref(), Some("1.0.0"));
         let rolled = rollback(root.path()).unwrap();
         assert_eq!(rolled.current_version.as_deref(), Some("1.0.0"));
@@ -766,7 +788,8 @@ mod tests {
         // 坏签名：拒装且指针不动
         let bad_zip = root.path().join("bad.zip");
         build_signed_zip(&bad_zip, "2.0.0", &other, &[("index.html", b"x")], &[]);
-        let err = install_package(root.path(), &bad_zip, std::slice::from_ref(&trusted)).unwrap_err();
+        let err =
+            install_package(root.path(), &bad_zip, std::slice::from_ref(&trusted)).unwrap_err();
         assert_eq!(err.code, ErrorCode::TrustRequired.as_str());
         assert_eq!(state(root.path()).current_version.as_deref(), Some("1.0.0"));
 
@@ -779,7 +802,8 @@ mod tests {
             &[("index.html", b"x")],
             &[("tool.exe", b"MZ\x90\x00")],
         );
-        let err = install_package(root.path(), &exe_zip, std::slice::from_ref(&trusted)).unwrap_err();
+        let err =
+            install_package(root.path(), &exe_zip, std::slice::from_ref(&trusted)).unwrap_err();
         assert_eq!(err.code, ErrorCode::ArchiveInvalid.as_str());
         assert!(!root.path().join(ASSETS_DIR).join("3.0.0").exists());
         assert_eq!(state(root.path()).current_version.as_deref(), Some("1.0.0"));
@@ -798,7 +822,10 @@ mod tests {
         std::fs::create_dir_all(&assets).unwrap();
         let doc = AssetTrustDoc {
             schema_version: SCHEMA_VERSION,
-            keys: vec![AssetTrustKey { id: "test".into(), public_key: pub_hex.into() }],
+            keys: vec![AssetTrustKey {
+                id: "test".into(),
+                public_key: pub_hex.into(),
+            }],
         };
         store::write_json(&assets.join(TRUST_FILE), &doc).unwrap();
     }
@@ -859,8 +886,10 @@ mod tests {
         use std::io::Read as _;
         use zip::ZipArchive;
 
-        let zip_path = std::env::var("BAKA_PACK_ZIP").expect("缺少 BAKA_PACK_ZIP（pack-assets 产出的 zip 路径）");
-        let public_key_hex = std::env::var("BAKA_PACK_PUBKEY").expect("缺少 BAKA_PACK_PUBKEY（与打包 --key 种子对应的公钥）");
+        let zip_path = std::env::var("BAKA_PACK_ZIP")
+            .expect("缺少 BAKA_PACK_ZIP（pack-assets 产出的 zip 路径）");
+        let public_key_hex = std::env::var("BAKA_PACK_PUBKEY")
+            .expect("缺少 BAKA_PACK_PUBKEY（与打包 --key 种子对应的公钥）");
         let zip_path = Path::new(&zip_path);
         assert!(zip_path.is_file(), "资源包不存在：{}", zip_path.display());
 
@@ -880,7 +909,8 @@ mod tests {
         assert_eq!(keys.len(), 1, "信任锚应解析出 1 把公钥");
 
         // 正常包：install_package 内部已过 schema/treeHash/签名/扩展名/入口/哈希全闸。
-        let report = install_package(root.path(), zip_path, &keys).expect("签名资源包必须通过客户端安装校验");
+        let report = install_package(root.path(), zip_path, &keys)
+            .expect("签名资源包必须通过客户端安装校验");
         assert!(report.files > 0, "安装报告文件数应大于 0");
         assert!(!report.version.is_empty(), "安装报告应带版本");
 
@@ -924,9 +954,13 @@ mod tests {
         // 失败点落在逐文件 BLAKE3；安装必须拒绝且当前版本指针不被污染。
         let mutated_path = root.path().join("mutated.zip");
         mutate_one_tree_byte(zip_path, &mutated_path);
-        let error = install_package(root.path(), &mutated_path, &keys).expect_err("篡改 1 字节的包必须被拒绝");
+        let error = install_package(root.path(), &mutated_path, &keys)
+            .expect_err("篡改 1 字节的包必须被拒绝");
         assert!(
-            matches!(error.code.as_str(), "LAUNCHER_ARCHIVE_INVALID" | "LAUNCHER_TRUST_REQUIRED"),
+            matches!(
+                error.code.as_str(),
+                "LAUNCHER_ARCHIVE_INVALID" | "LAUNCHER_TRUST_REQUIRED"
+            ),
             "篡改包应在哈希/签名闸被拒，实际错误码：{}（{}）",
             error.code,
             error.message

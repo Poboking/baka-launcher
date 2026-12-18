@@ -167,7 +167,10 @@ impl UpdateManager {
         // 跨进程恢复：进程被杀时下载可能停在 downloading/verifying，但本进程没有任务在跑，
         // 绝不能恢复成 phase=downloading 却进度永远不动。收敛为 idle（可续传），保留版本与上次
         // 进度；.part 仍在盘上，start_download 走 Range 断点续传。随后清掉持久化活动标记并盖章。
-        let interrupted = matches!(store.phase.as_deref(), Some("downloading") | Some("verifying"));
+        let interrupted = matches!(
+            store.phase.as_deref(),
+            Some("downloading") | Some("verifying")
+        );
         if interrupted {
             if let Some(manifest) = &store.manifest {
                 state.version = Some(manifest.version.clone());
@@ -286,11 +289,8 @@ impl UpdateManager {
             };
             (inner.store.archived.clone(), active)
         };
-        let removed = store::cleanup_orphan_archives(
-            &self.layout,
-            &archived,
-            active_version.as_deref(),
-        );
+        let removed =
+            store::cleanup_orphan_archives(&self.layout, &archived, active_version.as_deref());
         if removed > 0 {
             eprintln!("[launcher] 更新残留回收：删除 {removed} 项未登记归档/半包");
         }
@@ -532,8 +532,9 @@ impl UpdateManager {
                     inner.store.skip_version.as_deref(),
                 ) != OfferDecision::Available
                 {
-                    return Err(internal("当前版本不需要下载此更新")
-                        .detail(manifest.version.clone()));
+                    return Err(
+                        internal("当前版本不需要下载此更新").detail(manifest.version.clone())
+                    );
                 }
             }
             let (_, platform) = manifest
@@ -559,9 +560,9 @@ impl UpdateManager {
                         compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
                     return Ok(inner.state.clone());
                 }
-                // 未验签的残留包不能续用：删掉重下（.part 由 downloader 自己管理）。
+                // 未验签的残留包不能续用：包体、分段、断点信封与归属标记全清掉再重下。
                 let _ = std::fs::remove_file(&dest);
-                let _ = std::fs::remove_file(dest.with_extension("part"));
+                crate::engine::download::clear_download_artifacts(&dest);
             }
             self.cancel.store(false, Ordering::SeqCst);
             inner.downloading = true;
@@ -722,6 +723,23 @@ impl UpdateManager {
         self.emit_state();
     }
 
+    /// 归档复验失败（损坏/被替换/缺失）：把台账降级为未验签并把运行态落到 failed，
+    /// 让 UI 的“重试”走重新下载，而不是在 ready 上反复撞同一个坏包。
+    fn fail_archive_verification(
+        &self,
+        version: &str,
+        error: LauncherErrorDto,
+    ) -> LauncherErrorDto {
+        {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(pkg) = inner.store.archived.get_mut(version) {
+                pkg.verified = false;
+            }
+        }
+        self.fail_download(version, error.clone());
+        error
+    }
+
     /// 校验阶段被取消：下载任务已结束但验签窗口内玩家点了取消。
     /// 收敛回 idle、清活动标记，不写归档台账、不进 ready；已落盘文件留给
     /// 下次下载的残留检测（未验签最终文件会被删除重下）或启动孤儿回收清理。
@@ -841,31 +859,44 @@ impl UpdateManager {
     /// 命中已登记 exe 路径时一律拒绝，返回稳定码。绝不在有游戏进程时退出 / 杀进程。
     pub fn prepare_install(&self, host: &LauncherHost) -> LauncherResult<PathBuf> {
         running_gate(host)?;
-        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if inner.state.phase != "ready" {
-            return Err(internal("更新包尚未下载完成或未通过验签，不能安装"));
-        }
-        let version = inner
-            .state
-            .version
-            .clone()
-            .ok_or_else(|| internal("缺少待安装版本号"))?;
-        let pkg = inner
-            .store
-            .archived
-            .get(&version)
-            .filter(|pkg| pkg.verified)
-            .ok_or_else(|| internal("安装包未通过验签，不能安装"))?;
-        let path = self.layout.update_version_dir(&version)?.join(&pkg.file);
+        let (version, file, signature) = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if inner.state.phase != "ready" {
+                return Err(internal("更新包尚未下载完成或未通过验签，不能安装"));
+            }
+            let version = inner
+                .state
+                .version
+                .clone()
+                .ok_or_else(|| internal("缺少待安装版本号"))?;
+            let pkg = inner
+                .store
+                .archived
+                .get(&version)
+                .filter(|pkg| pkg.verified)
+                .ok_or_else(|| internal("安装包未通过验签，不能安装"))?;
+            (version, pkg.file.clone(), pkg.signature.clone())
+        };
+        let path = self.layout.update_version_dir(&version)?.join(&file);
         if !path.is_file() {
-            return Err(internal("安装包文件缺失").detail(path.display().to_string()));
+            let err = internal("安装包文件缺失").detail(path.display().to_string());
+            return Err(self.fail_archive_verification(&version, err));
         }
         // 拉起安装器前复验：台账 verified 只代表下载时验过，归档后文件被替换 / 损坏
         // 也不能执行（与 prepare_rollback 同一口径）。
-        let bytes = std::fs::read(&path)
-            .map_err(|err| crate::core::error::io_failure("读取安装包", &path, &err))?;
-        self.keyring
-            .verify(&bytes, pkg.signature.as_deref().unwrap_or(""))?;
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                let failure = crate::core::error::io_failure("读取安装包", &path, &err);
+                return Err(self.fail_archive_verification(&version, failure));
+            }
+        };
+        if let Err(err) = self
+            .keyring
+            .verify(&bytes, signature.as_deref().unwrap_or(""))
+        {
+            return Err(self.fail_archive_verification(&version, err));
+        }
         Ok(path)
     }
 
@@ -992,7 +1023,10 @@ pub fn rollback_unavailable_error(reason: &str) -> LauncherErrorDto {
 /// 待安装目标版本：清单声明的本次更新版本。该版本的归档是「待装包」，
 /// 不是历史回滚目标；与运行中 `current` 一样排除出回滚候选，避免玩家点回滚装回待装包本身。
 fn pending_install_version(store: &UpdateStoreData) -> Option<&str> {
-    store.manifest.as_ref().map(|manifest| manifest.version.as_str())
+    store
+        .manifest
+        .as_ref()
+        .map(|manifest| manifest.version.as_str())
 }
 
 /// 回滚候选统一口径：已验签、非当前运行版、非本次待安装目标版、归档文件在盘。
@@ -1225,7 +1259,9 @@ pub(crate) async fn discover_release_tags(client: &reqwest::Client) -> Vec<Strin
         Vec::new();
     for url in with_mirror_variants(RELEASES_ATOM_URL) {
         let client = client.clone();
-        futures.push(Box::pin(async move { fetch_release_tags(&client, &url).await }));
+        futures.push(Box::pin(
+            async move { fetch_release_tags(&client, &url).await },
+        ));
     }
     match tokio::time::timeout(SOURCE_TIMEOUT, futures_util::future::select_ok(futures)).await {
         Ok(Ok((tags, _remaining))) if !tags.is_empty() => tags,
@@ -1234,7 +1270,8 @@ pub(crate) async fn discover_release_tags(client: &reqwest::Client) -> Vec<Strin
 }
 
 async fn fetch_release_tags(client: &reqwest::Client, url: &str) -> LauncherResult<Vec<String>> {
-    let bytes = match download::read_bounded_bytes(client, url, MAX_RELEASE_FEED_BYTES, None).await {
+    let bytes = match download::read_bounded_bytes(client, url, MAX_RELEASE_FEED_BYTES, None).await
+    {
         Ok(bytes) => bytes,
         Err(download::BoundedReadError::Limit { .. }) => {
             return Err(internal("发布列表过大").detail(url.to_string()));
@@ -1274,7 +1311,7 @@ async fn fetch_manifest_race(
     // TLS 客户端之前发生，漏装 provider 的代价是 panic，不是一条错误。
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
+    let client = crate::engine::http::with_system_proxy(reqwest::Client::builder())
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
         .timeout(SOURCE_TIMEOUT)
         .build()
@@ -1301,17 +1338,15 @@ async fn fetch_manifest(
     url: &str,
 ) -> LauncherResult<(UpdateManifest, String)> {
     // 流式累计上限：恶意/被劫持端点返回巨大清单时，在接收过程中即中止，不先整包缓冲。
-    let bytes = match download::read_bounded_bytes(
-        client,
-        url,
-        MAX_UPDATE_MANIFEST_BYTES,
-        None,
-    )
-    .await
+    let bytes = match download::read_bounded_bytes(client, url, MAX_UPDATE_MANIFEST_BYTES, None)
+        .await
     {
         Ok(bytes) => bytes,
         Err(download::BoundedReadError::Limit { .. }) => {
-            return Err(LauncherErrorDto::new(ErrorCode::ArchiveLimit, "更新清单过大"));
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ArchiveLimit,
+                "更新清单过大",
+            ));
         }
         Err(download::BoundedReadError::Status(status)) => {
             return Err(internal("更新清单拉取失败").detail(format!("{url} 返回 HTTP {status}")));
@@ -1326,9 +1361,7 @@ async fn fetch_manifest(
     let manifest: UpdateManifest = serde_json::from_slice(&bytes)
         .map_err(|err| internal("更新清单解析失败").detail(format!("{url}：{err}")))?;
     let Some((_, platform)) = manifest.windows_platform() else {
-        return Err(
-            internal("更新清单缺少版本号或 Windows 平台条目").detail(url.to_string()),
-        );
+        return Err(internal("更新清单缺少版本号或 Windows 平台条目").detail(url.to_string()));
     };
     if !valid_version_token(&manifest.version) {
         return Err(internal("更新清单版本号形状非法").detail(url.to_string()));
@@ -1339,11 +1372,9 @@ async fn fetch_manifest(
         .as_deref()
         .map(str::trim)
         .is_some_and(|signature| !signature.is_empty());
-    let url_ok = reqwest::Url::parse(package_url)
-        .ok()
-        .is_some_and(|parsed| {
-            matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
-        });
+    let url_ok = reqwest::Url::parse(package_url).ok().is_some_and(|parsed| {
+        matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some()
+    });
     if !url_ok || !signature_ok {
         return Err(internal("更新清单缺少有效的安装包地址或签名").detail(url.to_string()));
     }
@@ -1811,6 +1842,59 @@ mod tests {
             .prepare_install(&host)
             .expect_err("台账 verified 但文件签名不符时必须拒绝安装");
         assert_eq!(err.code, ErrorCode::TrustRequired.as_str());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tampered_archive_failure_invalidates_ledger_so_retry_redownloads() {
+        // 风险：台账 verified=true 但归档已损坏时，安装复验失败后仍停在 ready，
+        // UI 重试一直重走 install，永远撞同一个坏包而不会重新下载。
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-install-invalidate-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+
+        let mut store_data = UpdateStoreData::fresh();
+        store_data.manifest = Some(manifest_for_test("0.2.0", Some(100)));
+        let pending_dir = layout.update_version_dir("0.2.0").unwrap();
+        std::fs::create_dir_all(&pending_dir).unwrap();
+        std::fs::write(pending_dir.join("setup.exe"), b"tampered-installer-bytes").unwrap();
+        store_data.archived.insert(
+            "0.2.0".to_string(),
+            ArchivedPackage {
+                file: "setup.exe".to_string(),
+                signature: Some("00".repeat(64)),
+                verified: true,
+                size: 24,
+                downloaded_at: 1,
+            },
+        );
+        store::save(&layout, &store_data).unwrap();
+
+        let manager = UpdateManager::new(layout.clone(), noop_emit());
+        manager.set_current_version("0.1.6");
+        let host = LauncherHost::with_layout(
+            layout.clone(),
+            noop_emit(),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        );
+        let err = manager
+            .prepare_install(&host)
+            .expect_err("损坏归档必须拒绝安装");
+        assert_eq!(err.code, ErrorCode::TrustRequired.as_str());
+        assert_eq!(manager.snapshot().phase, "failed");
+        let persisted = store::load(&layout).unwrap();
+        assert!(!persisted.archived["0.2.0"].verified);
+        // start_download 看到 failed + verified=false 才会清掉坏归档重新下载；
+        // 若仍是 ready/verified=true 会直接返回 ready 形成死循环。
 
         let _ = std::fs::remove_dir_all(&dir);
     }

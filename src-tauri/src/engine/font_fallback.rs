@@ -34,8 +34,16 @@ const ALIASES: &[&[&str]] = &[
 ///
 /// 不写 Microsoft Sans Serif：那是 Emuera 已经在用的兜底，写上去等于什么都没做。
 const FALLBACKS: &[&str] = &[
-    "黑体", "SimHei", "新宋体", "NSimSun", "宋体", "SimSun", "ＭＳ ゴシック", "MS Gothic",
-    "ＭＳ 明朝", "MS Mincho",
+    "黑体",
+    "SimHei",
+    "新宋体",
+    "NSimSun",
+    "宋体",
+    "SimSun",
+    "ＭＳ ゴシック",
+    "MS Gothic",
+    "ＭＳ 明朝",
+    "MS Mincho",
 ];
 
 /// 读 overlay 的 `emuera.config`，必要时把字体换成可用的一档。
@@ -163,7 +171,10 @@ mod tests {
     #[test]
     fn alias_names_count_as_installed() {
         let installed = table(&["SimHei", "SimSun", "MS Gothic"]);
-        assert!(pick_font("黑体", &installed).is_none(), "SimHei 装着就是装着");
+        assert!(
+            pick_font("黑体", &installed).is_none(),
+            "SimHei 装着就是装着"
+        );
         let installed = table(&["黑体", "宋体"]);
         assert_eq!(
             pick_font("MS Gothic", &installed).as_deref(),
@@ -177,9 +188,15 @@ mod tests {
     #[test]
     fn missing_font_falls_back_to_a_monospace_family() {
         let installed = table(&["宋体", "…others…"]);
-        assert_eq!(pick_font("某不存在字体", &installed).as_deref(), Some("宋体"));
+        assert_eq!(
+            pick_font("某不存在字体", &installed).as_deref(),
+            Some("宋体")
+        );
         let empty = table(&["Microsoft Sans Serif"]);
-        assert!(pick_font("某不存在字体", &empty).is_none(), "没有可用等宽字体时不改");
+        assert!(
+            pick_font("某不存在字体", &empty).is_none(),
+            "没有可用等宽字体时不改"
+        );
     }
 
     // 风险：改写把玩家 config 的行尾、注释、其他键弄乱 —— 那是他的手改文件。
@@ -188,7 +205,13 @@ mod tests {
         let text = "\u{feff}FONT NAME:黑体\r\nFONT SIZE:18\r\n; 注释\r\n";
         let out = rewrite_font_name(text, "宋体").expect("应当改写");
         assert_eq!(out, "\u{feff}FONT NAME:宋体\r\nFONT SIZE:18\r\n; 注释\r\n");
-        assert!(rewrite_font_name("FONT NAME:宋体\n", "宋体").is_none(), "已经是目标字体就不重写");
-        assert!(rewrite_font_name("FONT SIZE:18\n", "宋体").is_none(), "没有这一行就不动");
+        assert!(
+            rewrite_font_name("FONT NAME:宋体\n", "宋体").is_none(),
+            "已经是目标字体就不重写"
+        );
+        assert!(
+            rewrite_font_name("FONT SIZE:18\n", "宋体").is_none(),
+            "没有这一行就不动"
+        );
     }
 }

@@ -129,6 +129,14 @@ export interface TaskIntent {
   label: string;
 }
 
+/** 口上资源安装的重放意图：实例 + 资源 + 所选链接序号（按列表顺序回退）。 */
+export interface KoujouInstallIntent {
+  resourceId: string;
+  linkIndices: number[];
+  /** 资源名，任务行标题靠它。 */
+  label: string;
+}
+
 export interface TaskDto {
   id: string;
   kind: string;
@@ -147,6 +155,8 @@ export interface TaskDto {
   result?: unknown;
   /** 只有能原样重放的任务才有（今天只有在线安装）；旧账本读进来是 undefined。 */
   intent?: TaskIntent | null;
+  /** 口上资源安装的重放意图；与 intent 互斥，旧任务记录缺省为 null。 */
+  koujouIntent?: KoujouInstallIntent | null;
 }
 
 /** `launcher_snapshot`：一次拿全库/进程/任务；`seq` 是之后事件的水位。 */
@@ -244,6 +254,29 @@ export interface SourceHelperStatus {
   id: string;
   available: boolean;
   version: string | null;
+  /** 宿主要求的版本；旧版助手 state=outdated、available=false。旧宿主/mock 可缺省。 */
+  requiredVersion?: string | null;
+  /** ready / missing / outdated；旧宿主可缺省，前端按 available 兜底。 */
+  state?: 'ready' | 'missing' | 'outdated' | string;
+}
+
+/** 安装前助手门控里的单个助手需求（`launcher_source_helper_requirements`）。 */
+export interface HelperRequirement {
+  id: string;
+  requiredVersion: string;
+  installedVersion: string | null;
+  /** ready / missing / outdated。 */
+  state: 'ready' | 'missing' | 'outdated' | string;
+  ready: boolean;
+}
+
+/** 来源/条目的助手门控结论。弹窗条件严格是 `needsInstall === true`。 */
+export interface HelperRequirements {
+  /** 该来源是否依赖外部助手（直链/蓝奏恒 false）。 */
+  requiresHelper: boolean;
+  /** 是否必须弹窗：需要助手且至少一个未就绪。 */
+  needsInstall: boolean;
+  requirements: HelperRequirement[];
 }
 
 /** `launcher_source_helpers_state` / `baka:helper-download`：单个来源助手的下载状态。 */

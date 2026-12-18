@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { koujou as koujouApi } from '../../api/client';
+import { koujou as koujouApi, sources as sourcesApi, tasks as taskApi } from '../../api/client';
 import type {
   KoujouFeedbackCategory,
   KoujouFeedbackLoadDto,
@@ -18,12 +18,15 @@ import type {
   KoujouFeedbackTagDef,
   KoujouLink,
   KoujouResource,
+  TaskDto,
 } from '../../api/types';
 import Modal from '../../components/Modal';
-import { copy as appCopy, f } from '../../copy';
+import { copy as appCopy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { libraryCopy } from '../../copy/library';
 import { IconChevron } from '../../components/icons';
-import { reportFrom } from '../../store/launcher';
+import { formatBytes } from '../../lib/format';
+import { openHelperGate } from '../../lib/helperGate';
+import { refreshTasks, reportFrom, useTasks } from '../../store/launcher';
 
 const BATCH_SIZE = 8;
 const KOUJOU_EVENT = 'baka:koujou';
@@ -35,6 +38,39 @@ const SUSPECT_DEAD_RATIO = 0.7;
 type FilterKey = 'all' | 'kojo' | 'patch';
 type SortKey = 'default' | 'name' | 'links';
 type LayoutKey = 'list' | 'grid';
+
+/** 链接自动下载形态：direct=免助手（直链/蓝奏）；helper=需助手（含内置 MEGA）；unsupported=后端不支持。 */
+type LinkSupport = 'direct' | 'helper' | 'unsupported';
+function linkSupport(link: KoujouLink): LinkSupport {
+  const key = `${link.kind ?? ''} ${link.provider ?? ''}`.toLowerCase();
+  if (/139yun|other_repo/.test(key)) return 'unsupported';
+  if (/lanzou|http|direct/.test(key)) return 'direct';
+  if (/mega|baidu|quark|uc|pan123|123pan|aliyun|aliyundrive/.test(key)) return 'helper';
+  // 未知来源交给后端门控判定，前端先按可尝试处理，不提前封死。
+  return 'helper';
+}
+
+/** 资源第一条可自动下载的链接序号；全部不支持时返回 null。 */
+function firstAutoIndex(resource: KoujouResource): number | null {
+  const index = resource.links.findIndex((link) => linkSupport(link) !== 'unsupported');
+  return index >= 0 ? index : null;
+}
+
+/** 从任务表挑某资源最新的口上安装任务：进行中优先，否则取最新创建。 */
+function pickKoujouTask(tasks: TaskDto[], instanceId: string, resourceId: string): TaskDto | null {
+  const matched = tasks.filter(
+    (task) =>
+      task.kind === 'koujou-install' &&
+      task.instanceId === instanceId &&
+      task.koujouIntent?.resourceId === resourceId,
+  );
+  if (matched.length === 0) return null;
+  const active = matched.find((task) => task.state === 'queued' || task.state === 'running');
+  if (active) return active;
+  return matched.reduce((latest, task) =>
+    String(task.createdAt) > String(latest.createdAt) ? task : latest,
+  );
+}
 
 function ListViewIcon() {
   return (
@@ -307,20 +343,30 @@ const ResourceCard = memo(function ResourceCard({
   item,
   topTags,
   canTag,
+  task,
   onOpen,
   onOpenSource,
   onOpenTags,
+  onInstall,
+  onCancelTask,
+  onRetryTask,
 }: {
   item: KoujouResource;
   topTags: CardTopTag[];
   canTag: boolean;
+  task: TaskDto | null;
   onOpen: (item: KoujouResource) => void;
   onOpenSource: (item: KoujouResource) => void;
   onOpenTags: (item: KoujouResource) => void;
+  onInstall: (item: KoujouResource) => void;
+  onCancelTask: (taskId: string) => void;
+  onRetryTask: (taskId: string) => void;
 }) {
   const copy = libraryCopy.koujou;
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const extraLinks = Math.max(0, item.links.length - 2);
+  const autoIndex = firstAutoIndex(item);
+  const active = task !== null && (task.state === 'queued' || task.state === 'running');
   return (
     <article className="lib-res-card is-clickable" onClick={() => onOpen(item)}>
       <div className="lib-res-main">
@@ -370,6 +416,28 @@ const ResourceCard = memo(function ResourceCard({
         <div className="lib-res-meta">
           <span>{f(copy.linksCount, { count: item.links.length })}</span>
         </div>
+        <button
+          className="button compact primary lib-res-install"
+          type="button"
+          data-testid="koujou-card-install"
+          disabled={active || autoIndex === null}
+          onClick={(event) => {
+            stop(event);
+            onInstall(item);
+          }}
+        >
+          {active ? copy.installing : autoIndex === null ? copy.noAutoLink : copy.downloadInstall}
+        </button>
+        {task && (
+          <div onClick={(event) => event.stopPropagation()}>
+            <KoujouTaskStatus
+              task={task}
+              compact
+              onCancel={() => onCancelTask(task.id)}
+              onRetry={() => onRetryTask(task.id)}
+            />
+          </div>
+        )}
         <div className="lib-res-act">
           {canTag && (
             <button
@@ -784,12 +852,15 @@ function LinkVote({
 
 function LinkRow({
   link,
+  index,
   copyKey,
   copiedKey,
   onCopy,
   vote,
+  install,
 }: {
   link: KoujouLink;
+  index: number;
   copyKey: string;
   copiedKey: string | null;
   onCopy: (key: string, code: string) => void;
@@ -801,14 +872,34 @@ function LinkRow({
     labelMap: Map<string, string>;
     onToggleTag: (targetKey: string, tag: KoujouFeedbackTagDef) => Promise<void>;
   };
+  install?: {
+    selected: boolean;
+    selectDisabled: boolean;
+    installDisabled: boolean;
+    unsupported: boolean;
+    onToggleSelect: (index: number) => void;
+    onInstallOne: (index: number) => void;
+  };
 }) {
   const copy = libraryCopy.koujou;
   const suspect = vote ? isSuspectDead(vote.target) : false;
   return (
-    <li className="lib-link-row">
+    <li className={install?.unsupported ? 'lib-link-row is-unsupported' : 'lib-link-row'}>
+      {install && (
+        <label className="lib-link-select" data-testid="koujou-link-check">
+          <input
+            type="checkbox"
+            checked={install.selected}
+            disabled={install.selectDisabled}
+            aria-label={copy.selectLink}
+            onChange={() => install.onToggleSelect(index)}
+          />
+        </label>
+      )}
       <div className="lib-link-info">
         <div className="lib-link-head">
           <ProviderPill provider={link.provider} kind={link.kind} />
+          {install?.unsupported && <span className="lib-link-unsupported">{copy.linkUnsupported}</span>}
           <span className="lib-link-url" data-tip={link.url}>
             {link.url}
           </span>
@@ -854,14 +945,27 @@ function LinkRow({
           </div>
         )}
       </div>
-      <button
-        className="button compact"
-        type="button"
-        aria-label={f(copy.openLinkLabel, { provider: link.provider })}
-        onClick={() => void openExternal(link.url)}
-      >
-        {copy.open}
-      </button>
+      <div className="lib-link-actions">
+        {install && (
+          <button
+            className="button compact primary"
+            type="button"
+            data-testid="koujou-link-install"
+            disabled={install.installDisabled || install.unsupported}
+            onClick={() => install.onInstallOne(index)}
+          >
+            {copy.installOne}
+          </button>
+        )}
+        <button
+          className="button compact"
+          type="button"
+          aria-label={f(copy.openLinkLabel, { provider: link.provider })}
+          onClick={() => void openExternal(link.url)}
+        >
+          {copy.open}
+        </button>
+      </div>
     </li>
   );
 }
@@ -1164,6 +1268,98 @@ function ReviewSection({
 
 /* ------------------------------ 资源详情（只读阅读页） ------------------------------ */
 
+/** 口上安装任务的内联状态：进度 / 取消 / 失败重试 / 完成态。卡片与详情共用。 */
+function KoujouTaskStatus({
+  task,
+  onCancel,
+  onRetry,
+  compact = false,
+}: {
+  task: TaskDto;
+  onCancel: () => void;
+  onRetry: () => void;
+  compact?: boolean;
+}) {
+  const copy = libraryCopy.koujou;
+  const active = task.state === 'queued' || task.state === 'running';
+  const percent =
+    task.progress && task.progress.total > 0
+      ? Math.min(100, Math.floor((task.progress.done / task.progress.total) * 100))
+      : null;
+  const bytes =
+    task.progress?.unit === 'bytes'
+      ? task.progress.total > 0
+        ? `${formatBytes(task.progress.done)} / ${formatBytes(task.progress.total)}`
+        : formatBytes(task.progress.done)
+      : null;
+  const stateText =
+    task.state === 'queued'
+      ? copy.taskQueued
+      : task.state === 'running'
+        ? task.progress?.messageKey
+          ? taskLine(task)
+          : copy.installing
+        : task.state === 'failed'
+          ? copy.taskFailed
+          : task.state === 'cancelled'
+            ? copy.taskCancelled
+            : copy.taskSucceeded;
+  return (
+    <div
+      className={`lib-koujou-task is-${task.state}${compact ? ' is-compact' : ''}`}
+      data-testid="koujou-task-status"
+    >
+      <div className="lib-koujou-task-head">
+        <span className="lib-koujou-task-state" aria-live="polite">
+          {stateText}
+        </span>
+        {active && task.cancellable && (
+          <button
+            type="button"
+            className="button compact ghost"
+            data-testid="koujou-task-cancel"
+            onClick={onCancel}
+          >
+            {copy.taskCancel}
+          </button>
+        )}
+        {(task.state === 'failed' || task.state === 'cancelled') && (
+          <button
+            type="button"
+            className="button compact primary"
+            data-testid="koujou-task-retry"
+            onClick={onRetry}
+          >
+            {copy.taskRetry}
+          </button>
+        )}
+      </div>
+      {active && (
+        <>
+          <div className="progress-track lib-koujou-track">
+            <div className="progress-fill" style={{ width: `${percent ?? 0}%` }} />
+          </div>
+          <div className="lib-koujou-readout">
+            {bytes && <span className="mono">{bytes}</span>}
+            {percent !== null && <span className="mono">{percent}%</span>}
+          </div>
+        </>
+      )}
+      {task.state === 'failed' && task.error && (
+        <div className="lib-koujou-error">
+          <p className="row-error">{errorHeadline(task.error)}</p>
+          {!compact && (
+            <details className="detail">
+              <summary>{appCopy.misc.details}</summary>
+              <pre>{errorDetail(task.error)}</pre>
+            </details>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ResourceDetail({
   item,
   copiedKey,
@@ -1181,6 +1377,10 @@ function ResourceDetail({
   onSubmitReview,
   onDeleteReview,
   onReportReview,
+  task,
+  onInstall,
+  onCancelTask,
+  onRetryTask,
 }: {
   item: KoujouResource;
   copiedKey: string | null;
@@ -1198,6 +1398,10 @@ function ResourceDetail({
   onSubmitReview: (targetKey: string, body: string, clientReviewId?: string) => Promise<void>;
   onDeleteReview: (reviewId: string) => Promise<void>;
   onReportReview: (reviewId: string, reason: string) => Promise<boolean>;
+  task: TaskDto | null;
+  onInstall: (indices: number[]) => void;
+  onCancelTask: (taskId: string) => void;
+  onRetryTask: (taskId: string) => void;
 }) {
   const copy = libraryCopy.koujou;
   const feedbackCopy = copy.feedback;
@@ -1205,6 +1409,23 @@ function ResourceDetail({
   const resourceCategory = categoryForResource(feedback?.schema ?? null, item);
   const linkCategory = categoryForLink(feedback?.schema ?? null);
   const canWrite = feedback?.supported === true && feedback.enabled === true;
+
+  // 多链接回退选择：按列表顺序发送，最多 8 条；切换资源时父组件以 key 重挂载，这里再兜底清空。
+  const [selected, setSelected] = useState<number[]>([]);
+  useEffect(() => {
+    setSelected([]);
+  }, [item.id]);
+  const activeTask = task !== null && (task.state === 'queued' || task.state === 'running');
+  const selectedSorted = useMemo(() => [...selected].sort((a, b) => a - b), [selected]);
+  const toggleSelect = (index: number) => {
+    setSelected((prev) => {
+      if (prev.includes(index)) return prev.filter((i) => i !== index);
+      if (prev.length >= BATCH_SIZE) return prev;
+      return [...prev, index].sort((a, b) => a - b);
+    });
+  };
+  const selectDisabledFor = (index: number) =>
+    activeTask || (selected.length >= BATCH_SIZE && !selected.includes(index));
 
   const tagRows = useMemo(() => {
     const visible = (resourceCategory?.tags ?? []).filter((tag) => !tag.retired);
@@ -1296,13 +1517,23 @@ function ResourceDetail({
             {item.links.map((link, index) => {
               const linkTargetKey = link.linkId ? buildLinkTargetKey(item.id, link.linkId) : null;
               const linkTarget = linkTargetKey ? targetMap.get(linkTargetKey) : undefined;
+              const unsupported = linkSupport(link) === 'unsupported';
               return (
                 <LinkRow
                   key={`${link.provider}-${index}-${link.url}`}
                   link={link}
+                  index={index}
                   copyKey={`${item.id}:${index}:${link.url}`}
                   copiedKey={copiedKey}
                   onCopy={onCopy}
+                  install={{
+                    selected: selected.includes(index),
+                    selectDisabled: selectDisabledFor(index) || unsupported,
+                    installDisabled: activeTask || unsupported,
+                    unsupported,
+                    onToggleSelect: toggleSelect,
+                    onInstallOne: (linkIndex) => onInstall([linkIndex]),
+                  }}
                   vote={
                     link.linkId && feedback
                       ? {
@@ -1322,6 +1553,16 @@ function ResourceDetail({
         )}
       </div>
 
+      {task && (
+        <div className="lib-detail-block">
+          <KoujouTaskStatus
+            task={task}
+            onCancel={() => onCancelTask(task.id)}
+            onRetry={() => onRetryTask(task.id)}
+          />
+        </div>
+      )}
+
       {feedback?.supported && (
         <ReviewSection
           targetKey={item.id}
@@ -1335,9 +1576,27 @@ function ResourceDetail({
         />
       )}
 
+      {item.links.length > 0 && (
+        <p className="lib-detail-install-hint">
+          {selectedSorted.length > 0
+            ? f(copy.selectedCount, { count: selectedSorted.length })
+            : copy.selectHint}
+        </p>
+      )}
       <div className="lib-detail-actions">
+        {item.links.length > 0 && (
+          <button
+            className="button primary"
+            type="button"
+            data-testid="koujou-install-selected"
+            disabled={activeTask || selectedSorted.length === 0}
+            onClick={() => onInstall(selectedSorted)}
+          >
+            {f(copy.installSelected, { count: selectedSorted.length })}
+          </button>
+        )}
         <button
-          className="button primary"
+          className="button"
           type="button"
           disabled={!item.sourceUrl}
           onClick={() => void openExternal(item.sourceUrl)}
@@ -1390,6 +1649,17 @@ function KoujouPanel({
   const [feedbackError, setFeedbackError] = useState(false);
   const feedbackRef = useRef<KoujouFeedbackLoadDto | null>(null);
   feedbackRef.current = feedback;
+
+  // 口上安装任务（事件驱动，不做轮询）：按资源取最新一条，卡片与详情共用内联状态。
+  const { all: tasks } = useTasks();
+  const koujouTaskByResource = useMemo(() => {
+    const map = new Map<string, TaskDto>();
+    for (const resource of resources) {
+      const task = pickKoujouTask(tasks, instanceId, resource.id);
+      if (task) map.set(resource.id, task);
+    }
+    return map;
+  }, [tasks, instanceId, resources]);
 
   // 写操作竞态防护：按 targetKey/reviewId 维护请求序号，过期回包一律丢弃；
   // 乐观值与请求前快照单独存 ref，保证同一 tick 内连点也能基于最新选择累加。
@@ -1652,6 +1922,76 @@ function KoujouPanel({
   const resetFilters = useCallback(() => {
     setQuery('');
     setFilter('all');
+  }, []);
+
+  /* ------------------------------ 口上下载安装 ------------------------------ */
+
+  const doKoujouInstall = useCallback(
+    async (resource: KoujouResource, indices: number[]) => {
+      try {
+        await koujouApi.install(instanceId, resource.id, indices);
+        await refreshTasks();
+      } catch (raw) {
+        reportFrom(raw);
+      }
+    },
+    [instanceId],
+  );
+
+  /** 安装链：先过助手门控（仅 needsInstall=true 才弹窗），直链/蓝奏直接入队。 */
+  const installKoujou = useCallback(
+    async (resource: KoujouResource, indices: number[]) => {
+      const valid = [...new Set(indices)]
+        .filter((i) => Number.isInteger(i) && i >= 0 && i < resource.links.length)
+        .slice(0, BATCH_SIZE);
+      if (valid.length === 0) return;
+      // 同一资源已有进行中任务：禁用入口，避免并发重复入队。
+      const current = pickKoujouTask(tasks, instanceId, resource.id);
+      if (current && (current.state === 'queued' || current.state === 'running')) return;
+      try {
+        const requirement = await sourcesApi.helperRequirements({
+          resourceId: resource.id,
+          linkIndices: valid,
+        });
+        if (requirement.needsInstall === true && requirement.requiresHelper === true) {
+          openHelperGate(requirement.requirements, () => void doKoujouInstall(resource, valid));
+          return;
+        }
+        await doKoujouInstall(resource, valid);
+      } catch (raw) {
+        // LAUNCHER_NETDISK_UNSUPPORTED 等：走既有玩家错误面，详情保持打开可改选/重试。
+        reportFrom(raw);
+      }
+    },
+    [tasks, instanceId, doKoujouInstall],
+  );
+
+  /** 卡片主按钮：默认第一条可自动下载链接；全部不支持时按钮已禁用。 */
+  const installCard = useCallback(
+    (resource: KoujouResource) => {
+      const index = firstAutoIndex(resource);
+      if (index === null) return;
+      void installKoujou(resource, [index]);
+    },
+    [installKoujou],
+  );
+
+  const cancelKoujouTask = useCallback(async (taskId: string) => {
+    try {
+      await taskApi.cancel(taskId);
+      await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
+    }
+  }, []);
+
+  const retryKoujouTask = useCallback(async (taskId: string) => {
+    try {
+      await taskApi.retry(taskId);
+      await refreshTasks();
+    } catch (raw) {
+      reportFrom(raw);
+    }
   }, []);
 
   /* ------------------------------ 反馈状态与写操作 ------------------------------ */
@@ -2111,9 +2451,13 @@ function KoujouPanel({
                       item={item}
                       topTags={cardTopTags.get(item.id) ?? EMPTY_TOP_TAGS}
                       canTag={canWrite}
+                      task={koujouTaskByResource.get(item.id) ?? null}
                       onOpen={openDetail}
                       onOpenSource={openSource}
                       onOpenTags={openTags}
+                      onInstall={installCard}
+                      onCancelTask={cancelKoujouTask}
+                      onRetryTask={retryKoujouTask}
                     />
                   ))}
                 </div>
@@ -2159,6 +2503,10 @@ function KoujouPanel({
           onSubmitReview={submitReview}
           onDeleteReview={deleteReview}
           onReportReview={reportReview}
+          task={koujouTaskByResource.get(detail.id) ?? null}
+          onInstall={(indices) => void installKoujou(detail, indices)}
+          onCancelTask={cancelKoujouTask}
+          onRetryTask={retryKoujouTask}
         />
       )}
 

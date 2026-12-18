@@ -36,8 +36,7 @@ const OFFICIAL_RUNTIME_KEYS: &[(&str, &str)] = &[(
 )];
 
 /// 官方运行时包的发布地址前缀（GitHub Release 资产；不接受外部传入的 URL）。
-const OFFICIAL_RELEASE_BASE: &str =
-    "https://github.com/Poboking/baka-launcher/releases/download";
+const OFFICIAL_RELEASE_BASE: &str = "https://github.com/Poboking/baka-launcher/releases/download";
 
 /// 官方分发的运行时包：`(id, version, release tag, asset name)`。
 ///
@@ -207,10 +206,8 @@ fn read_manifest(archive_path: &Path) -> LauncherResult<Candidate> {
     })?;
     if zip.len() > MAX_ENTRIES {
         return Err(
-            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "运行时包条目过多").detail(format!(
-                "entries={} limit={MAX_ENTRIES}",
-                zip.len()
-            )),
+            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "运行时包条目过多")
+                .detail(format!("entries={} limit={MAX_ENTRIES}", zip.len())),
         );
     }
     let mut manifest = None;
@@ -255,9 +252,8 @@ fn read_manifest(archive_path: &Path) -> LauncherResult<Candidate> {
         LauncherErrorDto::new(ErrorCode::TrustRequired, "运行时包没有签名")
             .detail(archive_path.display().to_string())
     })?;
-    let signature = hex::decode(signature.trim()).map_err(|_| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "签名不是十六进制串")
-    })?;
+    let signature = hex::decode(signature.trim())
+        .map_err(|_| LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "签名不是十六进制串"))?;
     Ok(Candidate {
         bytes: manifest,
         signature,
@@ -355,10 +351,7 @@ fn verify_keys(layout: &paths::LauncherLayout) -> LauncherResult<Vec<signed::Tru
     Ok(keys)
 }
 
-fn signature_problem(
-    candidate: &Candidate,
-    keys: &[signed::TrustedKey],
-) -> LauncherResult<String> {
+fn signature_problem(candidate: &Candidate, keys: &[signed::TrustedKey]) -> LauncherResult<String> {
     if keys.is_empty() {
         return Err(LauncherErrorDto::new(
             ErrorCode::TrustRequired,
@@ -384,8 +377,7 @@ pub fn verify_archive(
     })?;
     if let Some(problem) = manifest_problem(&package) {
         return Err(
-            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时清单不可用")
-                .detail(problem),
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时清单不可用").detail(problem),
         );
     }
     let keys = verify_keys(layout)?;
@@ -397,8 +389,11 @@ pub fn verify_archive(
         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时包不是有效的 ZIP")
             .detail(err.to_string())
     })?;
-    let mut declared: BTreeMap<&str, &RuntimeFile> =
-        package.files.iter().map(|file| (file.path.as_str(), file)).collect();
+    let mut declared: BTreeMap<&str, &RuntimeFile> = package
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
     let mut total = 0u64;
     for index in 0..zip.len() {
         let mut entry = zip.by_index(index).map_err(|err| {
@@ -427,7 +422,11 @@ pub fn verify_archive(
                 ErrorCode::ArchiveInvalid,
                 "运行时包文件大小与清单不符",
             )
-            .detail(format!("{name}：清单 {} / 实际 {}", expected.size, entry.size())));
+            .detail(format!(
+                "{name}：清单 {} / 实际 {}",
+                expected.size,
+                entry.size()
+            )));
         }
         total += expected.size;
         if total > MAX_UNPACKED {
@@ -458,18 +457,21 @@ pub fn verify_archive(
         }
     }
     if let Some((missing, _)) = declared.into_iter().next() {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::ArchiveInvalid,
-            "运行时包缺少清单里的文件",
-        )
-        .detail(missing.to_string()));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时包缺少清单里的文件")
+                .detail(missing.to_string()),
+        );
     }
     Ok((package, signer))
 }
 
 /* ------------------------------- 安装 ------------------------------- */
 
-fn runtime_root(layout: &paths::LauncherLayout, id: &str, version: &str) -> LauncherResult<PathBuf> {
+fn runtime_root(
+    layout: &paths::LauncherLayout,
+    id: &str,
+    version: &str,
+) -> LauncherResult<PathBuf> {
     if !paths::valid_component(id) || !paths::valid_component(version) {
         return Err(
             LauncherErrorDto::new(ErrorCode::PathEscape, "运行时 id / 版本形状非法")
@@ -492,9 +494,10 @@ pub fn install(
         return probe(layout, &package.id, &package.version);
     }
 
-    let staging = layout
-        .runtime_dir()
-        .join(format!("{STAGING_PREFIX}{}-{}", package.id, package.version));
+    let staging = layout.runtime_dir().join(format!(
+        "{STAGING_PREFIX}{}-{}",
+        package.id, package.version
+    ));
     if staging.exists() {
         std::fs::remove_dir_all(&staging)
             .map_err(|err| io_failure("清理运行时暂存", &staging, &err))?;
@@ -548,11 +551,10 @@ pub fn install(
         }
         let entry_path = paths::resolve_relative(&staging, package.entry_relative())?;
         if !entry_path.is_file() {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ArchiveInvalid,
-                "运行时入口文件没有落盘",
-            )
-            .detail(entry_path.display().to_string()));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时入口文件没有落盘")
+                    .detail(entry_path.display().to_string()),
+            );
         }
         let install_doc = InstallDoc {
             id: package.id.clone(),
@@ -575,7 +577,8 @@ pub fn install(
             .map_err(|err| io_failure("创建运行时目录", parent, &err))?;
     }
     if target.exists() {
-        std::fs::remove_dir_all(&target).map_err(|err| io_failure("覆盖旧运行时", &target, &err))?;
+        std::fs::remove_dir_all(&target)
+            .map_err(|err| io_failure("覆盖旧运行时", &target, &err))?;
     }
     std::fs::rename(&staging, &target).map_err(|err| {
         let _ = std::fs::remove_dir_all(&staging);
@@ -623,9 +626,7 @@ pub fn jdk_requirement_issue(min_version: Option<&str>) -> Option<String> {
         .next()
         .and_then(|part| part.parse::<u32>().ok())?;
     match jdk_major_of(&java) {
-        Some(have) if have < need => Some(format!(
-            "需要 JDK {min} 或更高版本（本机是 {have}）"
-        )),
+        Some(have) if have < need => Some(format!("需要 JDK {min} 或更高版本（本机是 {have}）")),
         _ => None,
     }
 }
@@ -652,7 +653,11 @@ fn parse_java_major(version: &str) -> Option<u32> {
 
 fn evaluate(dir: &Path, package: &RuntimePackage) -> (bool, Vec<String>) {
     let mut issues = Vec::new();
-    let entry = dir.join(package.entry_relative().replace('/', std::path::MAIN_SEPARATOR_STR));
+    let entry = dir.join(
+        package
+            .entry_relative()
+            .replace('/', std::path::MAIN_SEPARATOR_STR),
+    );
     if !entry.is_file() {
         issues.push("入口文件缺失，建议重新安装这个运行时".to_string());
     }
@@ -682,8 +687,7 @@ pub fn probe(
             .detail(format!("{id}@{version}：{}", dir.display()))
     })?;
     let (available, issues) = evaluate(&dir, &package);
-    let install_doc =
-        store::read_json::<InstallDoc>(&dir.join(INSTALL_FILE), "运行时安装记录")?;
+    let install_doc = store::read_json::<InstallDoc>(&dir.join(INSTALL_FILE), "运行时安装记录")?;
     let installed_at = install_doc
         .as_ref()
         .map(|doc| doc.installed_at.clone())
@@ -809,20 +813,25 @@ pub fn install_official(
     let archive = layout
         .runtime_dir()
         .join(format!(".official-{id}-{version}.zip"));
-    if archive.exists() {
+    // 上次下完并通过验签、但安装阶段失败/退出：复用本地包，别让玩家重下 200 MB。
+    if archive.is_file() {
+        if verify_archive(layout, &archive).is_ok() {
+            let result = install(layout, &archive);
+            if result.is_ok() {
+                let _ = std::fs::remove_file(&archive);
+            }
+            return result;
+        }
         let _ = std::fs::remove_file(&archive);
     }
     let client = crate::engine::install::client()?;
     tauri::async_runtime::block_on(crate::engine::download::download(
-        &client,
-        &url,
-        &archive,
-        None,
-        cancel,
-        progress,
+        &client, &url, &archive, None, cancel, progress,
     ))?;
     let result = install(layout, &archive);
-    let _ = std::fs::remove_file(&archive);
+    if result.is_ok() {
+        let _ = std::fs::remove_file(&archive);
+    }
     result
 }
 
@@ -837,7 +846,10 @@ pub fn remove(layout: &paths::LauncherLayout, id: &str, version: &str) -> Launch
     }
     std::fs::remove_dir_all(&dir).map_err(|err| io_failure("删除运行时", &dir, &err))?;
     if let Some(parent) = dir.parent() {
-        if std::fs::read_dir(parent).map(|mut it| it.next().is_none()).unwrap_or(false) {
+        if std::fs::read_dir(parent)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false)
+        {
             let _ = std::fs::remove_dir(parent);
         }
     }
@@ -855,10 +867,11 @@ pub fn resolve_installed(
         runtime.version.clone()
     };
     let dir = runtime_root(layout, &runtime.id, &version)?;
-    let package = read_package(&dir).ok_or_else(|| {
-        LauncherErrorDto::new(ErrorCode::RuntimeMissing, "实例要的运行时没有安装")
-            .detail(format!("{}@{}：{}", runtime.id, version, dir.display()))
-    })?;
+    let package =
+        read_package(&dir).ok_or_else(|| {
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "实例要的运行时没有安装")
+                .detail(format!("{}@{}：{}", runtime.id, version, dir.display()))
+        })?;
     Ok((package, dir))
 }
 
@@ -997,10 +1010,18 @@ mod tests {
         let layout = temp_layout("trust");
         let archive = build_package("trust", false, false);
         let err = install(&layout, &archive).expect_err("没公钥必须拒");
-        assert_eq!(err.code, ErrorCode::TrustRequired.as_str(), "{}", err.message);
+        assert_eq!(
+            err.code,
+            ErrorCode::TrustRequired.as_str(),
+            "{}",
+            err.message
+        );
 
-        add_trusted_key(&layout, &hex::encode(signing_key().verifying_key().to_bytes()))
-            .expect("登记公钥");
+        add_trusted_key(
+            &layout,
+            &hex::encode(signing_key().verifying_key().to_bytes()),
+        )
+        .expect("登记公钥");
         let dto = install(&layout, &archive).expect("装了");
         assert_eq!(dto.id, "kotera");
         assert_eq!(dto.version, "0.4.2");
@@ -1040,10 +1061,17 @@ mod tests {
         // 旧版无版本号：读为空表，添加后盖章当前版本且公钥落盘。
         std::fs::write(&trust_file, r#"{"keys":[]}"#).unwrap();
         assert!(trusted_keys(&layout).unwrap().is_empty());
-        add_trusted_key(&layout, &hex::encode(signing_key().verifying_key().to_bytes())).unwrap();
+        add_trusted_key(
+            &layout,
+            &hex::encode(signing_key().verifying_key().to_bytes()),
+        )
+        .unwrap();
         let raw = std::fs::read_to_string(&trust_file).unwrap();
         let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(doc["schemaVersion"], serde_json::json!(TRUST_SCHEMA_VERSION));
+        assert_eq!(
+            doc["schemaVersion"],
+            serde_json::json!(TRUST_SCHEMA_VERSION)
+        );
         assert_eq!(doc["keys"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(layout.root());
     }
@@ -1052,11 +1080,19 @@ mod tests {
     #[test]
     fn tampered_manifest_breaks_signature() {
         let layout = temp_layout("sig");
-        add_trusted_key(&layout, &hex::encode(signing_key().verifying_key().to_bytes()))
-            .unwrap();
+        add_trusted_key(
+            &layout,
+            &hex::encode(signing_key().verifying_key().to_bytes()),
+        )
+        .unwrap();
         let archive = build_package("sig", false, true);
         let err = verify_archive(&layout, &archive).expect_err("改过清单必须拒");
-        assert_eq!(err.code, ErrorCode::TrustRequired.as_str(), "{}", err.message);
+        assert_eq!(
+            err.code,
+            ErrorCode::TrustRequired.as_str(),
+            "{}",
+            err.message
+        );
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
@@ -1064,11 +1100,19 @@ mod tests {
     #[test]
     fn tampered_payload_is_caught_by_hash() {
         let layout = temp_layout("hash");
-        add_trusted_key(&layout, &hex::encode(signing_key().verifying_key().to_bytes()))
-            .unwrap();
+        add_trusted_key(
+            &layout,
+            &hex::encode(signing_key().verifying_key().to_bytes()),
+        )
+        .unwrap();
         let archive = build_package("hash", true, false);
         let err = verify_archive(&layout, &archive).expect_err("改过载荷必须拒");
-        assert_eq!(err.code, ErrorCode::ArchiveInvalid.as_str(), "{}", err.message);
+        assert_eq!(
+            err.code,
+            ErrorCode::ArchiveInvalid.as_str(),
+            "{}",
+            err.message
+        );
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
@@ -1079,8 +1123,8 @@ mod tests {
         let path = std::env::var("BAKA_SMOKE_RUNTIME_ARCHIVE")
             .expect("缺少 BAKA_SMOKE_RUNTIME_ARCHIVE（签名运行时包 ZIP 路径）");
         let layout = temp_layout("official-smoke");
-        let (package, signer) = verify_archive(&layout, Path::new(&path))
-            .expect("内置官方信任锚必须接受官方运行时包");
+        let (package, signer) =
+            verify_archive(&layout, Path::new(&path)).expect("内置官方信任锚必须接受官方运行时包");
         assert_eq!(package.id, "era-electron");
         assert_eq!(package.version, "5.1.0");
         assert_eq!(package.entry, "era-electron.exe");

@@ -3,15 +3,20 @@
  *
  * 数据来自任务 store（事件驱动，10 Hz 合并）；取消走 `launcher_task_cancel`。
  */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { tasks as taskApi } from '../api/client';
 import { useAsk } from '../components/Ask';
 import { copy, errorDetail, errorHeadline, f, kindText, taskLine, taskStateText } from '../copy';
 import { useProgressChase } from '../effects/chase';
 import { useNow } from '../lib/clock';
 import { formatDate, formatElapsed } from '../lib/format';
+import {
+  downloadHelper,
+  refreshHelperDownloads,
+  useHelperDownloads,
+} from '../lib/helperDownload';
 import { refreshTasks, reportFrom, useLibrary, useTasks } from '../store/launcher';
-import type { TaskDto } from '../api/types';
+import type { HelperDownload, TaskDto } from '../api/types';
 
 type Filter = 'all' | 'active' | 'finished';
 
@@ -44,6 +49,72 @@ function TaskBar({ percent }: { percent: number }) {
   );
 }
 
+function helperPercent(item: HelperDownload): number | null {
+  if (item.total <= 0) return null;
+  return Math.max(0, Math.min(100, Math.round((item.done / item.total) * 100)));
+}
+
+function helperName(id: string): string {
+  const labels = copy.netdisk.helpers as Record<string, string>;
+  return labels[id] ?? id;
+}
+
+/**
+ * 后台助手下载在任务中心的投影：引擎线程不属于任务账本，但玩家把它丢到后台后，
+ * 任务页必须能看到同一条进度（实时百分比 + 追数条），失败时还能就地重试。
+ */
+function HelperTaskRow({
+  item,
+  busy,
+  onRetry,
+}: {
+  item: HelperDownload;
+  busy: boolean;
+  onRetry: () => void;
+}) {
+  const downloading = item.state === 'downloading';
+  const percent = downloading ? helperPercent(item) : null;
+  return (
+    <li className={`row-item helper-task-row task-${downloading ? 'running' : 'failed'}`}>
+      <div className="row-main">
+        <div className="row-title">
+          <span>{copy.helperDownload.title}</span>
+          <span className="muted">{helperName(item.id)}</span>
+          <span className={`pill state-${downloading ? 'running' : 'failed'}`}>
+            {taskStateText(downloading ? 'running' : 'failed')}
+          </span>
+        </div>
+        <div className="row-sub">
+          <span>
+            {downloading ? copy.task.helperDownloading : copy.task.helperDownloadFailed}
+          </span>
+          {percent !== null && <span className="mono">{percent}%</span>}
+          {downloading && percent === null && <span>{copy.helperDownload.connecting}</span>}
+        </div>
+        {downloading && percent !== null && <TaskBar percent={percent} />}
+        {!downloading && (
+          <p className="row-error">
+            {item.error ? errorHeadline(item.error) : copy.helperDownload.failed}
+          </p>
+        )}
+        {!downloading && item.error && (
+          <details className="detail">
+            <summary>{copy.misc.details}</summary>
+            <pre>{errorDetail(item.error)}</pre>
+          </details>
+        )}
+      </div>
+      {!downloading && (
+        <div className="row-actions">
+          <button className="button tiny" onClick={onRetry} disabled={busy}>
+            {busy ? copy.tasks.retrying : copy.actions.retry}
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
 /**
  * 工坊多包安装的半途失败回执：`result.installed` 是装好的那几包，
  * `result.failed.id` 是卡住的那个。只认这两样都在的那一形，其余返回 null。
@@ -61,10 +132,29 @@ function partialInstall(task: TaskDto): { installed: number; failed: string } | 
 
 export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) {
   const { all } = useTasks();
+  const { items: helperItems } = useHelperDownloads();
   const { items } = useLibrary();
   const [busy, setBusy] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const ask = useAsk();
+
+  // 进入任务页时对一次宿主快照：下载在弹窗关闭前就开始、事件监听未必赶得上。
+  useEffect(() => {
+    void refreshHelperDownloads().catch(() => {});
+  }, []);
+
+  const retryHelper = async (helperId: string) => {
+    const key = `helper:${helperId}`;
+    setBusy(key);
+    try {
+      await downloadHelper(helperId);
+      if (filter === 'finished') setFilter('active');
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const cancel = async (taskId: string) => {
     setBusy(taskId);
@@ -116,8 +206,22 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
   const finished = all.filter((task) => task.state !== 'queued' && task.state !== 'running');
   const shown = filter === 'active' ? active : filter === 'finished' ? finished : all;
 
-  /** 已经在排队的那些条目：同一个游戏再点一次「重试」只会多下载一遍。 */
-  const pending = new Set(active.map((task) => task.intent?.entryId).filter(Boolean));
+  const helperRows = helperItems.filter(
+    (item) => item.state === 'downloading' || item.state === 'failed',
+  );
+  const activeHelpers = helperRows.filter((item) => item.state === 'downloading');
+  const finishedHelpers = helperRows.filter((item) => item.state === 'failed');
+  const shownHelpers =
+    filter === 'active' ? activeHelpers : filter === 'finished' ? finishedHelpers : helperRows;
+  const totalCount = all.length + helperRows.length;
+  const shownCount = shown.length + shownHelpers.length;
+
+  /** 已经在排队的那些条目/口上资源：同一个目标再点一次「重试」只会多下载一遍。 */
+  const pending = new Set(
+    active
+      .flatMap((task) => [task.intent?.entryId, task.koujouIntent?.resourceId])
+      .filter((value): value is string => Boolean(value)),
+  );
 
   const clearFinished = async () => {
     if (!(await ask.confirm(copy.tasks.clearConfirm, { danger: true }))) return;
@@ -135,8 +239,8 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
   return (
     <div className="view">
       <header className="view-head">
-        <span className="view-sub">{f(copy.tasks.count, { count: all.length })}</span>
-        {all.length > 0 && (
+        <span className="view-sub">{f(copy.tasks.count, { count: totalCount })}</span>
+        {totalCount > 0 && (
           <div className="segmented" role="group" aria-label={copy.tasks.title}>
             {(['all', 'active', 'finished'] as const).map((option) => (
               <button
@@ -166,7 +270,7 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
         )}
       </header>
 
-      {all.length === 0 && (
+      {totalCount === 0 && (
         <div className="empty">
           <div className="empty-title">{copy.tasks.empty}</div>
           <div className="empty-hint">{copy.tasks.emptyHint}</div>
@@ -178,14 +282,22 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
         </div>
       )}
 
-      {all.length > 0 && shown.length === 0 && (
+      {totalCount > 0 && shownCount === 0 && (
         <div className="empty-inline">
           {filter === 'active' ? copy.tasks.emptyActive : copy.tasks.emptyFinished}
         </div>
       )}
 
-      {shown.length > 0 && (
-        <ul className={shown.length > 60 ? 'rows long' : 'rows'}>
+      {shownCount > 0 && (
+        <ul className={shownCount > 60 ? 'rows long' : 'rows'}>
+          {shownHelpers.map((item) => (
+            <HelperTaskRow
+              key={`helper:${item.id}`}
+              item={item}
+              busy={busy === `helper:${item.id}`}
+              onRetry={() => void retryHelper(item.id)}
+            />
+          ))}
           {shown.map((task) => {
             const percent =
               task.progress && task.progress.total > 0
@@ -202,6 +314,9 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
                         在界面上只剩「安装游戏」，而旁边那颗按钮正要重装它。 */}
                     {!task.instanceId && task.intent?.label && (
                       <span className="muted">{task.intent.label}</span>
+                    )}
+                    {task.koujouIntent?.label && (
+                      <span className="muted">{task.koujouIntent.label}</span>
                     )}
                     <span className={`pill state-${task.state}`}>{taskStateText(task.state)}</span>
                   </div>
@@ -251,10 +366,11 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
                       再点一次只会多下载一遍，玩家等的是那一条，不是两条。 */}
                   {!running &&
                     (task.state === 'failed' || task.state === 'cancelled') &&
-                    task.intent &&
-                    !pending.has(task.intent.entryId) && (
+                    (task.intent || task.koujouIntent) &&
+                    !pending.has(task.intent?.entryId ?? task.koujouIntent?.resourceId ?? '') && (
                       <button
                         className="button tiny"
+                        data-testid="task-retry"
                         onClick={() => void retry(task.id)}
                         disabled={busy === task.id}
                       >

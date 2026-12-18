@@ -501,7 +501,11 @@ fn parse_generated_epoch(raw: Option<&str>) -> Option<i64> {
     let hour: u32 = s.get(11..13)?.parse().ok()?;
     let minute: u32 = s.get(14..16)?.parse().ok()?;
     let second: u32 = s.get(17..19)?.parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 59
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
     {
         return None;
     }
@@ -516,10 +520,7 @@ fn parse_generated_epoch(raw: Option<&str>) -> Option<i64> {
     let offset_sec = parse_tz_offset(tz)?;
     let days = days_from_civil(year, month, day);
     Some(
-        days * 86400
-            + i64::from(hour) * 3600
-            + i64::from(minute) * 60
-            + i64::from(second)
+        days * 86400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)
             - offset_sec,
     )
 }
@@ -533,7 +534,10 @@ fn parse_tz_offset(tz: &str) -> Option<i64> {
         Some(b'-') => -1,
         _ => return None,
     };
-    let digits: String = tz[1..].chars().filter(|c| *c == ':' || c.is_ascii_digit()).collect();
+    let digits: String = tz[1..]
+        .chars()
+        .filter(|c| *c == ':' || c.is_ascii_digit())
+        .collect();
     let compact = digits.replace(':', "");
     if compact.len() != 4 {
         return None;
@@ -615,10 +619,7 @@ fn validate_snapshot(snapshot: &FeedbackSnapshot) -> LauncherResult<()> {
             // 与写入口同口径：码位 + UTF-8 字节双上限，拒绝 NUL/控制字符（保留换行）。
             if review.body.chars().count() > MAX_REVIEW_CHARS
                 || review.body.len() > MAX_REVIEW_BYTES
-                || review
-                    .body
-                    .chars()
-                    .any(|c| c.is_control() && c != '\n')
+                || review.body.chars().any(|c| c.is_control() && c != '\n')
             {
                 return Err(internal("反馈快照评价内容异常"));
             }
@@ -651,7 +652,7 @@ fn parse_snapshot(bytes: &[u8]) -> LauncherResult<FeedbackSnapshot> {
 fn feedback_client() -> LauncherResult<Client> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    Client::builder()
+    crate::engine::http::with_system_proxy(Client::builder())
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(FETCH_TIMEOUT)
@@ -661,12 +662,17 @@ fn feedback_client() -> LauncherResult<Client> {
 }
 
 async fn fetch_snapshot(client: &Client) -> LauncherResult<FeedbackSnapshot> {
-    let bytes = read_bounded_bytes(client, SNAPSHOT_URL, MAX_SNAPSHOT_BYTES, Some(FETCH_TIMEOUT))
-        .await
-        .map_err(|err| {
-            LauncherErrorDto::new(ErrorCode::SourceNetwork, "无法获取口上反馈快照")
-                .detail(err.to_string())
-        })?;
+    let bytes = read_bounded_bytes(
+        client,
+        SNAPSHOT_URL,
+        MAX_SNAPSHOT_BYTES,
+        Some(FETCH_TIMEOUT),
+    )
+    .await
+    .map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::SourceNetwork, "无法获取口上反馈快照")
+            .detail(err.to_string())
+    })?;
     parse_snapshot(&bytes)
 }
 
@@ -760,7 +766,10 @@ fn validate_target_key(raw: &str) -> LauncherResult<String> {
     Ok(key.to_string())
 }
 
-fn target_def_for<'a>(schema: &'a FeedbackSchema, target_key: &str) -> Option<&'a FeedbackTargetDef> {
+fn target_def_for<'a>(
+    schema: &'a FeedbackSchema,
+    target_key: &str,
+) -> Option<&'a FeedbackTargetDef> {
     schema
         .targets
         .iter()
@@ -773,8 +782,8 @@ fn validate_tag_ids(
     target_key: &str,
     tag_ids: &[String],
 ) -> LauncherResult<Vec<String>> {
-    let target_def = target_def_for(schema, target_key)
-        .ok_or_else(|| internal("目标不在反馈词表内"))?;
+    let target_def =
+        target_def_for(schema, target_key).ok_or_else(|| internal("目标不在反馈词表内"))?;
     let category = schema
         .categories
         .iter()
@@ -837,10 +846,7 @@ fn normalize_review_body(raw: &str) -> LauncherResult<String> {
     if normalized.len() > MAX_REVIEW_BYTES {
         return Err(internal("评价内容过长"));
     }
-    if normalized
-        .chars()
-        .any(|c| c.is_control() && c != '\n')
-    {
+    if normalized.chars().any(|c| c.is_control() && c != '\n') {
         return Err(internal("评价含非法字符"));
     }
     let lower = normalized.to_ascii_lowercase();
@@ -862,10 +868,7 @@ fn normalize_review_body(raw: &str) -> LauncherResult<String> {
 
 fn normalize_reason(raw: &str) -> LauncherResult<String> {
     let reason = raw.trim().to_string();
-    if reason.is_empty()
-        || reason.chars().count() > 200
-        || reason.chars().any(char::is_control)
-    {
+    if reason.is_empty() || reason.chars().count() > 200 || reason.chars().any(char::is_control) {
         return Err(internal("举报理由无效"));
     }
     Ok(reason)
@@ -888,8 +891,8 @@ fn to_local_review_dto(record: &LocalReviewRecord) -> FeedbackLocalReview {
 /// 枚举目录中的目标键：资源本身（`kojo:`/`patch:`）+ 带稳定 linkId 的链接。
 /// 目录读取失败时返回空集，反馈仍可展示本机状态。
 fn catalog_target_keys(layout: &LauncherLayout) -> Vec<String> {
-    let catalog = super::koujou::cached_catalog(layout)
-        .or_else(|| super::koujou::bundled_catalog().ok());
+    let catalog =
+        super::koujou::cached_catalog(layout).or_else(|| super::koujou::bundled_catalog().ok());
     let Some(catalog) = catalog else {
         return Vec::new();
     };
@@ -945,8 +948,8 @@ fn build_target_state(
                 .iter()
                 .filter_map(|review| {
                     if let Some(local_review) = local_by_id.get(review.id.as_str()) {
-                        let conflict = local_review.status != "published"
-                            || local_review.body != review.body;
+                        let conflict =
+                            local_review.status != "published" || local_review.body != review.body;
                         if conflict {
                             shadowed += 1;
                             return None;
@@ -1018,9 +1021,7 @@ fn build_load_dto(
 
     KoujouFeedbackLoadDto {
         supported: true,
-        enabled: cache
-            .and_then(|c| c.snapshot.enabled)
-            .unwrap_or(true),
+        enabled: cache.and_then(|c| c.snapshot.enabled).unwrap_or(true),
         schema,
         generated_at: cache.and_then(|c| c.snapshot.generated_at.clone()),
         cached_at: cache.map(|c| c.cached_at),
@@ -1088,7 +1089,13 @@ pub async fn load_for_ui(
         .as_ref()
         .map(|c| !cache_is_fresh(c.cached_at))
         .unwrap_or(true);
-    Ok(build_load_dto(layout, schema, cache.as_ref(), &local, stale))
+    Ok(build_load_dto(
+        layout,
+        schema,
+        cache.as_ref(),
+        &local,
+        stale,
+    ))
 }
 
 fn reenqueue_dirty_tags(layout: &LauncherLayout, runtime: &FeedbackRuntime) -> bool {
@@ -1269,7 +1276,10 @@ fn is_uuid_shape(value: &str) -> bool {
 /// 只作为 clientEventId 幂等键。命中既有评价或同事件创建队列时幂等返回，不重复建单。
 enum ReviewIdentity {
     Existing(LocalReviewRecord),
-    Create { review_id: String, client_event_id: String },
+    Create {
+        review_id: String,
+        client_event_id: String,
+    },
 }
 
 fn resolve_review_identity(
@@ -1295,8 +1305,13 @@ fn resolve_review_identity(
         }
     }
     let review_id = new_review_id();
-    let client_event_id = client_id.map(str::to_string).unwrap_or_else(|| review_id.clone());
-    ReviewIdentity::Create { review_id, client_event_id }
+    let client_event_id = client_id
+        .map(str::to_string)
+        .unwrap_or_else(|| review_id.clone());
+    ReviewIdentity::Create {
+        review_id,
+        client_event_id,
+    }
 }
 
 /// 失败评价重试计划：仅当本机记录 status=="failed" 时返回 (更新记录, 新队列条目)；
@@ -1488,8 +1503,7 @@ pub fn submit_review(
         match identity {
             ReviewIdentity::Existing(existing) => {
                 // 失败评价重试：未确认 create 重发、已确认改 edit；其余状态幂等不复活。
-                if let Some((record, entry)) =
-                    plan_failed_retry(&existing, &body, &target_key, now)
+                if let Some((record, entry)) = plan_failed_retry(&existing, &body, &target_key, now)
                 {
                     local.outbox.retain(|e| {
                         !(e.review_id.as_deref() == Some(record.id.as_str())
@@ -1503,7 +1517,10 @@ pub fn submit_review(
                     (existing, false)
                 }
             }
-            ReviewIdentity::Create { review_id, client_event_id } => {
+            ReviewIdentity::Create {
+                review_id,
+                client_event_id,
+            } => {
                 let record = LocalReviewRecord {
                     id: review_id.clone(),
                     target_key: target_key.clone(),
@@ -1648,9 +1665,7 @@ fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
 
 fn backoff_ms(attempts: u32) -> u64 {
     let exponent = attempts.saturating_sub(1).min(8);
-    let base = 1000u64
-        .saturating_mul(1u64 << exponent)
-        .min(MAX_BACKOFF_MS);
+    let base = 1000u64.saturating_mul(1u64 << exponent).min(MAX_BACKOFF_MS);
     let now = unix_ms() as u64;
     let jitter = now % (base / 2 + 1);
     base.saturating_add(jitter).min(MAX_BACKOFF_MS)
@@ -1692,7 +1707,10 @@ async fn deliver_entry(
     if matches!(
         entry.kind.as_str(),
         "review_edit" | "review_delete" | "report"
-    ) && entry.review_id.as_deref().map_or(true, |id| !is_uuid_shape(id))
+    ) && entry
+        .review_id
+        .as_deref()
+        .map_or(true, |id| !is_uuid_shape(id))
     {
         return Err(DeliverError::Rejected);
     }
@@ -1915,7 +1933,8 @@ impl FeedbackRuntime {
                                     let next = &mut local.outbox[index];
                                     next.id = new_event_id();
                                     next.kind = "review_edit".to_string();
-                                    next.payload = json!({ "reviewId": review_id, "body": current });
+                                    next.payload =
+                                        json!({ "reviewId": review_id, "body": current });
                                     next.attempts = 0;
                                     next.next_attempt_at = 0;
                                     let _ = save_local_file(&layout, &local);
@@ -2132,7 +2151,9 @@ mod tests {
         // 链接类目标签不能打到口上目标（跨类目）。
         assert!(validate_tag_ids(&schema, "kojo:1", &["valid".into()]).is_err());
         // 口上标签不能打到链接目标。
-        assert!(validate_tag_ids(&schema, "link:kojo:1:l0123456789ab", &["pure_love".into()]).is_err());
+        assert!(
+            validate_tag_ids(&schema, "link:kojo:1:l0123456789ab", &["pure_love".into()]).is_err()
+        );
         // 超 16 个。
         let too_many: Vec<String> = (0..17).map(|i| format!("pure_love{i}")).collect();
         assert!(validate_tag_ids(&schema, "kojo:1", &too_many).is_err());
@@ -2145,7 +2166,9 @@ mod tests {
         )
         .is_err());
         // 不同组的 single 不互斥（这里 quality 组只有一个，tone 是 multi）。
-        assert!(validate_tag_ids(&schema, "kojo:1", &["stable".into(), "pure_love".into()]).is_ok());
+        assert!(
+            validate_tag_ids(&schema, "kojo:1", &["stable".into(), "pure_love".into()]).is_ok()
+        );
     }
 
     // 风险：targetKey 形状闸被绕过，命令把任意字符串送进 URL/路径拼接。
@@ -2187,7 +2210,10 @@ mod tests {
 
         // 非 UUID 客户端 id：规范 id 必须新 mint UUID，clientEventId 保留临时 id。
         match resolve_review_identity(Some("local-1797513956883-n2j5fh"), &local) {
-            ReviewIdentity::Create { review_id, client_event_id } => {
+            ReviewIdentity::Create {
+                review_id,
+                client_event_id,
+            } => {
                 assert!(is_uuid_shape(&review_id));
                 assert_eq!(client_event_id, "local-1797513956883-n2j5fh");
             }
@@ -2196,7 +2222,10 @@ mod tests {
 
         // 无客户端 id：clientEventId 回退为规范 UUID。
         match resolve_review_identity(None, &local) {
-            ReviewIdentity::Create { review_id, client_event_id } => {
+            ReviewIdentity::Create {
+                review_id,
+                client_event_id,
+            } => {
                 assert!(is_uuid_shape(&review_id));
                 assert_eq!(review_id, client_event_id);
             }
@@ -2263,7 +2292,10 @@ mod tests {
         // 坏快照不覆盖磁盘上的好缓存。
         let cached = read_cache_file(&layout).unwrap();
         assert_eq!(cached.snapshot.vocab_version, 1);
-        assert_eq!(cached.snapshot.generated_at.as_deref(), Some("2026-12-17T12:00:00Z"));
+        assert_eq!(
+            cached.snapshot.generated_at.as_deref(),
+            Some("2026-12-17T12:00:00Z")
+        );
     }
 
     // 风险：本地标签/评价/outbox 合并优先级错误（远端覆盖本机未同步选择/待审评价）。
@@ -2299,7 +2331,10 @@ mod tests {
         remote_targets.insert(
             "kojo:1".to_string(),
             SnapshotTarget {
-                tags: vec![SnapshotTagCount { id: "ntr".to_string(), n: 9 }],
+                tags: vec![SnapshotTagCount {
+                    id: "ntr".to_string(),
+                    n: 9,
+                }],
                 review_total: 2,
                 reviews: vec![SnapshotReview {
                     id: "rev-pub".to_string(),
@@ -2326,7 +2361,13 @@ mod tests {
         // 本机已选标签优先，不被远端计数标签替换。
         assert_eq!(state.selected_tag_ids, vec!["pure_love".to_string()]);
         // 远端聚合计数与公开评价照常合并。
-        assert_eq!(state.tags, vec![FeedbackTagCount { id: "ntr".to_string(), n: 9 }]);
+        assert_eq!(
+            state.tags,
+            vec![FeedbackTagCount {
+                id: "ntr".to_string(),
+                n: 9
+            }]
+        );
         assert_eq!(state.review_total, 2);
         assert_eq!(state.reviews.len(), 1);
         // 本机待审评价始终在 localReviews 中。
@@ -2417,7 +2458,10 @@ mod tests {
             targets: vec![FeedbackTargetState {
                 target_key: "kojo:1".to_string(),
                 selected_tag_ids: vec!["pure_love".to_string()],
-                tags: vec![FeedbackTagCount { id: "pure_love".to_string(), n: 3 }],
+                tags: vec![FeedbackTagCount {
+                    id: "pure_love".to_string(),
+                    n: 3,
+                }],
                 review_total: 1,
                 reviews: vec![FeedbackReview {
                     id: "r1".to_string(),
@@ -2439,19 +2483,38 @@ mod tests {
         let value = serde_json::to_value(&dto).unwrap();
         let object = value.as_object().unwrap();
         for key in [
-            "supported", "enabled", "schema", "generatedAt", "cachedAt", "stale", "targets",
+            "supported",
+            "enabled",
+            "schema",
+            "generatedAt",
+            "cachedAt",
+            "stale",
+            "targets",
             "pendingCount",
         ] {
             assert!(object.contains_key(key), "缺少 camelCase 字段 {key}");
         }
         let target = value["targets"][0].as_object().unwrap();
         for key in [
-            "targetKey", "selectedTagIds", "tags", "reviewTotal", "reviews", "localReviews",
+            "targetKey",
+            "selectedTagIds",
+            "tags",
+            "reviewTotal",
+            "reviews",
+            "localReviews",
         ] {
             assert!(target.contains_key(key), "target 缺少 {key}");
         }
         let local_review = target["localReviews"][0].as_object().unwrap();
-        for key in ["id", "targetKey", "body", "status", "createdAt", "updatedAt", "failCount"] {
+        for key in [
+            "id",
+            "targetKey",
+            "body",
+            "status",
+            "createdAt",
+            "updatedAt",
+            "failCount",
+        ] {
             assert!(local_review.contains_key(key), "localReview 缺少 {key}");
         }
         // 反序列化回 DTO（schema 部分）。
@@ -2489,7 +2552,13 @@ mod tests {
         }
     }
 
-    fn make_review(id: &str, target: &str, body: &str, status: &str, ack: bool) -> LocalReviewRecord {
+    fn make_review(
+        id: &str,
+        target: &str,
+        body: &str,
+        status: &str,
+        ack: bool,
+    ) -> LocalReviewRecord {
         LocalReviewRecord {
             id: id.to_string(),
             target_key: target.to_string(),
@@ -2526,7 +2595,8 @@ mod tests {
     fn failed_retry_requeues_create_when_unacked_and_edit_when_acked() {
         let rid = "11111111-1111-4111-8111-111111111111";
         let unacked = make_review(rid, "kojo:1", "旧正文", "failed", false);
-        let (rec, entry) = plan_failed_retry(&unacked, "新正文", "kojo:1", 100).expect("failed 应可重试");
+        let (rec, entry) =
+            plan_failed_retry(&unacked, "新正文", "kojo:1", 100).expect("failed 应可重试");
         assert_eq!(rec.status, "pending");
         assert_eq!(rec.fail_count, 0);
         assert_eq!(rec.body, "新正文");
@@ -2553,9 +2623,10 @@ mod tests {
     fn edit_rejects_deleted_and_delete_clears_pending_entries_and_idempotent() {
         let rid = "22222222-2222-4222-8222-222222222222";
         let mut local = FeedbackLocalFile::default();
-        local
-            .reviews
-            .insert(rid.to_string(), make_review(rid, "kojo:1", "正文", "published", true));
+        local.reviews.insert(
+            rid.to_string(),
+            make_review(rid, "kojo:1", "正文", "published", true),
+        );
         local.outbox.push(make_outbox_entry(
             "review_edit",
             "kojo:1",
@@ -2573,9 +2644,10 @@ mod tests {
         assert!(kick);
         assert_eq!(dto.status, "deleted");
         // 残留的 create/edit/report 必须清空；唯一允许的是新补的 review_delete（它自身带 review_id）。
-        assert!(local.outbox.iter().all(|e| {
-            e.review_id.as_deref() != Some(rid) || e.kind == "review_delete"
-        }));
+        assert!(local
+            .outbox
+            .iter()
+            .all(|e| { e.review_id.as_deref() != Some(rid) || e.kind == "review_delete" }));
         assert_eq!(local.outbox.len(), 1);
         assert_eq!(local.outbox[0].kind, "review_delete");
 
@@ -2596,9 +2668,10 @@ mod tests {
     fn delete_with_pending_create_does_not_emit_delete() {
         let rid = "22222222-2222-4222-8222-222222222222";
         let mut local = FeedbackLocalFile::default();
-        local
-            .reviews
-            .insert(rid.to_string(), make_review(rid, "kojo:1", "b", "pending", false));
+        local.reviews.insert(
+            rid.to_string(),
+            make_review(rid, "kojo:1", "b", "pending", false),
+        );
         local.outbox.push(make_outbox_entry(
             "review_create",
             "kojo:1",
@@ -2616,9 +2689,10 @@ mod tests {
     fn edit_rewrites_queued_create_body_instead_of_second_entry() {
         let rid = "22222222-2222-4222-8222-222222222222";
         let mut local = FeedbackLocalFile::default();
-        local
-            .reviews
-            .insert(rid.to_string(), make_review(rid, "kojo:1", "旧", "pending", false));
+        local.reviews.insert(
+            rid.to_string(),
+            make_review(rid, "kojo:1", "旧", "pending", false),
+        );
         local.outbox.push(make_outbox_entry(
             "review_create",
             "kojo:1",
@@ -2643,35 +2717,46 @@ mod tests {
                 tags: vec![],
                 review_total: 2,
                 reviews: vec![
-                    SnapshotReview { id: rid.to_string(), body: "旧正文".to_string(), created_at: 1 },
-                    SnapshotReview { id: "other".to_string(), body: "他人评价".to_string(), created_at: 1 },
+                    SnapshotReview {
+                        id: rid.to_string(),
+                        body: "旧正文".to_string(),
+                        created_at: 1,
+                    },
+                    SnapshotReview {
+                        id: "other".to_string(),
+                        body: "他人评价".to_string(),
+                        created_at: 1,
+                    },
                 ],
             },
         );
         let cache = make_cache(Some("2026-12-17T12:00:00Z"), Some(true), targets);
 
         let mut local_pending = FeedbackLocalFile::default();
-        local_pending
-            .reviews
-            .insert(rid.to_string(), make_review(rid, "kojo:1", "新正文", "pending", true));
+        local_pending.reviews.insert(
+            rid.to_string(),
+            make_review(rid, "kojo:1", "新正文", "pending", true),
+        );
         let state = build_target_state("kojo:1", Some(&cache), &local_pending);
         assert_eq!(state.reviews.len(), 1);
         assert_eq!(state.reviews[0].id, "other");
         assert_eq!(state.review_total, 1);
 
         let mut local_deleted = FeedbackLocalFile::default();
-        local_deleted
-            .reviews
-            .insert(rid.to_string(), make_review(rid, "kojo:1", "旧正文", "deleted", true));
+        local_deleted.reviews.insert(
+            rid.to_string(),
+            make_review(rid, "kojo:1", "旧正文", "deleted", true),
+        );
         let state_deleted = build_target_state("kojo:1", Some(&cache), &local_deleted);
         assert_eq!(state_deleted.reviews.len(), 1);
         assert_eq!(state_deleted.review_total, 1);
 
         // published 且正文一致：正常返回，不扣减。
         let mut local_published = FeedbackLocalFile::default();
-        local_published
-            .reviews
-            .insert(rid.to_string(), make_review(rid, "kojo:1", "旧正文", "published", true));
+        local_published.reviews.insert(
+            rid.to_string(),
+            make_review(rid, "kojo:1", "旧正文", "published", true),
+        );
         let state_pub = build_target_state("kojo:1", Some(&cache), &local_published);
         assert_eq!(state_pub.reviews.len(), 2);
         assert_eq!(state_pub.review_total, 2);
@@ -2705,7 +2790,10 @@ mod tests {
         let good = make_snapshot(Some("2026-12-17T12:00:00Z"), Some(true), BTreeMap::new());
         write_cache_file(&layout, &good).unwrap();
         let read = read_cache_file(&layout).unwrap();
-        assert_eq!(read.snapshot.generated_at.as_deref(), Some("2026-12-17T12:00:00Z"));
+        assert_eq!(
+            read.snapshot.generated_at.as_deref(),
+            Some("2026-12-17T12:00:00Z")
+        );
     }
 
     // 风险：并发 force/background 刷新或 CDN 旧 generatedAt 快照乱序完成，旧数据覆盖新缓存。
@@ -2719,12 +2807,20 @@ mod tests {
         assert!(commit_cache_file(&layout, &snap("2026-12-17T12:00:00Z"), &io).unwrap());
         assert!(commit_cache_file(&layout, &snap("2026-12-17T13:00:00Z"), &io).unwrap());
         assert_eq!(
-            read_cache_file(&layout).unwrap().snapshot.generated_at.as_deref(),
+            read_cache_file(&layout)
+                .unwrap()
+                .snapshot
+                .generated_at
+                .as_deref(),
             Some("2026-12-17T13:00:00Z")
         );
         assert!(!commit_cache_file(&layout, &snap("2026-12-17T11:00:00Z"), &io).unwrap());
         assert_eq!(
-            read_cache_file(&layout).unwrap().snapshot.generated_at.as_deref(),
+            read_cache_file(&layout)
+                .unwrap()
+                .snapshot
+                .generated_at
+                .as_deref(),
             Some("2026-12-17T13:00:00Z")
         );
         // 同代次允许刷新 cachedAt，generatedAt 不倒退。
@@ -2752,7 +2848,11 @@ mod tests {
         for handle in handles {
             handle.join().unwrap();
         }
-        let final_gen = read_cache_file(&layout).unwrap().snapshot.generated_at.unwrap();
+        let final_gen = read_cache_file(&layout)
+            .unwrap()
+            .snapshot
+            .generated_at
+            .unwrap();
         assert_eq!(final_gen, "2026-12-17T12:17:00Z");
     }
 
@@ -2796,12 +2896,30 @@ mod tests {
             classify_deliver_status(429, Some(5)),
             Err(DeliverError::RateLimited(Some(5)))
         ));
-        assert!(matches!(classify_deliver_status(302, None), Err(DeliverError::Rejected)));
-        assert!(matches!(classify_deliver_status(400, None), Err(DeliverError::Rejected)));
-        assert!(matches!(classify_deliver_status(404, None), Err(DeliverError::Rejected)));
-        assert!(matches!(classify_deliver_status(408, None), Err(DeliverError::Status)));
-        assert!(matches!(classify_deliver_status(500, None), Err(DeliverError::Status)));
-        assert!(matches!(classify_deliver_status(503, None), Err(DeliverError::Status)));
+        assert!(matches!(
+            classify_deliver_status(302, None),
+            Err(DeliverError::Rejected)
+        ));
+        assert!(matches!(
+            classify_deliver_status(400, None),
+            Err(DeliverError::Rejected)
+        ));
+        assert!(matches!(
+            classify_deliver_status(404, None),
+            Err(DeliverError::Rejected)
+        ));
+        assert!(matches!(
+            classify_deliver_status(408, None),
+            Err(DeliverError::Status)
+        ));
+        assert!(matches!(
+            classify_deliver_status(500, None),
+            Err(DeliverError::Status)
+        ));
+        assert!(matches!(
+            classify_deliver_status(503, None),
+            Err(DeliverError::Status)
+        ));
     }
 
     // 风险：target/installId/reviewId 形状与服务端不一致（大写 hex、超长资源 id、非 UUID 评价 id）导致必拒 400。
@@ -2866,7 +2984,11 @@ mod tests {
         let mut local = FeedbackLocalFile::default();
         local.tags.insert(
             target.to_string(),
-            LocalTagState { tag_ids: vec!["b".to_string()], updated_at: 1, dirty: true },
+            LocalTagState {
+                tag_ids: vec!["b".to_string()],
+                updated_at: 1,
+                dirty: true,
+            },
         );
         let old = make_outbox_entry("tags", target, None, json!({ "tagIds": ["a"] }));
         apply_success(&mut local, &old, 100);
@@ -2875,7 +2997,11 @@ mod tests {
         let mut local2 = FeedbackLocalFile::default();
         local2.tags.insert(
             target.to_string(),
-            LocalTagState { tag_ids: vec!["b".to_string()], updated_at: 1, dirty: true },
+            LocalTagState {
+                tag_ids: vec!["b".to_string()],
+                updated_at: 1,
+                dirty: true,
+            },
         );
         let current = make_outbox_entry("tags", target, None, json!({ "tagIds": ["b"] }));
         apply_success(&mut local2, &current, 100);
@@ -2884,13 +3010,20 @@ mod tests {
         let mut local3 = FeedbackLocalFile::default();
         local3.tags.insert(
             target.to_string(),
-            LocalTagState { tag_ids: vec!["b".to_string()], updated_at: 1, dirty: true },
+            LocalTagState {
+                tag_ids: vec!["b".to_string()],
+                updated_at: 1,
+                dirty: true,
+            },
         );
         let old_entry = make_outbox_entry("tags", target, None, json!({ "tagIds": ["b"] }));
         let newer = make_outbox_entry("tags", target, None, json!({ "tagIds": ["b", "ntr"] }));
         local3.outbox.push(newer);
         apply_success(&mut local3, &old_entry, 100);
-        assert!(local3.tags[target].dirty, "存在更新的 tags 队列条目时不得清 dirty");
+        assert!(
+            local3.tags[target].dirty,
+            "存在更新的 tags 队列条目时不得清 dirty"
+        );
     }
 
     // 风险：reenqueue_dirty_tags 与 worker 竞态/重复调用导致同一目标重复入队。
@@ -2902,7 +3035,11 @@ mod tests {
         let mut local = FeedbackLocalFile::default();
         local.tags.insert(
             "kojo:1".to_string(),
-            LocalTagState { tag_ids: vec!["pure_love".to_string()], updated_at: 1, dirty: true },
+            LocalTagState {
+                tag_ids: vec!["pure_love".to_string()],
+                updated_at: 1,
+                dirty: true,
+            },
         );
         save_local_file(&layout, &local).unwrap();
         assert!(reenqueue_dirty_tags(&layout, &runtime));
@@ -2926,8 +3063,16 @@ mod tests {
         let mut dup_review = base();
         let mut t = SnapshotTarget::default();
         t.reviews = vec![
-            SnapshotReview { id: "r1".to_string(), body: "a".to_string(), created_at: 1 },
-            SnapshotReview { id: "r1".to_string(), body: "b".to_string(), created_at: 1 },
+            SnapshotReview {
+                id: "r1".to_string(),
+                body: "a".to_string(),
+                created_at: 1,
+            },
+            SnapshotReview {
+                id: "r1".to_string(),
+                body: "b".to_string(),
+                created_at: 1,
+            },
         ];
         dup_review.targets.insert("kojo:1".to_string(), t);
         assert!(validate_snapshot(&dup_review).is_err());
@@ -2935,8 +3080,14 @@ mod tests {
         let mut dup_tag = base();
         let mut t2 = SnapshotTarget::default();
         t2.tags = vec![
-            SnapshotTagCount { id: "x".to_string(), n: 1 },
-            SnapshotTagCount { id: "x".to_string(), n: 2 },
+            SnapshotTagCount {
+                id: "x".to_string(),
+                n: 1,
+            },
+            SnapshotTagCount {
+                id: "x".to_string(),
+                n: 2,
+            },
         ];
         dup_tag.targets.insert("kojo:1".to_string(), t2);
         assert!(validate_snapshot(&dup_tag).is_err());

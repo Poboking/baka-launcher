@@ -57,6 +57,7 @@ import type {
   SourceStatus,
   RepoStars,
   HelperDownload,
+  HelperRequirements,
 } from './types';
 
 const call = invoke;
@@ -146,8 +147,19 @@ export const sources = {
     call<SourceStatus>('launcher_source_connect', { provider }),
   /** 两个来源助手的当前下载状态（纯本地读，不触网）。 */
   helpersState: () => call<HelperDownload[]>('launcher_source_helpers_state'),
-  /** 确保两个来源助手就位：缺失的后台下载安装，进度走 baka:helper-download 事件。 */
-  downloadHelpers: () => call<HelperDownload[]>('launcher_source_helpers_download'),
+  /** 确保助手就位：不传 helperId = 全部（设置页用）；指定时只处理该助手。进度走 baka:helper-download 事件。 */
+  downloadHelpers: (helperId?: string) =>
+    call<HelperDownload[]>('launcher_source_helpers_download', { helperId }),
+  /**
+   * 安装前助手门控：在线安装条目传 `{ entryId }`；口上资源传 `{ resourceId, linkIndices }`。
+   * 直链 / 蓝奏来源恒返回 `needsInstall=false`，调用方绝不能仅因本机助手缺失而弹窗。
+   * Rust 命令把请求体包在 `request` 参数里（`HelperRequirementRequest`）。
+   */
+  helperRequirements: (req: {
+    entryId?: string;
+    resourceId?: string;
+    linkIndices?: number[];
+  }) => call<HelperRequirements>('launcher_source_helper_requirements', { request: req }),
 };
 
 /* --------------------------- 前端资源热更（界面包） --------------------------- */
@@ -273,6 +285,9 @@ export const logs = {
 export const koujou = {
   list: (instanceId: string, force = false) =>
     call<KoujouCatalog>('launcher_koujou_list', { instanceId, force }),
+  /** 按所选链接序号（按列表顺序回退，≤8、去重）启动口上资源下载安装任务。 */
+  install: (instanceId: string, resourceId: string, linkIndices: number[]) =>
+    call<TaskDto>('launcher_koujou_install', { instanceId, resourceId, linkIndices }),
   /** 反馈快照 + 本机覆盖层；只在口上面板展开/进详情时懒加载，失败不影响目录。 */
   feedbackLoad: (instanceId: string, force = false) =>
     call<KoujouFeedbackLoadDto>('launcher_koujou_feedback_load', { instanceId, force }),

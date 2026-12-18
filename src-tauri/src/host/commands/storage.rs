@@ -32,10 +32,7 @@ pub async fn launcher_storage_state(state: HostState<'_>) -> LauncherResult<Stor
 #[tauri::command]
 pub async fn launcher_storage_meta(state: HostState<'_>) -> LauncherResult<StorageMetaDto> {
     let layout = state.inner().layout.clone();
-    block("launcher_storage_meta", move || {
-        Ok(storage::meta(&layout))
-    })
-    .await
+    block("launcher_storage_meta", move || Ok(storage::meta(&layout))).await
 }
 
 /// 清理无主实例目录、无主事务、过期暂存与多余回收站。返回实际释放的字节数。

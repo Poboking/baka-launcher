@@ -102,18 +102,17 @@ fn read_embedded(
     let mut entry = match zip.by_name(entry_name) {
         Ok(entry) => entry,
         Err(zip::result::ZipError::FileNotFound) => return Ok(None),
-        Err(err) => {
-            return Err(invalid("工坊包条目不可读").detail(format!("{entry_name}：{err}")))
-        }
+        Err(err) => return Err(invalid("工坊包条目不可读").detail(format!("{entry_name}：{err}"))),
     };
     if entry.size() > MAX_MANIFEST_BYTES {
-        return Err(invalid("工坊包清单过大")
-            .detail(format!("{entry_name}：{} 字节", entry.size())));
+        return Err(
+            invalid("工坊包清单过大").detail(format!("{entry_name}：{} 字节", entry.size()))
+        );
     }
     let mut bytes = Vec::with_capacity(entry.size() as usize);
-    entry.read_to_end(&mut bytes).map_err(|err| {
-        io_failure("读取工坊包清单", archive, &err)
-    })?;
+    entry
+        .read_to_end(&mut bytes)
+        .map_err(|err| io_failure("读取工坊包清单", archive, &err))?;
     Ok(Some(bytes))
 }
 
@@ -123,26 +122,30 @@ pub(crate) fn verify_package(
     keys: &[TrustedKey],
     gate: PackageGate,
 ) -> LauncherResult<VerifiedPackage> {
-    let file = std::fs::File::open(archive).map_err(|err| io_failure("打开工坊包", archive, &err))?;
+    let file =
+        std::fs::File::open(archive).map_err(|err| io_failure("打开工坊包", archive, &err))?;
     let mut zip = zip::ZipArchive::new(file)
         .map_err(|err| invalid("工坊包不是有效的 ZIP").detail(err.to_string()))?;
     if zip.len() > gate.max_entries {
         return Err(
-            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊包条目过多")
-                .detail(format!("{} 条 > 上限 {}", zip.len(), gate.max_entries)),
+            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊包条目过多").detail(format!(
+                "{} 条 > 上限 {}",
+                zip.len(),
+                gate.max_entries
+            )),
         );
     }
 
     let manifest_bytes = read_embedded(&mut zip, PKG_MANIFEST_NAME, archive)?.ok_or_else(|| {
-        invalid("工坊包里没有 baka.package.json")
-            .detail(archive.display().to_string())
+        invalid("工坊包里没有 baka.package.json").detail(archive.display().to_string())
     })?;
-    let signature_text = read_embedded(&mut zip, PKG_SIGNATURE_NAME, archive)?.ok_or_else(|| {
-        LauncherErrorDto::new(ErrorCode::TrustRequired, "工坊包没有签名")
-            .detail(archive.display().to_string())
-    })?;
-    let signature_text = String::from_utf8(signature_text)
-        .map_err(|_| invalid("签名文件不是十六进制文本"))?;
+    let signature_text =
+        read_embedded(&mut zip, PKG_SIGNATURE_NAME, archive)?.ok_or_else(|| {
+            LauncherErrorDto::new(ErrorCode::TrustRequired, "工坊包没有签名")
+                .detail(archive.display().to_string())
+        })?;
+    let signature_text =
+        String::from_utf8(signature_text).map_err(|_| invalid("签名文件不是十六进制文本"))?;
     let signature = signed::decode_signature(&signature_text)?;
     let signer = signed::verify(keys, &manifest_bytes, signature, "工坊包")?;
 
@@ -181,19 +184,18 @@ pub(crate) fn verify_package(
             continue;
         }
         if let Some(ext) = forbidden_extension(&name) {
-            return Err(
-                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "工坊包里带可执行文件，已拒绝")
-                    .detail(format!("{name}（.{ext}）")),
-            );
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ArchiveInvalid,
+                "工坊包里带可执行文件，已拒绝",
+            )
+            .detail(format!("{name}（.{ext}）")));
         }
         let Some((size, sha)) = declared.remove(name.as_str()) else {
             return Err(invalid("工坊包里有清单没写的文件").detail(name));
         };
         if entry.size() != size {
-            return Err(invalid("工坊包文件大小与清单不符").detail(format!(
-                "{name}：清单 {size} / 实际 {}",
-                entry.size()
-            )));
+            return Err(invalid("工坊包文件大小与清单不符")
+                .detail(format!("{name}：清单 {size} / 实际 {}", entry.size())));
         }
         if size > gate.max_entry_bytes {
             return Err(
@@ -204,19 +206,19 @@ pub(crate) fn verify_package(
         payload_bytes += size;
         if payload_bytes > gate.max_unpacked_bytes {
             return Err(
-                LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊包解压后过大")
-                    .detail(format!("bytes={payload_bytes} 上限={}", gate.max_unpacked_bytes)),
+                LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊包解压后过大").detail(format!(
+                    "bytes={payload_bytes} 上限={}",
+                    gate.max_unpacked_bytes
+                )),
             );
         }
         entry_count += 1;
         if gate.hash_payload {
-            let digest = sha256_of(&mut entry).map_err(|err| {
-                invalid("工坊包条目读取失败").detail(format!("{name}：{err}"))
-            })?;
+            let digest = sha256_of(&mut entry)
+                .map_err(|err| invalid("工坊包条目读取失败").detail(format!("{name}：{err}")))?;
             if !digest.eq_ignore_ascii_case(&sha) {
-                return Err(invalid("工坊包文件哈希与清单不符").detail(format!(
-                    "{name}：清单 {sha} / 实际 {digest}"
-                )));
+                return Err(invalid("工坊包文件哈希与清单不符")
+                    .detail(format!("{name}：清单 {sha} / 实际 {digest}")));
             }
         }
     }
@@ -379,21 +381,57 @@ mod tests {
     fn signature_gate_rejects_tamper_missing_and_unknown_key() {
         let gate = PackageGate::default();
 
-        let tampered = build("tamper", Fixture { tamper_after_sign: true, ..Default::default() });
+        let tampered = build(
+            "tamper",
+            Fixture {
+                tamper_after_sign: true,
+                ..Default::default()
+            },
+        );
         let err = verify_package(&tampered, &keys(), gate).expect_err("改过清单必须拒");
-        assert_eq!(err.code, ErrorCode::TrustRequired.as_str(), "{}", err.message);
+        assert_eq!(
+            err.code,
+            ErrorCode::TrustRequired.as_str(),
+            "{}",
+            err.message
+        );
 
-        let unsigned = build("unsigned", Fixture { sign: false, ..Default::default() });
+        let unsigned = build(
+            "unsigned",
+            Fixture {
+                sign: false,
+                ..Default::default()
+            },
+        );
         let err = verify_package(&unsigned, &keys(), gate).expect_err("没签名必须拒");
-        assert_eq!(err.code, ErrorCode::TrustRequired.as_str(), "{}", err.message);
+        assert_eq!(
+            err.code,
+            ErrorCode::TrustRequired.as_str(),
+            "{}",
+            err.message
+        );
 
         let good = build("good", Fixture::default());
         let err = verify_package(&good, &[], gate).expect_err("没有公钥必须拒");
-        assert_eq!(err.code, ErrorCode::TrustRequired.as_str(), "{}", err.message);
-        let other = hex::encode(SigningKey::from_bytes(&[3u8; 32]).verifying_key().to_bytes());
+        assert_eq!(
+            err.code,
+            ErrorCode::TrustRequired.as_str(),
+            "{}",
+            err.message
+        );
+        let other = hex::encode(
+            SigningKey::from_bytes(&[3u8; 32])
+                .verifying_key()
+                .to_bytes(),
+        );
         let stranger = vec![TrustedKey::from_hex("sources/other", &other).unwrap()];
         let err = verify_package(&good, &stranger, gate).expect_err("别人的公钥不能验");
-        assert_eq!(err.code, ErrorCode::TrustRequired.as_str(), "{}", err.message);
+        assert_eq!(
+            err.code,
+            ErrorCode::TrustRequired.as_str(),
+            "{}",
+            err.message
+        );
 
         for path in [tampered, unsigned, good] {
             let _ = std::fs::remove_file(path);
@@ -404,7 +442,12 @@ mod tests {
     #[test]
     fn executable_payloads_are_refused() {
         let gate = PackageGate::default();
-        for extra_name in ["erb/tool.exe", "erb/run.BAT", "erb/патч.DLL", "erb/setup.msi"] {
+        for extra_name in [
+            "erb/tool.exe",
+            "erb/run.BAT",
+            "erb/патч.DLL",
+            "erb/setup.msi",
+        ] {
             let archive = build(
                 "exec",
                 Fixture {
@@ -450,7 +493,10 @@ mod tests {
         );
         assert_eq!(verified.signer_id(), "sources/era-community");
         assert_eq!(verified.entry_count, 1);
-        assert_eq!(verified.payload_bytes, Fixture::default().payload.len() as u64);
+        assert_eq!(
+            verified.payload_bytes,
+            Fixture::default().payload.len() as u64
+        );
         let _ = std::fs::remove_file(archive);
     }
 }

@@ -20,7 +20,7 @@ mod imp {
     };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, Thread32First, Thread32Next,
-        TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, PROCESSENTRY32W, THREADENTRY32,
+        PROCESSENTRY32W, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
     };
     use windows_sys::Win32::System::Threading::{
         GetProcessTimes, OpenProcess, OpenThread, QueryFullProcessImageNameW, ResumeThread,

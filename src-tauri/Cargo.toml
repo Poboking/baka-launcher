@@ -33,7 +33,7 @@ sha2 = "0.10"
 sha1 = "0.10"
 getrandom = "0.3"
 futures-util = "0.3"
-reqwest = { version = "0.13", default-features = false, features = ["stream", "json", "rustls-no-provider"] }
+reqwest = { version = "0.13", default-features = false, features = ["stream", "json", "rustls-no-provider", "socks"] }
 tokio = { version = "1", default-features = false, features = ["fs", "io-util", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 windows-sys = { version = "0.61", features = [
@@ -49,6 +49,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_Networking_WinHttp",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
 ] }

@@ -80,6 +80,9 @@ pub struct TaskDto {
     /// 能从失败处原样重放的任务才有这一格（今天只有在线安装）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent: Option<TaskIntentDto>,
+    /// 口上资源安装的重放意图（含所选链接序号）；与 `intent` 互斥，旧任务记录缺省为 None。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub koujou_intent: Option<super::koujou_install::KoujouInstallIntentDto>,
 }
 
 pub struct TaskSlot {
@@ -164,12 +167,12 @@ pub fn new_task_id(host: &LauncherHost) -> String {
     )
 }
 
-fn emit_task(host: &LauncherHost, task: &TaskDto) {
+pub(crate) fn emit_task(host: &LauncherHost, task: &TaskDto) {
     host.emit_event(EVENT_TASK, json!({ "task": task }));
 }
 
 /// 存并广播（任务表的唯一写入口）。
-fn store_task(host: &LauncherHost, task: TaskDto) {
+pub(crate) fn store_task(host: &LauncherHost, task: TaskDto) {
     let cancel = host
         .tasks
         .lock()
@@ -298,6 +301,39 @@ pub fn retry_intent(host: &LauncherHost, task_id: &str) -> LauncherResult<TaskIn
     })
 }
 
+/// 口上资源安装任务的重放参数（实例 + 资源 + 所选链接）；与 [`retry_intent`] 同一套拒绝规则。
+pub fn retry_koujou_intent(
+    host: &LauncherHost,
+    task_id: &str,
+) -> LauncherResult<Option<(String, super::koujou_install::KoujouInstallIntentDto)>> {
+    let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(slot) = tasks.get(task_id) else {
+        return Err(LauncherErrorDto::new(
+            crate::core::error::ErrorCode::Internal,
+            "找不到这个任务",
+        )
+        .detail(format!("taskId={task_id}")));
+    };
+    let Some(intent) = slot.dto.koujou_intent.clone() else {
+        return Ok(None);
+    };
+    if !matches!(slot.dto.state.as_str(), "failed" | "cancelled") {
+        return Err(LauncherErrorDto::new(
+            crate::core::error::ErrorCode::TaskBusy,
+            "这条任务还没结束，不能重试",
+        )
+        .detail(format!("taskId={task_id} state={}", slot.dto.state)));
+    }
+    let instance_id = slot.dto.instance_id.clone().ok_or_else(|| {
+        LauncherErrorDto::new(
+            crate::core::error::ErrorCode::Internal,
+            "这条任务没有可重试的安装参数",
+        )
+        .detail(format!("taskId={task_id} kind={}", slot.dto.kind))
+    })?;
+    Ok(Some((instance_id, intent)))
+}
+
 /// 取消：只置标记，**回滚由任务自己完成**（契约 §7.2）。终态任务不报错（幂等）。
 ///
 /// `queued` 是唯一的例外：它还没有执行体，标记了也没人来收尾。若也只在标记上停手，
@@ -397,6 +433,7 @@ fn enqueue_with_cancel(
         result: None,
         cancellable,
         intent: None,
+        koujou_intent: None,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -426,6 +463,7 @@ pub fn begin(host: &LauncherHost, instance_id: Option<&str>, kind: &str) -> Task
         result: None,
         cancellable: true,
         intent: None,
+        koujou_intent: None,
     };
     let cancel = Arc::new(AtomicBool::new(false));
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
@@ -528,6 +566,7 @@ mod tests {
             result: None,
             cancellable: false,
             intent: None,
+            koujou_intent: None,
         }
     }
 
@@ -552,6 +591,9 @@ mod tests {
         record_history(&host, &terminal_task("task-new-1"));
 
         let after = std::fs::read(&path).expect("读回");
-        assert_eq!(before, after, "损坏账本必须原样保留，不得被空表或新记录覆盖");
+        assert_eq!(
+            before, after,
+            "损坏账本必须原样保留，不得被空表或新记录覆盖"
+        );
     }
 }

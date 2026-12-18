@@ -174,11 +174,14 @@ fn snapshot_root(
     let tree = crate::core::walk::walk_tree_strict(live_root, &|_, rel| pruned(rel)).map_err(
         |(path, err)| internal("遍历事务快照源失败").detail(format!("{}：{err}", path.display())),
     )?;
-    let dirs: Vec<PathBuf> = tree.dirs.iter().map(|rel| snapshot_root.join(rel)).collect();
+    let dirs: Vec<PathBuf> = tree
+        .dirs
+        .iter()
+        .map(|rel| snapshot_root.join(rel))
+        .collect();
     crate::core::parallel::bulk_pool().install(|| {
         dirs.par_iter().try_for_each(|dir| {
-            std::fs::create_dir_all(dir)
-                .map_err(|err| io_failure("创建事务快照子目录", dir, &err))
+            std::fs::create_dir_all(dir).map_err(|err| io_failure("创建事务快照子目录", dir, &err))
         })
     })?;
     let files: Vec<(PathBuf, PathBuf)> = tree
@@ -578,10 +581,8 @@ fn restore_touches(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> La
     for set in &journal.touches {
         // 名字是相对实例根的目录（`overlay`、`overlay/sub`…），校验交给 resolve_relative。
         let live_root = paths::resolve_relative(&instance_root, &set.name)?;
-        let snapshot_root = paths::resolve_relative(
-            &dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR),
-            &set.name,
-        )?;
+        let snapshot_root =
+            paths::resolve_relative(&dir.join(paths::TRANSACTION_SNAPSHOT_SUBDIR), &set.name)?;
         for entry in &set.touches {
             let live = paths::resolve_relative(&live_root, &entry.path)?;
             if !entry.existed {
@@ -776,10 +777,7 @@ pub fn restore_last(layout: &LauncherLayout, instance_id: &str) -> LauncherResul
     }
 }
 
-pub(crate) fn prune_instance(
-    layout: &LauncherLayout,
-    instance_id: &str,
-) -> LauncherResult<()> {
+pub(crate) fn prune_instance(layout: &LauncherLayout, instance_id: &str) -> LauncherResult<()> {
     prune_transactions(layout, instance_id, KEEP_TRANSACTIONS)
 }
 
@@ -869,7 +867,12 @@ mod tests {
 
     fn host(app: &TestDir) -> Arc<LauncherHost> {
         let emit: crate::engine::EmitFn = Arc::new(|_, _| {});
-        LauncherHost::new(app.path(), emit, crate::games::registry(), crate::platform::job::containment())
+        LauncherHost::new(
+            app.path(),
+            emit,
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        )
     }
 
     #[test]
@@ -1137,15 +1140,13 @@ mod tests {
 
         // 模拟快照目录被删，但台账仍是 committed。
         std::fs::remove_dir_all(
-            txn
-                .dir
+            txn.dir
                 .join(paths::TRANSACTION_SNAPSHOT_SUBDIR)
                 .join("overlay"),
         )
         .unwrap();
 
-        let err = restore_last(&layout, "inst-1")
-            .expect_err("快照缺失必须报错，不能静默成功");
+        let err = restore_last(&layout, "inst-1").expect_err("快照缺失必须报错，不能静默成功");
         assert!(
             err.message.contains("快照"),
             "玩家面错误应说明快照缺失：{}",

@@ -14,6 +14,7 @@ pub fn enqueue_repair(host: &Arc<LauncherHost>, instance_id: &str) -> TaskDto {
         result: None,
         cancellable: false,
         intent: None,
+        koujou_intent: None,
     };
     host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
         task.id.clone(),
@@ -87,7 +88,9 @@ fn run_repair(host: Arc<LauncherHost>, task_id: String, instance_id: String) {
     let kind = crate::engine::store::load_instance(&host.layout, &instance_id)
         .map(|i| (i.state, i.isolation))
         .ok();
-    let outcome = match kind.as_ref().map(|(state, isolation)| (state.as_str(), isolation.as_str()))
+    let outcome = match kind
+        .as_ref()
+        .map(|(state, isolation)| (state.as_str(), isolation.as_str()))
     {
         Some(("ready", "overlay")) => {
             crate::engine::rollback::repair_overlay_drift(&host, &instance_id).map(|i| (i, true))

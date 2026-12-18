@@ -5,7 +5,7 @@
 //! SHA-1 校验、解包与事务提交。`#key` 只存在内存与协议参数里，不进日志/错误详情。
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -13,13 +13,16 @@ use serde_json::{json, Value};
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::core::source::{RemoteEntry, SourceKind, SourceRef};
 use crate::engine::paths::LauncherLayout;
+use crate::platform::proxy::ProxyEnv;
 
-use super::helpers::{helper_program, MEGA_HELPER};
-use super::sidecar::SidecarClient;
+use super::helpers::{helper_program, status_of, MEGA_HELPER};
+use super::sidecar::{sidecar_routes_for, SidecarClient};
 
 const FETCH_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+/// PAC 脚本按目标 URL 决定出口；MEGA 的 API 与 CDN 都在这个域下。
+const MEGA_API_TARGET: &str = "https://g.api.mega.co.nz/cs";
 
 /// 从文件夹列表里选一个文件：显式 `fileId` 优先；没给时必须**恰好一个**非目录条目，
 /// 多个就报错让清单补 `fileId`，不猜哪一个才是游戏包。
@@ -58,12 +61,26 @@ fn helper_missing() -> LauncherErrorDto {
         .detail("需要先安装 MEGA 下载助手")
 }
 
-fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<SidecarClient> {
+fn spawn_helper(layout: &LauncherLayout, proxy: &ProxyEnv) -> LauncherResult<SidecarClient> {
+    let status = status_of(layout, MEGA_HELPER);
+    if !status.available {
+        if status.state == "outdated" {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::SourceHelperVersion,
+                "下载助手版本不匹配",
+            )
+            .detail(format!(
+                "installed={:?} required={:?}",
+                status.version, status.required_version
+            )));
+        }
+        return Err(helper_missing());
+    }
     let Some((program, _)) = helper_program(layout, MEGA_HELPER) else {
         return Err(helper_missing());
     };
     let args = vec!["--baka-rpc".to_string()];
-    SidecarClient::spawn(
+    SidecarClient::spawn_with_proxy(
         &program,
         &args,
         "MEGA 下载助手",
@@ -71,6 +88,7 @@ fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<SidecarClient> {
         ErrorCode::SourceHelperUnavailable,
         ErrorCode::SourceHelperVersion,
         HANDSHAKE_TIMEOUT,
+        proxy,
     )
 }
 
@@ -111,7 +129,44 @@ pub fn materialize(
             crate::core::error::internal("暂存目标已存在").detail(dest.display().to_string())
         );
     }
-    let mut client = spawn_helper(layout)?;
+    // 用户的出口可能有多条合法候选（环境代理 / 系统手动代理 / PAC / 直连）。
+    // 任一跳遇到网络级失败就换下一跳重试整包，不把用户锁死在某一种预想环境里。
+    let routes = sidecar_routes_for(MEGA_API_TARGET);
+    let mut last_error: Option<LauncherErrorDto> = None;
+    for (index, route) in routes.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::TaskCancelled,
+                "操作已取消",
+            ));
+        }
+        match materialize_via_route(layout, source, dest, cancel, progress, route) {
+            Ok(path) => return Ok(path),
+            Err(err) => {
+                let retryable = err.code == ErrorCode::SourceNetwork.as_str();
+                let has_next = index + 1 < routes.len();
+                let _ = std::fs::remove_file(dest);
+                if retryable && has_next {
+                    last_error = Some(err);
+                    continue;
+                }
+                return Err(err);
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| crate::core::error::internal("MEGA 下载失败")))
+}
+
+/// 用指定出口跑完一次 `list → choose_entry → fetch`；失败时不留下暂存文件。
+fn materialize_via_route(
+    layout: &LauncherLayout,
+    source: &SourceRef,
+    dest: &Path,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+    route: &ProxyEnv,
+) -> LauncherResult<PathBuf> {
+    let mut client = spawn_helper(layout, route)?;
     let url = source.url.trim().to_string();
 
     let entry_id = if let Some(id) = source.file_id.as_deref() {
@@ -131,7 +186,7 @@ pub fn materialize(
     };
 
     let mut on_progress = |done: u64, total: u64| progress(done, total);
-    let result = client.call(
+    client.call(
         "fetch",
         json!({
             "ref": url,
@@ -141,11 +196,7 @@ pub fn materialize(
         Some(cancel),
         Some(&mut on_progress),
         Some(FETCH_IDLE_TIMEOUT),
-    );
-    if let Err(err) = result {
-        let _ = std::fs::remove_file(dest);
-        return Err(err);
-    }
+    )?;
     if !dest.is_file() {
         return Err(
             LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "来源链接无效")

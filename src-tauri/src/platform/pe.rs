@@ -182,7 +182,10 @@ pub fn inspect(path: &Path) -> Option<ManagedImage> {
     }
     let version_len = (u32_at(&root, 12)? as usize).min(64);
     let version = read_at(&mut file, meta_offset as u64 + 16, version_len)?;
-    let end = version.iter().position(|b| *b == 0).unwrap_or(version.len());
+    let end = version
+        .iter()
+        .position(|b| *b == 0)
+        .unwrap_or(version.len());
     let clr_version = String::from_utf8_lossy(&version[..end]).trim().to_string();
     Some(ManagedImage {
         machine,
@@ -350,7 +353,10 @@ mod tests {
         assert!(!image.needs_legacy_framework(), "{image:?}");
         assert_eq!(image.clr_version.as_deref(), Some("v4.0.30319"));
         assert_eq!(image.arch(), "x86");
-        assert!(!needs_core_runtime(&asset()), "Framework 引擎不是 core apphost");
+        assert!(
+            !needs_core_runtime(&asset()),
+            "Framework 引擎不是 core apphost"
+        );
     }
 
     /// 风险：把 CLR 1.x 当成未知/原生程序放过，缺 3.5 的机器上仍然启动即失败。

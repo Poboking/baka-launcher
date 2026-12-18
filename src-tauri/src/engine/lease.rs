@@ -81,10 +81,11 @@ pub fn exclusive(layout: &LauncherLayout) -> LauncherResult<Option<DataLease>> {
         Ok(()) => Ok(Some(DataLease::from(file))),
         // 被别人持着：这是正常竞争，不是错误。
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(err)) => Err(
-            LauncherErrorDto::new(ErrorCode::Internal, "无法建立数据目录租约")
-                .detail(format!("{}：{err}", layout.config_root().display())),
-        ),
+        Err(std::fs::TryLockError::Error(err)) => Err(LauncherErrorDto::new(
+            ErrorCode::Internal,
+            "无法建立数据目录租约",
+        )
+        .detail(format!("{}：{err}", layout.config_root().display()))),
     }
 }
 

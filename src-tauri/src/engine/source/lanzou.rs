@@ -68,13 +68,21 @@ pub fn is_lanzou_host(host: &str) -> bool {
     if lower.is_empty() {
         return false;
     }
-    lower.split('.').any(|label| {
-        label == "lanzou"
-            || label == "woozooo"
-            || (label.starts_with("lanzou")
-                && label.len() == 7
-                && label.as_bytes()[6].is_ascii_alphabetic())
-    })
+    let labels: Vec<&str> = lower.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|label| label.is_empty()) {
+        return false;
+    }
+    // 只认蓝奏自有域名的直接子域：`*.lanzou*.com` / `*.woozooo.com` / 裸域。
+    // 不能按"任意标签命中"判断，否则 `lanzou.evil.com`、`evil.lanzou.attacker.com`
+    // 都会被当成蓝奏，进而变成任意站点/内网代理。
+    let tld = labels[labels.len() - 1];
+    let parent = labels[labels.len() - 2];
+    let is_lanzou_label = parent == "lanzou"
+        || parent == "woozooo"
+        || (parent.starts_with("lanzou")
+            && parent.len() == 7
+            && parent.as_bytes()[6].is_ascii_alphabetic());
+    tld == "com" && is_lanzou_label
 }
 
 /// 从 `html` 里找带 `needle` 的引号内 URL，并补成绝对地址。
@@ -348,7 +356,7 @@ fn session_client() -> LauncherResult<reqwest::Client> {
     #[allow(deprecated)]
     // rustls 0.23 的 provider 安装入口尚未有稳定替代；与 install::client 同源。
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    crate::engine::http::with_system_proxy(reqwest::Client::builder())
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(25))
         .connect_timeout(Duration::from_secs(10))
@@ -631,6 +639,15 @@ mod tests {
         assert!(is_lanzou_host("apifile2.woozooo.com"));
         assert!(!is_lanzou_host("www.ilanzou.com"));
         assert!(!is_lanzou_host("pan.quark.cn"));
+        // 风险：按标签命中会让伪造域名绕过蓝奏白名单，被当成跳板访问任意站点。
+        assert!(!is_lanzou_host("lanzou.evil.com"));
+        assert!(!is_lanzou_host("evil.lanzou.attacker.com"));
+        assert!(!is_lanzou_host("lanzou.com.evil.cn"));
+        assert!(!is_lanzou_host("evil-lanzou.com"));
+        assert!(!is_lanzou_host("lanzou..com"));
+        assert!(is_lanzou_host("lanzou.com"));
+        assert!(is_lanzou_host("wwi.lanzoup.com"));
+        assert!(is_lanzou_host("www.woozooo.com"));
     }
 
     // 风险：线上真实分享的解析链路（页面 → AJAX → 直链）失效，默认套件不联网，只能靠 ignored 冒烟。

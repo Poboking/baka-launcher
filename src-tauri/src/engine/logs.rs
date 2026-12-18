@@ -90,7 +90,9 @@ fn encoding_of_instance(layout: &LauncherLayout, instance_id: &str) -> Option<St
 pub(crate) fn encoding_hint_of(instance: &StoredInstance) -> Option<String> {
     match instance.encoding.as_ref()? {
         serde_json::Value::String(text) => Some(text.clone()),
-        serde_json::Value::Object(map) => map.values().find_map(|value| value.as_str())
+        serde_json::Value::Object(map) => map
+            .values()
+            .find_map(|value| value.as_str())
             .map(str::to_string),
         _ => None,
     }
@@ -270,7 +272,11 @@ pub fn game_log(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<O
             continue;
         }
         // DirEntry 已在枚举时拿过类型与元数据，别再按路径多 stat 两次。
-        if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+        if !entry
+            .file_type()
+            .map(|kind| kind.is_file())
+            .unwrap_or(false)
+        {
             continue;
         }
         let Ok(meta) = entry.metadata() else {
@@ -395,14 +401,19 @@ pub fn recover_open_sessions(layout: &LauncherLayout) -> usize {
         if !entry.path().is_dir() || !paths::valid_instance_id(&id) {
             continue;
         }
-        let Ok(dir) = layout.logs_dir(&id) else { continue };
-        let Ok(files) = std::fs::read_dir(&dir) else { continue };
+        let Ok(dir) = layout.logs_dir(&id) else {
+            continue;
+        };
+        let Ok(files) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for file in files.flatten() {
             let path = file.path();
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            let Ok(Some(mut session)) = store::read_json::<LogSessionDto>(&path, "日志会话") else {
+            let Ok(Some(mut session)) = store::read_json::<LogSessionDto>(&path, "日志会话")
+            else {
                 continue;
             };
             if session.ended_at.is_some() {
@@ -580,7 +591,13 @@ pub fn tail(
             }
         },
     };
-    page_of(layout, instance_id, encoding_of_instance(layout, instance_id).as_deref(), session, query)
+    page_of(
+        layout,
+        instance_id,
+        encoding_of_instance(layout, instance_id).as_deref(),
+        session,
+        query,
+    )
 }
 
 /// 按 `sessionId` 读（`launcher_log_read`）：会话必须属于某个实例。
@@ -590,7 +607,13 @@ pub fn read(
     query: &LogQuery,
 ) -> LauncherResult<LogPageDto> {
     let (instance_id, session) = find_session(layout, session_id)?;
-    page_of(layout, &instance_id, encoding_of_instance(layout, &instance_id).as_deref(), session, query)
+    page_of(
+        layout,
+        &instance_id,
+        encoding_of_instance(layout, &instance_id).as_deref(),
+        session,
+        query,
+    )
 }
 
 /// 导出用的字节块（原生保存对话框由命令层弹，**写盘与对话框同一命令**）。

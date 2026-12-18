@@ -11,7 +11,6 @@
  * 首屏只加载库（主包预算 ≤250 KB raw）。
  */
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { UIEvent as ReactUIEvent } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { copy, errorHeadline, f } from './copy';
 import { process as processApi, runtime as runtimeApi } from './api/client';
@@ -35,6 +34,8 @@ import {
 import TooltipLayer from './components/Tooltip';
 import ContextMenuLayer from './components/ContextMenu';
 import HelperDownloadDialog from './components/HelperDownloadDialog';
+import HelperRequiredDialog from './components/HelperRequiredDialog';
+import { useActiveHelperDownloadCount } from './lib/helperDownload';
 import { useTheme } from './theme/ThemeProvider';
 import {
   IconBack,
@@ -214,7 +215,8 @@ export default function App() {
   // 以前这里订阅的是整份 `items` 与 `tasks`，于是每次进度事件（10 Hz）都换新引用，
   // 图标栏、标题栏和**当前整页**跟着重渲染一遍——装包时切页发顿，根因在这里。
   const instanceName = useInstanceName(route.kind === 'instance' ? route.id : null);
-  const working = useActiveTaskCount();
+  // 后台的助手下载也是进行中的任务：任务角标与提示必须一并算上，否则关掉下载框后没处找。
+  const working = useActiveTaskCount() + useActiveHelperDownloadCount();
   // 更新红点与宿主状态：红点按「未看过的版本号」持久化，下载/待装状态由宿主持有。
   const updateStore = useUpdateStore();
   const updateDot = selectUpdateDot(updateStore);
@@ -344,21 +346,6 @@ export default function App() {
       jellyStop.current = null;
     };
   }, [routeKey]);
-
-  /**
-   * 舞台一滚，顶栏就压出一条硬投影：内容从标题栏底下穿过时，"这是两块纸"这件事
-   * 必须看得见，否则滚动起来像文字从标题上碾过去。
-   * 先用 ref 短路，只在**跨越阈值**那一次进 React——滚动事件每秒六十次，
-   * 每次 setState 都是一次调度，哪怕值相同会被 bail out，也白花。
-   */
-  const [scrolled, setScrolled] = useState(false);
-  const scrolledRef = useRef(false);
-  const onStageScroll = useCallback((event: ReactUIEvent<HTMLElement>) => {
-    const next = event.currentTarget.scrollTop > 4;
-    if (scrolledRef.current === next) return;
-    scrolledRef.current = next;
-    setScrolled(next);
-  }, []);
 
   const prefName = copy.theme[pref];
   const themeLabel =
@@ -542,7 +529,6 @@ export default function App() {
         'shell',
         frameState.maximized ? 'is-maximized' : '',
         frameState.fullscreen ? 'is-fullscreen' : '',
-        scrolled ? 'is-scrolled' : '',
       ]
         .filter(Boolean)
         .join(' ')}
@@ -743,7 +729,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="stage" ref={stageRef} onScroll={onStageScroll}>
+        <main className="stage" ref={stageRef}>
           <Suspense
             fallback={
               route.kind === 'library' ? (
@@ -802,6 +788,7 @@ export default function App() {
           都挂在根上、都只有一个节点，靠 fixed 定位，不属于任何视图。 */}
       <TooltipLayer />
       <HelperDownloadDialog />
+      <HelperRequiredDialog />
       <ContextMenuLayer />
       {updateOpen && (
         <Suspense fallback={null}>

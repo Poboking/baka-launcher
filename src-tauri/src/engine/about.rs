@@ -43,7 +43,7 @@ pub async fn fetch_repo_stars() -> LauncherResult<RepoStarsDto> {
     // 进程入口已装过 provider；这里再兜一次，漏装的代价是 panic 而不是一条错误。
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let client = reqwest::Client::builder()
+    let client = crate::engine::http::with_system_proxy(reqwest::Client::builder())
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
         .timeout(FETCH_TIMEOUT)
         .build()
@@ -71,10 +71,7 @@ mod tests {
     fn parse_stargazer_count_reads_only_its_own_field() {
         let html = r#"{"watcherCount":9,"sidebar":{"stargazerCount":1234,"forksCount":3}}"#;
         assert_eq!(parse_stargazer_count(html), Some(1234));
-        assert_eq!(
-            parse_stargazer_count("{\"stargazerCount\": 42 }"),
-            Some(42)
-        );
+        assert_eq!(parse_stargazer_count("{\"stargazerCount\": 42 }"), Some(42));
         // 缺字段 / 字段值为 null / 溢出都不能硬凑一个数字出来。
         assert_eq!(parse_stargazer_count(r#"{"watcherCount":9}"#), None);
         assert_eq!(parse_stargazer_count(r#""stargazerCount":null"#), None);

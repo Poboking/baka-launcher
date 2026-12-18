@@ -121,8 +121,13 @@ struct ChangelogCacheFile {
 }
 
 fn cache_path(layout: &LauncherLayout, entry_id: &str) -> Option<PathBuf> {
-    super::paths::valid_component(entry_id)
-        .then(|| layout.root().join("cache").join("changelog").join(format!("{entry_id}.json")))
+    super::paths::valid_component(entry_id).then(|| {
+        layout
+            .root()
+            .join("cache")
+            .join("changelog")
+            .join(format!("{entry_id}.json"))
+    })
 }
 
 fn read_cache(layout: &LauncherLayout, source: &Source, now_ms: u64) -> Option<ChangelogCacheFile> {
@@ -137,7 +142,12 @@ fn read_cache(layout: &LauncherLayout, source: &Source, now_ms: u64) -> Option<C
     fresh.then_some(file)
 }
 
-fn write_cache(layout: &LauncherLayout, source: &Source, commits: Vec<ChangelogItemDto>, fetched_at: &str) {
+fn write_cache(
+    layout: &LauncherLayout,
+    source: &Source,
+    commits: Vec<ChangelogItemDto>,
+    fetched_at: &str,
+) {
     let Some(path) = cache_path(layout, source.entry_id) else {
         return;
     };
@@ -201,7 +211,11 @@ fn split_title(title: &str) -> (String, Option<String>, String) {
     (
         kind.to_string(),
         scope.filter(|scope| !scope.is_empty()),
-        if text.is_empty() { title.to_string() } else { text },
+        if text.is_empty() {
+            title.to_string()
+        } else {
+            text
+        },
     )
 }
 
@@ -225,7 +239,11 @@ fn item_of(commit: GitlabCommit) -> ChangelogItemDto {
         day: day_of(&commit.committed_date),
         url: commit.web_url,
         meta: kind == "meta",
-        kind: if kind == "meta" { "other".to_string() } else { kind },
+        kind: if kind == "meta" {
+            "other".to_string()
+        } else {
+            kind
+        },
     }
 }
 
@@ -236,11 +254,10 @@ fn source_url(repo: &str, branch: &str) -> String {
 /// 取分支最近的提交（GitLab）。GitHub 侧暂未登记来源，遇到就当场拒绝而不是给空页。
 async fn fetch_commits(source: &Source) -> LauncherResult<Vec<ChangelogItemDto>> {
     if source.provider != "gitlab" {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::Internal,
-            "这个来源还不支持更新汇报",
-        )
-        .detail(format!("provider={}", source.provider)));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "这个来源还不支持更新汇报")
+                .detail(format!("provider={}", source.provider)),
+        );
     }
     let client = catalog::client()?;
     let encoded = source.repo.replace('/', "%2F");
@@ -256,8 +273,7 @@ async fn fetch_commits(source: &Source) -> LauncherResult<Vec<ChangelogItemDto>>
                 .with_retryable(true)
         })?;
     let commits: Vec<GitlabCommit> = serde_json::from_slice(&bytes).map_err(|err| {
-        LauncherErrorDto::new(ErrorCode::Internal, "更新日志格式认不出来")
-            .detail(err.to_string())
+        LauncherErrorDto::new(ErrorCode::Internal, "更新日志格式认不出来").detail(err.to_string())
     })?;
     Ok(commits.into_iter().map(item_of).collect())
 }
@@ -284,7 +300,11 @@ pub async fn report(
     })?;
     let now_ms = super::unix_ms();
     let now_ms = u64::try_from(now_ms).unwrap_or(u64::MAX);
-    let cached = if force { None } else { read_cache(layout, source, now_ms) };
+    let cached = if force {
+        None
+    } else {
+        read_cache(layout, source, now_ms)
+    };
     let (commits, fetched_at) = match cached {
         Some(file) => (file.commits, file.fetched_at),
         None => {
@@ -406,14 +426,9 @@ mod tests {
         assert!(dto.muted > 0, "这批提交里应该有维护性提交");
         assert!(dto.fetched_at.len() >= 10);
 
-        let cached = tauri::async_runtime::block_on(report(
-            &layout,
-            "eratw-snake-full",
-            None,
-            None,
-            false,
-        ))
-        .expect("读缓存");
+        let cached =
+            tauri::async_runtime::block_on(report(&layout, "eratw-snake-full", None, None, false))
+                .expect("读缓存");
         assert_eq!(cached.fetched_at, dto.fetched_at, "第二遍必须走缓存");
 
         let _ = std::fs::remove_dir_all(&dir);

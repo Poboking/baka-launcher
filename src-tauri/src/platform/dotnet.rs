@@ -234,12 +234,7 @@ fn windows_core_runtime_issue(program: &Path) -> Option<String> {
                 } => {
                     let roots = shared_roots();
                     for (name, version) in frameworks {
-                        if !framework_satisfied(
-                            &name,
-                            &version,
-                            roll_forward.as_deref(),
-                            &roots,
-                        ) {
+                        if !framework_satisfied(&name, &version, roll_forward.as_deref(), &roots) {
                             return Some(format!(
                                 "未找到 {name} {version} 或兼容版本（dotnet/shared）"
                             ));
@@ -276,10 +271,7 @@ fn framework_satisfied(
             return false;
         };
         entries.flatten().any(|entry| {
-            entry
-                .file_type()
-                .map(|kind| kind.is_dir())
-                .unwrap_or(false)
+            entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)
                 && entry
                     .file_name()
                     .to_str()
@@ -290,7 +282,11 @@ fn framework_satisfied(
 }
 
 #[cfg(windows)]
-fn framework_version_satisfied(required: &str, installed: &str, roll_forward: Option<&str>) -> bool {
+fn framework_version_satisfied(
+    required: &str,
+    installed: &str,
+    roll_forward: Option<&str>,
+) -> bool {
     let Some(req) = version_tuple(required) else {
         return true;
     };
@@ -320,7 +316,9 @@ fn version_tuple(raw: &str) -> Option<(u32, u32, u32)> {
 
 #[cfg(windows)]
 fn windows_runtime_present() -> bool {
-    shared_roots().iter().any(|root| shared_runtime_present(root))
+    shared_roots()
+        .iter()
+        .any(|root| shared_runtime_present(root))
 }
 
 /// `dotnet/shared` 的候选落点：64 位、32 位、玩家级安装（`dotnet-install.ps1`
@@ -445,15 +443,43 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn roll_forward_policies_do_not_accept_lower_or_wrong_minor() {
-        assert!(!framework_version_satisfied("6.1.0", "6.0.5", Some("Patch")));
-        assert!(!framework_version_satisfied("6.1.0", "6.0.5", Some("LatestPatch")));
-        assert!(!framework_version_satisfied("8.1.0", "8.0.27", Some("LatestPatch")));
-        assert!(framework_version_satisfied("8.1.5", "8.1.9", Some("LatestPatch")));
+        assert!(!framework_version_satisfied(
+            "6.1.0",
+            "6.0.5",
+            Some("Patch")
+        ));
+        assert!(!framework_version_satisfied(
+            "6.1.0",
+            "6.0.5",
+            Some("LatestPatch")
+        ));
+        assert!(!framework_version_satisfied(
+            "8.1.0",
+            "8.0.27",
+            Some("LatestPatch")
+        ));
+        assert!(framework_version_satisfied(
+            "8.1.5",
+            "8.1.9",
+            Some("LatestPatch")
+        ));
         assert!(framework_version_satisfied("8.1.0", "8.2.0", Some("Minor")));
-        assert!(!framework_version_satisfied("6.1.0", "6.0.5", Some("Major")));
+        assert!(!framework_version_satisfied(
+            "6.1.0",
+            "6.0.5",
+            Some("Major")
+        ));
         assert!(framework_version_satisfied("6.1.0", "7.0.0", Some("Major")));
-        assert!(!framework_version_satisfied("8.1.0", "8.0.27", Some("LatestMajor")));
-        assert!(framework_version_satisfied("8.1.0", "9.0.1", Some("LatestMajor")));
+        assert!(!framework_version_satisfied(
+            "8.1.0",
+            "8.0.27",
+            Some("LatestMajor")
+        ));
+        assert!(framework_version_satisfied(
+            "8.1.0",
+            "9.0.1",
+            Some("LatestMajor")
+        ));
     }
 
     // 风险：自包含程序（includedFrameworks）被当成框架依赖，在没有共享运行时的机器上被误拦。
@@ -468,7 +494,10 @@ mod tests {
                 ]
             }
         }"#;
-        assert_eq!(parse_requirements(config), Some(Requirements::SelfContained));
+        assert_eq!(
+            parse_requirements(config),
+            Some(Requirements::SelfContained)
+        );
         let framework_dependent = br#"{
             "runtimeOptions": {
                 "tfm": "net8.0",
@@ -484,10 +513,7 @@ mod tests {
             } => {
                 assert_eq!(
                     frameworks,
-                    vec![(
-                        "Microsoft.NETCore.App".to_string(),
-                        "8.0.0".to_string()
-                    )]
+                    vec![("Microsoft.NETCore.App".to_string(), "8.0.0".to_string())]
                 );
                 assert_eq!(roll_forward.as_deref(), Some("LatestMinor"));
             }

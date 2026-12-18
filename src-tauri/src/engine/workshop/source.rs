@@ -62,9 +62,8 @@ fn read_doc(layout: &LauncherLayout) -> LauncherResult<SourcesDoc> {
         });
     }
     let bytes = std::fs::read(&path).map_err(|err| io_failure("读取工坊源", &path, &err))?;
-    let doc: SourcesDoc = serde_json::from_slice(&bytes).map_err(|_| {
-        internal("工坊源表损坏").detail(path.display().to_string())
-    })?;
+    let doc: SourcesDoc = serde_json::from_slice(&bytes)
+        .map_err(|_| internal("工坊源表损坏").detail(path.display().to_string()))?;
     if doc.schema_version != SOURCES_SCHEMA {
         return Err(
             LauncherErrorDto::new(ErrorCode::SchemaUnsupported, "工坊源表版本不受支持")
@@ -151,16 +150,15 @@ pub(crate) fn add(
     }
     if let Some(problem) = location_problem(kind, location) {
         return Err(
-            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "源地址不可用").detail(problem)
+            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "源地址不可用").detail(problem),
         );
     }
     let mut doc = read_doc(layout)?;
     if doc.sources.iter().any(|source| source.id == id) {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::ContentConflict,
-            "这个源已经添加过了",
-        )
-        .detail(format!("id={id}")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ContentConflict, "这个源已经添加过了")
+                .detail(format!("id={id}")),
+        );
     }
     let source = WorkshopSourceDto {
         id: id.to_string(),
@@ -188,7 +186,8 @@ pub(crate) fn remove(layout: &LauncherLayout, id: &str) -> LauncherResult<()> {
     doc.sources.retain(|source| source.id != id);
     if doc.sources.len() == before {
         return Err(
-            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "没有这个工坊源").detail(format!("id={id}"))
+            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "没有这个工坊源")
+                .detail(format!("id={id}")),
         );
     }
     write_doc(layout, &doc)?;
@@ -208,7 +207,8 @@ pub(crate) fn mark_synced(
     let mut doc = read_doc(layout)?;
     let Some(source) = doc.sources.iter_mut().find(|source| source.id == id) else {
         return Err(
-            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "没有这个工坊源").detail(format!("id={id}"))
+            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "没有这个工坊源")
+                .detail(format!("id={id}")),
         );
     };
     source.last_sync_at = Some(now.to_string());
@@ -236,6 +236,7 @@ pub(crate) fn get(layout: &LauncherLayout, id: &str) -> LauncherResult<WorkshopS
         .into_iter()
         .find(|source| source.id == id)
         .ok_or_else(|| {
-            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "没有这个工坊源").detail(format!("id={id}"))
+            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "没有这个工坊源")
+                .detail(format!("id={id}"))
         })
 }

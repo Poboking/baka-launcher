@@ -32,11 +32,12 @@ impl RuntimeDriver for DirectExecutableDriver {
     }
 
     fn prepare(&self, ctx: &PrepareContext) -> Result<LaunchSpec, PrepareError> {
-        let program =
-            resolve_executable_in(&ctx.game_root, &ctx.executable_relative_path).map_err(|err| {
+        let program = resolve_executable_in(&ctx.game_root, &ctx.executable_relative_path)
+            .map_err(|err| {
                 PrepareError::new(err.message).detail(
-                    err.detail
-                        .unwrap_or_else(|| format!("relativePath={}", ctx.executable_relative_path)),
+                    err.detail.unwrap_or_else(|| {
+                        format!("relativePath={}", ctx.executable_relative_path)
+                    }),
                 )
             })?;
         validate_argv(&ctx.executable_args)

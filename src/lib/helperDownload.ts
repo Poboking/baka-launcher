@@ -42,6 +42,17 @@ export function useHelperDownloads(): HelperDownloadSnapshot {
 }
 
 /**
+ * 后台正在下载的助手数量（壳的任务角标用）。
+ * 返回标量，10 Hz 进度事件不会让壳重渲染；只有数量变化才惊动。
+ */
+export function useActiveHelperDownloadCount(): number {
+  return useSyncExternalStore(
+    subscribe,
+    () => snapshot.items.filter((item) => item.state === 'downloading').length,
+  );
+}
+
+/**
  * 只看状态、不看进度：返回 `mega:downloading,yunx:done` 这样的稳定字符串。
  * 设置页订阅它——10 Hz 的进度事件不会重渲染整页，状态跳变才重渲染。
  */
@@ -113,22 +124,29 @@ export async function refreshHelperDownloads(): Promise<HelperDownload[]> {
   return items;
 }
 
-async function startDownloads(): Promise<void> {
+async function startDownloads(helperId?: string): Promise<void> {
   const startedAt = Date.now();
   try {
-    const items = normalize(await sources.downloadHelpers());
+    const items = normalize(await sources.downloadHelpers(helperId));
     if (lastEventAt <= startedAt && items.length > 0) {
       setSnapshot({ items: mergeHostSnapshot(snapshot.items, items) });
     }
   } catch {
     // 启动失败：未完成的标成 failed，让对话框给出重试面，而不是永远停在等待下载。
-    const items = snapshot.items.map((item) =>
-      item.state === 'done'
-        ? item
-        : { ...item, state: 'failed' as const, error: item.error ?? null },
-    );
+    // 定向下载只把目标助手标失败，别误伤其它助手的 idle/done 状态。
+    const items = snapshot.items.map((item) => {
+      if (item.state === 'done') return item;
+      if (helperId && item.id !== helperId) return item;
+      return { ...item, state: 'failed' as const, error: item.error ?? null };
+    });
     setSnapshot({ items });
   }
+}
+
+/** 只下载指定助手（门控弹窗用）；进度仍走全局 `baka:helper-download` 事件。 */
+export function downloadHelper(helperId: string): Promise<void> {
+  ensureWired();
+  return startDownloads(helperId);
 }
 
 /**

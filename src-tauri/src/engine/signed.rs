@@ -32,9 +32,8 @@ impl TrustedKey {
 
 /// 十六进制签名 → 64 字节签名。长度不对是**包坏了**，不是"没信任"。
 pub(crate) fn decode_signature(text: &str) -> LauncherResult<ed25519_dalek::Signature> {
-    let bytes = hex::decode(text.trim()).map_err(|_| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "签名不是十六进制串")
-    })?;
+    let bytes = hex::decode(text.trim())
+        .map_err(|_| LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "签名不是十六进制串"))?;
     signature_from_bytes(&bytes)
 }
 
@@ -58,11 +57,11 @@ pub(crate) fn verify(
     subject: &str,
 ) -> LauncherResult<String> {
     if keys.is_empty() {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::TrustRequired,
-            "本机还没有登记任何公钥",
-        )
-        .detail(format!("{subject} 需要发布者公钥（添加一次，之后的包自动校验）")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::TrustRequired, "本机还没有登记任何公钥").detail(
+                format!("{subject} 需要发布者公钥（添加一次，之后的包自动校验）"),
+            ),
+        );
     }
     for key in keys {
         if key.key.verify_strict(message, &signature).is_ok() {

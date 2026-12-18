@@ -84,9 +84,9 @@ impl RuntimeDriver for ExternalRuntimeDriver {
             }),
         }
         if self.package.kind == "jar" {
-            if let Some(issue) =
-                crate::engine::runtime::package::jdk_requirement_issue(self.package.requires.jdk.as_deref())
-            {
+            if let Some(issue) = crate::engine::runtime::package::jdk_requirement_issue(
+                self.package.requires.jdk.as_deref(),
+            ) {
                 issues.push(ProbeIssue {
                     code: "runtime-jdk-missing".to_string(),
                     message: issue,

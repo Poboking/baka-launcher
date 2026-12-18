@@ -72,7 +72,10 @@ pub(crate) fn search(
             .then_with(|| left.id.cmp(&right.id))
             .then_with(|| right.version.cmp(&left.version))
     });
-    hits.into_iter().take(limit).map(|(_, p)| p.clone()).collect()
+    hits.into_iter()
+        .take(limit)
+        .map(|(_, p)| p.clone())
+        .collect()
 }
 
 /// 装之前才需要的那一条（详情页用；同 id 取最高版本）。

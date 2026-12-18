@@ -151,11 +151,10 @@ where
     let previous = ACTIVE.fetch_add(1, Ordering::SeqCst);
     if previous >= MAX_ACTIVE {
         ACTIVE.fetch_sub(1, Ordering::SeqCst);
-        return Err(LauncherErrorDto::new(
-            ErrorCode::TaskBusy,
-            "后台任务已排满，请等当前任务结束",
-        )
-        .detail(format!("active={previous}")));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::TaskBusy, "后台任务已排满，请等当前任务结束")
+                .detail(format!("active={previous}")),
+        );
     }
     let gate = &gates()[lane.slot()];
     drop(tauri::async_runtime::spawn_blocking(move || {

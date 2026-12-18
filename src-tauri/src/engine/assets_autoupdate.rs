@@ -40,8 +40,9 @@ pub const STATE_FILE: &str = "auto-update.json";
 const MAX_POINTER_BYTES: u64 = 64 * 1024;
 const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
 const POINTER_TIMEOUT: Duration = Duration::from_secs(20);
-const PACKAGE_TIMEOUT: Duration = Duration::from_secs(300);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// 大资源包不能用总超时：慢网下载几分钟很正常；只要持续有字节就不该中断。
+const PACKAGE_READ_TIMEOUT: Duration = Duration::from_secs(120);
 /// 国内网络镜像前缀（与 update 通道同一张表）；仅对 github 主机追加。
 const MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];
 
@@ -111,7 +112,8 @@ pub fn spawn_background_check(data_root: PathBuf) {
             }
         };
         let now_ms = crate::engine::unix_ms() as u64;
-        let _ = tauri::async_runtime::block_on(run_check(&data_root, &client, now_ms, &pointer_url));
+        let _ =
+            tauri::async_runtime::block_on(run_check(&data_root, &client, now_ms, &pointer_url));
         IN_FLIGHT.store(false, Ordering::SeqCst);
     });
     if let Err(err) = submitted {
@@ -122,13 +124,17 @@ pub fn spawn_background_check(data_root: PathBuf) {
 
 fn build_client() -> LauncherResult<reqwest::Client> {
     // reqwest 用 `rustls-no-provider`：进程内 provider 只安一次，重复调用返回 Err 忽略。
-    #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代；与 install/catalog 同源。
+    #[allow(deprecated)]
+    // rustls 0.23 的 provider 安装入口尚未有稳定替代；与 install/catalog 同源。
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    crate::engine::http::with_system_proxy(reqwest::Client::builder())
         .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(PACKAGE_READ_TIMEOUT)
         .build()
-        .map_err(|err| LauncherErrorDto::new(ErrorCode::Internal, "初始化资源更新 HTTP 客户端失败")
-            .detail(err.to_string()))
+        .map_err(|err| {
+            LauncherErrorDto::new(ErrorCode::Internal, "初始化资源更新 HTTP 客户端失败")
+                .detail(err.to_string())
+        })
 }
 
 /// 指针地址：环境变量覆盖仅用于真机 / 本地验证；非法值回退官方地址。
@@ -189,7 +195,14 @@ pub async fn run_check(
     let (pointer, resolved_pointer_url) = match fetch_pointer(client, pointer_url).await {
         Ok(pointer) => pointer,
         Err(err) => {
-            record_failure(&assets_dir, &mut state, now_ms, None, &err.code, &err.message);
+            record_failure(
+                &assets_dir,
+                &mut state,
+                now_ms,
+                None,
+                &err.code,
+                &err.message,
+            );
             return CheckOutcome::Failed;
         }
     };
@@ -317,13 +330,8 @@ pub async fn run_check(
         }
     };
     let zip_path = temp_dir.path().join("web-assets.zip");
-    if let Err(err) = download_package(
-        client,
-        &package_url,
-        &zip_path,
-        pointer.sha256.as_deref(),
-    )
-    .await
+    if let Err(err) =
+        download_package(client, &package_url, &zip_path, pointer.sha256.as_deref()).await
     {
         // temp_dir drop 会清掉整个 `.dl-*`；这里再删一次目标文件双保险。
         let _ = std::fs::remove_file(&zip_path);
@@ -339,25 +347,21 @@ pub async fn run_check(
     }
 
     // 7) 复用接收端安装：验签 + 版本约束 + 清单 + 落版本目录 + 原子切 current.json。
-    let report = match assets::install_package_for_version(
-        data_root,
-        &zip_path,
-        &keys,
-        &pointer.version,
-    ) {
-        Ok(report) => report,
-        Err(err) => {
-            record_failure(
-                &assets_dir,
-                &mut state,
-                now_ms,
-                Some(&pointer.version),
-                &err.code,
-                &err.message,
-            );
-            return CheckOutcome::Failed;
-        }
-    };
+    let report =
+        match assets::install_package_for_version(data_root, &zip_path, &keys, &pointer.version) {
+            Ok(report) => report,
+            Err(err) => {
+                record_failure(
+                    &assets_dir,
+                    &mut state,
+                    now_ms,
+                    Some(&pointer.version),
+                    &err.code,
+                    &err.message,
+                );
+                return CheckOutcome::Failed;
+            }
+        };
 
     // 8) 成功：记台账（下次启动生效，运行中不 reload / 不退出）。
     state.schema_version = STATE_SCHEMA_VERSION;
@@ -421,18 +425,16 @@ async fn race_pointer(
             "没有可用的资源指针地址",
         ));
     }
-    match tokio::time::timeout(
-        POINTER_TIMEOUT,
-        futures_util::future::select_ok(futures),
-    )
-    .await
-    {
+    match tokio::time::timeout(POINTER_TIMEOUT, futures_util::future::select_ok(futures)).await {
         Ok(Ok((hit, _remaining))) => Ok(hit),
         Ok(Err(err)) if err.code == ErrorCode::ArchiveLimit.as_str() => Err(err),
-        Ok(Err(err)) => Err(LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败")
-            .detail(format!("{}：{}", err.code, err.message))),
-        Err(_) => Err(LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败")
-            .detail("请求超时")),
+        Ok(Err(err)) => Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败")
+                .detail(format!("{}：{}", err.code, err.message)),
+        ),
+        Err(_) => {
+            Err(LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败").detail("请求超时"))
+        }
     }
 }
 
@@ -457,13 +459,14 @@ async fn fetch_pointer_one(
             ));
         }
         Err(err) => {
-            return Err(LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败")
-                .detail(err.to_string()));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::Internal, "拉取资源指针失败")
+                    .detail(err.to_string()),
+            );
         }
     };
     serde_json::from_slice(&bytes).map_err(|err| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源指针无法解析")
-            .detail(err.to_string())
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源指针无法解析").detail(err.to_string())
     })
 }
 
@@ -496,21 +499,14 @@ async fn download_one(
     use sha2::{Digest, Sha256};
     use tokio::io::AsyncWriteExt;
 
-    let response = client
-        .get(url)
-        .timeout(PACKAGE_TIMEOUT)
-        .send()
-        .await
-        .map_err(|err| {
-            LauncherErrorDto::new(ErrorCode::Internal, "连接资源包下载地址失败")
-                .detail(err.to_string())
-        })?;
+    let response = client.get(url).send().await.map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::Internal, "连接资源包下载地址失败").detail(err.to_string())
+    })?;
     if !response.status().is_success() {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::Internal,
-            "资源包下载地址返回错误状态",
-        )
-        .detail(format!("HTTP {}", response.status())));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "资源包下载地址返回错误状态")
+                .detail(format!("HTTP {}", response.status())),
+        );
     }
     if let Some(length) = response.content_length() {
         if length > MAX_PACKAGE_BYTES {
@@ -526,11 +522,15 @@ async fn download_one(
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|err| {
-            LauncherErrorDto::new(ErrorCode::Internal, "读取资源包数据流失败").detail(err.to_string())
+            LauncherErrorDto::new(ErrorCode::Internal, "读取资源包数据流失败")
+                .detail(err.to_string())
         })?;
         total = total.saturating_add(chunk.len() as u64);
         if total > MAX_PACKAGE_BYTES {
-            return Err(LauncherErrorDto::new(ErrorCode::ArchiveLimit, "资源包下载超过大小上限"));
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ArchiveLimit,
+                "资源包下载超过大小上限",
+            ));
         }
         hasher.update(&chunk);
         file.write_all(&chunk).await.map_err(|err| {
@@ -545,11 +545,10 @@ async fn download_one(
     if let Some(expected) = expected_sha256 {
         let actual = hex::encode(hasher.finalize());
         if !actual.eq_ignore_ascii_case(expected.trim()) {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ArchiveInvalid,
-                "资源包校验和不符",
-            )
-            .detail(format!("expected={expected} actual={actual}")));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源包校验和不符")
+                    .detail(format!("expected={expected} actual={actual}")),
+            );
         }
     }
     Ok(())
@@ -598,18 +597,16 @@ fn resolve_package_url(pointer_url: &str, package_url: &str) -> LauncherResult<S
     let absolute = if package_url.starts_with("http://") || package_url.starts_with("https://") {
         reqwest::Url::parse(package_url)
     } else {
-        reqwest::Url::parse(pointer_url)
-            .and_then(|base| base.join(package_url))
+        reqwest::Url::parse(pointer_url).and_then(|base| base.join(package_url))
     }
     .map_err(|err| {
         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源包地址非法").detail(err.to_string())
     })?;
     if !matches!(absolute.scheme(), "http" | "https") || absolute.host_str().is_none() {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::ArchiveInvalid,
-            "资源包地址必须是 http(s)",
-        )
-        .detail(absolute.to_string()));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "资源包地址必须是 http(s)")
+                .detail(absolute.to_string()),
+        );
     }
     Ok(absolute.to_string())
 }
@@ -621,7 +618,11 @@ fn version_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
             .split('.')
             .map(|part| part.parse::<u64>().ok())
             .collect::<Option<Vec<_>>>()?;
-        if parts.is_empty() { None } else { Some(parts) }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts)
+        }
     }
     let left = parse(a)?;
     let right = parse(b)?;
@@ -648,7 +649,8 @@ fn state_path(assets_dir: &Path) -> PathBuf {
 
 /// 读台账：缺失 / 损坏 / 未知 schema 一律按默认态幂等重建（本文件为新增，无旧形态迁移）。
 fn load_state(assets_dir: &Path) -> AssetsAutoState {
-    match store::read_json::<AssetsAutoState>(&state_path(assets_dir), "前端资源自动更新状态") {
+    match store::read_json::<AssetsAutoState>(&state_path(assets_dir), "前端资源自动更新状态")
+    {
         Ok(Some(state)) if state.schema_version == STATE_SCHEMA_VERSION => state,
         Ok(_) => AssetsAutoState {
             schema_version: STATE_SCHEMA_VERSION,
@@ -751,7 +753,8 @@ mod tests {
         let client = build_client().expect("HTTP 客户端");
         let url = format!("http://{addr}/latest-web.json");
 
-        let outcome = tauri::async_runtime::block_on(run_check(root.path(), &client, 1_000_000, &url));
+        let outcome =
+            tauri::async_runtime::block_on(run_check(root.path(), &client, 1_000_000, &url));
         assert_eq!(outcome, CheckOutcome::Applied);
         let state = assets::state(root.path());
         assert_eq!(state.source, "hot");
@@ -771,9 +774,12 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 2);
 
         // 过 TTL 但远端同版本：只拉指针，不重复下载包。
-        let outcome = tauri::async_runtime::block_on(
-            run_check(root.path(), &client, 1_000_000 + CHECK_TTL_MS + 1, &url),
-        );
+        let outcome = tauri::async_runtime::block_on(run_check(
+            root.path(),
+            &client,
+            1_000_000 + CHECK_TTL_MS + 1,
+            &url,
+        ));
         assert_eq!(outcome, CheckOutcome::AlreadyCurrent);
         assert_eq!(requests.load(Ordering::SeqCst), 3, "只多一次指针请求");
     }
@@ -784,7 +790,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let trusted = SigningKey::from_bytes(&[7u8; 32]);
         let attacker = SigningKey::from_bytes(&[99u8; 32]);
-        write_trust(root.path(), &hex::encode(trusted.verifying_key().to_bytes()));
+        write_trust(
+            root.path(),
+            &hex::encode(trusted.verifying_key().to_bytes()),
+        );
 
         let bad_zip = build_signed_zip("2.0.0", &attacker, &[("index.html", b"x")]);
         let pointer = serde_json::json!({
@@ -803,9 +812,14 @@ mod tests {
         let client = build_client().expect("HTTP 客户端");
         let url = format!("http://{addr}/latest-web.json");
 
-        let outcome = tauri::async_runtime::block_on(run_check(root.path(), &client, 2_000_000, &url));
+        let outcome =
+            tauri::async_runtime::block_on(run_check(root.path(), &client, 2_000_000, &url));
         assert_eq!(outcome, CheckOutcome::Failed);
-        assert_eq!(assets::state(root.path()).current_version, None, "坏签名不得切指针");
+        assert_eq!(
+            assets::state(root.path()).current_version,
+            None,
+            "坏签名不得切指针"
+        );
         let assets_dir = root.path().join(assets::ASSETS_DIR);
         assert!(!assets_dir.join("2.0.0").exists());
         assert_no_temp_leftover(&assets_dir);
@@ -962,7 +976,8 @@ mod tests {
                 }
 
                 let Some((_, body)) = files.iter().find(|(name, _)| name == &path) else {
-                    let head = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    let head =
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
                     let _ = stream.write_all(head);
                     let _ = stream.flush();
                     continue;

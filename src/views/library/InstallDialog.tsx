@@ -10,13 +10,14 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import { catalog, changelog as changelogApi, tasks as taskApi } from '../../api/client';
+import { catalog, changelog as changelogApi, sources, tasks as taskApi } from '../../api/client';
 import type { CatalogEntry, CatalogLang, CatalogSource, TaskDto } from '../../api/types';
 import Modal from '../../components/Modal';
 import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
 import { ERA_GAME_ID, eraDefinition, eraProfile, eraRequest } from '../../lib/era';
 import { formatBytes } from '../../lib/format';
+import { openHelperGate } from '../../lib/helperGate';
 import {
   refreshCatalog,
   refreshLibrary,
@@ -42,6 +43,14 @@ const RANGE_DAYS: Record<Exclude<DateRange, 'all'>, number> = {
   quarter: 90,
 };
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** 任务运行中因网盘助手缺失/版本不符失败的错误码：命中后弹门控，就绪自动 retry。 */
+const HELPER_ERROR_CODES = new Set([
+  'LAUNCHER_SOURCE_HELPER_UNAVAILABLE',
+  'LAUNCHER_SOURCE_HELPER_VERSION',
+  'LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE',
+  'LAUNCHER_NETDISK_SIDECAR_VERSION',
+]);
 
 /** 把清单里的各种日期写法（`YYYY-MM-DD`、带时间的 ISO、`YYYY-MM-DD HH:MM:SS`）归一到 UTC 日界。
  *  认不出来就是 null：缺日期不能当「很新」，也不能当「很旧」。 */
@@ -210,6 +219,8 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** 已自动弹过助手门控的失败任务，避免事件重放重复弹窗。 */
+  const gatedTaskRef = useRef<Set<string>>(new Set());
   /** 简介展开到哪个条目。跟着选中走：换一条就该重新收起。 */
   const [brief, setBrief] = useState<string | null>(null);
   /** 渠道：只对带 `dev` 的条目有效；换条目会跟着回落到稳定版（见下）。 */
@@ -395,7 +406,8 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const start = async () => {
+  /** 真正入队在线安装；门控就绪后由弹窗续跑也走这里。 */
+  const runInstall = async () => {
     if (!entry) return;
     setBusy(true);
     try {
@@ -414,6 +426,25 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
       await refreshTasks();
     } catch (raw) {
       // 清单还在，留在这一页：换个条目/重试比把玩家踢回一张空白清单更有用。
+      reportFrom(raw);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const start = async () => {
+    if (!entry || busy) return;
+    setBusy(true);
+    try {
+      // 安装前助手门控：直链 / 蓝奏来源恒 needsInstall=false，绝不能因本机助手缺失弹窗。
+      const requirement = await sources.helperRequirements({ entryId: entry.id });
+      if (requirement.needsInstall === true && requirement.requiresHelper === true) {
+        // 续跑动作登记在全局控制器里，弹窗重渲染 / 本组件卸载都不丢。
+        openHelperGate(requirement.requirements, () => void runInstall());
+        return;
+      }
+      await runInstall();
+    } catch (raw) {
       reportFrom(raw);
     } finally {
       setBusy(false);
@@ -439,11 +470,11 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
    * 只有意图不在了（上一版留下的账、或清单里这条真没了）才退回清单 —— 那时候
    * 直接失败也没意义，重挑一个版本往往就过了。
    */
-  const retryTask = async () => {
-    if (!taskId) return;
+  /** 直接重放失败任务（后端按原 intent 重排）。 */
+  const doRetry = async (id: string) => {
     setBusy(true);
     try {
-      const next = await taskApi.retry(taskId);
+      const next = await taskApi.retry(id);
       setTaskId(next.id);
       await refreshTasks();
     } catch (raw) {
@@ -455,8 +486,51 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
+  /** 失败原地重试：先过助手门控（网盘助手错误码），就绪后自动 retry。 */
+  const retryTask = async () => {
+    if (!taskId || busy) return;
+    if (entry && task?.error && HELPER_ERROR_CODES.has(task.error.code ?? '')) {
+      try {
+        const requirement = await sources.helperRequirements({ entryId: entry.id });
+        if (requirement.needsInstall === true && requirement.requiresHelper === true) {
+          gatedTaskRef.current.add(taskId);
+          openHelperGate(requirement.requirements, () => void doRetry(taskId));
+          return;
+        }
+      } catch (raw) {
+        reportFrom(raw);
+        return;
+      }
+    }
+    await doRetry(taskId);
+  };
+
+  // 任务运行中才因助手错误失败：自动弹门控，助手就绪后自动 retry（每任务只弹一次）。
+  useEffect(() => {
+    if (!task || task.state !== 'failed' || !task.error || !entry) return;
+    if (!HELPER_ERROR_CODES.has(task.error.code ?? '')) return;
+    if (gatedTaskRef.current.has(task.id)) return;
+    let alive = true;
+    void sources
+      .helperRequirements({ entryId: entry.id })
+      .then((requirement) => {
+        if (!alive) return;
+        if (requirement.needsInstall === true && requirement.requiresHelper === true) {
+          gatedTaskRef.current.add(task.id);
+          openHelperGate(requirement.requirements, () => void doRetry(task.id));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [task?.id, task?.state, task?.error?.code, entry?.id]);
+
   const active = task !== null && (task.state === 'queued' || task.state === 'running');
   const failed = task?.state === 'failed' || task?.state === 'cancelled';
+  // 上游已删包（404/410）重试不会成功：重试按钮必须消失，避免玩家无限撞同一面墙。
+  const deadFailure = task?.state === 'failed' && task.error?.code === 'LAUNCHER_SOURCE_GONE';
   const originLabel = !page
     ? ''
     : page.origin === 'bundled'
@@ -466,7 +540,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
         : copy.install.origin.cache;
   const sourceStatus = refreshing
     ? copy.install.refreshing
-    : page?.stale
+    : page?.stale && !refreshFailed
       ? copy.install.updating
       : '';
   const sourceMeta = page
@@ -775,7 +849,9 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                 {copy.actions.cancel}
               </button>
               <button
+                type="button"
                 className="button primary"
+                data-testid="install-start"
                 disabled={!entry || busy || dead}
                 onClick={() => void start()}
               >
@@ -839,9 +915,11 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                 {copy.install.background}
               </button>
             )}
-            {failed && (
+            {failed && !deadFailure && (
               <button
+                type="button"
                 className="button ghost"
+                data-testid="install-retry"
                 disabled={busy}
                 onClick={() => {
                   if (task?.intent) void retryTask();

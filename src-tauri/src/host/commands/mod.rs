@@ -191,42 +191,38 @@ fn owned_usage_by_file_id(root: &Path, base_files: &Path) -> Option<DiskUsageDto
     let mut rel_dirs: Vec<std::path::PathBuf> = vec![std::path::PathBuf::new()];
     rel_dirs.extend(walked.dirs);
 
-    let dir_results: Vec<Option<(u64, u64)>> =
-        crate::core::parallel::bulk_pool().install(|| {
-            rel_dirs
-                .par_iter()
-                .map(|rel| {
-                    let overlay_dir = overlay.join(rel);
-                    let entries =
-                        crate::platform::fs::dir_file_entries(&overlay_dir).ok()?;
-                    let base_dir = base_files.join(rel);
-                    let base_ids: HashSet<u64> =
-                        match crate::platform::fs::dir_file_entries(&base_dir) {
-                            Ok(base_entries) => base_entries.into_iter().map(|(_, id, _)| id).collect(),
-                            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                                HashSet::new()
-                            }
-                            Err(_) => return None,
-                        };
-                    let mut owned_files = 0u64;
-                    let mut owned_bytes = 0u64;
-                    for (name, id, size) in entries {
-                        if base_ids.contains(&id) {
-                            continue;
-                        }
-                        // 少数文件硬链接到基座之外（运行时字体/引擎缓存）：只对没被
-                        // 基座 FileId 过滤掉的候选补一次链接数检查，仍然不逐文件开句柄。
-                        let path = overlay_dir.join(&name);
-                        if crate::platform::fs::link_count(&path).unwrap_or(1) > 1 {
-                            continue;
-                        }
-                        owned_files += 1;
-                        owned_bytes = owned_bytes.saturating_add(size);
+    let dir_results: Vec<Option<(u64, u64)>> = crate::core::parallel::bulk_pool().install(|| {
+        rel_dirs
+            .par_iter()
+            .map(|rel| {
+                let overlay_dir = overlay.join(rel);
+                let entries = crate::platform::fs::dir_file_entries(&overlay_dir).ok()?;
+                let base_dir = base_files.join(rel);
+                let base_ids: HashSet<u64> = match crate::platform::fs::dir_file_entries(&base_dir)
+                {
+                    Ok(base_entries) => base_entries.into_iter().map(|(_, id, _)| id).collect(),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => HashSet::new(),
+                    Err(_) => return None,
+                };
+                let mut owned_files = 0u64;
+                let mut owned_bytes = 0u64;
+                for (name, id, size) in entries {
+                    if base_ids.contains(&id) {
+                        continue;
                     }
-                    Some((owned_bytes, owned_files))
-                })
-                .collect()
-        });
+                    // 少数文件硬链接到基座之外（运行时字体/引擎缓存）：只对没被
+                    // 基座 FileId 过滤掉的候选补一次链接数检查，仍然不逐文件开句柄。
+                    let path = overlay_dir.join(&name);
+                    if crate::platform::fs::link_count(&path).unwrap_or(1) > 1 {
+                        continue;
+                    }
+                    owned_files += 1;
+                    owned_bytes = owned_bytes.saturating_add(size);
+                }
+                Some((owned_bytes, owned_files))
+            })
+            .collect()
+    });
     for result in dir_results {
         let (dir_bytes, dir_files) = result?;
         bytes = bytes.saturating_add(dir_bytes);
@@ -250,8 +246,7 @@ fn owned_usage_by_link_count(root: &Path) -> DiskUsageDto {
     let files = AtomicU64::new(0);
     crate::core::parallel::bulk_pool().install(|| {
         candidates.par_iter().for_each(|file| {
-            if crate::platform::fs::link_count_of(&file.absolute, &file.metadata).unwrap_or(1) > 1
-            {
+            if crate::platform::fs::link_count_of(&file.absolute, &file.metadata).unwrap_or(1) > 1 {
                 return;
             }
             files.fetch_add(1, Ordering::Relaxed);
@@ -272,7 +267,7 @@ fn now() -> String {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 118] = [
+pub const COMMAND_NAMES: [&str; 120] = [
     "launcher_platform_caps",
     "launcher_game_probe",
     "launcher_game_define",
@@ -304,6 +299,7 @@ pub const COMMAND_NAMES: [&str; 118] = [
     "launcher_source_connect",
     "launcher_source_helpers_state",
     "launcher_source_helpers_download",
+    "launcher_source_helper_requirements",
     "launcher_changelog_sources",
     "launcher_changelog_entry",
     "launcher_instance_check_update",
@@ -350,6 +346,7 @@ pub const COMMAND_NAMES: [&str; 118] = [
     "launcher_log_export",
     "launcher_log_game",
     "launcher_koujou_list",
+    "launcher_koujou_install",
     "launcher_koujou_feedback_load",
     "launcher_koujou_feedback_set_tags",
     "launcher_koujou_feedback_submit_review",
@@ -421,7 +418,11 @@ mod tests {
         // 同一 inode 的硬链接：链接数 > 1，必须跳过。
         std::fs::hard_link(&shared, root.join("overlay").join("link.ERB")).unwrap();
         // 独占文件：链接数 = 1，必须计入。
-        std::fs::write(root.join("overlay").join("sav").join("a.sav"), b"y".repeat(50)).unwrap();
+        std::fs::write(
+            root.join("overlay").join("sav").join("a.sav"),
+            b"y".repeat(50),
+        )
+        .unwrap();
 
         let usage = owned_usage(&root);
         assert_eq!(usage.files, 1);
@@ -448,8 +449,11 @@ mod tests {
         std::fs::write(&cache_font, b"f".repeat(70)).unwrap();
         std::fs::hard_link(&cache_font, root.join("overlay").join("font").join("f.ttf")).unwrap();
 
-        std::fs::write(root.join("overlay").join("ERB").join("own.erb"), b"y".repeat(50))
-            .unwrap();
+        std::fs::write(
+            root.join("overlay").join("ERB").join("own.erb"),
+            b"y".repeat(50),
+        )
+        .unwrap();
 
         let usage = owned_usage_with_base(&root, Some(&base));
         assert_eq!(usage.files, 1);

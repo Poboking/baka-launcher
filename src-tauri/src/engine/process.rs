@@ -191,11 +191,10 @@ pub fn validate_argv(args: &[String]) -> LauncherResult<()> {
 pub fn validate_window_mode(mode: &str) -> LauncherResult<()> {
     match mode {
         "auto" | "hidden" => Ok(()),
-        other => Err(LauncherErrorDto::new(
-            ErrorCode::ExecutableInvalid,
-            "启动窗口模式无效",
-        )
-        .detail(format!("windowMode={other}（只支持 auto / hidden）"))),
+        other => Err(
+            LauncherErrorDto::new(ErrorCode::ExecutableInvalid, "启动窗口模式无效")
+                .detail(format!("windowMode={other}（只支持 auto / hidden）")),
+        ),
     }
 }
 
@@ -405,8 +404,8 @@ fn prepare_and_spawn(
     let game_root = instance.game_root(&host.layout)?;
     // 外部运行时（EraElectron）的 exe 不在游戏根里、实例也没登记 relativePath：
     // 跳过游戏根 exe 解析与信任重算，启动闸交给驱动的 prepare/probe。
-    let external_exe = instance.runtime.is_some()
-        && instance.executable.relative_path.trim().is_empty();
+    let external_exe =
+        instance.runtime.is_some() && instance.executable.relative_path.trim().is_empty();
     if !external_exe {
         let exe = resolve_executable(instance, &game_root)?;
         // 启动路径只做廉价的登记摘要比较（size），不读文件内容、不阻塞起进程：
@@ -436,10 +435,10 @@ fn prepare_and_spawn(
             // 驱动知道原因时用它给的稳定码（例如「机器上没有它要的运行库」），
             // 不知道就还是「启动程序无效」—— 不让驱动凭空发明错误面。
             let code = err.code.unwrap_or(ErrorCode::ExecutableInvalid);
-            let plan_error = LauncherErrorDto::new(code, err.message).detail(
-                err.detail
-                    .unwrap_or_else(|| format!("runtime={} instance={}", driver.id(), ctx.instance_id)),
-            );
+            let plan_error =
+                LauncherErrorDto::new(code, err.message).detail(err.detail.unwrap_or_else(|| {
+                    format!("runtime={} instance={}", driver.id(), ctx.instance_id)
+                }));
             // 玩家误删了单个关键文件（如 EraUma 的 ere/main.js、某个 ERB 清单项）时，
             // 驱动预检会先失败。仅对 overlay 实例、仅失败时跑一次定向漂移修复并重试；
             // 修复没有产生变化就不重试，避免循环与无意义写盘。
@@ -611,7 +610,10 @@ fn spawn(host: &LauncherHost, spec: &LaunchSpec, session_id: String) -> Launcher
 ///
 /// 只看目录存在性与是否为空，不扫整棵树，也不做哈希：启动路径不做全量校验。
 /// 只拿基座里确实存在的根做对照，可选目录（如 EraUma 的 res）缺失不误报。
-fn overlay_content_missing(layout: &paths::LauncherLayout, instance: &StoredInstance) -> Option<String> {
+fn overlay_content_missing(
+    layout: &paths::LauncherLayout,
+    instance: &StoredInstance,
+) -> Option<String> {
     if instance.isolation != "overlay" {
         return None;
     }
@@ -718,7 +720,9 @@ pub fn start_blocking(
     // overlay 目录被玩家误删、或被删空关键内容目录：在启动前从只读基座重建/恢复，
     // 而不是补一个只有引擎没有剧本的空壳后让游戏自己报错。
     if let Some(reason) = overlay_content_missing(&host.layout, &instance) {
-        eprintln!("[launcher] 实例运行目录异常（{reason}），启动前自动修复：instance={instance_id}");
+        eprintln!(
+            "[launcher] 实例运行目录异常（{reason}），启动前自动修复：instance={instance_id}"
+        );
         instance = super::rollback::repair_overlay_drift(host, instance_id)?;
     }
 

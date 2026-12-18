@@ -97,8 +97,7 @@ fn write_state(layout: &LauncherLayout, state: &WorkshopUpdatesStateDto) -> Laun
 
 /// 缓存是否仍在 TTL 内。`now_ms` 由调用方注入，判定不依赖真实时钟（测试可钉边界）。
 fn cache_is_fresh(checked_at: u64, now_ms: u128) -> bool {
-    now_ms >= u128::from(checked_at)
-        && now_ms - u128::from(checked_at) < u128::from(CHECK_TTL_MS)
+    now_ms >= u128::from(checked_at) && now_ms - u128::from(checked_at) < u128::from(CHECK_TTL_MS)
 }
 
 /// 要不要联网重查：`force` 跳过 TTL；无结论或结论过期才刷新。
@@ -177,7 +176,10 @@ fn classify_entry(layout: &LauncherLayout, entry: &LockPackageDto) -> WorkshopPa
 }
 
 /// 跨实例按包 id 合并：任一实例可更新就报可更新；否则已知最新优先于 unknown。
-fn merge_update(merged: &mut BTreeMap<String, WorkshopPackageUpdateDto>, dto: WorkshopPackageUpdateDto) {
+fn merge_update(
+    merged: &mut BTreeMap<String, WorkshopPackageUpdateDto>,
+    dto: WorkshopPackageUpdateDto,
+) {
     let rank = |status: &str| match status {
         STATUS_UPDATE_AVAILABLE => 3,
         STATUS_LATEST => 2,
@@ -192,7 +194,9 @@ fn merge_update(merged: &mut BTreeMap<String, WorkshopPackageUpdateDto>, dto: Wo
 }
 
 /// 遍历所有实例的内容锁，汇总全部已装包结论（只读本地锁与缓存索引，不联网）。
-pub(crate) fn collect_updates(layout: &LauncherLayout) -> LauncherResult<Vec<WorkshopPackageUpdateDto>> {
+pub(crate) fn collect_updates(
+    layout: &LauncherLayout,
+) -> LauncherResult<Vec<WorkshopPackageUpdateDto>> {
     let instances = store::load_all_instances(layout)?;
     let mut merged: BTreeMap<String, WorkshopPackageUpdateDto> = BTreeMap::new();
     for instance in &instances {
@@ -244,7 +248,12 @@ async fn refresh_source(layout: &LauncherLayout, source: &WorkshopSourceDto) -> 
     };
     // 先验签再解析再落缓存：与 `launcher_workshop_sync` 完全一致。
     let parsed = index::accept(layout, source, &bytes, &signature)?;
-    source::mark_synced(layout, &source.id, &crate::engine::iso_now(), parsed.packages.len())?;
+    source::mark_synced(
+        layout,
+        &source.id,
+        &crate::engine::iso_now(),
+        parsed.packages.len(),
+    )?;
     Ok(())
 }
 
@@ -321,7 +330,10 @@ pub(crate) async fn check_all(
         refreshable += 1;
         if let Err(err) = refresh_source(layout, &source).await {
             failures += 1;
-            eprintln!("[workshop-updates] 源 {source_id} 刷新失败：{}", err.message);
+            eprintln!(
+                "[workshop-updates] 源 {source_id} 刷新失败：{}",
+                err.message
+            );
         }
     }
 
@@ -364,7 +376,10 @@ mod tests {
         LauncherLayout::new(&dir)
     }
 
-    fn state_at(checked_at: u64, updates: Vec<WorkshopPackageUpdateDto>) -> WorkshopUpdatesStateDto {
+    fn state_at(
+        checked_at: u64,
+        updates: Vec<WorkshopPackageUpdateDto>,
+    ) -> WorkshopUpdatesStateDto {
         WorkshopUpdatesStateDto {
             schema_version: CHECK_SCHEMA_VERSION,
             checked_at,
@@ -408,7 +423,10 @@ mod tests {
 
         let kept = persist_failure(&layout, Some(&old), 999_999).unwrap();
         assert!(kept.stale, "失败必须标 stale");
-        assert_eq!(kept.checked_at, 123_456, "失败不推进 checkedAt，TTL 不被重置");
+        assert_eq!(
+            kept.checked_at, 123_456,
+            "失败不推进 checkedAt，TTL 不被重置"
+        );
         assert_eq!(kept.updates.len(), 1, "旧结论一条都不能丢");
         assert_eq!(kept.updates[0].status, STATUS_UPDATE_AVAILABLE);
 

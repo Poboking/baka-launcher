@@ -561,7 +561,13 @@ pub fn load_approvals(layout: &LauncherLayout) -> LauncherResult<Approvals> {
     let Some(raw) = read_json::<Value>(&path, "启动器批准表")? else {
         return Ok(Approvals::default());
     };
-    decode_migrated(raw, migrate_approvals, "启动器批准表", SCHEMA_VERSION, &path)
+    decode_migrated(
+        raw,
+        migrate_approvals,
+        "启动器批准表",
+        SCHEMA_VERSION,
+        &path,
+    )
 }
 
 fn save_approvals(layout: &LauncherLayout, approvals: &Approvals) -> LauncherResult<()> {

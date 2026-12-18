@@ -75,13 +75,16 @@ fn build_pack_as(path: &Path, id: &str, version: &str, load_order: i64, rel: &st
     let file = std::fs::File::create(path).expect("建包");
     let mut zip = zip::ZipWriter::new(file);
     let options = zip::write::SimpleFileOptions::default();
-    zip.start_file("baka.package.json", options).expect("清单条目");
+    zip.start_file("baka.package.json", options)
+        .expect("清单条目");
     zip.write_all(&bytes).expect("写清单");
-    zip.start_file("baka.package.sig", options).expect("签名条目");
+    zip.start_file("baka.package.sig", options)
+        .expect("签名条目");
     let signature = signing_key().sign(&bytes);
     zip.write_all(hex::encode(signature.to_bytes()).as_bytes())
         .expect("写签名");
-    zip.start_file(format!("erb/{rel}"), options).expect("载荷条目");
+    zip.start_file(format!("erb/{rel}"), options)
+        .expect("载荷条目");
     zip.write_all(payload.as_bytes()).expect("写载荷");
     zip.finish().expect("封包");
 }
@@ -89,20 +92,25 @@ fn build_pack_as(path: &Path, id: &str, version: &str, load_order: i64, rel: &st
 fn setup() -> Fixture {
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let unique = SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!(
-        "baka-workshop-e2e-{}-{unique}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("baka-workshop-e2e-{}-{unique}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("临时目录");
     let host = crate::engine::content_tests::test_host(&dir.join("app"));
 
     // 源：索引 + 签名 + 包
     let source_dir = dir.join("source");
     std::fs::create_dir_all(&source_dir).expect("源目录");
-    build_pack(&source_dir.join("packages").join(format!("{PACK_ID}-1.2.0.zip")));
-    let archive_bytes =
-        std::fs::read(source_dir.join("packages").join(format!("{PACK_ID}-1.2.0.zip")))
-            .expect("读包");
+    build_pack(
+        &source_dir
+            .join("packages")
+            .join(format!("{PACK_ID}-1.2.0.zip")),
+    );
+    let archive_bytes = std::fs::read(
+        source_dir
+            .join("packages")
+            .join(format!("{PACK_ID}-1.2.0.zip")),
+    )
+    .expect("读包");
     let archive_sha = crate::engine::trust::sha256_bytes(&archive_bytes);
     let index_bytes = serde_json::to_vec_pretty(&json!({
         "schemaVersion": 1,
@@ -137,10 +145,7 @@ const PAYLOAD_B: &str = "@SYSTEM_TITLE\nPRINTL 二\n";
 
 /// 两个包的源：A 正常，B 的索引 sha 故意写错（模拟"下完一半发现第二个坏了"）。
 fn setup_partial() -> Fixture {
-    let dir = std::env::temp_dir().join(format!(
-        "baka-workshop-partial-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("baka-workshop-partial-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("临时目录");
     let host = crate::engine::content_tests::test_host(&dir.join("app"));
@@ -219,8 +224,8 @@ fn signed_package_installs_into_overlay_and_writes_lock() {
         "2026-12-09T02:00:00Z",
     )
     .expect("加源");
-    let (bytes, signature) = index::read_dir_source(&fixture.source_dir.to_string_lossy())
-        .expect("读本地索引");
+    let (bytes, signature) =
+        index::read_dir_source(&fixture.source_dir.to_string_lossy()).expect("读本地索引");
     let source_dto = source::get(&layout, SOURCE_ID).expect("取源");
     let parsed = index::accept(&layout, &source_dto, &bytes, &signature).expect("索引过闸");
     assert_eq!(parsed.packages.len(), 1);
@@ -321,7 +326,11 @@ fn partial_failure_keeps_finished_packages_and_reports_them() {
 
     // 第一个包真的落盘了。
     assert!(
-        overlay.join("ERB").join("EXTRA").join("KOUJOU.ERB").exists(),
+        overlay
+            .join("ERB")
+            .join("EXTRA")
+            .join("KOUJOU.ERB")
+            .exists(),
         "先装好的包不该被半途失败抹掉"
     );
     // 锁只记装完的那个，第二个不许多出来。
@@ -405,7 +414,8 @@ fn deleted_source_recomputes_unknown_instead_of_keeping_stale_update() {
         "2026-12-09T02:00:00Z",
     )
     .expect("加源");
-    let (bytes, signature) = index::read_dir_source(&fixture.source_dir.to_string_lossy()).expect("读索引");
+    let (bytes, signature) =
+        index::read_dir_source(&fixture.source_dir.to_string_lossy()).expect("读索引");
     let source_dto = source::get(&layout, SOURCE_ID).expect("取源");
     index::accept(&layout, &source_dto, &bytes, &signature).expect("索引过闸");
 
@@ -452,8 +462,9 @@ fn deleted_source_recomputes_unknown_instead_of_keeping_stale_update() {
     // 玩家删除源（已装内容不受影响，锁里仍记着 sourceId）。
     source::remove(&layout, SOURCE_ID).expect("删源");
 
-    let state = tauri::async_runtime::block_on(super::updates_check::check_all(&layout, true, None))
-        .expect("删源后检查");
+    let state =
+        tauri::async_runtime::block_on(super::updates_check::check_all(&layout, true, None))
+            .expect("删源后检查");
     assert!(!state.stale, "删源重算成功，不该标 stale");
     assert_eq!(state.updates.len(), 1);
     assert_eq!(state.updates[0].package_id, PACK_ID);
@@ -468,5 +479,8 @@ fn deleted_source_recomputes_unknown_instead_of_keeping_stale_update() {
     let on_disk = super::updates_check::state(&layout)
         .expect("读盘")
         .expect("有结论");
-    assert_eq!(on_disk.updates[0].status, super::updates_check::STATUS_UNKNOWN);
+    assert_eq!(
+        on_disk.updates[0].status,
+        super::updates_check::STATUS_UNKNOWN
+    );
 }

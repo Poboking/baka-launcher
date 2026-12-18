@@ -68,7 +68,11 @@ fn downloads_dir(layout: &LauncherLayout, source_id: &str) -> LauncherResult<Pat
 }
 
 /// 单个包的本地件落点（`<source>/<id>-<version>.zip`；id/version 已过名字闸）。
-fn archive_path(layout: &LauncherLayout, source_id: &str, entry: &LockPackageDto) -> LauncherResult<PathBuf> {
+fn archive_path(
+    layout: &LauncherLayout,
+    source_id: &str,
+    entry: &LockPackageDto,
+) -> LauncherResult<PathBuf> {
     Ok(downloads_dir(layout, source_id)?.join(format!("{}-{}.zip", entry.id, entry.version)))
 }
 
@@ -91,14 +95,16 @@ fn installed_conflict(
     installed: &[LockPackageDto],
 ) -> Option<String> {
     for candidate in resolved {
-        let Some(entry) = super::search::find(index, &candidate.id, Some(&candidate.version)) else {
+        let Some(entry) = super::search::find(index, &candidate.id, Some(&candidate.version))
+        else {
             continue;
         };
         for conflict_id in &entry.conflicts {
-            if conflict_id != &candidate.id
-                && installed.iter().any(|p| &p.id == conflict_id)
-            {
-                return Some(format!("{} 与已安装的 {} 声明冲突", candidate.id, conflict_id));
+            if conflict_id != &candidate.id && installed.iter().any(|p| &p.id == conflict_id) {
+                return Some(format!(
+                    "{} 与已安装的 {} 声明冲突",
+                    candidate.id, conflict_id
+                ));
             }
         }
         for old in installed {
@@ -160,10 +166,7 @@ fn materialize_index_edges(
 ///
 /// 纯函数（源类型 + 索引年龄），所以它能被单测直接钉住，不需要起宿主、也不用造任务。
 /// `age == None` 表示盘上没有缓存索引——那是"还没同步过"，由调用方在前面就拒了。
-pub(crate) fn index_freshness(
-    kind: &str,
-    age: Option<Duration>,
-) -> Option<LauncherErrorDto> {
+pub(crate) fn index_freshness(kind: &str, age: Option<Duration>) -> Option<LauncherErrorDto> {
     if kind == "dir" {
         return None;
     }
@@ -250,18 +253,21 @@ pub(crate) fn enqueue_install(
         })
         .collect();
     if let Some(first) = mismatched.first() {
-        return Err(
-            LauncherErrorDto::new(ErrorCode::ContentConflict, "这个包不是给本实例的游戏用的")
-                .detail(format!(
-                    "{} 是 {} 的包，实例是 {}",
-                    first.id, first.game_id, game_id
-                )),
-        );
+        return Err(LauncherErrorDto::new(
+            ErrorCode::ContentConflict,
+            "这个包不是给本实例的游戏用的",
+        )
+        .detail(format!(
+            "{} 是 {} 的包，实例是 {}",
+            first.id, first.game_id, game_id
+        )));
     }
     let resolved = resolve::resolve(&index.packages, &package_ids)?;
 
     // 与盘上已装包的声明冲突也要在建任务前拒（解析器只看同批，见 installed_conflict）。
-    let installed_lock = resolve::read_lock(&host.layout, &instance_id).ok().flatten();
+    let installed_lock = resolve::read_lock(&host.layout, &instance_id)
+        .ok()
+        .flatten();
     let installed_packages = installed_lock
         .as_ref()
         .map(|lock| lock.packages.as_slice())
@@ -281,17 +287,21 @@ pub(crate) fn enqueue_install(
     let source_clone = source.clone();
     let instance_clone = instance_id.to_string();
     // 安装走 Install 闸（上限 1）：下载 + 解包 + 物化不与第二份安装抢盘。
-    match sched::submit(sched::Lane::Install, sched::Priority::UserVisible, move || {
-        run_install(
-            worker,
-            task_id,
-            source_clone,
-            index,
-            instance_clone,
-            resolved,
-            cancel,
-        )
-    }) {
+    match sched::submit(
+        sched::Lane::Install,
+        sched::Priority::UserVisible,
+        move || {
+            run_install(
+                worker,
+                task_id,
+                source_clone,
+                index,
+                instance_clone,
+                resolved,
+                cancel,
+            )
+        },
+    ) {
         Ok(()) => Ok(task),
         Err(err) => Ok(tasks::fail(host, task, err)),
     }
@@ -329,7 +339,10 @@ fn run_install(
     cancel: Arc<AtomicBool>,
 ) {
     let mut dto = {
-        let tasks = host.tasks.lock().unwrap_or_else(|poison| poison.into_inner());
+        let tasks = host
+            .tasks
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         match tasks.get(&task_id) {
             Some(slot) => slot.dto.clone(),
             None => return,
@@ -362,56 +375,49 @@ fn run_install(
         let step = format!("正在安装 {}（{}/{total}）", entry.id, index_at + 1);
         tasks::report_progress(&host, &mut dto, index_at as u64, total, &step);
 
-        let outcome = (|| -> LauncherResult<InstalledPackReportDto> {
-            let url = entry_with_url(&index.packages, entry)?;
-            let archive = obtain_with_url(&host, &source, entry, &url, &cancel)?;
-            // 验签要整包解一遍，是这一段里最费时的一步；进门先看一眼，别让"取消"
-            // 等它跑完。
-            if cancel.load(Ordering::SeqCst) {
-                return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消"));
-            }
-            let keys = super::source::keys_of(&host.layout, &source.id)?;
-            let verified =
-                verify::verify_package(&archive, &keys, PackageGate::default())?;
-            if verified.manifest.id != entry.id || verified.manifest.version != entry.version {
-                return Err(
-                    LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "包清单与索引不一致")
-                        .detail(format!(
-                            "索引 {}@{} / 清单 {}@{}",
-                            entry.id,
-                            entry.version,
-                            verified.manifest.id,
-                            verified.manifest.version
-                        )),
-                );
-            }
-            let plan = content::plan(
-                &host,
-                &instance_id,
-                &archive.to_string_lossy(),
-                None,
-            )?;
-            let applied = content::apply(&host, &plan.plan_id, None)?;
-            if applied.state != "succeeded" {
-                return Err(applied.error.unwrap_or_else(|| {
-                    internal("内容包应用未完成").detail(format!("task={}", applied.id))
-                }));
-            }
-            // 工坊索引的依赖/冲突边物化进已装内容清单：内容链路的卸载/启停守卫
-            // 与诊断只认 content/{id}/pack.json，工坊包也必须有这份快照。
-            if let Some(index_entry) =
-                super::search::find(&index.packages, &entry.id, Some(&entry.version))
-            {
-                materialize_index_edges(&host.layout, &instance_id, &entry.id, index_entry)?;
-            }
-            Ok(InstalledPackReportDto {
-                id: entry.id.clone(),
-                version: entry.version.clone(),
-                files: verified.entry_count,
-                bytes: verified.payload_bytes,
-                signer: verified.signer_id().to_string(),
-            })
-        })();
+        let outcome =
+            (|| -> LauncherResult<InstalledPackReportDto> {
+                let url = entry_with_url(&index.packages, entry)?;
+                let archive = obtain_with_url(&host, &source, entry, &url, &cancel)?;
+                // 验签要整包解一遍，是这一段里最费时的一步；进门先看一眼，别让"取消"
+                // 等它跑完。
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消"));
+                }
+                let keys = super::source::keys_of(&host.layout, &source.id)?;
+                let verified = verify::verify_package(&archive, &keys, PackageGate::default())?;
+                if verified.manifest.id != entry.id || verified.manifest.version != entry.version {
+                    return Err(LauncherErrorDto::new(
+                        ErrorCode::ArchiveInvalid,
+                        "包清单与索引不一致",
+                    )
+                    .detail(format!(
+                        "索引 {}@{} / 清单 {}@{}",
+                        entry.id, entry.version, verified.manifest.id, verified.manifest.version
+                    )));
+                }
+                let plan = content::plan(&host, &instance_id, &archive.to_string_lossy(), None)?;
+                let applied = content::apply(&host, &plan.plan_id, None)?;
+                if applied.state != "succeeded" {
+                    return Err(applied.error.unwrap_or_else(|| {
+                        internal("内容包应用未完成").detail(format!("task={}", applied.id))
+                    }));
+                }
+                // 工坊索引的依赖/冲突边物化进已装内容清单：内容链路的卸载/启停守卫
+                // 与诊断只认 content/{id}/pack.json，工坊包也必须有这份快照。
+                if let Some(index_entry) =
+                    super::search::find(&index.packages, &entry.id, Some(&entry.version))
+                {
+                    materialize_index_edges(&host.layout, &instance_id, &entry.id, index_entry)?;
+                }
+                Ok(InstalledPackReportDto {
+                    id: entry.id.clone(),
+                    version: entry.version.clone(),
+                    files: verified.entry_count,
+                    bytes: verified.payload_bytes,
+                    signer: verified.signer_id().to_string(),
+                })
+            })();
 
         match outcome {
             Ok(report) => {
@@ -445,12 +451,7 @@ fn run_install(
         }
     }
 
-    let lock_file = match commit_lock(
-        &host,
-        &instance_id,
-        &locked,
-        index.generated_at.as_deref(),
-    ) {
+    let lock_file = match commit_lock(&host, &instance_id, &locked, index.generated_at.as_deref()) {
         Ok(path) => path,
         Err(err) => {
             tasks::fail(&host, dto, err);
@@ -514,13 +515,15 @@ fn obtain_with_url(
             let workdir = super::git::workdir(layout, &source.id)?;
             let relative = paths::normalize_relative(url)?;
             let from = paths::resolve_relative(&workdir, &relative)?;
-            std::fs::copy(&from, &dest).map_err(|err| io_failure("复制 git 源工坊包", &from, &err))?;
+            std::fs::copy(&from, &dest)
+                .map_err(|err| io_failure("复制 git 源工坊包", &from, &err))?;
         }
         ("https", false) => {
-            return Err(
-                LauncherErrorDto::new(ErrorCode::SourceNotApproved, "远端源只接受 https 下载")
-                    .detail(url.to_string()),
+            return Err(LauncherErrorDto::new(
+                ErrorCode::SourceNotApproved,
+                "远端源只接受 https 下载",
             )
+            .detail(url.to_string()))
         }
         (other, _) => {
             return Err(
@@ -538,10 +541,12 @@ fn obtain_with_url(
     if !digest.sha256.eq_ignore_ascii_case(&entry.sha256) {
         let _ = std::fs::remove_file(&dest);
         return Err(
-            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "工坊包与索引哈希不符").detail(format!(
-                "{}：索引 {} / 实收 {}",
-                entry.id, entry.sha256, digest.sha256
-            )),
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "工坊包与索引哈希不符").detail(
+                format!(
+                    "{}：索引 {} / 实收 {}",
+                    entry.id, entry.sha256, digest.sha256
+                ),
+            ),
         );
     }
     Ok(dest)
@@ -689,7 +694,10 @@ mod tests {
         let resolved = vec![entry("w63-x", "1.0.0", 1)];
         let installed = vec![entry("w63-y", "1.0.0", 2)];
         let reason = installed_conflict(&index, &resolved, &installed).expect("已装冲突必须检出");
-        assert!(reason.contains("w63-y") && reason.contains("w63-x"), "{reason}");
+        assert!(
+            reason.contains("w63-y") && reason.contains("w63-x"),
+            "{reason}"
+        );
 
         // 同 id 升级（锁里是旧版自己）不算冲突。
         let resolved_upgrade = vec![entry("w63-x", "1.1.0", 1)];

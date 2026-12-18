@@ -303,13 +303,15 @@ pub fn save_manifest(
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
         .and_then(|value| value.get("sourceUrl").cloned());
-    let mut value = serde_json::to_value(manifest)
-        .map_err(|err| crate::core::error::internal("序列化运行时清单失败").detail(err.to_string()))?;
+    let mut value = serde_json::to_value(manifest).map_err(|err| {
+        crate::core::error::internal("序列化运行时清单失败").detail(err.to_string())
+    })?;
     if let (Some(source), Some(object)) = (existing_source, value.as_object_mut()) {
         object.insert("sourceUrl".to_string(), source);
     }
-    let bytes = serde_json::to_vec_pretty(&value)
-        .map_err(|err| crate::core::error::internal("序列化运行时清单失败").detail(err.to_string()))?;
+    let bytes = serde_json::to_vec_pretty(&value).map_err(|err| {
+        crate::core::error::internal("序列化运行时清单失败").detail(err.to_string())
+    })?;
     crate::engine::store::atomic_write(&path, &bytes)
 }
 
@@ -348,9 +350,8 @@ pub fn refresh_manifest(
         "运行时清单签名",
         cancel,
     ))?;
-    let signature_text = std::str::from_utf8(&signature_bytes).map_err(|_| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时清单签名不是文本")
-    })?;
+    let signature_text = std::str::from_utf8(&signature_bytes)
+        .map_err(|_| LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时清单签名不是文本"))?;
     let signature = signed::decode_signature(signature_text)?;
     signed::verify(keys, &manifest_bytes, signature, "运行时包清单")?;
     let manifest = parse_manifest(&manifest_bytes)?;
@@ -369,7 +370,7 @@ async fn fetch_remote_bytes(
 ) -> LauncherResult<Vec<u8>> {
     use futures_util::StreamExt;
     // 清单/签名都是小文件：独立 30s 超时，并在流式接收中响应取消，
-    // 不被 install client 的 600s 总超时拖住取消与失败反馈。
+    // 单次小请求显式设 30s 总时限，不被 install client 的流式读超时拖住失败反馈。
     let response = client
         .get(url)
         .timeout(std::time::Duration::from_secs(30))
@@ -460,7 +461,10 @@ fn read_refresh_state(layout: &LauncherLayout) -> RefreshState {
         }
         Ok(None) => RefreshState::default(),
         Err(err) => {
-            crate::blog!("[runtime-pack] 刷新状态读取失败，按空状态处理：{}", err.message);
+            crate::blog!(
+                "[runtime-pack] 刷新状态读取失败，按空状态处理：{}",
+                err.message
+            );
             RefreshState::default()
         }
     }
@@ -786,8 +790,11 @@ fn ensure_with(
             continue;
         }
         let client = client.as_ref().ok_or_else(|| {
-            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "准备游戏程序失败，检查网络后重试")
-                .detail("缺少下载客户端")
+            LauncherErrorDto::new(
+                ErrorCode::RuntimeMissing,
+                "准备游戏程序失败，检查网络后重试",
+            )
+            .detail("缺少下载客户端")
         })?;
         let base = offset;
         let this = |done: u64, got_total: u64| {
@@ -897,7 +904,10 @@ pub fn exe_needs_bundled_engine(path: &Path) -> bool {
         return true;
     }
     if image.clr_version.is_some() {
-        return engine_needs_replacing(Some(&image), crate::platform::dotnet::framework35_present());
+        return engine_needs_replacing(
+            Some(&image),
+            crate::platform::dotnet::framework35_present(),
+        );
     }
     // 框架依赖的 .NET 6+ apphost 缺共享运行时时同样弹框即退，内置 v24（CLR 4）可兜底。
     crate::platform::pe::needs_core_runtime(path)
@@ -982,10 +992,14 @@ fn inject_bundled(
         Ok(()) => return Ok(ENGINE_EXE.to_string()),
         Err(err) => err,
     };
-    Err(
-        LauncherErrorDto::new(ErrorCode::RuntimeMissing, "准备游戏程序失败，检查网络后重试")
-            .detail(format!("{}；内置兜底失败：{}", first_error.message, last_error.message)),
+    Err(LauncherErrorDto::new(
+        ErrorCode::RuntimeMissing,
+        "准备游戏程序失败，检查网络后重试",
     )
+    .detail(format!(
+        "{}；内置兜底失败：{}",
+        first_error.message, last_error.message
+    )))
 }
 
 fn write_bundled_engine_direct(root: &Path) -> LauncherResult<()> {
@@ -1071,9 +1085,8 @@ fn ensure_fonts(
         if file_intact(&dir, font) {
             continue;
         }
-        crate::platform::fs::remove_path_force(&dest).map_err(|err| {
-            crate::core::error::io_failure("清理损坏的字体文件", &dest, &err)
-        })?;
+        crate::platform::fs::remove_path_force(&dest)
+            .map_err(|err| crate::core::error::io_failure("清理损坏的字体文件", &dest, &err))?;
         tauri::async_runtime::block_on(crate::engine::download::download(
             &client,
             &font.url,
@@ -1215,7 +1228,9 @@ mod tests {
         seen: mpsc::Sender<()>,
     ) {
         for _ in 0..2 {
-            let Ok((mut socket, _)) = listener.accept() else { break };
+            let Ok((mut socket, _)) = listener.accept() else {
+                break;
+            };
             let mut buffer = [0u8; 2048];
             let read = socket.read(&mut buffer).unwrap_or(0);
             let request_line = String::from_utf8_lossy(&buffer[..read]);
@@ -1559,7 +1574,11 @@ mod tests {
         // 远端清单已指向 pack-v2，但新桶还没下载（手动刷新只拉清单的窗口）。
         save_manifest(
             &layout,
-            &manifest("pack-v2", b"new-engine-bytes", "http://127.0.0.1:1/Emuera.exe"),
+            &manifest(
+                "pack-v2",
+                b"new-engine-bytes",
+                "http://127.0.0.1:1/Emuera.exe",
+            ),
         )
         .unwrap();
 
@@ -1776,7 +1795,8 @@ mod tests {
                 let mut buf = [0u8; 4096];
                 let _ = socket.read(&mut buf);
                 // 声明 2 MiB 但不发 body：客户端预检即断，不进入流式累计。
-                let head = b"HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\nConnection: close\r\n\r\n";
+                let head =
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2097152\r\nConnection: close\r\n\r\n";
                 let _ = socket.write_all(head);
                 let _ = socket.flush();
                 let _ = socket.read(&mut buf); // 等客户端断开

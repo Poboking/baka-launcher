@@ -9,7 +9,9 @@ use serde_json::json;
 
 use super::content;
 use super::content_tests::{content_root_json, save_root_json, test_host, write_zip, TestDir};
-use super::saves::{self, RestoreOptionsDto, SaveBackupRequestDto, SaveExportRequestDto, SaveFileRefDto};
+use super::saves::{
+    self, RestoreOptionsDto, SaveBackupRequestDto, SaveExportRequestDto, SaveFileRefDto,
+};
 use super::store;
 use super::LauncherHost;
 use crate::core::error::ErrorCode;
@@ -94,7 +96,8 @@ fn save_list_paged_clamps_and_reports_total() {
     assert_eq!(over.entries.len(), 0);
     assert!(!over.has_more);
 
-    let clamped = saves::list_paged(&host, "inst-page", Some(0), Some(100_000)).expect("limit clamp");
+    let clamped =
+        saves::list_paged(&host, "inst-page", Some(0), Some(100_000)).expect("limit clamp");
     assert_eq!(clamped.limit, 1000);
     assert_eq!(clamped.entries.len(), 5);
     assert!(!clamped.has_more);
@@ -462,8 +465,13 @@ fn restore_and_import_work_when_current_save_dir_is_empty() {
         .to_string();
     std::fs::remove_file(root.join("slot1.bin")).expect("清空当前存档");
 
-    let restored = saves::restore(&host, "inst-empty", &backup_id, RestoreOptionsDto::default())
-        .expect("空存档目录也必须能恢复");
+    let restored = saves::restore(
+        &host,
+        "inst-empty",
+        &backup_id,
+        RestoreOptionsDto::default(),
+    )
+    .expect("空存档目录也必须能恢复");
     assert_eq!(restored.state, "succeeded");
     assert_eq!(std::fs::read(root.join("slot1.bin")).unwrap(), b"v1");
 
@@ -471,7 +479,10 @@ fn restore_and_import_work_when_current_save_dir_is_empty() {
     let archive = make_save_import(&dir, "empty-import.zip", &[("slot1.bin", b"imported")]);
     let plan = saves::plan_import(&host, "inst-empty", &archive.to_string_lossy())
         .expect("空存档目录也必须能导入");
-    assert!(plan.backup_id.is_empty(), "没有旧存档时不生成空的自动备份 id");
+    assert!(
+        plan.backup_id.is_empty(),
+        "没有旧存档时不生成空的自动备份 id"
+    );
     let task = saves::apply_import(&host, &plan.plan_id, None).expect("应用");
     assert_eq!(task.state, "succeeded");
     assert_eq!(std::fs::read(root.join("slot1.bin")).unwrap(), b"imported");

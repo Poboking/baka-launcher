@@ -23,24 +23,26 @@ pub mod download;
 pub mod execprobe;
 pub mod font_fallback;
 pub mod gc;
+pub mod http;
 pub mod install;
 pub mod instance;
 pub mod koujou;
 pub mod koujou_feedback;
+pub mod koujou_install;
 pub mod lease;
 pub mod logs;
-pub mod overlay;
 pub mod origin;
+pub mod overlay;
 pub mod paths;
 pub mod process;
 pub mod request;
 pub mod rollback;
 pub mod runtime;
 pub mod runtime_pack;
-pub mod source;
 pub mod saves;
 pub mod sched;
 pub(crate) mod signed;
+pub mod source;
 pub mod storage;
 pub mod store;
 pub mod tasks;
@@ -224,12 +226,7 @@ impl LauncherHost {
         games: Arc<dyn GameCatalog>,
         containment: Arc<dyn ContainmentFactory>,
     ) -> Arc<Self> {
-        Self::with_layout(
-            LauncherLayout::new(app_data_dir),
-            emit,
-            games,
-            containment,
-        )
+        Self::with_layout(LauncherLayout::new(app_data_dir), emit, games, containment)
     }
 
     pub fn with_layout(
@@ -267,7 +264,9 @@ impl LauncherHost {
 
     /// 本次进程启动时加载的前端资源版本；未登记（测试 / 老装配）时为 `None`。
     pub(crate) fn boot_assets_version(&self) -> Option<&str> {
-        self.boot_assets_version.get().and_then(|version| version.as_deref())
+        self.boot_assets_version
+            .get()
+            .and_then(|version| version.as_deref())
     }
 
     /// 启动时收口上次中断的「准备中」实例：没有任务线程能跨进程存活，状态必须落地。
@@ -443,4 +442,3 @@ impl LauncherHost {
         f(&self.layout)
     }
 }
-

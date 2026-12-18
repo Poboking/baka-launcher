@@ -169,7 +169,7 @@ pub fn manifest_cache_fresh(data: &UpdateStoreData, now_ms: u128) -> bool {
 /// - `active_version`（本进程下载中 / 上一轮中断可续传的版本）即使尚未验签入台账也保留，
 ///   避免删掉还能 Range 续传的半包目录；
 /// - 其余未登记目录视为旧版本归档，整目录回收；
-/// - 顶层孤儿 `*.part` 半包回收；
+/// - 顶层孤儿 `*.part` 半包及其断点信封（`.part.json` / `.part.origin` / `.part.sN`）回收；
 /// - 其它顶层文件（散落 exe 等）不列入，避免越界删除。
 ///
 /// 目录名再过一遍单段形状闸，杜绝路径逃逸；`read_dir` 失败按空清单处理（回收是尽力而为）。
@@ -191,17 +191,26 @@ pub fn plan_orphan_archive_cleanup(
             continue;
         };
         if file_type.is_dir() {
-            let registered = archived.contains_key(&name)
-                || active_version.is_some_and(|active| active == name);
+            let registered =
+                archived.contains_key(&name) || active_version.is_some_and(|active| active == name);
             if registered || !crate::engine::paths::valid_component(&name) {
                 continue;
             }
             targets.push(entry.path());
-        } else if file_type.is_file() && name.ends_with(".part") {
+        } else if file_type.is_file() && is_partial_download_artifact(&name) {
             targets.push(entry.path());
         }
     }
     targets
+}
+
+fn is_partial_download_artifact(name: &str) -> bool {
+    if name.ends_with(".part") || name.ends_with(".part.json") || name.ends_with(".part.origin") {
+        return true;
+    }
+    name.rsplit_once(".part.s").is_some_and(|(_, index)| {
+        !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+    })
 }
 
 /// 执行残留回收：按 [`plan_orphan_archive_cleanup`] 的清单逐项删除。
@@ -352,10 +361,17 @@ mod tests {
 
         // 即使内存是当前空态，save 也不得覆盖盘上的未来文件。
         let save_err = save(&layout, &UpdateStoreData::fresh()).expect_err("降级写回必须拒绝");
-        assert_eq!(save_err.code.as_str(), ErrorCode::SchemaUnsupported.as_str());
+        assert_eq!(
+            save_err.code.as_str(),
+            ErrorCode::SchemaUnsupported.as_str()
+        );
         let raw = std::fs::read_to_string(&file).unwrap();
         let doc: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        assert_eq!(doc["schemaVersion"], serde_json::json!(99), "未来文件原文必须保留");
+        assert_eq!(
+            doc["schemaVersion"],
+            serde_json::json!(99),
+            "未来文件原文必须保留"
+        );
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
@@ -382,7 +398,11 @@ mod tests {
         let layout = temp_layout("orphan");
         let updates = layout.updates_dir();
         std::fs::create_dir_all(updates.join("0.1.1")).unwrap();
-        std::fs::write(updates.join("0.1.1").join("setup.exe"), b"unsigned-residual").unwrap();
+        std::fs::write(
+            updates.join("0.1.1").join("setup.exe"),
+            b"unsigned-residual",
+        )
+        .unwrap();
         std::fs::create_dir_all(updates.join("0.2.0")).unwrap();
         std::fs::write(updates.join("0.2.0").join("setup.exe"), b"verified").unwrap();
         // 未验签入台账、但属于中断可续传的活动版本：必须保留，不能当残留删掉。
@@ -439,6 +459,39 @@ mod tests {
         assert!(updates.join("0.3.0").join("setup.exe").is_file());
         assert!(layout.update_state_file().is_file());
 
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    // 风险：只删顶层 `.part`，断点信封与分段文件成为永久垃圾；更糟的是版本目录重下时
+    // 残留分段复活坏包。顶层孤儿产物必须全部回收。
+    #[test]
+    fn reclaims_orphan_partial_metadata_and_segments() {
+        let layout = temp_layout("orphan-parts");
+        let updates = layout.updates_dir();
+        std::fs::create_dir_all(&updates).unwrap();
+        for name in [
+            "setup.part",
+            "setup.part.json",
+            "setup.part.origin",
+            "setup.part.s0",
+            "setup.part.s11",
+        ] {
+            std::fs::write(updates.join(name), b"x").unwrap();
+        }
+        // 非断点文件不能误删。
+        std::fs::write(updates.join("setup.part.keep"), b"keep").unwrap();
+        std::fs::write(updates.join("setup.part.sx"), b"keep").unwrap();
+
+        let archived = BTreeMap::new();
+        let removed = cleanup_orphan_archives(&layout, &archived, None);
+        assert_eq!(removed, 5);
+        assert!(!updates.join("setup.part").exists());
+        assert!(!updates.join("setup.part.json").exists());
+        assert!(!updates.join("setup.part.origin").exists());
+        assert!(!updates.join("setup.part.s0").exists());
+        assert!(!updates.join("setup.part.s11").exists());
+        assert!(updates.join("setup.part.keep").is_file());
+        assert!(updates.join("setup.part.sx").is_file());
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }

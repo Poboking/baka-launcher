@@ -62,11 +62,17 @@ pub async fn launcher_catalog_install(
         blog!(
             "[catalog] 开发版安装：{} branch={} sha={:?}",
             entry.id,
-            entry.dev.as_ref().map(|dev| dev.branch.as_str()).unwrap_or("-"),
+            entry
+                .dev
+                .as_ref()
+                .map(|dev| dev.branch.as_str())
+                .unwrap_or("-"),
             entry.dev.as_ref().and_then(|dev| dev.head_sha.clone())
         );
     }
-    Ok(tasks::enqueue_install(&host, entry, request, profile, channel))
+    Ok(tasks::enqueue_install(
+        &host, entry, request, profile, channel,
+    ))
 }
 
 /// `launcher_changelog_entry`：一页仓库更新汇报（首发只有蛇版）。
@@ -87,22 +93,24 @@ pub async fn launcher_changelog_entry(
         .and_then(|page| page.entries.iter().find(|entry| entry.id == entry_id))
         .map(|entry| entry.name.clone());
     let installed = match instance_id.as_deref() {
-        Some(id) => block("launcher_changelog_entry", {
-            let layout = host.layout.clone();
-            let id = id.to_string();
-            move || {
-                let instance = store::load_instance(&layout, &id)?;
-                let dir = layout.instance_root(&instance.id)?;
-                Ok(origin::read_checked(&dir)?.and_then(|origin| {
-                    let sha = origin::sha_of_parts(&origin.parts)?;
-                    Some(crate::engine::changelog::Installed {
-                        sha,
-                        channel: origin::channel_of(&origin).to_string(),
-                    })
-                }))
-            }
-        })
-        .await?,
+        Some(id) => {
+            block("launcher_changelog_entry", {
+                let layout = host.layout.clone();
+                let id = id.to_string();
+                move || {
+                    let instance = store::load_instance(&layout, &id)?;
+                    let dir = layout.instance_root(&instance.id)?;
+                    Ok(origin::read_checked(&dir)?.and_then(|origin| {
+                        let sha = origin::sha_of_parts(&origin.parts)?;
+                        Some(crate::engine::changelog::Installed {
+                            sha,
+                            channel: origin::channel_of(&origin).to_string(),
+                        })
+                    }))
+                }
+            })
+            .await?
+        }
         None => None,
     };
     crate::engine::changelog::report(
@@ -205,11 +213,20 @@ pub async fn launcher_instance_check_update(
 ///
 /// 旧任务留着：任务中心要能看出「这条失败过一次，我又重来了一遍」。
 #[tauri::command]
-pub async fn launcher_task_retry(
-    state: HostState<'_>,
-    task_id: String,
-) -> LauncherResult<TaskDto> {
+pub async fn launcher_task_retry(state: HostState<'_>, task_id: String) -> LauncherResult<TaskDto> {
     let host = state.inner().clone();
+    if let Some((instance_id, intent)) = tasks::retry_koujou_intent(&host, &task_id)? {
+        let host_worker = host.clone();
+        return block("launcher_task_retry", move || {
+            crate::engine::koujou_install::enqueue_koujou_install(
+                &host_worker,
+                &instance_id,
+                &intent.resource_id,
+                &intent.link_indices,
+            )
+        })
+        .await;
+    }
     let intent = tasks::retry_intent(&host, &task_id)?;
     if intent.kind != "catalogInstall" {
         return Err(internal(format!("不认识的安装意图：{}", intent.kind)));

@@ -38,9 +38,7 @@ mod imp {
         HGDIOBJ, SRCCOPY,
     };
     // `PrintWindow` 在 windows-sys 里被归到 Storage::Xps（它原本是 XPS 打印路径的 API）。
-    use windows_sys::Win32::Graphics::Dwm::{
-        DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS,
-    };
+    use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows_sys::Win32::Storage::Xps::PrintWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect};
 
@@ -121,9 +119,7 @@ mod imp {
     /// 高缩放比之后窗口会有一部分落在屏幕外，底部操作条永远看不见。夹窗口要用这一块。
     pub fn work_area() -> Option<PhysRect> {
         use windows_sys::Win32::Foundation::RECT;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SystemParametersInfoW, SPI_GETWORKAREA,
-        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
         let mut rect = RECT::default();
         // SAFETY: rect 是本栈上的可写结构；SPI_GETWORKAREA 只写这一个出参。
         let ok = unsafe {
@@ -277,7 +273,14 @@ mod imp {
                 spans[0] = started.elapsed().as_millis();
                 pixels = read_pixels(memory, bitmap, full_w, full_h)
                     .and_then(|px| {
-                        crop_visible(&px, full_w as usize, full_h as usize, inset_x, inset_y, crop_to)
+                        crop_visible(
+                            &px,
+                            full_w as usize,
+                            full_h as usize,
+                            inset_x,
+                            inset_y,
+                            crop_to,
+                        )
                     })
                     .filter(|px| !is_blank(px));
                 spans[1] = started.elapsed().as_millis() - spans[0];
@@ -436,10 +439,19 @@ mod imp {
         #[test]
         fn crop_visible_rejects_out_of_bounds_instead_of_clamping() {
             let full = vec![0xFF00_0000; 4 * 4];
-            assert!(crop_visible(&full, 4, 4, 3, 0, (2, 2)).is_none(), "右边越界");
-            assert!(crop_visible(&full, 4, 4, 0, 3, (2, 2)).is_none(), "下边越界");
+            assert!(
+                crop_visible(&full, 4, 4, 3, 0, (2, 2)).is_none(),
+                "右边越界"
+            );
+            assert!(
+                crop_visible(&full, 4, 4, 0, 3, (2, 2)).is_none(),
+                "下边越界"
+            );
             assert!(crop_visible(&full, 4, 4, 0, 0, (0, 2)).is_none(), "零宽");
-            assert!(crop_visible(&full[..3], 4, 4, 0, 0, (2, 2)).is_none(), "像素数不足");
+            assert!(
+                crop_visible(&full[..3], 4, 4, 0, 0, (2, 2)).is_none(),
+                "像素数不足"
+            );
         }
 
         /// 风险：通道顺序弄反不会 panic、也不会让任何断言失败 —— 只会让整段

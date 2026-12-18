@@ -45,14 +45,89 @@ pub async fn launcher_source_helpers_state(
     Ok(source::helper_download_states(&host.layout))
 }
 
-/// 确保两个官方助手就位：缺失/失败的在后台线程下载安装，立即返回快照。
+/// 确保官方助手就位：`helperId` 指定单个助手时只处理它，缺省处理全部；缺失/失败的在后台线程下载安装。
 ///
 /// 不阻塞 IPC，也不需要对话框配合；进度走 `baka:helper-download` 事件。
 #[tauri::command]
 pub async fn launcher_source_helpers_download(
     state: HostState<'_>,
+    helper_id: Option<String>,
 ) -> LauncherResult<Vec<HelperDownloadDto>> {
     let host = state.inner().clone();
     let emit = host.emit_handle();
-    source::start_helper_downloads(&host.layout, emit)
+    source::start_helper_downloads(&host.layout, emit, helper_id.as_deref())
+}
+
+/// 安装前的助手门控：只按来源能力判断是否需要助手（直链恒不弹），并给出待下载/待更新清单。
+///
+/// 只接受 `entryId` 或口上 `resourceId + linkIndices`，不接收任意 URL。
+#[tauri::command]
+pub async fn launcher_source_helper_requirements(
+    state: HostState<'_>,
+    request: source::HelperRequirementRequest,
+) -> LauncherResult<source::HelperRequirementsDto> {
+    let host = state.inner().clone();
+    if let Some(entry_id) = request.entry_id.clone() {
+        crate::engine::catalog::ensure_root(&host.layout)?;
+        let page = crate::engine::catalog::page(&host.layout, false).await?;
+        let entry = crate::engine::catalog::entry_of(&page, &entry_id)?;
+        let layout = host.layout.clone();
+        return block("launcher_source_helper_requirements", move || {
+            source::helper_requirements_for_entry(&layout, &entry)
+        })
+        .await;
+    }
+    if let Some(resource_id) = request.resource_id.clone() {
+        let link_indices = request.link_indices.clone();
+        let layout = host.layout.clone();
+        return block("launcher_source_helper_requirements", move || {
+            let catalog = crate::engine::koujou_install::catalog_for_install(&layout)?;
+            let resource = crate::engine::koujou_install::find_resource(&catalog, &resource_id)?;
+            let indices = match link_indices {
+                Some(list) => {
+                    crate::engine::koujou_install::normalize_link_indices(resource, &list)?
+                }
+                None => (0..resource.links.len()).collect(),
+            };
+            if indices.is_empty() {
+                return Ok(source::HelperRequirementsDto {
+                    requires_helper: false,
+                    needs_install: false,
+                    requirements: Vec::new(),
+                });
+            }
+            let mut first_error = None;
+            let mut sources = Vec::new();
+            for index in &indices {
+                match crate::engine::koujou_install::source_for_link(
+                    &resource.id,
+                    *index,
+                    &resource.links[*index],
+                ) {
+                    Ok(mapped) => sources.push(mapped),
+                    Err(err) => {
+                        if first_error.is_none() {
+                            first_error = Some(err);
+                        }
+                    }
+                }
+            }
+            if sources.is_empty() {
+                if let Some(err) = first_error {
+                    return Err(err);
+                }
+                return Ok(source::HelperRequirementsDto {
+                    requires_helper: false,
+                    needs_install: false,
+                    requirements: Vec::new(),
+                });
+            }
+            source::helper_requirements_for_sources(&layout, &sources)
+        })
+        .await;
+    }
+    Err(crate::core::error::LauncherErrorDto::new(
+        crate::core::error::ErrorCode::SourceLinkInvalid,
+        "缺少安装来源",
+    ))
 }

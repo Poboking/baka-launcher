@@ -77,13 +77,12 @@ impl EraElectronDriver {
     /// overlay 布局下 `game_root` 本身就叫 `overlay`（`instances/<id>/overlay`），
     /// 父目录才是实例根；判据认错层级会把 userData 落进 overlay 里。
     fn user_data_dir(&self, ctx: &PrepareContext) -> PathBuf {
-        let in_overlay = ctx
-            .game_root
-            .file_name()
-            .and_then(|name| name.to_str())
-            == Some("overlay");
+        let in_overlay =
+            ctx.game_root.file_name().and_then(|name| name.to_str()) == Some("overlay");
         match (in_overlay, ctx.game_root.parent()) {
-            (true, Some(instance_root)) => instance_root.join("compiled").join("era-electron-userdata"),
+            (true, Some(instance_root)) => {
+                instance_root.join("compiled").join("era-electron-userdata")
+            }
             _ => ctx.game_root.join(".era-electron-userdata"),
         }
     }
@@ -110,8 +109,7 @@ fn ensure_user_data(user_data: &std::path::Path) -> Result<(), String> {
                 serde_json::from_slice::<serde_json::Value>(&bytes)
             {
                 let game_off = map.get("update-game").and_then(|v| v.as_bool()) == Some(false);
-                let engine_off =
-                    map.get("update-engine").and_then(|v| v.as_bool()) == Some(false);
+                let engine_off = map.get("update-engine").and_then(|v| v.as_bool()) == Some(false);
                 if game_off && engine_off {
                     valid = true;
                 } else {
@@ -123,8 +121,8 @@ fn ensure_user_data(user_data: &std::path::Path) -> Result<(), String> {
         }
     }
     if !valid {
-        let bytes = rewritten
-            .unwrap_or_else(|| br#"{"update-game":false,"update-engine":false}"#.to_vec());
+        let bytes =
+            rewritten.unwrap_or_else(|| br#"{"update-game":false,"update-engine":false}"#.to_vec());
         crate::platform::fs::remove_path_force(&config)
             .map_err(|err| format!("清理损坏的配置文件失败：{err}"))?;
         std::fs::write(&config, &bytes).map_err(|err| format!("{err}"))?;
@@ -184,17 +182,14 @@ impl RuntimeDriver for EraElectronDriver {
         }
         let user_data = self.user_data_dir(ctx);
         ensure_user_data(&user_data).map_err(|detail| {
-            PrepareError::new("无法准备游戏数据目录").detail(format!(
-                "{}：{detail}",
-                user_data.display()
-            ))
+            PrepareError::new("无法准备游戏数据目录")
+                .detail(format!("{}：{detail}", user_data.display()))
         })?;
         // 存档根（overlay/game/sav）在官方游戏包里不存在，引擎首次存档直接写文件；
         // 提前在实例写域里建好，确保存档一定落在隔离区内。
         for root in &ctx.save_roots {
             std::fs::create_dir_all(root).map_err(|err| {
-                PrepareError::new("无法准备存档目录")
-                    .detail(format!("{}：{err}", root.display()))
+                PrepareError::new("无法准备存档目录").detail(format!("{}：{err}", root.display()))
             })?;
         }
         // 隔离后的 store 里关闭游戏内更新器（默认 true 会写游戏根并触发 era:// 联网）。
@@ -251,14 +246,12 @@ impl RuntimeDriver for EraElectronPinnedMissingDriver {
     }
 
     fn prepare(&self, _ctx: &PrepareContext) -> Result<LaunchSpec, PrepareError> {
-        Err(
-            PrepareError::new("运行环境版本不匹配")
-                .detail(format!(
-                    "EraUma 需要 {RUNTIME_ID} {ENGINE_PIN}，本机只有：{}",
-                    self.found.join("、")
-                ))
-                .code(ErrorCode::RuntimeMissing),
-        )
+        Err(PrepareError::new("运行环境版本不匹配")
+            .detail(format!(
+                "EraUma 需要 {RUNTIME_ID} {ENGINE_PIN}，本机只有：{}",
+                self.found.join("、")
+            ))
+            .code(ErrorCode::RuntimeMissing))
     }
 }
 
@@ -437,7 +430,11 @@ mod tests {
         let game_root = dir.join("instances").join("inst-1").join("overlay");
         std::fs::create_dir_all(game_root.join("game").join("ere")).unwrap();
         std::fs::create_dir_all(game_root.join("game").join("csv")).unwrap();
-        std::fs::write(game_root.join("game").join("ere").join("main.js"), b"// main").unwrap();
+        std::fs::write(
+            game_root.join("game").join("ere").join("main.js"),
+            b"// main",
+        )
+        .unwrap();
         std::fs::write(
             game_root.join("game").join("ere").join("era-electron.js"),
             b"// sdk",
@@ -464,7 +461,10 @@ mod tests {
             .join("inst-1")
             .join("compiled")
             .join("era-electron-userdata");
-        assert_eq!(spec.args[0], format!("--user-data-dir={}", user_data.display()));
+        assert_eq!(
+            spec.args[0],
+            format!("--user-data-dir={}", user_data.display())
+        );
         assert!(user_data.join("config.json").is_file());
         assert!(!game_root.join(".era-electron-userdata").exists());
         let _ = std::fs::remove_dir_all(&dir);

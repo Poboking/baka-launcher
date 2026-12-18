@@ -14,9 +14,7 @@ fn dependents_of(packs: &[InstalledPack], target_id: &str, enabled_only: bool) -
     packs
         .iter()
         .filter(|p| p.pack_id != target_id)
-        .filter(|p| {
-            !enabled_only || p.state.as_ref().map(|s| s.enabled).unwrap_or(false)
-        })
+        .filter(|p| !enabled_only || p.state.as_ref().map(|s| s.enabled).unwrap_or(false))
         .filter(|p| {
             p.manifest
                 .as_ref()

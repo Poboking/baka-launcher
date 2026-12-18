@@ -100,10 +100,7 @@ fn walk_inner<'a>(
                             if shared.active.load(Ordering::SeqCst) == 0 {
                                 return (files, dirs);
                             }
-                            queue = shared
-                                .cond
-                                .wait(queue)
-                                .unwrap_or_else(|e| e.into_inner());
+                            queue = shared.cond.wait(queue).unwrap_or_else(|e| e.into_inner());
                         }
                     };
 
@@ -244,10 +241,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let dir = std::env::temp_dir().join(format!(
-            "baka-walk-{tag}-{nanos}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("baka-walk-{tag}-{nanos}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -285,8 +280,7 @@ mod tests {
         );
         assert_eq!(all.skipped, 0);
 
-        let pruned =
-            walk_tree_strict(&root, &|_, rel| rel == Path::new("skip")).expect("严格遍历");
+        let pruned = walk_tree_strict(&root, &|_, rel| rel == Path::new("skip")).expect("严格遍历");
         let mut names: Vec<String> = pruned
             .files
             .iter()

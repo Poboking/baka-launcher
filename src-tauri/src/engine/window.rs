@@ -38,10 +38,8 @@ pub fn parse_mode(raw: &str) -> LauncherResult<WindowMode> {
     match raw {
         "adaptive" => Ok(WindowMode::Adaptive),
         "fullscreen" => Ok(WindowMode::Fullscreen),
-        other => Err(
-            LauncherErrorDto::new(ErrorCode::Internal, "未知的窗口模式")
-                .detail(format!("mode={other}")),
-        ),
+        other => Err(LauncherErrorDto::new(ErrorCode::Internal, "未知的窗口模式")
+            .detail(format!("mode={other}"))),
     }
 }
 
@@ -155,8 +153,11 @@ fn apply_era_electron(
     let Some(mut value) = read_era_electron_config(&path) else {
         let detail = path.display().to_string();
         return Err(if path.exists() {
-            LauncherErrorDto::new(ErrorCode::ContentBroken, "窗口配置文件无法解析，无法调整窗口设置")
-                .detail(detail)
+            LauncherErrorDto::new(
+                ErrorCode::ContentBroken,
+                "窗口配置文件无法解析，无法调整窗口设置",
+            )
+            .detail(detail)
         } else {
             LauncherErrorDto::new(
                 ErrorCode::InstanceNotReady,
@@ -203,14 +204,12 @@ fn apply_era_electron(
             window.insert("autoMax".to_string(), Value::Bool(true));
         }
         WindowMode::Custom => {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::Internal,
-                "未知的窗口模式",
-            ));
+            return Err(LauncherErrorDto::new(ErrorCode::Internal, "未知的窗口模式"));
         }
     }
-    let bytes = serde_json::to_vec_pretty(&value)
-        .map_err(|err| LauncherErrorDto::new(ErrorCode::Internal, "窗口配置写入失败").detail(err.to_string()))?;
+    let bytes = serde_json::to_vec_pretty(&value).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::Internal, "窗口配置写入失败").detail(err.to_string())
+    })?;
     super::store::atomic_write(&path, &bytes)
 }
 
@@ -254,14 +253,29 @@ mod tests {
             "\u{feff}{\"system\":{\"foo\":1},\"window\":{\"width\":800,\"height\":600,\"autoMax\":false,\"fontFamily\":\"EraMono SC\"},\"x\":true}",
         )
         .unwrap();
-        let work = Some(WindowSize { width: 1600, height: 900 });
+        let work = Some(WindowSize {
+            width: 1600,
+            height: 900,
+        });
 
         let before = report(&root, Some("era-electron"), &[], work, 1.0);
         assert_eq!(before.engine, DisplayEngine::EraElectron);
         assert!(before.config_present);
-        assert_eq!(before.window, Some(WindowSize { width: 800, height: 600 }));
+        assert_eq!(
+            before.window,
+            Some(WindowSize {
+                width: 800,
+                height: 600
+            })
+        );
         assert_eq!(before.window_mode, WindowMode::Custom);
-        assert_eq!(before.adaptive_window, Some(WindowSize { width: 1552, height: 852 }));
+        assert_eq!(
+            before.adaptive_window,
+            Some(WindowSize {
+                width: 1552,
+                height: 852
+            })
+        );
 
         apply(&root, Some("era-electron"), WindowMode::Adaptive, work, 1.0).unwrap();
         let value: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
@@ -276,10 +290,23 @@ mod tests {
             WindowMode::Adaptive
         );
 
-        apply(&root, Some("era-electron"), WindowMode::Fullscreen, work, 1.0).unwrap();
+        apply(
+            &root,
+            Some("era-electron"),
+            WindowMode::Fullscreen,
+            work,
+            1.0,
+        )
+        .unwrap();
         let after = report(&root, Some("era-electron"), &[], work, 1.0);
         assert_eq!(after.window_mode, WindowMode::Fullscreen);
-        assert_eq!(after.window, Some(WindowSize { width: 1552, height: 852 }));
+        assert_eq!(
+            after.window,
+            Some(WindowSize {
+                width: 1552,
+                height: 852
+            })
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -296,7 +323,10 @@ mod tests {
             &root,
             Some("era-electron"),
             WindowMode::Fullscreen,
-            Some(WindowSize { width: 1600, height: 900 }),
+            Some(WindowSize {
+                width: 1600,
+                height: 900,
+            }),
             1.0,
         )
         .expect_err("没有配置不能写");

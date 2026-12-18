@@ -266,15 +266,21 @@ impl<'a> Graph<'a> {
         }
         for versions in by_id.values_mut() {
             // 高版本优先：同一个 id 先在最新版上试，失败再往下降。
-            versions.sort_by(|a, b| match (Version::parse(&b.version), Version::parse(&a.version)) {
-                (Some(left), Some(right)) => left.cmp(&right),
-                _ => a.version.cmp(&b.version).reverse(),
+            versions.sort_by(|a, b| {
+                match (Version::parse(&b.version), Version::parse(&a.version)) {
+                    (Some(left), Some(right)) => left.cmp(&right),
+                    _ => a.version.cmp(&b.version).reverse(),
+                }
             });
         }
         Self { by_id }
     }
 
-    fn conflicts(&self, candidate: &IndexPackageDto, selected: &BTreeMap<&str, &'a IndexPackageDto>) -> Option<String> {
+    fn conflicts(
+        &self,
+        candidate: &IndexPackageDto,
+        selected: &BTreeMap<&str, &'a IndexPackageDto>,
+    ) -> Option<String> {
         for other in selected.values() {
             if candidate.conflicts.iter().any(|id| id == &other.id) {
                 return Some(format!("{} 与 {} 声明冲突", candidate.id, other.id));
@@ -311,10 +317,17 @@ pub(crate) fn resolve(
     let mut nodes = 0usize;
     // 当前展开栈：栈内 id 再次被要求就是依赖环（A↔B 这类互依），必须在建任务前拒。
     let mut stack = Vec::new();
-    if !solve(&graph, &mut selected, &pending, &mut nodes, &mut problem, &mut stack) {
-        return Err(problem.unwrap_or_else(|| {
-            fail("依赖无法满足", "解析器没有找到可行组合".to_string())
-        }));
+    if !solve(
+        &graph,
+        &mut selected,
+        &pending,
+        &mut nodes,
+        &mut problem,
+        &mut stack,
+    ) {
+        return Err(
+            problem.unwrap_or_else(|| fail("依赖无法满足", "解析器没有找到可行组合".to_string()))
+        );
     }
 
     let mut packages: Vec<LockPackageDto> = selected
@@ -376,11 +389,7 @@ fn solve<'a>(
         problem.get_or_insert_with(|| {
             fail(
                 "依赖版本不满足",
-                format!(
-                    "{from} 要 {id} {}，已选 {}",
-                    req.raw(),
-                    chosen.version
-                ),
+                format!("{from} 要 {id} {}，已选 {}", req.raw(), chosen.version),
             )
         });
         return false;
@@ -388,7 +397,10 @@ fn solve<'a>(
 
     let Some(versions) = graph.by_id.get(id.as_str()) else {
         problem.get_or_insert_with(|| {
-            fail("缺少依赖", format!("{from} 要 {id} {}，索引里没有这个包", req.raw()))
+            fail(
+                "缺少依赖",
+                format!("{from} 要 {id} {}，索引里没有这个包", req.raw()),
+            )
         });
         return false;
     };
@@ -408,9 +420,7 @@ fn solve<'a>(
         }
         // 循环依赖：候选的依赖里绕回自己，直接跳过这一版（不是全局失败）。
         if candidate.requires.iter().any(|need| need.id == *id) {
-            problem.get_or_insert_with(|| {
-                fail("循环依赖", format!("{} 依赖自己", candidate.id))
-            });
+            problem.get_or_insert_with(|| fail("循环依赖", format!("{} 依赖自己", candidate.id)));
             continue;
         }
         selected.insert(candidate.id.as_str(), candidate);
@@ -498,7 +508,10 @@ mod tests {
         ];
         let picked = resolve(&index, &["voices".to_string()]).expect("可解析");
         let core = picked.iter().find(|p| p.id == "core").expect("带上 core");
-        assert_eq!(core.version, "1.4.2", "2.0.0 不满足 ^1.2，1.4.2 是最高可行版");
+        assert_eq!(
+            core.version, "1.4.2",
+            "2.0.0 不满足 ^1.2，1.4.2 是最高可行版"
+        );
         assert_eq!(picked.last().unwrap().id, "voices", "loadOrder 大的在后");
     }
 
@@ -562,10 +575,18 @@ mod tests {
         let beta = Version::parse("1.0.0-beta").unwrap();
         let stable = Version::parse("1.0.0").unwrap();
         assert!(beta < stable);
-        assert!(VersionReq::parse("~1.0.0").unwrap().matches(&Version::parse("1.0.9").unwrap()));
-        assert!(!VersionReq::parse("~1.0.0").unwrap().matches(&Version::parse("1.1.0").unwrap()));
-        assert!(VersionReq::parse(">=1.0,<2").unwrap().matches(&Version::parse("1.9.9").unwrap()));
-        assert!(!VersionReq::parse(">=1.0,<2").unwrap().matches(&Version::parse("2.0.0").unwrap()));
+        assert!(VersionReq::parse("~1.0.0")
+            .unwrap()
+            .matches(&Version::parse("1.0.9").unwrap()));
+        assert!(!VersionReq::parse("~1.0.0")
+            .unwrap()
+            .matches(&Version::parse("1.1.0").unwrap()));
+        assert!(VersionReq::parse(">=1.0,<2")
+            .unwrap()
+            .matches(&Version::parse("1.9.9").unwrap()));
+        assert!(!VersionReq::parse(">=1.0,<2")
+            .unwrap()
+            .matches(&Version::parse("2.0.0").unwrap()));
         assert!(VersionReq::parse("").unwrap().matches(&beta));
     }
 }

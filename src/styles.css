@@ -369,8 +369,6 @@ body {
    整条是拖动柄，双击由宿主最大化；右侧窗口按钮贴着右边缘，各 32 见方。 */
 .topbar {
   position: relative;
-  /* 滚动时那条硬投影要压在内容之上，不能钻到卡片底下。 */
-  z-index: 2;
   display: flex;
   align-items: center;
   gap: var(--space-4);
@@ -380,22 +378,11 @@ body {
      窗口不够宽时它退化成 28，与舞台的 gutter 一致，所以窄屏也对齐。 */
   padding: 0 0 0 max(var(--space-14), calc((100% - var(--page-max)) / 2));
   border-bottom: 1px solid var(--color-border);
-  /* 静息态透明：窗口那圈 1px 内描边（.shell 的 inset shadow）要能透到顶栏这一行。
-     滚动时才给底色——内容正从底下穿过，透出去就花了。 */
+  /* 透明：窗口那圈 1px 内描边与纸面纹理要能透到顶栏这一行。
+     舞台自己滚动，内容不会从顶栏底下穿过，不需要滚动时加底或投影。 */
   background: transparent;
   cursor: default;
   user-select: none;
-  transition:
-    border-color var(--dur-1) var(--ease-ui),
-    box-shadow var(--dur-1) var(--ease-out);
-}
-
-/* 舞台滚起来之后，顶栏压出一条硬投影：内容从标题栏底下穿过时，"这是两块纸"必须
-   看得见。滚回顶部即收起——静息态不留任何多余的线。 */
-.shell.is-scrolled .topbar {
-  border-bottom-color: var(--color-ink);
-  background: var(--color-background);
-  box-shadow: 0 var(--lift) 0 var(--color-ink);
 }
 
 /* 返回键是顶栏的第一件东西，整颗长在内容列上：chip 左边缘 = 标题/卡片的左边缘。
@@ -3356,6 +3343,26 @@ body {
 .helper-download-note {
   margin: 0 0 var(--space-6);
   font-size: var(--text-xs);
+}
+
+/* 安装前助手门控弹窗：只处理单个助手，复用 ask 皮与 helper-row 进度轨。 */
+.helper-gate {
+  width: min(440px, calc(100vw - 48px));
+}
+
+.helper-gate-title {
+  margin: 0 0 var(--space-5);
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+
+.helper-gate-row {
+  margin-bottom: var(--space-5);
+}
+
+.helper-gate .ask-actions {
+  margin-top: var(--space-2);
 }
 
 .update-track {

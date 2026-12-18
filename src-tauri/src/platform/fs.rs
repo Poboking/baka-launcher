@@ -98,14 +98,12 @@ pub fn link_count_of(_path: &Path, meta: &std::fs::Metadata) -> Option<u32> {
 /// 整个目录的 FileId 一次带回来——硬链接共享同一 FileId，与基座目录的 FileId 集合
 /// 比对即可，无需逐文件开句柄。跳过目录与 reparse point（符号链接/junction）。
 #[cfg(windows)]
-pub fn dir_file_entries(
-    dir: &Path,
-) -> std::io::Result<Vec<(std::ffi::OsString, u64, u64)>> {
+pub fn dir_file_entries(dir: &Path) -> std::io::Result<Vec<(std::ffi::OsString, u64, u64)>> {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, GetFileInformationByHandleEx, FileIdBothDirectoryInfo,
+        CreateFileW, FileIdBothDirectoryInfo, GetFileInformationByHandleEx,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
         FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
@@ -157,9 +155,7 @@ pub fn dir_file_entries(
                 let name_ptr = std::ptr::addr_of!(info.FileName) as *const u16;
                 let name = std::slice::from_raw_parts(name_ptr, name_units);
                 let is_dot = (name_units == 1 && name[0] == b'.' as u16)
-                    || (name_units == 2
-                        && name[0] == b'.' as u16
-                        && name[1] == b'.' as u16);
+                    || (name_units == 2 && name[0] == b'.' as u16 && name[1] == b'.' as u16);
                 if attrs & FILE_ATTRIBUTE_DIRECTORY == 0
                     && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0
                     && !is_dot
@@ -195,7 +191,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let base = std::env::temp_dir().join(format!("baka-w69-longpath-{}-{nanos}", std::process::id()));
+        let base =
+            std::env::temp_dir().join(format!("baka-w69-longpath-{}-{nanos}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
 
         // 用 std 建出总长度 > 260 的目录链（std 内部加 verbatim 前缀）。
@@ -247,12 +244,18 @@ mod tests {
     // 风险：前缀加错（重复前缀 / UNC 变形 / 设备路径被改 / 相对路径误加）会让裸 API 直接失败。
     #[test]
     fn verbatim_prefix_rules() {
-        assert_eq!(verbatim(Path::new(r"C:\a\b")).to_string_lossy(), r"\\?\C:\a\b");
+        assert_eq!(
+            verbatim(Path::new(r"C:\a\b")).to_string_lossy(),
+            r"\\?\C:\a\b"
+        );
         assert_eq!(
             verbatim(Path::new(r"\\server\share\a")).to_string_lossy(),
             r"\\?\UNC\server\share\a"
         );
-        assert_eq!(verbatim(Path::new(r"\\?\C:\a")).to_string_lossy(), r"\\?\C:\a");
+        assert_eq!(
+            verbatim(Path::new(r"\\?\C:\a")).to_string_lossy(),
+            r"\\?\C:\a"
+        );
         assert_eq!(
             verbatim(Path::new(r"\\?\UNC\s\a")).to_string_lossy(),
             r"\\?\UNC\s\a"
@@ -260,7 +263,10 @@ mod tests {
         assert_eq!(verbatim(Path::new(r"\\.\D:")).to_string_lossy(), r"\\.\D:");
         assert_eq!(verbatim(Path::new(r"rel\a")).to_string_lossy(), r"rel\a");
         // 风险：`\\?\` 关闭斜杠归一化，混合分隔符不加转换会让裸 API 报 os error 123。
-        assert_eq!(verbatim(Path::new(r"C:\a/b")).to_string_lossy(), r"\\?\C:\a\b");
+        assert_eq!(
+            verbatim(Path::new(r"C:\a/b")).to_string_lossy(),
+            r"\\?\C:\a\b"
+        );
         assert_eq!(
             verbatim(Path::new(r"//server/share/a")).to_string_lossy(),
             r"\\?\UNC\server\share\a"
@@ -288,8 +294,8 @@ fn no_seek_penalty(root: &str) -> Option<bool> {
         CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     use windows_sys::Win32::System::Ioctl::{
-        DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
-        STORAGE_PROPERTY_QUERY, StorageDeviceSeekPenaltyProperty,
+        PropertyStandardQuery, StorageDeviceSeekPenaltyProperty, DEVICE_SEEK_PENALTY_DESCRIPTOR,
+        IOCTL_STORAGE_QUERY_PROPERTY, STORAGE_PROPERTY_QUERY,
     };
     use windows_sys::Win32::System::IO::DeviceIoControl;
 

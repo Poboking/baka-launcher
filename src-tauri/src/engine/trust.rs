@@ -18,11 +18,11 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
-use crate::core::error::{ErrorCode, LauncherErrorDto};
 use super::store::{self, StoredInstance, StoredTrust};
 use super::LauncherHost;
 use crate::core::error::{io_failure, LauncherResult};
+#[cfg(test)]
+use crate::core::error::{ErrorCode, LauncherErrorDto};
 use crate::core::parallel;
 
 /// 流式哈希的块大小（64 KiB：大 exe 不整包读进内存）。
@@ -105,15 +105,14 @@ pub fn verify_trust(expected: Option<&StoredTrust>, actual: &FileDigest) -> Laun
         ));
     };
     if trust.sha256 != actual.sha256 {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::TrustChanged,
-            "可执行文件已变更",
-        )
-        .detail(format!(
-            "记录 sha256={}，现算 sha256={}；大小 {} → {} 字节",
-            trust.sha256, actual.sha256, trust.size, actual.size
-        ))
-        .with_retryable(true));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::TrustChanged, "可执行文件已变更")
+                .detail(format!(
+                    "记录 sha256={}，现算 sha256={}；大小 {} → {} 字节",
+                    trust.sha256, actual.sha256, trust.size, actual.size
+                ))
+                .with_retryable(true),
+        );
     }
     Ok(())
 }
@@ -280,8 +279,8 @@ pub fn persist_injected_executable(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
-    use crate::engine::store;
     use crate::engine::paths::LauncherLayout;
+    use crate::engine::store;
     use std::path::Path;
 
     fn test_host(dir: &Path) -> Arc<LauncherHost> {
@@ -299,10 +298,8 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "baka-w27-{tag}-{}-{nanos}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("baka-w27-{tag}-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -336,7 +333,10 @@ mod tests {
         .unwrap();
 
         let loaded = store::load_instance(&layout, id).expect("旧实例（无 exe 哈希字段）必须能读");
-        assert!(loaded.executable_trust.is_none(), "缺登记必须视为未登记，不能报错");
+        assert!(
+            loaded.executable_trust.is_none(),
+            "缺登记必须视为未登记，不能报错"
+        );
         assert!(loaded.executable.sha256.is_none());
 
         // 迁移幂等：同一旧值跑两次 migrate 结果一致。
@@ -398,7 +398,10 @@ mod tests {
         std::fs::write(&exe, b"new-exe-content-changed-size").unwrap();
 
         // 启动路径的廉价决策：漂移 → 后台；决策本身绝不写盘。
-        assert_eq!(launch_trust_decision(&instance, &exe), ExeTrustDecision::Recheck);
+        assert_eq!(
+            launch_trust_decision(&instance, &exe),
+            ExeTrustDecision::Recheck
+        );
         let on_disk = store::load_instance(&layout, id).unwrap();
         assert_eq!(
             on_disk.executable_trust.as_ref().unwrap().sha256,
@@ -421,7 +424,10 @@ mod tests {
         assert_eq!(trust.sha256, new_digest.sha256);
         assert_eq!(trust.size, new_digest.size);
         assert_eq!(trust.approved_by, "launcher-auto");
-        assert_eq!(repaired.executable.sha256.as_deref(), Some(new_digest.sha256.as_str()));
+        assert_eq!(
+            repaired.executable.sha256.as_deref(),
+            Some(new_digest.sha256.as_str())
+        );
 
         // exe 缺失：worker 记为未知，保留既有登记，不 panic、不删除。
         let unknown_id = "unknown-1";
@@ -442,7 +448,10 @@ mod tests {
         .unwrap();
         recheck_exe_trust(&host, unknown_id);
         let kept = store::load_instance(&layout, unknown_id).unwrap();
-        assert!(kept.executable_trust.is_some(), "读不到哈希时不得删除既有登记");
+        assert!(
+            kept.executable_trust.is_some(),
+            "读不到哈希时不得删除既有登记"
+        );
         assert_eq!(kept.executable_trust.unwrap().sha256, old_digest.sha256);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -512,7 +521,9 @@ mod tests {
         recheck_exe_trust(&host, id);
         let converged = store::load_instance(&layout, id).unwrap();
         let new_digest = sha256_file(&injected).unwrap();
-        let trust = converged.executable_trust.expect("补引擎后后台重算必须登记");
+        let trust = converged
+            .executable_trust
+            .expect("补引擎后后台重算必须登记");
         assert_eq!(trust.sha256, new_digest.sha256);
         assert_eq!(trust.size, new_digest.size);
         assert_eq!(trust.approved_by, "launcher-auto");

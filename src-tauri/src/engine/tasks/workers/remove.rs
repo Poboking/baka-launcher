@@ -22,6 +22,7 @@ pub fn enqueue_remove(
         // 删一半停下的目录比不删更难收拾：这个任务不接受取消，但必须给进度。
         cancellable: false,
         intent: None,
+        koujou_intent: None,
     };
     host.tasks
         .lock()
@@ -40,7 +41,13 @@ pub fn enqueue_remove(
     let task_id = task.id.clone();
     let instance_worker = instance_id.to_string();
     launch(host, task, move || {
-        run_remove(host_worker, task_id, instance_worker, delete_files, keep_backups)
+        run_remove(
+            host_worker,
+            task_id,
+            instance_worker,
+            delete_files,
+            keep_backups,
+        )
     })
 }
 
@@ -83,7 +90,9 @@ fn run_remove(
     // 进度条不会从接近 100% 跳回 0；阶段边界稀少，不走 10 Hz 合并。
     let stage = |message_key: &str, message: &str| {
         let snapshot = {
-            let mut task = progress_task.lock().unwrap_or_else(|poison| poison.into_inner());
+            let mut task = progress_task
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             let (done, total) = task
                 .progress
                 .as_ref()

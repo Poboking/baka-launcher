@@ -681,12 +681,8 @@ pub fn content_hash(page: &CatalogPageDto) -> String {
 }
 
 /// 生成器：把抓取结果规范成稳定快照字节和 `latest.json` 指针。
-pub fn build_snapshot(
-    mut page: CatalogPageDto,
-    stamp: &str,
-) -> LauncherResult<BuiltSnapshot> {
-    page.entries
-        .sort_by(|left, right| left.id.cmp(&right.id));
+pub fn build_snapshot(mut page: CatalogPageDto, stamp: &str) -> LauncherResult<BuiltSnapshot> {
+    page.entries.sort_by(|left, right| left.id.cmp(&right.id));
     validate_snapshot_page(&page)?;
     let safe_stamp: String = stamp
         .chars()
@@ -1269,6 +1265,18 @@ pub fn entry_of(page: &CatalogPageDto, entry_id: &str) -> LauncherResult<Catalog
                 .detail(format!("entryId={entry_id}"))
                 .with_retryable(true)
         })?;
+    // 已失效条目在界面上禁 install，但详情页里失败任务的"重试"仍会带同一 entryId 回来：
+    // 这里必须同样拒绝，否则重试会反复撞 404 且把台账越写越旧。
+    if entry.flags.contains(&EntryFlag::Dead) {
+        return Err(LauncherErrorDto::new(ErrorCode::SourceGone, "来源已失效")
+            .detail(
+                entry
+                    .dead_reason
+                    .clone()
+                    .unwrap_or_else(|| format!("entryId={entry_id} 已标记失效")),
+            )
+            .with_retryable(false));
+    }
     // 单包条目看 `downloadUrl`，多部件条目（代码 + 素材）看 `parts`，来源条目看 `sources`。
     if entry.download_url.is_none() && entry.parts.is_empty() && entry.sources.is_empty() {
         return Err(
@@ -1573,10 +1581,7 @@ async fn page_unwrapped(layout: &LauncherLayout, force: bool) -> LauncherResult<
 async fn foreground_refresh(layout: &LauncherLayout) -> LauncherResult<RefreshSnapshot> {
     let known_sha = read_cache_entry(layout).and_then(|entry| entry.snapshot_sha256);
     match fetch_remote_snapshot(known_sha.as_deref()).await? {
-        RefreshOutcome::Updated {
-            page,
-            snapshot_sha,
-        } => {
+        RefreshOutcome::Updated { page, snapshot_sha } => {
             write_cache_with_snapshot(layout, &page, Some(snapshot_sha))?;
             Ok(RefreshSnapshot {
                 page,
@@ -1677,7 +1682,7 @@ pub(crate) fn client() -> LauncherResult<reqwest::Client> {
     // `reqwest` 的 rustls 后端不带默认 provider，进程内只安一次。
     #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代。
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    crate::engine::http::with_system_proxy(reqwest::Client::builder())
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
         .timeout(std::time::Duration::from_secs(20))
         .build()
@@ -1688,7 +1693,7 @@ pub(crate) fn client() -> LauncherResult<reqwest::Client> {
 fn snapshot_client() -> LauncherResult<reqwest::Client> {
     #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代。
     let _ = rustls::crypto::ring::default_provider().install_default();
-    reqwest::Client::builder()
+    crate::engine::http::with_system_proxy(reqwest::Client::builder())
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
         .connect_timeout(std::time::Duration::from_secs(4))
         .timeout(FETCH_TIMEOUT)
@@ -1720,10 +1725,7 @@ async fn fetch_snapshot_from_source(
         if known_snapshot_sha(known_sha).as_deref() == Some(snapshot_sha.as_str()) {
             return Ok(SnapshotSourceOutcome::Unchanged { snapshot_sha });
         }
-        return Ok(SnapshotSourceOutcome::Updated {
-            page,
-            snapshot_sha,
-        });
+        return Ok(SnapshotSourceOutcome::Updated { page, snapshot_sha });
     }
 
     let pointer = parse_pointer(&bytes)?;
@@ -1738,9 +1740,14 @@ async fn fetch_snapshot_from_source(
         .map(|(base, _)| base)
         .ok_or_else(|| "latest.json 地址没有目录前缀".to_string())?;
     let snapshot_url = format!("{base}/{}", pointer.path);
-    let snapshot = read_bounded_bytes(client, &snapshot_url, MAX_CATALOG_BYTES, Some(FETCH_TIMEOUT))
-        .await
-        .map_err(|err| format!("快照读取失败：{err}"))?;
+    let snapshot = read_bounded_bytes(
+        client,
+        &snapshot_url,
+        MAX_CATALOG_BYTES,
+        Some(FETCH_TIMEOUT),
+    )
+    .await
+    .map_err(|err| format!("快照读取失败：{err}"))?;
     if let Some(expected) = pointer.bytes {
         if expected != snapshot.len() as u64 {
             return Err(format!(
@@ -1786,14 +1793,8 @@ async fn fetch_remote_snapshot(known_sha: Option<&str>) -> LauncherResult<Refres
     let mut failures = Vec::new();
     for source in REMOTE_SOURCES {
         match fetch_snapshot_from_source(&client, source, known_sha).await {
-            Ok(SnapshotSourceOutcome::Updated {
-                page,
-                snapshot_sha,
-            }) => {
-                return Ok(RefreshOutcome::Updated {
-                    page,
-                    snapshot_sha,
-                })
+            Ok(SnapshotSourceOutcome::Updated { page, snapshot_sha }) => {
+                return Ok(RefreshOutcome::Updated { page, snapshot_sha })
             }
             Ok(SnapshotSourceOutcome::Unchanged { snapshot_sha }) => {
                 return Ok(RefreshOutcome::Unchanged { snapshot_sha })
@@ -1912,24 +1913,21 @@ fn settle_background_snapshot(
     emit: Option<&EmitFn>,
 ) {
     let outcome: LauncherResult<(String, usize, bool)> = match result {
-        Ok(RefreshOutcome::Updated {
-            page,
-            snapshot_sha,
-        }) => write_cache_with_snapshot(layout, page, Some(snapshot_sha.clone()))
-            .map(|_| (page.fetched_at.clone(), page.entries.len(), true)),
+        Ok(RefreshOutcome::Updated { page, snapshot_sha }) => {
+            write_cache_with_snapshot(layout, page, Some(snapshot_sha.clone()))
+                .map(|_| (page.fetched_at.clone(), page.entries.len(), true))
+        }
         Ok(RefreshOutcome::Unchanged { snapshot_sha }) => match read_cache_entry(layout) {
-            Some(entry) => write_cache_with_snapshot(
-                layout,
-                &entry.cached.page,
-                Some(snapshot_sha.clone()),
-            )
-            .map(|_| {
-                (
-                    entry.cached.page.fetched_at.clone(),
-                    entry.cached.page.entries.len(),
-                    false,
-                )
-            }),
+            Some(entry) => {
+                write_cache_with_snapshot(layout, &entry.cached.page, Some(snapshot_sha.clone()))
+                    .map(|_| {
+                        (
+                            entry.cached.page.fetched_at.clone(),
+                            entry.cached.page.entries.len(),
+                            false,
+                        )
+                    })
+            }
             None => Err(fail("本地游戏清单缓存不存在")),
         },
         Err(err) => Err(err.clone()),
@@ -2134,8 +2132,7 @@ async fn fetch_en_wiki(client: &reqwest::Client) -> Result<Vec<CatalogEntryDto>,
             BoundedReadError::Read(err) => format!("读取英文 wiki 清单失败：{err}"),
             BoundedReadError::Connect(err) => format!("抓取英文 wiki 清单失败：{err}"),
         })?;
-    let body =
-        String::from_utf8(bytes).map_err(|err| format!("读取英文 wiki 清单失败：{err}"))?;
+    let body = String::from_utf8(bytes).map_err(|err| format!("读取英文 wiki 清单失败：{err}"))?;
     parse_en_wiki(&body)
 }
 
@@ -2262,9 +2259,8 @@ fn wiki_date(raw: &str) -> Option<String> {
     if parts.next().is_some() {
         return None;
     }
-    let numeric = |value: &str, len: usize| {
-        value.len() == len && value.bytes().all(|b| b.is_ascii_digit())
-    };
+    let numeric =
+        |value: &str, len: usize| value.len() == len && value.bytes().all(|b| b.is_ascii_digit());
     if !numeric(day, 2) || !numeric(month, 2) || !numeric(year, 4) {
         return None;
     }
@@ -2797,7 +2793,10 @@ mod tests {
         let entries = parse_en_wiki(html).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].updated_at.as_deref(), Some("2024-05-05"));
-        assert_eq!(entries[0].download_url.as_deref(), Some("https://wiki.eragames.rip/zips/ERAPAS-master.ZIP"));
+        assert_eq!(
+            entries[0].download_url.as_deref(),
+            Some("https://wiki.eragames.rip/zips/ERAPAS-master.ZIP")
+        );
     }
 
     // 风险：非法/过短文件名先做 `len - 4` 切片会在 debug 下下溢 panic，把整页目录抓取带崩；
@@ -3117,8 +3116,8 @@ mod tests {
     #[test]
     #[ignore]
     fn live_snapshot_fetch() {
-        let page = tauri::async_runtime::block_on(fetch_remote_snapshot(None))
-            .expect("读取线上快照");
+        let page =
+            tauri::async_runtime::block_on(fetch_remote_snapshot(None)).expect("读取线上快照");
         let (entry_count, revision) = match page {
             RefreshOutcome::Updated { page, .. } => (page.entries.len(), page.revision),
             RefreshOutcome::Unchanged { .. } => (0, 0),
@@ -3177,6 +3176,26 @@ mod tests {
             "old",
         )
         .is_ok());
+
+        // 风险：死链条目只在列表界面禁用，重试路径仍放行 —— 玩家会对着 404 无限重试。
+        let mut dead = test_entry("dead-entry");
+        dead.flags = vec![EntryFlag::Dead];
+        dead.dead_reason = Some("https://example.com/a.zip 返回 HTTP 404".to_string());
+        let err = entry_of(
+            &CatalogPageDto {
+                source: SOURCE.to_string(),
+                series: "zh".to_string(),
+                fetched_at: "2026-12-16T00:00:00Z".to_string(),
+                etag: None,
+                entries: vec![dead],
+                warnings: Vec::new(),
+                revision: CATALOG_REVISION,
+            },
+            "dead-entry",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "LAUNCHER_SOURCE_GONE");
+        assert!(!err.retryable, "死链不可重试");
     }
 
     static TTL_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

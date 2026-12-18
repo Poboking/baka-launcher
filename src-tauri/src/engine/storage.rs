@@ -88,7 +88,9 @@ fn recovery_slot() -> &'static Mutex<Option<StorageRecoveryDto>> {
 }
 
 fn set_recovery(value: Option<StorageRecoveryDto>) {
-    *recovery_slot().lock().unwrap_or_else(|err| err.into_inner()) = value;
+    *recovery_slot()
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = value;
 }
 
 fn recovery_snapshot() -> Option<StorageRecoveryDto> {
@@ -498,10 +500,9 @@ pub(crate) fn scan_bytes(root: &Path) -> (u64, u64) {
     // 目录级并行遍历 + 复用 DirEntry 元数据：71k 文件的全盘盘点从 7 s 级压到亚秒级。
     let tree = crate::core::walk::walk_tree_lenient(root);
     let files = tree.files.len() as u64;
-    let bytes = tree
-        .files
-        .iter()
-        .fold(0u64, |total, file| total.saturating_add(file.metadata.len()));
+    let bytes = tree.files.iter().fold(0u64, |total, file| {
+        total.saturating_add(file.metadata.len())
+    });
     (bytes, files)
 }
 
@@ -675,7 +676,8 @@ fn merge_missing_tree(target: &Path, source: &Path) -> LauncherResult<()> {
             return Ok(());
         }
         if let Some(parent) = source.parent() {
-            std::fs::create_dir_all(parent).map_err(|err| io_failure("创建恢复文件父目录", parent, &err))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|err| io_failure("创建恢复文件父目录", parent, &err))?;
         }
         std::fs::copy(target, source).map_err(|err| io_failure("恢复迁移文件", source, &err))?;
         return Ok(());
@@ -701,15 +703,18 @@ fn merge_missing_tree(target: &Path, source: &Path) -> LauncherResult<()> {
         }
         let dest = source.join(relative);
         if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&dest).map_err(|err| io_failure("创建恢复子目录", &dest, &err))?;
+            std::fs::create_dir_all(&dest)
+                .map_err(|err| io_failure("创建恢复子目录", &dest, &err))?;
         } else if entry.file_type().is_file() {
             if dest.exists() {
                 continue; // 删源阶段只删不改；现存源文件保留，避免覆盖迁移期间的更新。
             }
             if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|err| io_failure("创建恢复文件父目录", parent, &err))?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| io_failure("创建恢复文件父目录", parent, &err))?;
             }
-            std::fs::copy(entry.path(), &dest).map_err(|err| io_failure("恢复迁移文件", &dest, &err))?;
+            std::fs::copy(entry.path(), &dest)
+                .map_err(|err| io_failure("恢复迁移文件", &dest, &err))?;
         }
     }
     Ok(())
@@ -831,14 +836,15 @@ fn move_across_volumes(
         }
         std::fs::copy(from, &staging).map_err(|err| io_failure("复制迁移文件", &staging, &err))?;
         let source_len = std::fs::metadata(from).map(|meta| meta.len()).unwrap_or(0);
-        let copied_len = std::fs::metadata(&staging).map(|meta| meta.len()).unwrap_or(0);
+        let copied_len = std::fs::metadata(&staging)
+            .map(|meta| meta.len())
+            .unwrap_or(0);
         if source_len != copied_len {
             let _ = remove_path(&staging);
-            return Err(LauncherErrorDto::new(
-                ErrorCode::Internal,
-                "复制校验失败，原文件未动",
-            )
-            .detail(format!("src={source_len}B dst={copied_len}B")));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::Internal, "复制校验失败，原文件未动")
+                    .detail(format!("src={source_len}B dst={copied_len}B")),
+            );
         }
         std::fs::rename(&staging, to).map_err(|err| io_failure("提交迁移文件", to, &err))?;
         std::fs::remove_file(from).map_err(|err| io_failure("删除旧数据文件", from, &err))?;
@@ -1125,7 +1131,10 @@ mod tests {
         assert_eq!(err.code.as_str(), ErrorCode::SchemaUnsupported.as_str());
         // 拒绝时不得回写降级，未来文件原文保留。
         let raw = std::fs::read_to_string(config.join(STORAGE_FILE)).expect("指针仍在");
-        assert!(raw.contains(&format!("\"schemaVersion\": {}", STORAGE_SCHEMA_VERSION + 1)));
+        assert!(raw.contains(&format!(
+            "\"schemaVersion\": {}",
+            STORAGE_SCHEMA_VERSION + 1
+        )));
     }
 
     /// 风险：未来迁移台账被误判成「已提交」删台账，或按未知条目自动回滚搬动数据根。
@@ -1181,13 +1190,23 @@ mod tests {
         let _state = state_guard();
         let app = TestDir::new("storage-webview-exclude");
         let layout = LauncherLayout::with_roots(app.path(), app.path());
-        std::fs::create_dir_all(app.join("webview/EBWebView/Default/Cache")).expect("建 webview profile");
-        std::fs::write(app.join("webview/EBWebView/Default/Cache/x.bin"), vec![7u8; 4096]).expect("写浏览器缓存");
+        std::fs::create_dir_all(app.join("webview/EBWebView/Default/Cache"))
+            .expect("建 webview profile");
+        std::fs::write(
+            app.join("webview/EBWebView/Default/Cache/x.bin"),
+            vec![7u8; 4096],
+        )
+        .expect("写浏览器缓存");
         std::fs::create_dir_all(app.join("runtime/emuera/1.0.0")).expect("建受管运行时目录");
-        std::fs::write(app.join("runtime/emuera/1.0.0/r.bin"), vec![1u8; 1024]).expect("写运行时文件");
+        std::fs::write(app.join("runtime/emuera/1.0.0/r.bin"), vec![1u8; 1024])
+            .expect("写运行时文件");
 
         let dto = state(&layout);
-        let other = dto.areas.iter().find(|area| area.id == "other").expect("other 区");
+        let other = dto
+            .areas
+            .iter()
+            .find(|area| area.id == "other")
+            .expect("other 区");
         assert_eq!(other.files, 1, "webview 不计入，runtime 计入 other");
         assert_eq!(other.bytes, 1024);
         assert_eq!(dto.total_files, 1);
@@ -1348,11 +1367,18 @@ mod tests {
         std::fs::create_dir_all(to.join(".games.baka-moving/chunk")).expect("建 kill 残留暂存");
         std::fs::write(to.join(".games.baka-moving/chunk/x.bin"), vec![7u8; 2048]).expect("写暂存");
 
-        let problems = rollback_migration(&from, &to, &["instances".to_string(), "games".to_string()]);
+        let problems =
+            rollback_migration(&from, &to, &["instances".to_string(), "games".to_string()]);
         assert!(problems.is_empty(), "回滚不应有问题：{problems:?}");
-        assert!(from.join("instances/abc/instance.json").exists(), "已提交条目必须搬回源");
+        assert!(
+            from.join("instances/abc/instance.json").exists(),
+            "已提交条目必须搬回源"
+        );
         assert!(!to.join("instances").exists(), "搬回后目标正式条目应消失");
-        assert!(!to.join(".games.baka-moving").exists(), "未提交暂存必须清理");
+        assert!(
+            !to.join(".games.baka-moving").exists(),
+            "未提交暂存必须清理"
+        );
     }
 
     /// 风险：跨卷提交完成、删源途中被杀，目标是完整副本而源被删了一部分；
@@ -1370,7 +1396,10 @@ mod tests {
 
         let problems = rollback_migration(&from, &to, &["games".to_string()]);
         assert!(problems.is_empty(), "回滚不应有问题：{problems:?}");
-        assert_eq!(std::fs::read(from.join("games/a.bin")).expect("读 a"), b"a".repeat(100));
+        assert_eq!(
+            std::fs::read(from.join("games/a.bin")).expect("读 a"),
+            b"a".repeat(100)
+        );
         assert_eq!(
             std::fs::read(from.join("games/b.bin")).expect("读补回的 b"),
             b"b".repeat(200),
@@ -1440,9 +1469,16 @@ mod tests {
         let data = app.join("data");
         let root = data.join("launcher");
         std::fs::create_dir_all(root.join(paths::UPDATES_DIR).join("1.2.3")).expect("建更新归档");
-        std::fs::write(root.join(paths::UPDATES_DIR).join("1.2.3/setup.exe"), b"pkg").expect("写归档");
-        std::fs::write(root.join(paths::UPDATES_DIR).join(paths::UPDATE_STATE_FILE), b"{}")
-            .expect("写更新状态");
+        std::fs::write(
+            root.join(paths::UPDATES_DIR).join("1.2.3/setup.exe"),
+            b"pkg",
+        )
+        .expect("写归档");
+        std::fs::write(
+            root.join(paths::UPDATES_DIR).join(paths::UPDATE_STATE_FILE),
+            b"{}",
+        )
+        .expect("写更新状态");
 
         crate::games::register_drivers();
         let host = LauncherHost::new(
@@ -1454,9 +1490,18 @@ mod tests {
         let target = app.join("moved");
         migrate(&host, &target, |_, _| {}).expect("迁移");
 
-        assert!(target.join(paths::UPDATES_DIR).join("1.2.3/setup.exe").exists());
-        assert!(target.join(paths::UPDATES_DIR).join(paths::UPDATE_STATE_FILE).exists());
-        assert!(!root.join(paths::UPDATES_DIR).exists(), "旧根更新目录必须搬走");
+        assert!(target
+            .join(paths::UPDATES_DIR)
+            .join("1.2.3/setup.exe")
+            .exists());
+        assert!(target
+            .join(paths::UPDATES_DIR)
+            .join(paths::UPDATE_STATE_FILE)
+            .exists());
+        assert!(
+            !root.join(paths::UPDATES_DIR).exists(),
+            "旧根更新目录必须搬走"
+        );
     }
 
     /// 把 DOS 形态的临时目录包成 `\\?\…`：模拟对话框/canonical 交回来的写法。
@@ -1497,8 +1542,8 @@ mod tests {
         std::fs::create_dir_all(&from).expect("建当前数据根");
         std::fs::create_dir_all(&config).expect("建配置根");
 
-        let same = validate_target(&from, &config, &verbatim_form(&from))
-            .expect_err("同一个目录必须拒绝");
+        let same =
+            validate_target(&from, &config, &verbatim_form(&from)).expect_err("同一个目录必须拒绝");
         assert!(same.message.contains("当前数据目录"), "{}", same.message);
 
         let nested = validate_target(&from, &config, &verbatim_form(&from.join("inner")))

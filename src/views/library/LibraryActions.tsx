@@ -102,6 +102,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
             </button>
             <button
               className="button primary"
+              data-testid="open-install"
               onClick={installOnline}
               disabled={busy !== null || migrating}
             >
@@ -112,6 +113,7 @@ export default function LibraryActions({ variant }: { variant: 'header' | 'empty
           <>
             <button
               className="button primary"
+              data-testid="open-install"
               onClick={installOnline}
               disabled={busy !== null || migrating}
             >

@@ -13,14 +13,14 @@
 
 #[cfg(windows)]
 mod imp {
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0,
     };
     use windows_sys::Win32::System::Threading::{
-        CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, SetEvent,
-        WaitForSingleObject,
+        CreateEventW, CreateMutexW, OpenEventW, SetEvent, WaitForSingleObject, EVENT_MODIFY_STATE,
+        INFINITE,
     };
-    use std::time::{Duration, Instant};
 
     /// 会话级命名（`Local\` 不需要管理员权限，也不跨用户会话）。
     const MUTEX_NAME: &str = "Local\\dev.poboking.baka.single-instance";
@@ -247,9 +247,15 @@ mod imp {
         fn second_acquire_in_same_process_is_secondary() {
             let (mutex, event) = unique_names("decision");
             let first = acquire_named(&mutex, &event);
-            assert!(matches!(first, Decision::Primary(_)), "首次获取必须是 Primary");
+            assert!(
+                matches!(first, Decision::Primary(_)),
+                "首次获取必须是 Primary"
+            );
             let second = acquire_named(&mutex, &event);
-            assert!(matches!(second, Decision::Secondary), "重复获取必须是 Secondary");
+            assert!(
+                matches!(second, Decision::Secondary),
+                "重复获取必须是 Secondary"
+            );
         }
 
         /// 风险：第二进程的激活通知丢失，首实例窗口不被唤起（通知契约静默失效）。
@@ -314,7 +320,10 @@ mod imp {
             // 持有者在测试期间不释放；restart 等待 300ms 后必须回退 Secondary，不挂起。
             let started = Instant::now();
             let decision = acquire_named_inner(&mutex, &event, true, Duration::from_millis(300));
-            assert!(matches!(decision, Decision::Secondary), "超时后应回退 Secondary");
+            assert!(
+                matches!(decision, Decision::Secondary),
+                "超时后应回退 Secondary"
+            );
             assert!(started.elapsed() < Duration::from_secs(2), "等待必须有上限");
         }
     }

@@ -95,10 +95,7 @@ const MAX_ENGINE_SUBDIR_DEPTH: usize = 2;
 /// 子目录探测最多看多少个目录：数据目录可能有上千子目录，不能把探测拖成扫全树。
 const MAX_ENGINE_SUBDIR_VISITS: usize = 64;
 
-pub fn probe_candidates_of(
-    dir: &str,
-    def: &GameDefinition,
-) -> Result<Vec<GameCandidate>, String> {
+pub fn probe_candidates_of(dir: &str, def: &GameDefinition) -> Result<Vec<GameCandidate>, String> {
     let root = Path::new(dir);
     if !root.is_dir() {
         return Err(format!("目录不可用：{dir}"));
@@ -372,9 +369,7 @@ fn probe_root(root: &Path, def: &GameDefinition) -> Result<Vec<GameCandidate>, S
         .iter()
         .filter(|(name, _)| {
             let lower = name.to_ascii_lowercase();
-            lower.starts_with(&prefix)
-                && lower.ends_with(&suffix)
-                && !claimed.contains(&lower)
+            lower.starts_with(&prefix) && lower.ends_with(&suffix) && !claimed.contains(&lower)
         })
         .collect();
     named.sort_by_key(|(name, _)| name.to_ascii_lowercase());
@@ -609,8 +604,8 @@ impl RuntimeDriver for EmueraDriver {
     }
 
     fn prepare(&self, ctx: &PrepareContext) -> Result<LaunchSpec, PrepareError> {
-        let program =
-            resolve_executable_in(&ctx.game_root, &ctx.executable_relative_path).map_err(|err| {
+        let program = resolve_executable_in(&ctx.game_root, &ctx.executable_relative_path)
+            .map_err(|err| {
                 PrepareError::new(err.message).detail(
                     err.detail
                         .unwrap_or_else(|| format!("cwd={}", ctx.game_root.display())),
@@ -748,7 +743,9 @@ mod tests {
     fn probe_descends_single_wrapper_directory() {
         let outer = temp_dir("wrapped");
         // 两层包装：解压工具按压缩包名建一层，归档自身再带一层。
-        let game = outer.join("eraTW4.981-261216").join("eratw-sub-modding-712d4e1d");
+        let game = outer
+            .join("eraTW4.981-261216")
+            .join("eratw-sub-modding-712d4e1d");
         std::fs::create_dir_all(&game).unwrap();
         std::fs::write(game.join("Emuera_skiaV18.0.2_x64.exe"), b"MZ wrapper test").unwrap();
         let def = definition::get("eratw").expect("内置定义");
@@ -774,7 +771,11 @@ mod tests {
         let direct = temp_dir("direct");
         std::fs::create_dir_all(direct.join("sub")).unwrap();
         std::fs::write(direct.join("Emuera_skiaV18.0_x64.exe"), b"MZ root").unwrap();
-        std::fs::write(direct.join("sub").join("Emuera_skiaV18.0.2_x64.exe"), b"MZ sub").unwrap();
+        std::fs::write(
+            direct.join("sub").join("Emuera_skiaV18.0.2_x64.exe"),
+            b"MZ sub",
+        )
+        .unwrap();
         let picked = probe_candidates_of(direct.to_str().unwrap(), def).expect("探测必须成功");
         assert_eq!(picked.len(), 1, "{picked:?}");
         assert_eq!(picked[0].relative_path, "Emuera_skiaV18.0_x64.exe");
@@ -822,7 +823,10 @@ mod tests {
         // 点中外层包装：root 指向包装里的游戏根，exe 仍带游戏根内的子目录。
         let wrapped = probe_candidates_of(outer.to_str().unwrap(), def).expect("探测必须成功");
         assert_eq!(wrapped.len(), 1, "{wrapped:?}");
-        assert_eq!(wrapped[0].relative_path, "wrapper/eratw/Emuera/Emuera_x64.exe");
+        assert_eq!(
+            wrapped[0].relative_path,
+            "wrapper/eratw/Emuera/Emuera_x64.exe"
+        );
         assert_eq!(wrapped[0].root_relative_path, "wrapper/eratw");
         let _ = std::fs::remove_dir_all(&outer);
     }
