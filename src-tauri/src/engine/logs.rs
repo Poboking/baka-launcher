@@ -266,16 +266,26 @@ pub fn game_log(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<O
             .extension()
             .map(|ext| ext.to_string_lossy().eq_ignore_ascii_case("log"))
             .unwrap_or(false);
-        if !is_log || !entry.path().is_file() {
+        if !is_log {
             continue;
         }
-        let (bytes, mtime) = entry
-            .metadata()
-            .map(|meta| (meta.len(), file_ts_ms(&path)))
-            .unwrap_or((0, 0));
+        // DirEntry 已在枚举时拿过类型与元数据，别再按路径多 stat 两次。
+        if !entry.file_type().map(|kind| kind.is_file()).unwrap_or(false) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let bytes = meta.len();
         if bytes == 0 {
             continue;
         }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or_else(|| unix_ms() as u64);
         let better = match &best {
             Some((_, _, best_mtime)) => mtime >= *best_mtime,
             None => true,
@@ -489,7 +499,7 @@ fn read_tail(path: &Path, max_bytes: u64) -> LauncherResult<(Vec<u8>, bool)> {
         file.seek(SeekFrom::Start(len - max_bytes))
             .map_err(|e| io_failure("定位日志尾部", path, &e))?;
     }
-    let mut buf = Vec::new();
+    let mut buf = Vec::with_capacity(len.min(max_bytes) as usize);
     file.read_to_end(&mut buf)
         .map_err(|e| io_failure("读取日志", path, &e))?;
     Ok((buf, truncated))

@@ -5,8 +5,6 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-use walkdir::WalkDir;
-
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::{iso_now, LauncherHost};
 
@@ -29,31 +27,19 @@ pub(crate) fn skipped_relative(rel: &Path) -> bool {
 
 /// 源根下的文件清单（大小，字节）。符号链接不跟随（`follow_links(false)`）。
 pub(crate) fn collect_files(source: &Path, skip_roots: &[PathBuf]) -> Vec<(PathBuf, u64)> {
-    let mut files = Vec::new();
-    for entry in WalkDir::new(source).follow_links(false) {
-        let Ok(entry) = entry else {
-            continue;
-        };
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let path = entry.path().to_path_buf();
-        if skip_roots
+    // 并行目录遍历；被跳过的根目录与 logs/tmp 子树直接剪枝，不白扫。
+    let prune = |abs: &Path, rel: &Path| {
+        skip_roots
             .iter()
-            .any(|root| crate::engine::paths::path_has_prefix(root, &path))
-        {
-            continue;
-        }
-        let Ok(rel) = path.strip_prefix(source) else {
-            continue;
-        };
-        if skipped_relative(rel) {
-            continue;
-        }
-        let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-        files.push((path, size));
-    }
-    files
+            .any(|root| crate::engine::paths::path_has_prefix(root, abs))
+            || skipped_relative(rel)
+    };
+    crate::core::walk::walk_tree_lenient_pruned(source, &prune)
+        .files
+        .into_iter()
+        .filter(|file| !skipped_relative(&file.relative))
+        .map(|file| (file.absolute, file.metadata.len()))
+        .collect()
 }
 
 pub(crate) fn update_progress(

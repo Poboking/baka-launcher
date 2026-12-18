@@ -1,0 +1,2224 @@
+import {
+  memo,
+  startTransition,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { koujou as koujouApi } from '../../api/client';
+import type {
+  KoujouFeedbackCategory,
+  KoujouFeedbackLoadDto,
+  KoujouFeedbackLocalReview,
+  KoujouFeedbackTargetState,
+  KoujouFeedbackTagDef,
+  KoujouLink,
+  KoujouResource,
+} from '../../api/types';
+import Modal from '../../components/Modal';
+import { copy as appCopy, f } from '../../copy';
+import { libraryCopy } from '../../copy/library';
+import { IconChevron } from '../../components/icons';
+import { reportFrom } from '../../store/launcher';
+
+const BATCH_SIZE = 8;
+const KOUJOU_EVENT = 'baka:koujou';
+const FEEDBACK_EVENT = 'baka:koujou-feedback';
+const FEEDBACK_MAX_CODE_POINTS = 300;
+const FEEDBACK_MAX_BYTES = 1800;
+const SUSPECT_MIN_SAMPLE = 3;
+const SUSPECT_DEAD_RATIO = 0.7;
+type FilterKey = 'all' | 'kojo' | 'patch';
+type SortKey = 'default' | 'name' | 'links';
+type LayoutKey = 'list' | 'grid';
+
+function ListViewIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="M5.5 4h8M5.5 8h8M5.5 12h8" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      <circle cx="2.4" cy="4" r="1.1" fill="currentColor" />
+      <circle cx="2.4" cy="8" r="1.1" fill="currentColor" />
+      <circle cx="2.4" cy="12" r="1.1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function GridViewIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <rect x="2" y="2" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.5" />
+      <rect x="9" y="2" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.5" />
+      <rect x="2" y="9" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.5" />
+      <rect x="9" y="9" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.5" />
+    </svg>
+  );
+}
+
+const pad = (value: number) => String(value).padStart(2, '0');
+
+function formatTime(iso: string | number): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return String(iso);
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function isTauriHost(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+async function openExternal(url: string): Promise<void> {
+  if (!url) return;
+  if (!isTauriHost()) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  try {
+    const { openUrl } = await import('@tauri-apps/plugin-opener');
+    await openUrl(url);
+  } catch {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // 浏览器权限被拒时走下面的兼容路径。
+  }
+  try {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    const ok = document.execCommand('copy');
+    area.remove();
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function providerClass(provider: string, kind?: string): string {
+  const key = `${kind ?? ''} ${provider}`;
+  if (key.includes('baidu') || provider.includes('百度')) return 'is-baidu';
+  if (key.includes('quark') || provider.includes('夸克')) return 'is-quark';
+  if (key.includes('lanzou') || provider.includes('蓝奏')) return 'is-lanzou';
+  return '';
+}
+
+function categoryLabel(category: string): string {
+  const copy = libraryCopy.koujou;
+  return category === 'patch' ? copy.categoryPatch : copy.categoryKojo;
+}
+
+/* ------------------------------ 反馈纯函数 ------------------------------ */
+
+function buildLinkTargetKey(resourceId: string, linkId: string): string {
+  return `link:${resourceId}:${linkId}`;
+}
+
+function buildTagLabelMap(schema: KoujouFeedbackLoadDto['schema']): Map<string, string> {
+  const map = new Map<string, string>();
+  schema?.categories.forEach((category) => {
+    category.tags.forEach((tag) => {
+      // 退役标签不进 label 表：快照里残留的计数/已选 id 一律按未知标签丢弃，不展示裸 id。
+      if (!tag.retired) map.set(tag.id, tag.label);
+    });
+  });
+  return map;
+}
+
+/** 客户端评价幂等 id：优先原生 UUID（安全上下文可用），不可用时退回旧格式。 */
+function createClientReviewId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    try {
+      return crypto.randomUUID();
+    } catch {
+      // 某些非安全上下文 randomUUID 抛错，走兜底。
+    }
+  }
+  return `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** 资源目标类目：优先用词表 targets 的 prefix 映射，缺省退回资源 category；UI 不硬编码分类规则。 */
+function categoryForResource(
+  schema: KoujouFeedbackLoadDto['schema'],
+  resource: KoujouResource,
+): KoujouFeedbackCategory | undefined {
+  if (!schema) return undefined;
+  const def = schema.targets.find((target) => resource.id.startsWith(target.prefix));
+  const categoryId = def?.category ?? resource.category;
+  return schema.categories.find((category) => category.id === categoryId);
+}
+
+function categoryForLink(schema: KoujouFeedbackLoadDto['schema']): KoujouFeedbackCategory | undefined {
+  if (!schema) return undefined;
+  const def = schema.targets.find((target) => target.prefix === 'link:');
+  return schema.categories.find((category) => category.id === (def?.category ?? 'link'));
+}
+
+/** 疑似失效：样本 ≥3 且“已失效”占比 ≥70%；只提示，不隐藏链接、不阻断打开。 */
+function isSuspectDead(target: KoujouFeedbackTargetState | undefined): boolean {
+  if (!target) return false;
+  const valid = target.tags.find((tag) => tag.id === 'valid')?.n ?? 0;
+  const dead = target.tags.find((tag) => tag.id === 'dead')?.n ?? 0;
+  const total = valid + dead;
+  return total >= SUSPECT_MIN_SAMPLE && dead / total >= SUSPECT_DEAD_RATIO;
+}
+
+function codePointLength(body: string): number {
+  return Array.from(body).length;
+}
+
+function utf8ByteLength(body: string): number {
+  return new TextEncoder().encode(body).length;
+}
+
+/** 评价提交前校验：trim 后判空，码位/字节双上限、拒绝链接、HTML 标签与控制字符；返回极简提示。 */
+function reviewValidationError(body: string): string | null {
+  const copy = libraryCopy.koujou.feedback;
+  const trimmed = body.trim();
+  if (!trimmed) return copy.invalidEmpty;
+  if (codePointLength(trimmed) > FEEDBACK_MAX_CODE_POINTS) return copy.invalidLength;
+  if (utf8ByteLength(trimmed) > FEEDBACK_MAX_BYTES) return copy.invalidBytes;
+  if (/https?:\/\//i.test(trimmed)) return copy.invalidUrl;
+  // `<` 后紧跟字母或 `/` 即视为标签开头（含未闭合的 `<script`），不要求闭合 `>`。
+  if (/<\/?[a-z]/i.test(trimmed)) return copy.invalidHtml;
+  // 拒绝 C0 控制字符（保留 \t \n \r）与 DEL、C1 控制字符 U+0080–U+009F。
+  if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/.test(trimmed)) return copy.invalidControl;
+  return null;
+}
+
+function upsertFeedbackTarget(
+  dto: KoujouFeedbackLoadDto,
+  target: KoujouFeedbackTargetState,
+): KoujouFeedbackLoadDto {
+  const exists = dto.targets.some((item) => item.targetKey === target.targetKey);
+  return {
+    ...dto,
+    targets: exists
+      ? dto.targets.map((item) => (item.targetKey === target.targetKey ? target : item))
+      : [...dto.targets, target],
+  };
+}
+
+function replaceLocalReview(
+  dto: KoujouFeedbackLoadDto,
+  targetKey: string,
+  tempId: string,
+  saved: KoujouFeedbackLocalReview,
+): KoujouFeedbackLoadDto {
+  return {
+    ...dto,
+    targets: dto.targets.map((target) => {
+      if (target.targetKey !== targetKey) return target;
+      const others = target.localReviews.filter(
+        (review) => review.id !== tempId && review.id !== saved.id,
+      );
+      return { ...target, localReviews: [...others, saved] };
+    }),
+  };
+}
+
+function replaceLocalReviewById(
+  dto: KoujouFeedbackLoadDto,
+  saved: KoujouFeedbackLocalReview,
+): KoujouFeedbackLoadDto {
+  return {
+    ...dto,
+    targets: dto.targets.map((target) => ({
+      ...target,
+      localReviews: target.localReviews.map((review) => (review.id === saved.id ? saved : review)),
+    })),
+  };
+}
+
+/** 写操作失败时把指定本机评价回滚到请求前快照（编辑/删除）。 */
+function restoreLocalReview(
+  dto: KoujouFeedbackLoadDto,
+  reviewId: string,
+  patch: Partial<KoujouFeedbackLocalReview>,
+): KoujouFeedbackLoadDto {
+  return {
+    ...dto,
+    targets: dto.targets.map((target) => ({
+      ...target,
+      localReviews: target.localReviews.map((review) =>
+        review.id === reviewId ? { ...review, ...patch } : review,
+      ),
+    })),
+  };
+}
+
+function findLocalReview(
+  dto: KoujouFeedbackLoadDto | null,
+  reviewId: string,
+): KoujouFeedbackLocalReview | undefined {
+  return dto?.targets.flatMap((target) => target.localReviews).find((review) => review.id === reviewId);
+}
+
+interface CardTopTag {
+  id: string;
+  label: string;
+  n: number;
+}
+
+const EMPTY_TOP_TAGS: CardTopTag[] = [];
+
+function AuthorTag({ item }: { item: KoujouResource }) {
+  const copy = libraryCopy.koujou;
+  return (
+    <span
+      className="lib-author"
+      data-tip={f(copy.authorTitle, { platform: item.platform, author: item.author })}
+    >
+      <span className="lib-author-avatar" aria-hidden="true">
+        {Array.from(item.author)[0] ?? '?'}
+      </span>
+      <span className="lib-author-platform">{item.platform}</span>
+      <span className="lib-author-sep">·</span>
+      <span className="lib-author-name">{item.author}</span>
+    </span>
+  );
+}
+
+function ProviderPill({ provider, kind }: { provider: string; kind?: string }) {
+  return (
+    <span className={`lib-provider ${providerClass(provider, kind)}`} data-tip={provider}>
+      {provider}
+    </span>
+  );
+}
+
+/* ------------------------------ 资源卡片 ------------------------------ */
+
+const ResourceCard = memo(function ResourceCard({
+  item,
+  topTags,
+  canTag,
+  onOpen,
+  onOpenSource,
+  onOpenTags,
+}: {
+  item: KoujouResource;
+  topTags: CardTopTag[];
+  canTag: boolean;
+  onOpen: (item: KoujouResource) => void;
+  onOpenSource: (item: KoujouResource) => void;
+  onOpenTags: (item: KoujouResource) => void;
+}) {
+  const copy = libraryCopy.koujou;
+  const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
+  const extraLinks = Math.max(0, item.links.length - 2);
+  return (
+    <article className="lib-res-card is-clickable" onClick={() => onOpen(item)}>
+      <div className="lib-res-main">
+        <div className="lib-res-head">
+          <button
+            type="button"
+            className="lib-addon-name lib-res-title"
+            aria-label={f(copy.viewDetail, { name: item.name })}
+            onClick={(event) => {
+              stop(event);
+              onOpen(item);
+            }}
+          >
+            {item.name}
+          </button>
+          <span className={`lib-flag${item.category === 'patch' ? ' is-down' : ''}`}>
+            {categoryLabel(item.category)}
+          </span>
+          <AuthorTag item={item} />
+        </div>
+        <p className="lib-res-intro">{item.note || copy.introEmpty}</p>
+        <div className="lib-res-tags">
+          <span className="lib-chip">{f(copy.detailMeta, { character: item.character })}</span>
+          {item.links.slice(0, 2).map((link, index) => (
+            <ProviderPill
+              key={`${link.provider}-${index}-${link.url}`}
+              provider={link.provider}
+              kind={link.kind}
+            />
+          ))}
+          {extraLinks > 0 && (
+            <span className="lib-chip">{f(copy.moreLinks, { count: extraLinks })}</span>
+          )}
+        </div>
+        {topTags.length > 0 && (
+          <div className="lib-res-feedback">
+            {topTags.map((tag) => (
+              <span key={tag.id} className="lib-feedback-chip">
+                {tag.label}
+                <b>{tag.n}</b>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="lib-res-side">
+        <div className="lib-res-meta">
+          <span>{f(copy.linksCount, { count: item.links.length })}</span>
+        </div>
+        <div className="lib-res-act">
+          {canTag && (
+            <button
+              className="button compact ghost"
+              type="button"
+              onClick={(event) => {
+                stop(event);
+                onOpenTags(item);
+              }}
+            >
+              {copy.tagAction}
+            </button>
+          )}
+          <button
+            className="button compact ghost"
+            type="button"
+            disabled={!item.sourceUrl}
+            data-tip={copy.openSource}
+            onClick={(event) => {
+              stop(event);
+              onOpenSource(item);
+            }}
+          >
+            {copy.detailSource}
+          </button>
+        </div>
+      </div>
+    </article>
+  );
+});
+
+/* ------------------------------ 打标签弹窗 ------------------------------ */
+
+interface TagPickerDialogProps {
+  itemName: string;
+  targetKey: string;
+  category: KoujouFeedbackCategory | undefined;
+  target: KoujouFeedbackTargetState | undefined;
+  enabled: boolean;
+  onClose: () => void;
+  onSave: (targetKey: string, tagIds: string[]) => Promise<void>;
+}
+
+/**
+ * 打标签独立弹窗：详情页只读，这里才是写入面。
+ * 选择先在本地暂存，点「保存」一次提交——误触不会立刻计票，取消即无副作用。
+ */
+function TagPickerDialog({
+  itemName,
+  targetKey,
+  category,
+  target,
+  enabled,
+  onClose,
+  onSave,
+}: TagPickerDialogProps) {
+  const copy = libraryCopy.koujou;
+  const feedbackCopy = copy.feedback;
+  const [selected, setSelected] = useState<string[]>(() => {
+    const visible = new Set((category?.tags ?? []).filter((tag) => !tag.retired).map((tag) => tag.id));
+    return (target?.selectedTagIds ?? []).filter((id) => visible.has(id));
+  });
+  const initial = useRef(selected);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const groups = useMemo(() => {
+    const visible = (category?.tags ?? []).filter((tag) => !tag.retired);
+    const result: { name: string; single: boolean; tags: KoujouFeedbackTagDef[] }[] = [];
+    visible.forEach((tag) => {
+      let group = result.find((item) => item.name === tag.group);
+      if (!group) {
+        group = { name: tag.group, single: false, tags: [] };
+        result.push(group);
+      }
+      if (tag.mode === 'single') group.single = true;
+      group.tags.push(tag);
+    });
+    return result;
+  }, [category]);
+
+  const countMap = useMemo(() => {
+    const map = new Map<string, number>();
+    target?.tags.forEach((tag) => map.set(tag.id, tag.n));
+    return map;
+  }, [target]);
+
+  const dirty = useMemo(() => {
+    const a = [...selected].sort().join('\u0000');
+    const b = [...initial.current].sort().join('\u0000');
+    return a !== b;
+  }, [selected]);
+
+  const toggle = (tag: KoujouFeedbackTagDef, group: { single: boolean; tags: KoujouFeedbackTagDef[] }) => {
+    if (saving || !enabled) return;
+    setError(null);
+    setSelected((prev) => {
+      if (tag.mode === 'single' || group.single) {
+        if (prev.includes(tag.id)) return prev.filter((id) => id !== tag.id);
+        const groupIds = new Set(group.tags.filter((item) => item.mode === 'single').map((item) => item.id));
+        return [...prev.filter((id) => !groupIds.has(id)), tag.id];
+      }
+      return prev.includes(tag.id)
+        ? prev.filter((id) => id !== tag.id)
+        : [...prev, tag.id];
+    });
+  };
+
+  const save = async () => {
+    if (saving || !enabled || !dirty) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(targetKey, selected);
+      onClose();
+    } catch {
+      // 面板已回滚乐观选择；弹窗保留当前勾选，玩家可直接重试。
+      setError(feedbackCopy.saveFailed);
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      className="lib-tag-dialog"
+      label={feedbackCopy.tagDialogTitle}
+      onClose={saving ? undefined : onClose}
+    >
+      <div className="install-head">
+        <h2>{feedbackCopy.tagDialogTitle}</h2>
+        <button className="button ghost tiny" type="button" onClick={onClose} disabled={saving}>
+          {copy.close}
+        </button>
+      </div>
+      <p className="lib-dialog-subject" data-tip={itemName}>{itemName}</p>
+      {!category ? (
+        <p className="lib-feedback-note">{feedbackCopy.unavailable}</p>
+      ) : (
+        <>
+          <p className="lib-feedback-note">{feedbackCopy.tagDialogNote}</p>
+          {!enabled && <p className="lib-feedback-note">{feedbackCopy.disabledNote}</p>}
+          <div className="lib-tag-groups">
+            {groups.map((group) => {
+              // 词表的 group 是机器分组键（如 tone / stability），只有可读的分组名才展示，
+              // 避免把内部英文键直接摊给玩家；单选组至少标出「单选」。
+              const readable = /[^\x00-\x7F]/.test(group.name) ? group.name : '';
+              const legend = readable || (group.single ? feedbackCopy.groupSingle : '');
+              return (
+                <fieldset
+                  key={group.name}
+                  className="lib-tag-group"
+                  disabled={!enabled || saving}
+                  aria-label={legend || undefined}
+                >
+                  {legend && (
+                    <legend className="lib-feedback-group-label">
+                      {legend}
+                      {readable && (
+                        <span className="lib-tag-mode">
+                          {group.single ? feedbackCopy.groupSingle : feedbackCopy.groupMulti}
+                        </span>
+                      )}
+                    </legend>
+                  )}
+                  <div
+                    className="lib-feedback-tags"
+                    role={group.single ? 'radiogroup' : 'group'}
+                    aria-label={legend || undefined}
+                  >
+                    {group.tags.map((tag) => {
+                      const active = selected.includes(tag.id);
+                      const count = countMap.get(tag.id) ?? 0;
+                      return (
+                        <button
+                          key={tag.id}
+                          type="button"
+                          className={[
+                            'lib-feedback-tag',
+                            tag.mode === 'single' ? 'is-single' : 'is-multi',
+                            active ? 'is-active' : '',
+                          ].join(' ')}
+                          role={tag.mode === 'single' ? 'radio' : 'checkbox'}
+                          aria-checked={active}
+                          disabled={!enabled || saving}
+                          onClick={() => toggle(tag, group)}
+                        >
+                          <span className="lib-feedback-tag-label">{tag.label}</span>
+                          {count > 0 && <span className="lib-feedback-tag-n">{count}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              );
+            })}
+          </div>
+          {error && <p className="lib-feedback-error" role="alert">{error}</p>}
+          <div className="lib-dialog-foot">
+            <span className="lib-review-count">
+              {selected.length > 0
+                ? f(feedbackCopy.selectedCount, { count: selected.length })
+                : feedbackCopy.noSelection}
+            </span>
+            <div className="lib-dialog-actions">
+              <button type="button" className="button ghost" onClick={onClose} disabled={saving}>
+                {feedbackCopy.cancel}
+              </button>
+              <button
+                type="button"
+                className="button primary"
+                disabled={!enabled || saving || !dirty}
+                onClick={() => void save()}
+              >
+                {saving ? feedbackCopy.saving : feedbackCopy.save}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+/* ------------------------------ 写评价 / 修改评价弹窗 ------------------------------ */
+
+interface ReviewDialogProps {
+  title: string;
+  subject: string;
+  initialBody: string;
+  note?: string;
+  onChange?: (value: string) => void;
+  onClose: () => void;
+  onSave: (body: string) => Promise<void>;
+}
+
+function ReviewDialog({
+  title,
+  subject,
+  initialBody,
+  note,
+  onChange,
+  onClose,
+  onSave,
+}: ReviewDialogProps) {
+  const copy = libraryCopy.koujou.feedback;
+  const [body, setBody] = useState(initialBody);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const codePoints = codePointLength(body);
+
+  const submit = async () => {
+    if (saving) return;
+    const validation = reviewValidationError(body);
+    if (validation) {
+      setError(validation);
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSave(body.trim());
+      onClose();
+    } catch {
+      // 面板已处理乐观项/回滚；保留输入正文，玩家可直接重试。
+      setError(copy.saveFailed);
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      className="lib-review-dialog"
+      label={title}
+      onClose={saving ? undefined : onClose}
+    >
+      <div className="install-head">
+        <h2>{title}</h2>
+        <button className="button ghost tiny" type="button" onClick={onClose} disabled={saving}>
+          {libraryCopy.koujou.close}
+        </button>
+      </div>
+      <p className="lib-dialog-subject" data-tip={subject}>{subject}</p>
+      <div className="lib-review-composer">
+        <textarea
+          className="lib-review-input"
+          placeholder={copy.composerPlaceholder}
+          aria-label={copy.composerPlaceholder}
+          autoFocus
+          value={body}
+          onChange={(event) => {
+            setBody(event.target.value);
+            onChange?.(event.target.value);
+            if (error) setError(null);
+          }}
+        />
+        {error && <p className="lib-review-error" role="alert">{error}</p>}
+        <div className="lib-review-foot">
+          <span className={`lib-review-count${codePoints > FEEDBACK_MAX_CODE_POINTS ? ' is-over' : ''}`}>
+            {f(copy.counter, { count: codePoints })}
+          </span>
+          <div className="lib-dialog-actions">
+            <button type="button" className="button ghost" onClick={onClose} disabled={saving}>
+              {copy.cancel}
+            </button>
+            <button
+              type="button"
+              className="button primary"
+              disabled={saving || !body.trim()}
+              onClick={() => void submit()}
+            >
+              {saving ? copy.submitting : copy.submit}
+            </button>
+          </div>
+        </div>
+        {note && <p className="lib-review-privacy">{note}</p>}
+        <p className="lib-review-privacy">{copy.privacy}</p>
+      </div>
+    </Modal>
+  );
+}
+
+/* ------------------------------ 链接状态投票（行内轻量单选） ------------------------------ */
+
+function LinkVote({
+  targetKey,
+  target,
+  category,
+  enabled,
+  labelMap,
+  onToggleTag,
+}: {
+  targetKey: string;
+  target: KoujouFeedbackTargetState | undefined;
+  category: KoujouFeedbackCategory | undefined;
+  enabled: boolean;
+  labelMap: Map<string, string>;
+  onToggleTag: (targetKey: string, tag: KoujouFeedbackTagDef) => Promise<void>;
+}) {
+  const copy = libraryCopy.koujou.feedback;
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const selected = useMemo(() => new Set(target?.selectedTagIds ?? []), [target]);
+  const countMap = useMemo(() => {
+    const map = new Map<string, number>();
+    target?.tags.forEach((tag) => map.set(tag.id, tag.n));
+    return map;
+  }, [target]);
+
+  const tags = (category?.tags ?? []).filter((tag) => !tag.retired);
+
+  if (!category || tags.length === 0) {
+    const knownSelected = (target?.selectedTagIds ?? [])
+      .map((id) => labelMap.get(id))
+      .filter((label): label is string => Boolean(label));
+    if (knownSelected.length === 0) return null;
+    return (
+      <div className="lib-feedback-tags">
+        {knownSelected.map((label) => (
+          <span key={label} className="lib-feedback-tag is-active" aria-disabled="true">
+            {label}
+          </span>
+        ))}
+      </div>
+    );
+  }
+
+  const toggle = async (tag: KoujouFeedbackTagDef) => {
+    if (pending || !enabled) return;
+    setPending(true);
+    setError(null);
+    try {
+      await onToggleTag(targetKey, tag);
+    } catch {
+      // 面板已回滚到请求前选择；这里只负责提示，不阻塞继续点击。
+      setError(copy.tagFailed);
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <div className="lib-link-feedback">
+      <div className="lib-feedback-tags" role="radiogroup" aria-label={copy.linkTagsTitle}>
+        {tags.map((tag) => {
+          const active = selected.has(tag.id);
+          const count = countMap.get(tag.id) ?? 0;
+          return (
+            <button
+              key={tag.id}
+              type="button"
+              className={[
+                'lib-feedback-tag',
+                'is-single',
+                active ? 'is-active' : '',
+              ].join(' ')}
+              role="radio"
+              aria-checked={active}
+              disabled={!enabled || pending}
+              onClick={() => void toggle(tag)}
+            >
+              <span className="lib-feedback-tag-label">{tag.label}</span>
+              {count > 0 && <span className="lib-feedback-tag-n">{count}</span>}
+            </button>
+          );
+        })}
+        {error && <span className="lib-feedback-error" role="alert">{error}</span>}
+      </div>
+    </div>
+  );
+}
+
+function LinkRow({
+  link,
+  copyKey,
+  copiedKey,
+  onCopy,
+  vote,
+}: {
+  link: KoujouLink;
+  copyKey: string;
+  copiedKey: string | null;
+  onCopy: (key: string, code: string) => void;
+  vote?: {
+    targetKey: string;
+    target: KoujouFeedbackTargetState | undefined;
+    category: KoujouFeedbackCategory | undefined;
+    enabled: boolean;
+    labelMap: Map<string, string>;
+    onToggleTag: (targetKey: string, tag: KoujouFeedbackTagDef) => Promise<void>;
+  };
+}) {
+  const copy = libraryCopy.koujou;
+  const suspect = vote ? isSuspectDead(vote.target) : false;
+  return (
+    <li className="lib-link-row">
+      <div className="lib-link-info">
+        <div className="lib-link-head">
+          <ProviderPill provider={link.provider} kind={link.kind} />
+          <span className="lib-link-url" data-tip={link.url}>
+            {link.url}
+          </span>
+        </div>
+        {(link.codes.length > 0 || link.floor != null) && (
+          <div className="lib-link-meta">
+            {link.codes.length > 0 && (
+              <span className="lib-link-code">
+                {copy.codeLabel}：
+                {link.codes.map((code) => {
+                  const key = `${copyKey}:${code}`;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      className="lib-code-btn"
+                      data-tip={copy.copyCode}
+                      onClick={() => onCopy(key, code)}
+                    >
+                      {code}
+                      <small>{copiedKey === key ? copy.copied : copy.copyCode}</small>
+                    </button>
+                  );
+                })}
+              </span>
+            )}
+            {link.floor != null && (
+              <span className="muted">{f(copy.floor, { floor: link.floor })}</span>
+            )}
+          </div>
+        )}
+        {vote && (
+          <div className="lib-link-feedback-row">
+            <LinkVote
+              targetKey={vote.targetKey}
+              target={vote.target}
+              category={vote.category}
+              enabled={vote.enabled}
+              labelMap={vote.labelMap}
+              onToggleTag={vote.onToggleTag}
+            />
+            {suspect && <span className="lib-feedback-suspect">{copy.feedback.suspectDead}</span>}
+          </div>
+        )}
+      </div>
+      <button
+        className="button compact"
+        type="button"
+        aria-label={f(copy.openLinkLabel, { provider: link.provider })}
+        onClick={() => void openExternal(link.url)}
+      >
+        {copy.open}
+      </button>
+    </li>
+  );
+}
+
+/* ------------------------------ 评价区（只读列表 + 动作入口） ------------------------------ */
+
+interface ReviewSectionProps {
+  targetKey: string;
+  target: KoujouFeedbackTargetState | undefined;
+  enabled: boolean;
+  onWrite: () => void;
+  onEdit: (review: KoujouFeedbackLocalReview) => void;
+  onRetry: (targetKey: string, body: string, clientReviewId?: string) => Promise<void>;
+  onDelete: (reviewId: string) => Promise<void>;
+  onReport: (reviewId: string, reason: string) => Promise<boolean>;
+}
+
+const REPORT_REASONS: ReadonlyArray<readonly [string, string]> = [
+  ['spam', 'reportSpam'],
+  ['abuse', 'reportAbuse'],
+  ['other', 'reportOther'],
+];
+
+function ReviewSection({
+  targetKey,
+  target,
+  enabled,
+  onWrite,
+  onEdit,
+  onRetry,
+  onDelete,
+  onReport,
+}: ReviewSectionProps) {
+  const copy = libraryCopy.koujou.feedback;
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [reportOpenId, setReportOpenId] = useState<string | null>(null);
+  const [reportBusyId, setReportBusyId] = useState<string | null>(null);
+  const [reportedIds, setReportedIds] = useState<Set<string>>(new Set());
+  const [reportError, setReportError] = useState<string | null>(null);
+
+  const blockRef = useRef<HTMLDivElement | null>(null);
+  const deleteTriggerRef = useRef<string | null>(null);
+  const reportTriggerRef = useRef<string | null>(null);
+
+  const publicReviews = target?.reviews ?? [];
+  const localReviews = (target?.localReviews ?? []).filter((review) => review.status !== 'deleted');
+  const reviewTotal = target?.reviewTotal ?? 0;
+
+  // 焦点：inline 确认/举报打开时聚焦首个动作；关闭后归还触发按钮，评价已删除则落到区块。
+  useEffect(() => {
+    if (confirmDeleteId) {
+      const timer = window.setTimeout(() => {
+        blockRef.current
+          ?.querySelector<HTMLButtonElement>('.lib-review-confirm .button:not(.ghost)')
+          ?.focus();
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    if (deleteTriggerRef.current) {
+      const id = deleteTriggerRef.current;
+      deleteTriggerRef.current = null;
+      const trigger = blockRef.current?.querySelector<HTMLButtonElement>(
+        `[data-delete-trigger="${id}"]`,
+      );
+      (trigger ?? blockRef.current)?.focus();
+    }
+  }, [confirmDeleteId]);
+
+  useEffect(() => {
+    if (reportOpenId) {
+      const timer = window.setTimeout(() => {
+        blockRef.current
+          ?.querySelector<HTMLButtonElement>('.lib-review-report .lib-review-action')
+          ?.focus();
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    if (reportTriggerRef.current) {
+      const id = reportTriggerRef.current;
+      reportTriggerRef.current = null;
+      const trigger = blockRef.current?.querySelector<HTMLButtonElement>(
+        `[data-report-trigger="${id}"]`,
+      );
+      (trigger ?? blockRef.current)?.focus();
+    }
+  }, [reportOpenId]);
+
+  const handleDelete = async (reviewId: string) => {
+    if (busyId) return;
+    setBusyId(reviewId);
+    setActionError(null);
+    try {
+      await onDelete(reviewId);
+      setConfirmDeleteId(null);
+    } catch {
+      // 面板已把评价恢复到请求前状态；确认条保留，可再次删除。
+      setActionError(copy.deleteRolledBack);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRetry = async (review: KoujouFeedbackLocalReview) => {
+    if (busyId) return;
+    setBusyId(review.id);
+    setActionError(null);
+    try {
+      // 面板先把乐观项恢复 pending、清 failCount；失败再标 failed。
+      await onRetry(targetKey, review.body, review.id);
+    } catch {
+      setActionError(copy.retryFailed);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleReport = async (reviewId: string, reason: string) => {
+    if (reportBusyId) return;
+    setReportBusyId(reviewId);
+    setReportError(null);
+    try {
+      const ok = await onReport(reviewId, reason);
+      if (ok) {
+        setReportedIds((prev) => new Set(prev).add(reviewId));
+        setReportOpenId(null);
+      } else {
+        setReportError(copy.reportFailed);
+      }
+    } catch {
+      setReportError(copy.reportFailed);
+    } finally {
+      setReportBusyId(null);
+    }
+  };
+
+  const statusLabel = (status: KoujouFeedbackLocalReview['status']): string => {
+    if (status === 'pending') return copy.pending;
+    if (status === 'failed') return copy.failed;
+    return copy.published;
+  };
+
+  return (
+    <div className="lib-detail-block lib-feedback-block" ref={blockRef} tabIndex={-1}>
+      <div className="lib-review-head">
+        <span className="lib-detail-label">{copy.reviewsTitle}</span>
+        <span className="muted">{f(copy.reviewsCount, { count: reviewTotal })}</span>
+        {enabled && (
+          <button type="button" className="button tiny ghost lib-review-write" onClick={onWrite}>
+            {copy.writeReview}
+          </button>
+        )}
+      </div>
+
+      {localReviews.length > 0 && (
+        <>
+          <span className="lib-detail-label">{copy.myReviewsTitle}</span>
+          <ul className="lib-review-list">
+            {localReviews.map((review) => (
+              <li key={review.id} className="lib-review-item" data-review-id={review.id}>
+                <div className="lib-review-head">
+                  <span className={`lib-review-status is-${review.status}`}>
+                    {statusLabel(review.status)}
+                  </span>
+                  <span className="lib-review-date">{formatTime(review.updatedAt)}</span>
+                </div>
+                <p className="lib-review-body">{review.body}</p>
+                {enabled && (
+                  <div className="lib-review-actions">
+                    {review.status === 'failed' && (
+                      <button
+                        type="button"
+                        className="lib-review-action"
+                        disabled={busyId === review.id}
+                        onClick={() => void handleRetry(review)}
+                      >
+                        {busyId === review.id ? copy.submitting : copy.retry}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="lib-review-action"
+                      disabled={busyId === review.id}
+                      onClick={() => onEdit(review)}
+                    >
+                      {copy.edit}
+                    </button>
+                    {confirmDeleteId === review.id ? (
+                      <span
+                        className="lib-review-confirm"
+                        role="group"
+                        aria-label={copy.confirmDelete}
+                      >
+                        {copy.confirmDelete}
+                        <button
+                          type="button"
+                          className="button tiny"
+                          disabled={busyId === review.id}
+                          onClick={() => void handleDelete(review.id)}
+                        >
+                          {busyId === review.id ? copy.submitting : copy.confirmDeleteAction}
+                        </button>
+                        <button
+                          type="button"
+                          className="button tiny ghost"
+                          disabled={busyId === review.id}
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          {copy.cancel}
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="lib-review-action"
+                        data-delete-trigger={review.id}
+                        aria-expanded={confirmDeleteId === review.id}
+                        disabled={busyId === review.id}
+                        onClick={() => {
+                          deleteTriggerRef.current = review.id;
+                          setActionError(null);
+                          setConfirmDeleteId(review.id);
+                        }}
+                      >
+                        {copy.delete}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {actionError && <p className="lib-review-error" role="alert">{actionError}</p>}
+
+      <ul className="lib-review-list">
+        {publicReviews.map((review) => (
+          <li key={review.id} className="lib-review-item">
+            <p className="lib-review-body">{review.body}</p>
+            <div className="lib-review-head">
+              <span className="lib-review-date">{formatTime(review.createdAt)}</span>
+              {enabled &&
+                (reportOpenId === review.id ? (
+                  <span className="lib-review-report" role="group" aria-label={copy.reportTitle}>
+                    <span className="lib-review-report-label">{copy.reportReasonLabel}</span>
+                    {REPORT_REASONS.map(([reason, labelKey]) => (
+                      <button
+                        key={reason}
+                        type="button"
+                        className="lib-review-action"
+                        disabled={reportBusyId === review.id}
+                        onClick={() => void handleReport(review.id, reason)}
+                      >
+                        {copy[labelKey as keyof typeof copy]}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="lib-review-action"
+                      disabled={reportBusyId === review.id}
+                      onClick={() => setReportOpenId(null)}
+                    >
+                      {copy.cancel}
+                    </button>
+                  </span>
+                ) : reportedIds.has(review.id) ? (
+                  <span className="lib-review-status is-published">{copy.reported}</span>
+                ) : (
+                  <button
+                    type="button"
+                    className="lib-review-action"
+                    data-report-trigger={review.id}
+                    aria-expanded={reportOpenId === review.id}
+                    disabled={reportBusyId === review.id}
+                    onClick={() => {
+                      reportTriggerRef.current = review.id;
+                      setReportError(null);
+                      setReportOpenId(review.id);
+                    }}
+                  >
+                    {copy.report}
+                  </button>
+                ))}
+            </div>
+          </li>
+        ))}
+        {publicReviews.length === 0 && <li className="muted">{copy.reviewsEmpty}</li>}
+      </ul>
+      {publicReviews.length > 0 && reviewTotal > publicReviews.length && (
+        <p className="lib-feedback-note">{f(copy.reviewsPartial, { shown: publicReviews.length })}</p>
+      )}
+      {reportError && <p className="lib-review-error" role="alert">{reportError}</p>}
+      {!enabled && <p className="lib-feedback-note">{copy.disabledNote}</p>}
+    </div>
+  );
+}
+
+/* ------------------------------ 资源详情（只读阅读页） ------------------------------ */
+
+function ResourceDetail({
+  item,
+  copiedKey,
+  onCopy,
+  onClose,
+  feedback,
+  feedbackError,
+  targetMap,
+  labelMap,
+  onToggleLinkTag,
+  onOpenTag,
+  onStartWrite,
+  onStartEdit,
+  onRetryFeedback,
+  onSubmitReview,
+  onDeleteReview,
+  onReportReview,
+}: {
+  item: KoujouResource;
+  copiedKey: string | null;
+  onCopy: (key: string, code: string) => void;
+  onClose: () => void;
+  feedback: KoujouFeedbackLoadDto | null;
+  feedbackError: boolean;
+  targetMap: Map<string, KoujouFeedbackTargetState>;
+  labelMap: Map<string, string>;
+  onToggleLinkTag: (targetKey: string, tag: KoujouFeedbackTagDef) => Promise<void>;
+  onOpenTag: () => void;
+  onStartWrite: () => void;
+  onStartEdit: (review: KoujouFeedbackLocalReview) => void;
+  onRetryFeedback: () => void;
+  onSubmitReview: (targetKey: string, body: string, clientReviewId?: string) => Promise<void>;
+  onDeleteReview: (reviewId: string) => Promise<void>;
+  onReportReview: (reviewId: string, reason: string) => Promise<boolean>;
+}) {
+  const copy = libraryCopy.koujou;
+  const feedbackCopy = copy.feedback;
+  const resourceTarget = targetMap.get(item.id);
+  const resourceCategory = categoryForResource(feedback?.schema ?? null, item);
+  const linkCategory = categoryForLink(feedback?.schema ?? null);
+  const canWrite = feedback?.supported === true && feedback.enabled === true;
+
+  const tagRows = useMemo(() => {
+    const visible = (resourceCategory?.tags ?? []).filter((tag) => !tag.retired);
+    const selected = new Set(resourceTarget?.selectedTagIds ?? []);
+    const countMap = new Map<string, number>();
+    resourceTarget?.tags.forEach((tag) => countMap.set(tag.id, tag.n));
+    return visible
+      .map((tag, order) => ({
+        tag,
+        n: countMap.get(tag.id) ?? 0,
+        mine: selected.has(tag.id),
+        order,
+      }))
+      .filter((row) => row.n > 0 || row.mine)
+      .sort((left, right) => right.n - left.n || left.order - right.order);
+  }, [resourceCategory, resourceTarget]);
+
+  return (
+    <Modal className="lib-detail-dialog" label={item.name} onClose={onClose}>
+      <div className="install-head">
+        <h2>{item.name}</h2>
+        <button className="button ghost tiny" type="button" onClick={onClose}>
+          {libraryCopy.koujou.close}
+        </button>
+      </div>
+      <div className="lib-detail-sub">
+        <span className={`lib-flag${item.category === 'patch' ? ' is-down' : ''}`}>
+          {categoryLabel(item.category)}
+        </span>
+        <AuthorTag item={item} />
+        <span>{f(copy.detailMeta, { character: item.character })}</span>
+      </div>
+
+      <div className="lib-detail-block">
+        <span className="lib-detail-label">{copy.introLabel}</span>
+        <p>{item.note || copy.introEmpty}</p>
+      </div>
+
+      {feedback?.supported && (
+        <div className="lib-detail-block">
+          <div className="lib-detail-row">
+            <span className="lib-detail-label">{feedbackCopy.tagsTitle}</span>
+            {canWrite && (
+              <button type="button" className="button tiny ghost" onClick={onOpenTag}>
+                {copy.tagAction}
+              </button>
+            )}
+          </div>
+          {!feedback.enabled && <p className="lib-feedback-note">{feedbackCopy.disabledNote}</p>}
+          {tagRows.length > 0 ? (
+            <div className="lib-feedback-tags">
+              {tagRows.map(({ tag, n, mine }) => (
+                <span
+                  key={tag.id}
+                  className={`lib-feedback-chip${mine ? ' is-mine' : ''}`}
+                  data-tip={mine ? feedbackCopy.tagMine : undefined}
+                >
+                  {tag.label}
+                  {n > 0 && <b>{n}</b>}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="lib-feedback-note">{feedbackCopy.tagsEmpty}</p>
+          )}
+        </div>
+      )}
+      {feedback === null && !feedbackError && (
+        <div className="lib-detail-block">
+          <span className="lib-detail-label">{feedbackCopy.tagsTitle}</span>
+          <p className="lib-feedback-note">{feedbackCopy.tagsLoading}</p>
+        </div>
+      )}
+      {feedbackError && (
+        <div className="lib-inline-error" role="alert">
+          <span>{feedbackCopy.loadFailed}</span>
+          <button type="button" className="button tiny ghost" onClick={onRetryFeedback}>
+            {appCopy.actions.retry}
+          </button>
+        </div>
+      )}
+
+      <div className="lib-detail-block">
+        <span className="lib-detail-label">{copy.detailLinks}</span>
+        {item.links.length === 0 ? (
+          <p>{copy.noLinks}</p>
+        ) : (
+          <ul className="lib-link-list">
+            {item.links.map((link, index) => {
+              const linkTargetKey = link.linkId ? buildLinkTargetKey(item.id, link.linkId) : null;
+              const linkTarget = linkTargetKey ? targetMap.get(linkTargetKey) : undefined;
+              return (
+                <LinkRow
+                  key={`${link.provider}-${index}-${link.url}`}
+                  link={link}
+                  copyKey={`${item.id}:${index}:${link.url}`}
+                  copiedKey={copiedKey}
+                  onCopy={onCopy}
+                  vote={
+                    link.linkId && feedback
+                      ? {
+                          targetKey: linkTargetKey as string,
+                          target: linkTarget,
+                          category: linkCategory,
+                          enabled: canWrite,
+                          labelMap,
+                          onToggleTag: onToggleLinkTag,
+                        }
+                      : undefined
+                  }
+                />
+              );
+            })}
+          </ul>
+        )}
+      </div>
+
+      {feedback?.supported && (
+        <ReviewSection
+          targetKey={item.id}
+          target={resourceTarget}
+          enabled={canWrite}
+          onWrite={onStartWrite}
+          onEdit={onStartEdit}
+          onRetry={onSubmitReview}
+          onDelete={onDeleteReview}
+          onReport={onReportReview}
+        />
+      )}
+
+      <div className="lib-detail-actions">
+        <button
+          className="button primary"
+          type="button"
+          disabled={!item.sourceUrl}
+          onClick={() => void openExternal(item.sourceUrl)}
+        >
+          {copy.openSource}
+        </button>
+      </div>
+    </Modal>
+  );
+}
+
+/* ------------------------------ 口上面板 ------------------------------ */
+
+type ReviewDialogState =
+  | { itemId: string; mode: 'create' }
+  | { itemId: string; mode: 'edit'; review: KoujouFeedbackLocalReview };
+
+function KoujouPanel({
+  open,
+  instanceId,
+}: {
+  open: boolean;
+  instanceId: string;
+}) {
+  const copy = libraryCopy.koujou;
+  const [supported, setSupported] = useState(true);
+  const [resources, setResources] = useState<KoujouResource[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [source, setSource] = useState('bundled');
+  const [generatedAt, setGeneratedAt] = useState('');
+  const [stale, setStale] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState<FilterKey>('all');
+  const [sort, setSort] = useState<SortKey>('default');
+  const [layout, setLayout] = useState<LayoutKey>('list');
+  const [resOpen, setResOpen] = useState(true);
+  const [loadedCount, setLoadedCount] = useState(BATCH_SIZE);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [tagItemId, setTagItemId] = useState<string | null>(null);
+  const [reviewDialog, setReviewDialog] = useState<ReviewDialogState | null>(null);
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, string>>({});
+
+  // 反馈快照只在面板层维护一次；输入评价等局部 state 下沉到弹窗组件，不触发卡片重渲染。
+  const [feedback, setFeedback] = useState<KoujouFeedbackLoadDto | null>(null);
+  const [feedbackError, setFeedbackError] = useState(false);
+  const feedbackRef = useRef<KoujouFeedbackLoadDto | null>(null);
+  feedbackRef.current = feedback;
+
+  // 写操作竞态防护：按 targetKey/reviewId 维护请求序号，过期回包一律丢弃；
+  // 乐观值与请求前快照单独存 ref，保证同一 tick 内连点也能基于最新选择累加。
+  const tagSeqRef = useRef(new Map<string, number>());
+  const tagInflightRef = useRef(new Set<string>());
+  const tagOptimisticRef = useRef(new Map<string, string[]>());
+  const tagSelectedRef = useRef(new Map<string, string[]>());
+  const tagSnapshotRef = useRef(new Map<string, string[]>());
+  const submitSeqRef = useRef(new Map<string, number>());
+  const submitInflightRef = useRef(new Set<string>());
+  const editSeqRef = useRef(new Map<string, number>());
+  const deleteSeqRef = useRef(new Map<string, number>());
+  const feedbackEventTimer = useRef<number | null>(null);
+
+  const resBodyId = useId();
+  const resScrollRef = useRef<HTMLDivElement>(null);
+  const loadTimer = useRef<number | null>(null);
+  const copyTimer = useRef<number | null>(null);
+  const loadSeq = useRef(0);
+  const feedbackSeq = useRef(0);
+  const feedbackInflight = useRef<Promise<KoujouFeedbackLoadDto | null> | null>(null);
+
+  const load = useCallback(
+    async (force = false) => {
+      const seq = ++loadSeq.current;
+      if (force) setRefreshing(true);
+      else setFailed(false);
+      try {
+        const catalog = await koujouApi.list(instanceId, force);
+        if (seq !== loadSeq.current) return;
+        setSupported(catalog.supported);
+        setResources(catalog.resources);
+        setSource(catalog.source);
+        setGeneratedAt(catalog.generatedAt);
+        setStale(catalog.stale);
+        setLoaded(true);
+        setFailed(false);
+      } catch {
+        if (seq !== loadSeq.current) return;
+        setFailed(true);
+      } finally {
+        if (seq === loadSeq.current) setRefreshing(false);
+      }
+    },
+    [instanceId],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    void load(false);
+    return () => {
+      // 关闭或换实例后，晚到的旧回包不能再写进当前面板。
+      loadSeq.current += 1;
+    };
+  }, [open, load]);
+
+  // 后台刷新完成后宿主发事件，面板只重读本地结果；前台不轮询。
+  useEffect(() => {
+    if (!open) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen(KOUJOU_EVENT, (event: { payload?: { ok?: boolean } }) => {
+          // 失败事件不能触发重读：旧缓存仍在过期态，会立刻再起一轮后台刷新形成请求风暴。
+          if (!disposed && event.payload?.ok) void load(false);
+        }),
+      )
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [open, load]);
+
+  // 反馈懒加载：仅在口上面板展开时请求；single-flight 去重，失败只置错误态、不自动重读。
+  const loadFeedback = useCallback(
+    async (force = false) => {
+      if (feedbackInflight.current) return feedbackInflight.current;
+      const seq = ++feedbackSeq.current;
+      const task = (async () => {
+        try {
+          const dto = await koujouApi.feedbackLoad(instanceId, force);
+          if (seq !== feedbackSeq.current) return null;
+          // load 回包不得覆盖在途标签写的乐观选择：仍在飞行中的 target 保留本机最新值。
+          const merged: KoujouFeedbackLoadDto = {
+            ...dto,
+            targets: dto.targets.map((target) => {
+              if (!tagInflightRef.current.has(target.targetKey)) return target;
+              const optimistic = tagOptimisticRef.current.get(target.targetKey);
+              return optimistic ? { ...target, selectedTagIds: optimistic } : target;
+            }),
+          };
+          setFeedback(merged);
+          setFeedbackError(false);
+          return merged;
+        } catch {
+          if (seq === feedbackSeq.current) setFeedbackError(true);
+          return null;
+        } finally {
+          // 只清自己这一轮；折叠/关闭已 bump seq 或新请求接管时不能误清。
+          if (feedbackSeq.current === seq) feedbackInflight.current = null;
+        }
+      })();
+      feedbackInflight.current = task;
+      return task;
+    },
+    [instanceId],
+  );
+
+  useEffect(() => {
+    if (!open || !resOpen) return;
+    void loadFeedback(false);
+    return () => {
+      feedbackSeq.current += 1;
+      // 折叠/关闭后允许下次展开重新发起；旧回包由 seq 挡在 state 写入之前。
+      feedbackInflight.current = null;
+    };
+  }, [open, resOpen, loadFeedback]);
+
+  // 服务端同步成功才发 baka:koujou-feedback；失败事件不触发重读。
+  // 连续成功事件合并为一次 trailing load（250ms），避免批量同步时请求风暴。
+  useEffect(() => {
+    if (!open || !resOpen) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    const scheduleLoad = () => {
+      if (feedbackEventTimer.current !== null) window.clearTimeout(feedbackEventTimer.current);
+      feedbackEventTimer.current = window.setTimeout(() => {
+        feedbackEventTimer.current = null;
+        void loadFeedback(false);
+      }, 250);
+    };
+    import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen(FEEDBACK_EVENT, (event: { payload?: { ok?: boolean } }) => {
+          if (!disposed && event.payload?.ok) scheduleLoad();
+        }),
+      )
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      if (feedbackEventTimer.current !== null) {
+        window.clearTimeout(feedbackEventTimer.current);
+        feedbackEventTimer.current = null;
+      }
+    };
+  }, [open, resOpen, loadFeedback]);
+
+  useEffect(
+    () => () => {
+      if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      if (feedbackEventTimer.current !== null) window.clearTimeout(feedbackEventTimer.current);
+    },
+    [],
+  );
+
+  // 搜索框即时回显，列表过滤放到可中断的另一轮：几十上百条时输入不卡。
+  const deferredQuery = useDeferredValue(query);
+
+  const visible = useMemo(() => {
+    const needle = deferredQuery.trim().toLowerCase();
+    return resources
+      .filter((item) => {
+        if (filter !== 'all' && item.category !== filter) return false;
+        if (!needle) return true;
+        return [
+          item.name,
+          item.character,
+          item.author,
+          item.platform,
+          item.note,
+          categoryLabel(item.category),
+          ...item.links.map((link) => `${link.provider} ${link.kind}`),
+        ]
+          .join(' ')
+          .toLowerCase()
+          .includes(needle);
+      })
+      .sort((left, right) => {
+        if (sort === 'name') return left.name.localeCompare(right.name, 'zh-Hans-CN');
+        if (sort === 'links') return right.links.length - left.links.length;
+        return 0;
+      });
+  }, [resources, deferredQuery, filter, sort]);
+
+  // 搜索 / 筛选 / 排序变化：清掉待执行的加载计时器，回到第一批并滚回顶部。
+  useEffect(() => {
+    if (loadTimer.current !== null) {
+      window.clearTimeout(loadTimer.current);
+      loadTimer.current = null;
+    }
+    setLoadingMore(false);
+    setLoadedCount(BATCH_SIZE);
+    if (resScrollRef.current) resScrollRef.current.scrollTop = 0;
+  }, [deferredQuery, filter, sort, instanceId]);
+
+  const shown = visible.slice(0, loadedCount);
+  const hasMore = shown.length < visible.length;
+  const visibleLenRef = useRef(visible.length);
+  visibleLenRef.current = visible.length;
+  const loadedCountRef = useRef(loadedCount);
+  loadedCountRef.current = loadedCount;
+
+  const loadMore = useCallback(() => {
+    if (loadingMore || loadTimer.current !== null) return;
+    if (loadedCountRef.current >= visibleLenRef.current) return;
+    setLoadingMore(true);
+    loadTimer.current = window.setTimeout(() => {
+      loadTimer.current = null;
+      // 追加卡片是低优先级更新：滚动和现有卡片的悬停反馈不被这一批渲染卡住。
+      startTransition(() => {
+        setLoadedCount((count) => Math.min(visibleLenRef.current, count + BATCH_SIZE));
+        setLoadingMore(false);
+      });
+    }, 320);
+  }, [loadingMore]);
+
+  // 条目少到没撑出滚动条时，下滑事件永远不会发生：主动补下一批，避免“还有更多却够不到”。
+  useEffect(() => {
+    if (!resOpen || loadingMore || !hasMore) return;
+    const box = resScrollRef.current;
+    if (box && box.scrollHeight <= box.clientHeight + 4) loadMore();
+  }, [shown.length, visible.length, resOpen, loadingMore, hasMore, layout, loadMore]);
+
+  const onResScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const box = event.currentTarget;
+    if (box.scrollTop + box.clientHeight >= box.scrollHeight - 120) loadMore();
+  };
+
+  const openDetail = useCallback((item: KoujouResource) => setDetailId(item.id), []);
+  const openSource = useCallback((item: KoujouResource) => {
+    void openExternal(item.sourceUrl);
+  }, []);
+  const openTags = useCallback((item: KoujouResource) => setTagItemId(item.id), []);
+  const handleCopy = useCallback((key: string, text: string) => {
+    void copyText(text).then((ok) => {
+      if (!ok) {
+        reportFrom(new Error(libraryCopy.koujou.copyFailed));
+        return;
+      }
+      setCopiedKey(key);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => {
+        copyTimer.current = null;
+        setCopiedKey(null);
+      }, 1500);
+    });
+  }, []);
+  const resetFilters = useCallback(() => {
+    setQuery('');
+    setFilter('all');
+  }, []);
+
+  /* ------------------------------ 反馈状态与写操作 ------------------------------ */
+
+  const feedbackTargetMap = useMemo(() => {
+    const map = new Map<string, KoujouFeedbackTargetState>();
+    feedback?.targets.forEach((target) => map.set(target.targetKey, target));
+    return map;
+  }, [feedback]);
+
+  const feedbackLabelMap = useMemo(
+    () => buildTagLabelMap(feedback?.schema ?? null),
+    [feedback],
+  );
+
+  // 卡片底部只读 Top 3 标签计数：按 n 降序、只取词表内有 label 的标签，无数据不占位。
+  const cardTopTags = useMemo(() => {
+    const map = new Map<string, CardTopTag[]>();
+    resources.forEach((resource) => {
+      const target = feedbackTargetMap.get(resource.id);
+      if (!target) return;
+      const top = target.tags
+        .filter((tag) => tag.n > 0)
+        .map((tag) => ({ id: tag.id, label: feedbackLabelMap.get(tag.id) ?? '', n: tag.n }))
+        .filter((tag) => tag.label)
+        .sort((left, right) => right.n - left.n)
+        .slice(0, 3);
+      if (top.length > 0) map.set(resource.id, top);
+    });
+    return map;
+  }, [resources, feedbackTargetMap, feedbackLabelMap]);
+
+  const patchFeedbackTarget = useCallback(
+    (targetKey: string, patch: (target: KoujouFeedbackTargetState) => KoujouFeedbackTargetState) => {
+      setFeedback((prev) => {
+        if (!prev) return prev;
+        const exists = prev.targets.some((target) => target.targetKey === targetKey);
+        const base: KoujouFeedbackTargetState = {
+          targetKey,
+          selectedTagIds: [],
+          tags: [],
+          reviewTotal: 0,
+          reviews: [],
+          localReviews: [],
+        };
+        const targets = exists
+          ? prev.targets.map((target) => (target.targetKey === targetKey ? patch(target) : target))
+          : [...prev.targets, patch(base)];
+        return { ...prev, targets };
+      });
+    },
+    [],
+  );
+
+  const setFeedbackTags = useCallback(
+    async (targetKey: string, tagIds: string[]) => {
+      // 序号防乱序：同 target 只接受最新请求的回包；旧请求后到直接丢弃，不覆盖新选择。
+      const seq = (tagSeqRef.current.get(targetKey) ?? 0) + 1;
+      tagSeqRef.current.set(targetKey, seq);
+      const prevSelected =
+        tagSelectedRef.current.get(targetKey) ??
+        feedbackRef.current?.targets.find((target) => target.targetKey === targetKey)
+          ?.selectedTagIds ??
+        [];
+      tagSnapshotRef.current.set(targetKey, prevSelected);
+      tagSelectedRef.current.set(targetKey, tagIds);
+      tagOptimisticRef.current.set(targetKey, tagIds);
+      tagInflightRef.current.add(targetKey);
+      // 先乐观更新本机选中态，后端返回后覆盖；失败回滚到请求前快照。
+      patchFeedbackTarget(targetKey, (target) => ({ ...target, selectedTagIds: tagIds }));
+      try {
+        const updated = await koujouApi.feedbackSetTags(instanceId, targetKey, tagIds);
+        if (tagSeqRef.current.get(targetKey) !== seq) return;
+        tagOptimisticRef.current.delete(targetKey);
+        tagSelectedRef.current.set(targetKey, updated.selectedTagIds);
+        setFeedback((prev) => (prev ? upsertFeedbackTarget(prev, updated) : prev));
+      } catch {
+        // 新请求已接管时不回滚：旧失败不能把最新选择打回旧快照。
+        if (tagSeqRef.current.get(targetKey) !== seq) return;
+        const snapshot = tagSnapshotRef.current.get(targetKey) ?? [];
+        tagOptimisticRef.current.delete(targetKey);
+        tagSelectedRef.current.set(targetKey, snapshot);
+        patchFeedbackTarget(targetKey, (target) => ({ ...target, selectedTagIds: snapshot }));
+        throw new Error('feedback set tags failed');
+      } finally {
+        if (tagSeqRef.current.get(targetKey) === seq) tagInflightRef.current.delete(targetKey);
+      }
+    },
+    [instanceId, patchFeedbackTarget],
+  );
+
+  // 标签点击基于 ref 中最新选择计算 next：同一 tick 内连点也能累加，不依赖闭包旧 state。
+  const toggleFeedbackTag = useCallback(
+    async (targetKey: string, tag: KoujouFeedbackTagDef) => {
+      const validIds = new Set(
+        (feedbackRef.current?.schema?.categories ?? [])
+          .flatMap((category) => category.tags)
+          .filter((item) => !item.retired)
+          .map((item) => item.id),
+      );
+      const current =
+        tagSelectedRef.current.get(targetKey) ??
+        feedbackRef.current?.targets.find((target) => target.targetKey === targetKey)
+          ?.selectedTagIds ??
+        [];
+      let next: string[];
+      if (tag.mode === 'single') {
+        // 单选：再点已选项 = 取消选择，不能把玩家锁死在某一票上。
+        if (current.includes(tag.id)) {
+          next = current.filter((id) => id !== tag.id);
+        } else {
+          const sameGroup = new Set(
+            (feedbackRef.current?.schema?.categories ?? [])
+              .flatMap((category) => category.tags)
+              .filter((item) => !item.retired && item.group === tag.group && item.mode === 'single')
+              .map((item) => item.id),
+          );
+          next = [...current.filter((id) => !sameGroup.has(id)), tag.id];
+        }
+      } else {
+        next = current.includes(tag.id)
+          ? current.filter((id) => id !== tag.id)
+          : [...current, tag.id];
+      }
+      next = next.filter((id) => validIds.has(id));
+      await setFeedbackTags(targetKey, next);
+    },
+    [setFeedbackTags],
+  );
+
+  const submitReview = useCallback(
+    async (targetKey: string, body: string, clientReviewId?: string) => {
+      // 同 target 在途防重：提交/重试进行中不重复入队。
+      if (submitInflightRef.current.has(targetKey)) return;
+      const seq = (submitSeqRef.current.get(targetKey) ?? 0) + 1;
+      submitSeqRef.current.set(targetKey, seq);
+      submitInflightRef.current.add(targetKey);
+      // 重试沿用失败项 id（后端按 clientReviewId 幂等）；新提交用原生 UUID。
+      const tempId = clientReviewId ?? createClientReviewId();
+      const now = Date.now();
+      const optimistic: KoujouFeedbackLocalReview = {
+        id: tempId,
+        targetKey,
+        body,
+        status: 'pending',
+        createdAt: now,
+        updatedAt: now,
+        failCount: 0,
+      };
+      patchFeedbackTarget(targetKey, (target) => ({
+        ...target,
+        localReviews: [...target.localReviews.filter((review) => review.id !== tempId), optimistic],
+      }));
+      try {
+        const saved = await koujouApi.feedbackSubmitReview(instanceId, targetKey, body, tempId);
+        if (submitSeqRef.current.get(targetKey) !== seq) return;
+        setFeedback((prev) => (prev ? replaceLocalReview(prev, targetKey, tempId, saved) : prev));
+      } catch {
+        if (submitSeqRef.current.get(targetKey) !== seq) return;
+        patchFeedbackTarget(targetKey, (target) => ({
+          ...target,
+          localReviews: target.localReviews.map((review) =>
+            review.id === tempId
+              ? { ...review, status: 'failed' as const, failCount: review.failCount + 1, updatedAt: Date.now() }
+              : review,
+          ),
+        }));
+        throw new Error('feedback submit review failed');
+      } finally {
+        if (submitSeqRef.current.get(targetKey) === seq) submitInflightRef.current.delete(targetKey);
+      }
+    },
+    [instanceId, patchFeedbackTarget],
+  );
+
+  const editReview = useCallback(
+    async (reviewId: string, body: string) => {
+      const seq = (editSeqRef.current.get(reviewId) ?? 0) + 1;
+      editSeqRef.current.set(reviewId, seq);
+      const snapshot = findLocalReview(feedbackRef.current, reviewId);
+      const oldBody = snapshot?.body ?? '';
+      const oldStatus = snapshot?.status ?? 'pending';
+      // 乐观退回待审核：编辑已公开评价后旧正文立即从本机视图摘掉。
+      setFeedback((prev) =>
+        prev
+          ? {
+              ...prev,
+              targets: prev.targets.map((target) => ({
+                ...target,
+                localReviews: target.localReviews.map((review) =>
+                  review.id === reviewId
+                    ? { ...review, body, status: 'pending' as const, updatedAt: Date.now() }
+                    : review,
+                ),
+              })),
+            }
+          : prev,
+      );
+      try {
+        const saved = await koujouApi.feedbackEditReview(instanceId, reviewId, body);
+        if (editSeqRef.current.get(reviewId) !== seq) return;
+        setFeedback((prev) => (prev ? replaceLocalReviewById(prev, saved) : prev));
+      } catch {
+        if (editSeqRef.current.get(reviewId) !== seq) return;
+        // 失败回滚旧正文与旧状态，弹窗保留输入并提示。
+        setFeedback((prev) =>
+          prev
+            ? restoreLocalReview(prev, reviewId, {
+                body: oldBody,
+                status: oldStatus,
+                updatedAt: Date.now(),
+              })
+            : prev,
+        );
+        throw new Error('feedback edit review failed');
+      }
+    },
+    [instanceId],
+  );
+
+  const deleteReview = useCallback(
+    async (reviewId: string) => {
+      const seq = (deleteSeqRef.current.get(reviewId) ?? 0) + 1;
+      deleteSeqRef.current.set(reviewId, seq);
+      const snapshot = findLocalReview(feedbackRef.current, reviewId);
+      const oldBody = snapshot?.body ?? '';
+      const oldStatus = snapshot?.status ?? 'pending';
+      setFeedback((prev) =>
+        prev
+          ? {
+              ...prev,
+              targets: prev.targets.map((target) => ({
+                ...target,
+                localReviews: target.localReviews.map((review) =>
+                  review.id === reviewId
+                    ? { ...review, status: 'deleted' as const, updatedAt: Date.now() }
+                    : review,
+                ),
+              })),
+            }
+          : prev,
+      );
+      try {
+        const saved = await koujouApi.feedbackDeleteReview(instanceId, reviewId);
+        if (deleteSeqRef.current.get(reviewId) !== seq) return;
+        setFeedback((prev) => (prev ? replaceLocalReviewById(prev, saved) : prev));
+      } catch {
+        if (deleteSeqRef.current.get(reviewId) !== seq) return;
+        // 删除失败恢复到请求前状态，确认条保留以便重试。
+        setFeedback((prev) =>
+          prev
+            ? restoreLocalReview(prev, reviewId, {
+                body: oldBody,
+                status: oldStatus,
+                updatedAt: Date.now(),
+              })
+            : prev,
+        );
+        throw new Error('feedback delete review failed');
+      }
+    },
+    [instanceId],
+  );
+
+  const reportReview = useCallback(
+    async (reviewId: string, reason: string) => {
+      const result = await koujouApi.feedbackReportReview(instanceId, reviewId, reason);
+      return result.reported;
+    },
+    [instanceId],
+  );
+
+  const detail = detailId ? resources.find((item) => item.id === detailId) ?? null : null;
+  const tagItem = tagItemId ? resources.find((item) => item.id === tagItemId) ?? null : null;
+  const reviewItem = reviewDialog
+    ? resources.find((item) => item.id === reviewDialog.itemId) ?? null
+    : null;
+  const canWrite = feedback?.supported === true && feedback.enabled === true;
+  const sourceLabel =
+    source === 'remote' ? copy.sourceRemote : source === 'cache' ? copy.sourceCache : copy.sourceBundled;
+  const sourceMeta = generatedAt
+    ? f(copy.sourceMeta, { source: sourceLabel, time: formatTime(generatedAt) })
+    : sourceLabel;
+
+  if (!loaded && !failed) {
+    return (
+      <section className="lib-res-section" aria-label={copy.title}>
+        <div className="lib-res-loading">{copy.loading}</div>
+      </section>
+    );
+  }
+
+  if (!loaded && failed) {
+    return (
+      <section className="lib-res-section" aria-label={copy.title}>
+        <div className="lib-inline-error" role="alert">
+          <span>{copy.failed}</span>
+          <button type="button" className="button tiny ghost" onClick={() => void load(false)}>
+            {appCopy.actions.retry}
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  if (loaded && !supported) {
+    return <p className="lib-no-res">{copy.unavailable}</p>;
+  }
+
+  return (
+    <section className="lib-res-section" aria-label={copy.title}>
+      <div className="lib-res-section-head">
+        <h3 className="lib-sub-title">{copy.title}</h3>
+        <span className="muted">
+          {sourceMeta}
+          {stale ? ` · ${copy.stale}` : ''}
+        </span>
+        <span className="lib-res-count">{f(copy.count, { count: visible.length })}</span>
+        <button
+          type="button"
+          className={`lib-res-collapse${resOpen ? ' is-open' : ''}`}
+          aria-expanded={resOpen}
+          aria-controls={resBodyId}
+          onClick={() => setResOpen((value) => !value)}
+        >
+          <span>{resOpen ? copy.collapse : copy.expand}</span>
+          <IconChevron size={14} />
+        </button>
+      </div>
+      <div
+        id={resBodyId}
+        className={`lib-res-body${resOpen ? ' is-open' : ''}`}
+        aria-hidden={!resOpen}
+        inert={!resOpen}
+      >
+        <div className="lib-res-body-inner">
+          {failed && (
+            <div className="lib-inline-error" role="alert">
+              <span>{copy.failed}</span>
+              <button type="button" className="button tiny ghost" onClick={() => void load(false)}>
+                {appCopy.actions.retry}
+              </button>
+            </div>
+          )}
+          {feedbackError && (
+            <div className="lib-inline-error" role="alert">
+              <span>{copy.feedback.loadFailed}</span>
+              <button
+                type="button"
+                className="button tiny ghost"
+                onClick={() => void loadFeedback(true)}
+              >
+                {appCopy.actions.retry}
+              </button>
+            </div>
+          )}
+          <div className="lib-res-tools">
+            <input
+              className="install-search lib-res-search"
+              placeholder={copy.searchPlaceholder}
+              aria-label={copy.searchLabel}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+            <div className="segmented" role="group" aria-label={copy.filterLabel}>
+              {(
+                [
+                  ['all', copy.filterAll],
+                  ['kojo', copy.filterKojo],
+                  ['patch', copy.filterPatch],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={filter === key ? 'seg is-active' : 'seg'}
+                  aria-pressed={filter === key}
+                  onClick={() => setFilter(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <label className="lib-sort-wrap">
+              <span className="muted">{copy.sortLabel}</span>
+              <select
+                className="lib-sort"
+                aria-label={copy.sortLabel}
+                value={sort}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setSort(next === 'name' || next === 'links' ? next : 'default');
+                }}
+              >
+                <option value="default">{copy.sortDefault}</option>
+                <option value="name">{copy.sortName}</option>
+                <option value="links">{copy.sortLinks}</option>
+              </select>
+            </label>
+            <button
+              type="button"
+              className="button tiny ghost lib-res-refresh"
+              disabled={refreshing}
+              onClick={() => void load(true)}
+            >
+              {refreshing ? copy.refreshing : copy.refresh}
+            </button>
+            <div className="lib-view-switch" role="group" aria-label={copy.layoutList}>
+              <button
+                type="button"
+                className={layout === 'list' ? 'is-active' : ''}
+                aria-pressed={layout === 'list'}
+                aria-label={copy.layoutList}
+                data-tip={copy.layoutList}
+                onClick={() => setLayout('list')}
+              >
+                <ListViewIcon />
+              </button>
+              <button
+                type="button"
+                className={layout === 'grid' ? 'is-active' : ''}
+                aria-pressed={layout === 'grid'}
+                aria-label={copy.layoutGrid}
+                data-tip={copy.layoutGrid}
+                onClick={() => setLayout('grid')}
+              >
+                <GridViewIcon />
+              </button>
+            </div>
+          </div>
+
+          {visible.length === 0 ? (
+            <div className="lib-empty">
+              <span>{resources.length === 0 ? copy.empty : copy.noMatch}</span>
+              {resources.length > 0 && (
+                <button type="button" className="button tiny ghost" onClick={resetFilters}>
+                  {copy.showAll}
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              <div
+                ref={resScrollRef}
+                className="lib-res-scroll"
+                tabIndex={0}
+                role="region"
+                aria-label={f(copy.listLabel, {
+                  shown: shown.length,
+                  total: visible.length,
+                })}
+                onScroll={onResScroll}
+              >
+                <div className={layout === 'grid' ? 'lib-res-grid' : 'lib-res-list'}>
+                  {shown.map((item) => (
+                    <ResourceCard
+                      key={item.id}
+                      item={item}
+                      topTags={cardTopTags.get(item.id) ?? EMPTY_TOP_TAGS}
+                      canTag={canWrite}
+                      onOpen={openDetail}
+                      onOpenSource={openSource}
+                      onOpenTags={openTags}
+                    />
+                  ))}
+                </div>
+                <div
+                  className={`lib-res-more${loadingMore ? ' is-loading' : ''}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {loadingMore ? (
+                    <>
+                      <span className="lib-res-spinner" aria-hidden="true" />
+                      {copy.loadingMore}
+                    </>
+                  ) : hasMore ? (
+                    f(copy.loadMore, { shown: shown.length, total: visible.length })
+                  ) : (
+                    f(copy.allLoaded, { count: visible.length })
+                  )}
+                </div>
+              </div>
+              <p className="install-note lib-res-note">{copy.note}</p>
+            </>
+          )}
+        </div>
+      </div>
+
+      {detail && (
+        <ResourceDetail
+          key={detail.id}
+          item={detail}
+          copiedKey={copiedKey}
+          onCopy={handleCopy}
+          onClose={() => setDetailId(null)}
+          feedback={feedback}
+          feedbackError={feedbackError}
+          targetMap={feedbackTargetMap}
+          labelMap={feedbackLabelMap}
+          onToggleLinkTag={toggleFeedbackTag}
+          onOpenTag={() => setTagItemId(detail.id)}
+          onStartWrite={() => setReviewDialog({ itemId: detail.id, mode: 'create' })}
+          onStartEdit={(review) => setReviewDialog({ itemId: detail.id, mode: 'edit', review })}
+          onRetryFeedback={() => void loadFeedback(true)}
+          onSubmitReview={submitReview}
+          onDeleteReview={deleteReview}
+          onReportReview={reportReview}
+        />
+      )}
+
+      {tagItem && (
+        <TagPickerDialog
+          key={tagItem.id}
+          itemName={tagItem.name}
+          targetKey={tagItem.id}
+          category={categoryForResource(feedback?.schema ?? null, tagItem)}
+          target={feedbackTargetMap.get(tagItem.id)}
+          enabled={canWrite}
+          onClose={() => setTagItemId(null)}
+          onSave={setFeedbackTags}
+        />
+      )}
+
+      {reviewDialog && reviewItem && (
+        <ReviewDialog
+          key={`${reviewDialog.mode}:${reviewDialog.mode === 'edit' ? reviewDialog.review.id : reviewItem.id}`}
+          title={
+            reviewDialog.mode === 'edit'
+              ? copy.feedback.editReviewTitle
+              : copy.feedback.writeReviewTitle
+          }
+          subject={reviewItem.name}
+          initialBody={
+            reviewDialog.mode === 'edit'
+              ? reviewDialog.review.body
+              : reviewDrafts[reviewItem.id] ?? ''
+          }
+          note={
+            reviewDialog.mode === 'edit'
+              ? copy.feedback.editReviewNote
+              : copy.feedback.reviewNotice
+          }
+          onChange={
+            reviewDialog.mode === 'create'
+              ? (value) =>
+                  setReviewDrafts((prev) => ({ ...prev, [reviewItem.id]: value }))
+              : undefined
+          }
+          onClose={() => setReviewDialog(null)}
+          onSave={async (body) => {
+            if (reviewDialog.mode === 'edit') {
+              await editReview(reviewDialog.review.id, body);
+            } else {
+              await submitReview(reviewItem.id, body);
+              setReviewDrafts((prev) => {
+                if (!(reviewItem.id in prev)) return prev;
+                const next = { ...prev };
+                delete next[reviewItem.id];
+                return next;
+              });
+            }
+          }}
+        />
+      )}
+    </section>
+  );
+}
+
+export default memo(KoujouPanel);

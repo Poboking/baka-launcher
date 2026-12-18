@@ -9,6 +9,16 @@
  */
 
 import pkg from '../../package.json';
+import {
+  createKoujouFixtures,
+  feedbackSchemaFixture,
+  feedbackSnapshotFixture,
+} from './koujouMock';
+import type {
+  KoujouFeedbackLoadDto,
+  KoujouFeedbackLocalReview,
+  KoujouFeedbackTargetState,
+} from '../api/types';
 
 const ISO = '2026-12-09T14:43:00.000Z';
 
@@ -21,6 +31,32 @@ const ISO = '2026-12-09T14:43:00.000Z';
  * 调试工具用 `node tools/debug.mjs scene running` 切，不用手改 URL。
  */
 const scene = new URLSearchParams(location.search).get('scene') ?? '';
+
+/**
+ * 测试开关（仅 dev mock）：
+ * - `?feedbackDelay=ms`：反馈六个命令统一延迟，用于快速连点/乱序回包的竞态验收。
+ * - `?scene=fail-feedback-write`：反馈写命令（标签/评价/举报）全部 reject，读命令正常。
+ * - `?scene=feedback-disabled`：反馈 load 成功但 enabled=false，验只读降级。
+ */
+const feedbackDelayMs = Number(new URLSearchParams(location.search).get('feedbackDelay') ?? 0) || 0;
+const feedbackWriteCommands = [
+  'launcher_koujou_feedback_set_tags',
+  'launcher_koujou_feedback_submit_review',
+  'launcher_koujou_feedback_edit_review',
+  'launcher_koujou_feedback_delete_review',
+  'launcher_koujou_feedback_report_review',
+];
+const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
+
+/** 事件桥（仅 dev mock）：把 @tauri-apps/api/event 的回调存下来，供 `__bakaMock.emit` 模拟服务端事件。 */
+const eventCallbacks = new Map<number, (payload: unknown) => void>();
+const eventListeners = new Map<string, number>();
+let eventCallbackSeq = 0;
+function mockTransformCallback(cb: (payload: unknown) => void): number {
+  const id = ++eventCallbackSeq;
+  eventCallbacks.set(id, cb);
+  return id;
+}
 
 /**
  * 窗口形态：`?frame=fullscreen|maximized` 让预览一开始就是那个形态。
@@ -42,8 +78,12 @@ const failing = new Set<string>(
         'launcher_content_list',
         'launcher_log_sessions',
         'launcher_workshop_index',
+        // 反馈读取失败但口上目录仍成功：验证两条读链路解耦，目录照常展示。
+        'launcher_koujou_feedback_load',
       ]
-    : [],
+    : scene === 'fail-feedback-write'
+      ? feedbackWriteCommands
+      : [],
 );
 
 const runningProcess = {
@@ -139,6 +179,117 @@ const session = {
   stdoutBytes: 0,
   stderrBytes: 0,
 };
+
+/** 最近 14 天每天的游玩分钟夹具（今天在最后）。 */
+const SESSION_MINUTES = [45, 0, 30, 95, 120, 60, 0, 25, 150, 80, 0, 40, 110, 70];
+
+function mockSessions() {
+  const now = Date.now();
+  const sessions: Array<Record<string, unknown>> = [];
+  for (let offset = 13; offset >= 0; offset -= 1) {
+    const minutes = SESSION_MINUTES[13 - offset];
+    if (!minutes) continue;
+    const day = new Date(now);
+    day.setHours(0, 0, 0, 0);
+    day.setDate(day.getDate() - offset);
+    let start: number;
+    let end: number;
+    if (offset === 0) {
+      end = now;
+      start = end - minutes * 60000;
+    } else {
+      end = day.getTime() + 21 * 3600000;
+      start = end - minutes * 60000;
+    }
+    sessions.push({
+      id: `sess-mock-${offset}`,
+      instanceId: '265d8a23',
+      startedAt: new Date(start).toISOString(),
+      endedAt: new Date(end).toISOString(),
+      exitCode: 0,
+      stdoutBytes: 0,
+      stderrBytes: 0,
+    });
+  }
+  if (scene === 'running') {
+    sessions.push({
+      id: 'sess-1',
+      instanceId: '265d8a23',
+      startedAt: runningProcess.startedAt,
+      endedAt: null,
+      exitCode: null,
+      stdoutBytes: 0,
+      stderrBytes: 0,
+    });
+  }
+  return sessions;
+}
+
+let koujouResources = createKoujouFixtures();
+
+/* --------------------------- 口上反馈内存态（P9-4） --------------------------- */
+
+interface MockFeedbackLocal {
+  selectedTagIds: string[];
+  reviews: KoujouFeedbackLocalReview[];
+}
+
+const feedbackLocal = new Map<string, MockFeedbackLocal>();
+
+function feedbackTargetState(targetKey: string): KoujouFeedbackTargetState {
+  const snap = feedbackSnapshotFixture.targets[targetKey];
+  const local = feedbackLocal.get(targetKey);
+  return {
+    targetKey,
+    selectedTagIds: local?.selectedTagIds ?? [],
+    tags: snap?.tags ?? [],
+    reviewTotal: snap?.reviewTotal ?? 0,
+    reviews: snap?.reviews ?? [],
+    localReviews: local?.reviews ?? [],
+  };
+}
+
+function feedbackLoadDto(instanceId: string): KoujouFeedbackLoadDto {
+  if (instanceId !== '265d8a23') {
+    return {
+      supported: false,
+      enabled: false,
+      schema: null,
+      generatedAt: null,
+      cachedAt: null,
+      stale: false,
+      targets: [],
+      pendingCount: 0,
+    };
+  }
+  const keys = new Set([
+    ...Object.keys(feedbackSnapshotFixture.targets),
+    ...feedbackLocal.keys(),
+  ]);
+  const targets = [...keys].map(feedbackTargetState);
+  const pendingCount = targets.reduce(
+    (sum, target) => sum + target.localReviews.filter((review) => review.status === 'pending').length,
+    0,
+  );
+  return {
+    supported: true,
+    enabled: scene !== 'feedback-disabled',
+    schema: feedbackSchemaFixture,
+    generatedAt: feedbackSnapshotFixture.generatedAt,
+    cachedAt: Date.now(),
+    stale: false,
+    targets,
+    pendingCount,
+  };
+}
+
+function findLocalReview(reviewId: string): KoujouFeedbackLocalReview | undefined {
+  for (const local of feedbackLocal.values()) {
+    const found = local.reviews.find((review) => review.id === reviewId);
+    if (found) return found;
+  }
+  return undefined;
+}
 
 /** 假宿主：移除任务会同时出现在 `instance_remove` 的返回值和下一次 `task_list` 里，
  *  与真宿主的行为一致（命令返回的快照 + 任务表里的同一条）。 */
@@ -302,7 +453,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     processes: scene === 'running' ? [runningProcess] : [],
     tasks: handlers.launcher_task_list({}),
   }),
-  launcher_log_sessions: () => [session, { ...session, id: 'sess-0', exitCode: 0, startedAt: ISO }],
+  launcher_log_sessions: (args) =>
+    args.instanceId === '265d8a23' ? mockSessions() : [session, { ...session, id: 'sess-0', exitCode: 0, startedAt: ISO }],
   launcher_log_tail: () => ({ session, chunks: [], truncated: false }),
   launcher_log_read: () => ({ session, chunks: [], truncated: false }),
   launcher_log_game: () => ({
@@ -349,6 +501,82 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     },
   ],
   launcher_content_issues: () => [],
+  launcher_koujou_list: (args) =>
+    args.instanceId === '265d8a23'
+      ? {
+          supported: true,
+          resources: koujouResources.map((item) => ({ ...item, links: item.links.map((link) => ({ ...link })) })),
+          generatedAt: ISO,
+          source: args.force ? 'remote' : 'bundled',
+          stale: !args.force,
+        }
+      : { supported: false, resources: [], generatedAt: '', source: 'bundled', stale: false },
+  launcher_koujou_feedback_load: async (args) => {
+    if (feedbackDelayMs) await wait(feedbackDelayMs);
+    return feedbackLoadDto(String(args.instanceId ?? ''));
+  },
+  launcher_koujou_feedback_set_tags: async (args) => {
+    if (feedbackDelayMs) await wait(feedbackDelayMs);
+    const targetKey = String(args.targetKey ?? '');
+    const tagIds = Array.isArray(args.tagIds) ? args.tagIds.map((id) => String(id)) : [];
+    const current = feedbackLocal.get(targetKey) ?? { selectedTagIds: [], reviews: [] };
+    current.selectedTagIds = tagIds;
+    feedbackLocal.set(targetKey, current);
+    return feedbackTargetState(targetKey);
+  },
+  launcher_koujou_feedback_submit_review: async (args) => {
+    if (feedbackDelayMs) await wait(feedbackDelayMs);
+    const targetKey = String(args.targetKey ?? '');
+    const body = String(args.body ?? '');
+    const clientReviewId = args.clientReviewId ? String(args.clientReviewId) : undefined;
+    const current = feedbackLocal.get(targetKey) ?? { selectedTagIds: [], reviews: [] };
+    // 客户端 UUID 幂等：重试同 id 不重复插入；失败后重试重新入队并清 failCount。
+    const existing = clientReviewId
+      ? current.reviews.find((review) => review.id === clientReviewId)
+      : undefined;
+    if (existing) {
+      existing.body = body;
+      existing.status = 'pending';
+      existing.failCount = 0;
+      existing.updatedAt = Date.now();
+      feedbackLocal.set(targetKey, current);
+      return existing;
+    }
+    const review: KoujouFeedbackLocalReview = {
+      id: clientReviewId ?? `mock-review-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      targetKey,
+      body,
+      status: 'pending',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      failCount: 0,
+    };
+    current.reviews.push(review);
+    feedbackLocal.set(targetKey, current);
+    return review;
+  },
+  launcher_koujou_feedback_edit_review: async (args) => {
+    if (feedbackDelayMs) await wait(feedbackDelayMs);
+    const review = findLocalReview(String(args.reviewId ?? ''));
+    if (!review) throw { code: 'LAUNCHER_NOT_FOUND', message: 'mock: 评价不存在' };
+    review.body = String(args.body ?? '');
+    // 编辑已公开评价一律退回待审核，与后端语义一致。
+    review.status = 'pending';
+    review.updatedAt = Date.now();
+    return review;
+  },
+  launcher_koujou_feedback_delete_review: async (args) => {
+    if (feedbackDelayMs) await wait(feedbackDelayMs);
+    const review = findLocalReview(String(args.reviewId ?? ''));
+    if (!review) throw { code: 'LAUNCHER_NOT_FOUND', message: 'mock: 评价不存在' };
+    review.status = 'deleted';
+    review.updatedAt = Date.now();
+    return review;
+  },
+  launcher_koujou_feedback_report_review: async () => {
+    if (feedbackDelayMs) await wait(feedbackDelayMs);
+    return { reported: true };
+  },
   launcher_workshop_lock: () => ({ packages: [] }),
   launcher_workshop_sources: () => [],
   launcher_workshop_index: () => ({ entries: [], sources: [], updatedAt: ISO }),
@@ -408,6 +636,8 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     fetchedAt: ISO,
     etag: null,
     warnings: [],
+    origin: 'bundled',
+    stale: true,
     entries: [
       {
         id: 'eraTheWorld',
@@ -585,8 +815,17 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
    * 事件订阅：假宿主发不出事件，但必须回一个 id——否则 api/event 拿到 null 去登记回调表，
    * 卸载时 `unlisten()` 会去翻一个不存在的条目，整个页面在路由切换的瞬间进错误边界。
    */
-  'plugin:event|listen': () => 1,
-  'plugin:event|unlisten': () => null,
+  'plugin:event|listen': (args) => {
+    const callbackId = Number((args as Record<string, unknown>).handler);
+    const eventName = String((args as Record<string, unknown>).event ?? '');
+    if (eventName && Number.isFinite(callbackId)) eventListeners.set(eventName, callbackId);
+    return 1;
+  },
+  'plugin:event|unlisten': (args) => {
+    const eventName = String((args as Record<string, unknown>).event ?? '');
+    if (eventName) eventListeners.delete(eventName);
+    return null;
+  },
   /** 假宿主按「桌面 + 无进程内承载器」报：与当前唯一发行形态一致。 */
   launcher_platform_caps: () => ({
     processLaunch: true,
@@ -620,7 +859,7 @@ export function installMock() {
   };
   (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
     invoke,
-    transformCallback: () => 0,
+    transformCallback: mockTransformCallback,
     metadata: { currentWindow: { label: 'main' }, currentWebview: { windowLabel: 'main', label: 'main' } },
   };
   // 页内开关：`__bakaMock.fail('launcher_save_list')` → 点「重试」前 `ok(...)` 回来，
@@ -637,6 +876,16 @@ export function installMock() {
     fail: (command: string) => (failing.add(command), true),
     ok: (command: string) => failing.delete(command),
     list: () => [...failing],
+    /** 模拟服务端事件（如 baka:koujou-feedback）；返回是否有监听者。 */
+    emit: (event: string, payload: unknown) => {
+      const callbackId = eventListeners.get(event);
+      const cb = callbackId != null ? eventCallbacks.get(callbackId) : undefined;
+      if (cb) {
+        cb({ payload });
+        return true;
+      }
+      return false;
+    },
   };
   console.info(`[mock] 假宿主已装：scene=${scene || 'default'}，数据全部来自夹具`);
 }

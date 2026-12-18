@@ -46,6 +46,9 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> LauncherResult<()> {
     // 临时目录与目标都补前缀，保证 persist 的 old/new 两条裸 API 路径都安全。
     let parent_v = crate::platform::fs::verbatim(parent);
     let target_v = crate::platform::fs::verbatim(path);
+    // Windows 上目标带只读位时 MoveFileExW 替换会直接失败；实例清单 / 锁被玩家
+    // 或旧介质设成只读时不能把启动永久卡死。
+    let _ = crate::platform::fs::clear_readonly(path);
 
     let mut tmp = tempfile::NamedTempFile::new_in(&parent_v)
         .map_err(|e| io_failure("创建临时文件", parent, &e))?;
@@ -679,7 +682,7 @@ pub fn clear_lock(layout: &LauncherLayout, id: &str, session_id: &str) {
         .map(|lock| lock.session_id == session_id)
         .unwrap_or(true);
     if matches {
-        let _ = std::fs::remove_file(&path);
+        let _ = crate::platform::fs::remove_path_force(&path);
     }
 }
 

@@ -300,23 +300,74 @@ function announceTask(task: TaskDto) {
 interface CatalogState {
   page: CatalogPage | null;
   loading: boolean;
+  refreshing: boolean;
+  /** 没有任何可用清单（种子也坏了）且联网失败。 */
+  error: boolean;
+  /** 已有清单但本次刷新/后台刷新失败：保留列表，仅给内联提示。 */
+  refreshFailed: boolean;
 }
 
-const catalogStore = createStore<CatalogState>({ page: null, loading: false });
+const catalogStore = createStore<CatalogState>({
+  page: null,
+  loading: true,
+  refreshing: false,
+  error: false,
+  refreshFailed: false,
+});
+
+let catalogPending: Promise<void> | null = null;
+let catalogPendingForce = false;
 
 /** 清单页投影；对话框打开时调 refreshCatalog，事件驱动的静默换表也走同一份状态。 */
 export function useCatalog() {
   return useSyncExternalStore(catalogStore.subscribe, catalogStore.get);
 }
 
-/** 拉取清单；失败保留旧表、不弹错（后台刷新失败由 baka:catalog 的 stale 事件兜底）。 */
-export async function refreshCatalog(force = false) {
-  catalogStore.set({ ...catalogStore.get(), loading: true });
+/** 拉取清单；失败保留旧表/种子，只立错误标记，不弹错。 */
+export async function refreshCatalog(force = false): Promise<void> {
+  if (catalogPending) {
+    if (catalogPendingForce || !force) return catalogPending;
+    await catalogPending;
+    return refreshCatalog(true);
+  }
+  const task = (async () => {
+    catalogStore.set({
+      ...catalogStore.get(),
+      loading: true,
+      refreshing: force,
+      error: false,
+      refreshFailed: false,
+    });
+    try {
+      const page = await catalogApi.touhou(force);
+      catalogStore.set({
+        ...catalogStore.get(),
+        page,
+        loading: false,
+        refreshing: false,
+        error: false,
+        refreshFailed: false,
+      });
+    } catch {
+      const current = catalogStore.get();
+      catalogStore.set({
+        ...current,
+        loading: false,
+        refreshing: false,
+        error: current.page === null,
+        refreshFailed: current.page !== null,
+      });
+    }
+  })();
+  catalogPending = task;
+  catalogPendingForce = force;
   try {
-    const page = await catalogApi.touhou(force);
-    catalogStore.set({ page, loading: false });
-  } catch {
-    catalogStore.set({ ...catalogStore.get(), loading: false });
+    await task;
+  } finally {
+    if (catalogPending === task) {
+      catalogPending = null;
+      catalogPendingForce = false;
+    }
   }
 }
 
@@ -368,10 +419,15 @@ interface TaskEvent extends SeqPayload {
 }
 
 interface CatalogEventPayload {
+  ok?: boolean;
   fetchedAt?: string;
   stale?: boolean;
+  origin?: string;
+  changed?: boolean;
   entryCount?: number;
   errorCode?: string;
+  error?: string;
+  detail?: string | null;
 }
 
 let wired = false;
@@ -410,8 +466,11 @@ export async function bootstrap() {
         }),
         listen<CatalogEventPayload>('baka:catalog', (event) => {
           // 后台刷新成功：宿主已替换缓存，重取一次把新表投影到 store（不闪空、不弹错）。
-          // stale:true 是刷新失败：旧缓存原样保留，这里什么都不做，更不报错。
+          // stale:true 是刷新失败：旧缓存/种子原样保留，只给界面一个内联失败标记。
           if (event.payload?.stale === false) void refreshCatalog(false);
+          else if (event.payload?.stale === true) {
+            catalogStore.set({ ...catalogStore.get(), refreshFailed: true });
+          }
         }),
       ]);
     } catch {

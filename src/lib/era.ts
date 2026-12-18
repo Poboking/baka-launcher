@@ -73,17 +73,32 @@ export function recommendedCandidate(def: GameDefinition) {
 }
 
 /**
- * 探测结果的相对路径可能带一层包装目录（解压时多套了一层）：
- * 拆出真正的游戏根与该根下的 exe。sav/ERB/CSV 都相对游戏根，不能留在外层目录上。
+ * 探测结果的相对路径可能带一层包装目录（解压时多套了一层），exe 也可能在游戏根
+ * 的子目录里（`Emuera/Emuera.exe`）：拆出真正的游戏根与该根下的 exe。
+ * sav/ERB/CSV 都相对游戏根，不能留在外层目录、也不能错位到 exe 所在子目录。
+ *
+ * 宿主回传 `rootRelativePath` 时以它为准；旧宿主没有这个字段，退回按"exe 的父目录"
+ * 拆（只对根层/包装目录布局成立）。
  */
 export function resolveCandidateRoot(
   dir: string,
   relativePath: string,
+  rootRelativePath?: string,
 ): { root: string; exe: string } {
-  const normalized = relativePath.replace(/\\/g, '/');
-  const cut = normalized.lastIndexOf('/');
-  if (cut < 0) return { root: dir, exe: normalized };
-  const wrapper = normalized.slice(0, cut).split('/').join('\\');
+  const segments = (value: string) =>
+    value
+      .replace(/\\/g, '/')
+      .split('/')
+      .filter((part) => part !== '' && part !== '.' && part !== '..');
+  const relParts = segments(relativePath);
+  const declaredRoot = typeof rootRelativePath === 'string' ? segments(rootRelativePath) : null;
+  let rootParts = declaredRoot ?? relParts.slice(0, -1);
+  if (rootParts.length >= relParts.length) rootParts = relParts.slice(0, -1);
+  const exe = relParts.slice(rootParts.length).join('/');
+  if (rootParts.length === 0) return { root: dir, exe };
+
+  const sep = dir.includes('\\') ? '\\' : '/';
   const base = dir.replace(/[\\/]+$/, '');
-  return { root: `${base}\\${wrapper}`, exe: normalized.slice(cut + 1) };
+  const prefix = base === '' ? sep : `${base}${sep}`;
+  return { root: `${prefix}${rootParts.join(sep)}`, exe };
 }

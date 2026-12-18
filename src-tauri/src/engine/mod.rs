@@ -25,6 +25,8 @@ pub mod font_fallback;
 pub mod gc;
 pub mod install;
 pub mod instance;
+pub mod koujou;
+pub mod koujou_feedback;
 pub mod lease;
 pub mod logs;
 pub mod overlay;
@@ -77,6 +79,11 @@ pub const EVENT_INSTANCE: &str = "baka:launcher-instance";
 /// 清单后台刷新完成/失败通知（stale-while-revalidate）。payload 带 `fetchedAt`/`stale`/`entryCount`，
 /// 失败时带 `errorCode`/`error`/`detail`；前端下次拉取自然读到新缓存。
 pub const EVENT_CATALOG: &str = "baka:catalog";
+/// 口上目录后台刷新完成/失败通知。payload 带 `ok` / `stale` / `generatedAt` / `count`；
+/// 前端据此重新读取目录，不做轮询。
+pub const EVENT_KOUJOU: &str = "baka:koujou";
+/// 口上反馈（标签/评价）同步成功通知。失败只更新本地状态，不发事件，避免 UI 重读循环。
+pub const EVENT_KOUJOU_FEEDBACK: &str = "baka:koujou-feedback";
 /// 工坊包更新检查完成/失败通知。payload 带 `count`（可更新包数）/`checkedAt`/`stale`；
 /// 前端据此刷新通知计数，不做轮询。
 pub const EVENT_WORKSHOP_UPDATES: &str = "baka:workshop-updates";
@@ -179,6 +186,8 @@ pub struct LauncherHost {
     seq: AtomicU64,
     /// 正在跑的实例（内存表；`running.lock` 是跨宿主进程的第二道保险）。
     pub(crate) running: Mutex<HashMap<String, RunningProc>>,
+    /// 正在启动（尚未进入 running 表、可能正在补引擎/自愈）的实例：挡住双击/连点并发拉起两份进程。
+    pub(crate) launching: Mutex<HashSet<String>>,
     /// 每个实例的"最近一次状态快照"（退出后 `process_status` 仍要有读数）。
     pub(crate) last: Mutex<HashMap<String, ProcessStatusDto>>,
     /// 后台任务（P0：只有实例复制 / 复制实例两类）。
@@ -187,6 +196,10 @@ pub struct LauncherHost {
     pub(crate) manifest_io: Mutex<()>,
     /// 清单后台刷新并发闸：过期缓存的 stale-while-refresh 同一时刻只放一个后台任务。
     pub(crate) catalog_refresh: Arc<AtomicBool>,
+    /// 口上目录后台刷新并发闸（与主清单互不阻塞）。
+    pub(crate) koujou_refresh: Arc<AtomicBool>,
+    /// 口上反馈：快照刷新闸 + outbox 补发闸 + 本机文件读改写锁。
+    pub(crate) koujou_feedback: Arc<koujou_feedback::FeedbackRuntime>,
     /// 启动时排出的 exe 哈希后台重算：每实例至多一个在途（去重），结束经 Condvar 通知。
     pub(crate) exe_recheck: Mutex<HashSet<String>>,
     pub(crate) exe_recheck_cv: Condvar,
@@ -230,10 +243,13 @@ impl LauncherHost {
             emit,
             seq: AtomicU64::new(0),
             running: Mutex::new(HashMap::new()),
+            launching: Mutex::new(HashSet::new()),
             last: Mutex::new(HashMap::new()),
             tasks: Mutex::new(BTreeMap::new()),
             manifest_io: Mutex::new(()),
             catalog_refresh: Arc::new(AtomicBool::new(false)),
+            koujou_refresh: Arc::new(AtomicBool::new(false)),
+            koujou_feedback: Arc::new(koujou_feedback::FeedbackRuntime::new()),
             exe_recheck: Mutex::new(HashSet::new()),
             exe_recheck_cv: Condvar::new(),
             games,
@@ -368,6 +384,19 @@ impl LauncherHost {
             map.remove(instance_id);
         }
         matches
+    }
+
+    /// 尝试占用该实例的启动名额；已在启动中则返回 false（每实例至多一条启动链）。
+    pub(crate) fn try_begin_launch(&self, instance_id: &str) -> bool {
+        let mut set = self.launching.lock().unwrap_or_else(|e| e.into_inner());
+        set.insert(instance_id.to_string())
+    }
+
+    pub(crate) fn finish_launch(&self, instance_id: &str) {
+        self.launching
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(instance_id);
     }
 
     /// 尝试占用该实例的 exe 哈希后台重算名额；已在途则返回 false（每实例至多一个）。

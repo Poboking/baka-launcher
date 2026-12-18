@@ -25,6 +25,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const COPY_SOURCES = [
   { label: 'zh-CN.json', file: join(root, 'src', 'copy', 'zh-CN.json') },
   { label: 'zh-CN.detail.json', file: join(root, 'src', 'copy', 'zh-CN.detail.json') },
+  { label: 'zh-CN.library.json', file: join(root, 'src', 'copy', 'zh-CN.library.json') },
 ];
 
 // ---- 规则 1：内部概念泄漏 -------------------------------------------------

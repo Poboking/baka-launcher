@@ -29,7 +29,6 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
 
 use super::paths::{self, LauncherLayout};
 use super::store::{self, StoredInstance};
@@ -171,32 +170,26 @@ fn snapshot_root(
 ) -> LauncherResult<SnapshotRoot> {
     std::fs::create_dir_all(snapshot_root)
         .map_err(|err| io_failure("创建事务快照目录", snapshot_root, &err))?;
-    let mut files: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for entry in WalkDir::new(live_root).follow_links(false) {
-        let entry = entry.map_err(|err| {
-            internal("遍历事务快照源失败").detail(format!("{}：{err}", live_root.display()))
-        })?;
-        if entry.path() == live_root {
-            continue;
-        }
-        let relative = entry.path().strip_prefix(live_root).map_err(|_| {
-            internal("事务快照路径无法相对化").detail(entry.path().display().to_string())
-        })?;
-        if should_skip(relative, save_roots, live_root) {
-            continue;
-        }
-        let target = snapshot_root.join(relative);
-        if entry.file_type().is_dir() {
-            std::fs::create_dir_all(&target)
-                .map_err(|err| io_failure("创建事务快照子目录", &target, &err))?;
-            continue;
-        }
-        if !entry.file_type().is_file() {
-            // 符号链接/设备文件不进快照：恢复时不能把一个链接换回游戏根。
-            continue;
-        }
-        files.push((entry.path().to_path_buf(), target));
-    }
+    let pruned = |rel: &Path| should_skip(rel, save_roots, live_root);
+    let tree = crate::core::walk::walk_tree_strict(live_root, &|_, rel| pruned(rel)).map_err(
+        |(path, err)| internal("遍历事务快照源失败").detail(format!("{}：{err}", path.display())),
+    )?;
+    let dirs: Vec<PathBuf> = tree.dirs.iter().map(|rel| snapshot_root.join(rel)).collect();
+    crate::core::parallel::bulk_pool().install(|| {
+        dirs.par_iter().try_for_each(|dir| {
+            std::fs::create_dir_all(dir)
+                .map_err(|err| io_failure("创建事务快照子目录", dir, &err))
+        })
+    })?;
+    let files: Vec<(PathBuf, PathBuf)> = tree
+        .files
+        .into_iter()
+        .filter(|file| !should_skip(&file.relative, save_roots, live_root))
+        .map(|file| {
+            let target = snapshot_root.join(&file.relative);
+            (file.absolute, target)
+        })
+        .collect();
 
     let linked = AtomicU64::new(0);
     let copied = AtomicU64::new(0);

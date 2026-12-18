@@ -15,6 +15,11 @@ pub use engine::assets::{
     SCHEMA_VERSION, SIGNATURE_FILE,
 };
 pub use engine::paths;
+// 目录快照生成器（src/bin/catalog-snapshot.rs）复用同一套抓取/校验/构建逻辑。
+pub use engine::catalog::{
+    build_snapshot, scrape_upstream, BuiltSnapshot, CatalogPageDto, CatalogPointer,
+    MAX_CATALOG_BYTES, SNAPSHOT_SCHEMA_VERSION,
+};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -151,6 +156,13 @@ pub fn run() {
             host::commands::launcher_log_read,
             host::commands::launcher_log_export,
             host::commands::launcher_log_game,
+            host::commands::launcher_koujou_list,
+            host::commands::launcher_koujou_feedback_load,
+            host::commands::launcher_koujou_feedback_set_tags,
+            host::commands::launcher_koujou_feedback_submit_review,
+            host::commands::launcher_koujou_feedback_edit_review,
+            host::commands::launcher_koujou_feedback_delete_review,
+            host::commands::launcher_koujou_feedback_report_review,
             host::commands::launcher_task_list,
             host::commands::launcher_task_cancel,
             host::commands::launcher_task_clear_finished,

@@ -2,14 +2,14 @@
  * 纯前端方案预览：不编译 Rust、不碰真数据，用 ?variant=a|b|c 在真实样式系统里
  * 搭出网盘资源接入在线安装的三套信息架构。截图走 `node tools/debug.mjs proto a`。
  */
-import { StrictMode, useState, type ReactNode } from 'react';
+import { StrictMode, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import '../design/tokens.css';
 import '../styles.css';
 import '../design/motion.css';
 import './proto.css';
 import brand from '../assets/brand.png';
-import { IconGear, IconLibrary, IconTasks, IconWorkshop } from '../components/icons';
+import { IconChevron, IconGear, IconInfo, IconLibrary, IconTasks, IconWorkshop } from '../components/icons';
 
 type Variant = 'a' | 'b' | 'c';
 
@@ -149,6 +149,53 @@ const ORDERED_RESOURCES = [
   RESOURCES[2],
   RESOURCES[4],
 ];
+
+/* 真实抓取会有几十条口上资源：用确定性夹具补齐到 48 条，专门压分页与筛选/排序的边界。 */
+const EXTRA_CHARACTERS = [
+  '帕秋莉', '蕾米莉亚', '八云紫', '八云蓝', '橙', '爱丽丝', '铃仙', '因幡帝',
+  '上白泽慧音', '藤原妹红', '米斯蒂娅', '莉格露', '露米娅', '琪露诺', '大妖精', '小恶魔',
+  '红美铃', '射命丸文', '姬海棠果', '犬走椛', '东风谷早苗', '八坂神奈子', '洩矢诹访子', '比那名居天子',
+  '永江衣玖', '伊吹萃香', '星熊勇仪', '古明地觉', '古明地恋', '火焰猫燐', '灵乌路空', '娜兹玲',
+  '寅丸星', '封兽鵺', '圣白莲', '丰聪耳神子', '物部布都', '苏我屠自古', '霍青娥', '宫古芳香',
+  '秦心', '鬼人正邪',
+];
+const EXTRA_AUTHORS = ['夜雀食堂', '红魔馆图书室', '永远亭药房', '妖怪之山', '守矢神社', '地灵殿', '星莲船', '神灵庙', '辉针城', '秘封俱乐部', '月都', '古道具屋'];
+const EXTRA_REASONS = [
+  '文本量大，角色性格贴近原作。',
+  '与蛇版主线衔接自然，更新稳定。',
+  '事件触发条件宽松，日常存在感强。',
+  '补充了不少冷门互动，适合多周目。',
+];
+const EXTRA_TAGS = [['纯爱'], ['时停'], ['纯爱', '日常'], ['NTR'], ['时停', '猎奇'], [], ['纯爱', '时停']];
+const EXTRA_AVOIDS = [[], [], ['角色 OOC'], ['重口'], ['NTR']];
+
+const EXTRA_RESOURCES: Resource[] = EXTRA_CHARACTERS.map((character, index) => {
+  const month = String(1 + ((index * 3) % 8)).padStart(2, '0');
+  const day = String(1 + ((index * 7) % 27)).padStart(2, '0');
+  const provider = ['蓝奏云', '夸克网盘', '百度网盘'][index % 3];
+  const lifecycle: Resource['lifecycle'] =
+    index % 11 === 4 ? 'enabled' : index % 11 === 7 ? 'disabled' : undefined;
+  return {
+    name: `${character} 口上${index % 3 === 0 ? '扩充' : index % 3 === 1 ? '日常' : '深夜'}`,
+    platform: 'eratw吧',
+    author: EXTRA_AUTHORS[index % EXTRA_AUTHORS.length],
+    size: `${(1.2 + ((index * 37) % 54) / 10).toFixed(1)} MB`,
+    day: `${month}-${day}`,
+    provider,
+    providerDown: index % 13 === 12,
+    integrated: index % 17 === 16,
+    lifecycle,
+    applies: ['eraTW 画蛇添足', '蛇版 4.980+'],
+    intro: `${character}的日常对话与夜间事件口上，新增 ${2 + (index % 6)} 个可触发事件。`,
+    reason: EXTRA_REASONS[index % EXTRA_REASONS.length],
+    lines: `${(640 + ((index * 173) % 4200)).toLocaleString('en-US')} 行`,
+    avoid: EXTRA_AVOIDS[index % EXTRA_AVOIDS.length],
+    tags: EXTRA_TAGS[index % EXTRA_TAGS.length],
+  };
+});
+
+const ALL_RESOURCES = [...ORDERED_RESOURCES, ...EXTRA_RESOURCES];
+const BATCH_SIZE = 8;
 
 function Shell({
   route,
@@ -577,19 +624,27 @@ function ResourceDetail({
         {item.integrated && (
           <p className="proto-warn">可能已随本体整合，重复安装会覆盖同名文件。</p>
         )}
-        <p className="proto-detail-text">{item.intro}</p>
-        <p className="proto-detail-text is-muted">
-          <span className="proto-res-reason-label">推荐</span>
-          {item.reason}
-        </p>
+        <div className="proto-detail-block">
+          <span className="proto-detail-label">简介</span>
+          <p>{item.intro}</p>
+        </div>
+        <div className="proto-detail-block">
+          <span className="proto-detail-label">推荐理由</span>
+          <p>{item.reason}</p>
+        </div>
         {(item.tags.length > 0 || item.avoid.length > 0) && (
-          <p className="proto-detail-tags">
-            {[...item.tags, ...item.avoid.map((tag) => `避雷 · ${tag}`)].join(' / ')}
-          </p>
+          <div className="proto-detail-tags">
+            {item.tags.map((tag) => (
+              <span className="proto-chip" key={tag}>{tag}</span>
+            ))}
+            {item.avoid.map((tag) => (
+              <span className="proto-chip is-avoid" key={tag}>避雷 · {tag}</span>
+            ))}
+          </div>
         )}
         <p className="proto-detail-meta">
-          <span>{item.size}</span>
-          <span>{item.lines}</span>
+          <span>口上大小 {item.size}</span>
+          <span>有效文本行数 {item.lines}</span>
           <span>更新于 2026-{item.day}</span>
           <ProviderPill name={item.provider} down={item.providerDown} />
         </p>
@@ -621,20 +676,337 @@ function ResourceDetail({
 }
 
 type FilterKey = 'all' | 'installed' | 'available';
+const viewParam = new URLSearchParams(location.search).get('view');
 
-/** 方案 C：本体清单保持纯净，口上资源进实例「内容包」页。 */
+type GameRow = {
+  id: string;
+  name: string;
+  tone: string;
+  source: string;
+  meta: string;
+  minutes: number;
+  launches: number;
+  last: string;
+  bars: { day: string; value: number }[];
+};
+
+const DAYS = ['12-02', '12-03', '12-04', '12-05', '12-06', '12-07', '12-08', '12-09', '12-10', '12-11', '12-12', '12-13', '12-14', '12-15'];
+const barsOf = (values: number[]) => DAYS.map((day, index) => ({ day, value: values[index] ?? 0 }));
+
+const GAMES: GameRow[] = [
+  {
+    id: 'eratw',
+    name: 'eraTW 画蛇添足',
+    tone: '#3f6fd8',
+    source: 'eratw-sub-modding-main',
+    meta: '已启动 9 次 · 上次 12-15 16:15',
+    minutes: 42 * 60 + 18,
+    launches: 9,
+    last: '12-15 16:15',
+    bars: barsOf([45, 0, 30, 95, 120, 60, 0, 25, 150, 80, 0, 40, 110, 70]),
+  },
+  {
+    id: 'eraqueen',
+    name: 'eraQUEEN A+ 人外拓展版',
+    tone: '#3d9b6b',
+    source: 'part-0',
+    meta: '已启动 1 次 · 上次 12-15 21:49',
+    minutes: 3 * 60 + 6,
+    launches: 1,
+    last: '12-15 21:49',
+    bars: barsOf([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 186]),
+  },
+  {
+    id: 'eratw-dev',
+    name: 'eraTW 4.981-261017-EAGLOV3',
+    tone: '#c58a2a',
+    source: 'eratw4.981-261017-EAGLOV3',
+    meta: '已启动 3 次 · 上次 12-12 21:00',
+    minutes: 5 * 60 + 42,
+    launches: 3,
+    last: '12-12 21:00',
+    bars: barsOf([0, 60, 0, 0, 0, 0, 0, 0, 0, 0, 210, 0, 0, 0]),
+  },
+];
+
+function PlaytimeStats({ game }: { game: GameRow }) {
+  const hours = Math.floor(game.minutes / 60);
+  const mins = game.minutes % 60;
+  const max = Math.max(...game.bars.map((bar) => bar.value), 1);
+  return (
+    <section className="proto-stats" aria-label="游戏时长统计">
+      <div className="proto-stat-summary">
+        <span className="proto-stat-label">累计游玩</span>
+        <span className="proto-stat-number">
+          {hours}
+          <small>小时</small>
+          {mins}
+          <small>分</small>
+        </span>
+        <span className="proto-stat-meta">
+          启动 {game.launches} 次 · 最近 {game.last}
+        </span>
+      </div>
+      <div className="proto-chart">
+        <div className="proto-chart-head">
+          <span>最近 14 天</span>
+          <span>每日分钟</span>
+        </div>
+        <div className="proto-bars" role="img" aria-label={`最近 14 天游玩时长柱状图，累计 ${hours} 小时 ${mins} 分`}>
+          {game.bars.map((bar, index) => (
+            <div className="proto-bar-col" key={bar.day} title={`${bar.day} · ${bar.value} 分钟`}>
+              <span
+                className="proto-bar"
+                data-zero={bar.value === 0 ? 'true' : undefined}
+                style={{ height: bar.value === 0 ? undefined : `${Math.max(8, Math.round((bar.value / max) * 100))}%` }}
+              />
+              {(index % 3 === 0 || index === game.bars.length - 1) && (
+                <span className="proto-bar-label">{bar.day}</span>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function GameAccordion({
+  game,
+  open,
+  onToggle,
+  onOpenDetail,
+  children,
+}: {
+  game: GameRow;
+  open: boolean;
+  onToggle: () => void;
+  onOpenDetail: () => void;
+  children: ReactNode;
+}) {
+  const toggleId = useId();
+  const panelId = useId();
+  const headRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const prevOpen = useRef(open);
+  const restoreFocus = useRef(false);
+
+  // 展开后把条目头部拉回视口内；从面板里触发的收起，在提交后再把焦点还给触发按钮。
+  useEffect(() => {
+    if (prevOpen.current === open) return;
+    prevOpen.current = open;
+    if (!open) {
+      if (restoreFocus.current) {
+        restoreFocus.current = false;
+        toggleRef.current?.focus();
+      }
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      headRef.current?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
+
+  const toggleFromPanel = () => {
+    restoreFocus.current = Boolean(panelRef.current?.contains(document.activeElement));
+    onToggle();
+  };
+
+  const onHeadClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    // 行内按钮/输入自己处理事件；拖选文字结束后的 click 也不该误触展开。
+    if ((event.target as Element).closest('button, a, input, select, textarea')) return;
+    if (window.getSelection()?.toString()) return;
+    onToggle();
+  };
+
+  return (
+    <li
+      className={`proto-game${open ? ' is-open' : ''}`}
+      style={{ '--tone': game.tone } as React.CSSProperties}
+    >
+      <div ref={headRef} className="inst proto-game-head proto-detail-style-3" onClick={onHeadClick}>
+        <span className="inst-mark" aria-hidden="true">{Array.from(game.name)[0]}</span>
+        <div className="inst-main">
+          <div className="inst-line">
+            <button
+              ref={toggleRef}
+              id={toggleId}
+              type="button"
+              className="inst-name proto-game-toggle"
+              aria-expanded={open}
+              aria-controls={panelId}
+              onClick={onToggle}
+            >
+              {game.name}
+            </button>
+          </div>
+          <div className="inst-meta">
+            <span>{game.source}</span>
+            <span>{game.meta}</span>
+          </div>
+        </div>
+        <div className="inst-actions">
+          <button
+            className="button compact primary launch"
+            type="button"
+            onClick={(event) => {
+              // 启动是行内主操作，不触发展开/收起；也不吃掉焦点环。
+              event.stopPropagation();
+            }}
+          >
+            启动
+          </button>
+          <span className="proto-row-arrow" aria-hidden="true">
+            <IconChevron size={18} />
+          </span>
+        </div>
+        <button
+          type="button"
+          className="proto-detail-rail"
+          title="详情"
+          aria-label={`打开「${game.name}」详情`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpenDetail();
+          }}
+        >
+          <IconInfo size={17} />
+          <span>详情</span>
+        </button>
+      </div>
+      <div
+        ref={panelRef}
+        id={panelId}
+        className={`proto-jelly${open ? ' is-open' : ''}`}
+        role="region"
+        aria-labelledby={toggleId}
+        aria-hidden={!open}
+        inert={!open}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented) return;
+          if ((event.target as HTMLElement).matches('input, textarea, select')) return;
+          if (document.querySelector('.overlay, .ask-backdrop')) return;
+          event.stopPropagation();
+          toggleFromPanel();
+        }}
+      >
+        <div className="proto-jelly-inner">
+          <div className="proto-expand">{children}</div>
+        </div>
+      </div>
+    </li>
+  );
+}
+
+function DetailContentPack() {
+  const packs = [
+    {
+      name: 'Emuera 运行时',
+      version: '1.2.0',
+      enabled: true,
+      meta: '128 个文件 · 36.4 MB · 安装于 2026-12-10',
+    },
+    {
+      name: 'eraTW 汉化补丁',
+      version: '1.0.2',
+      enabled: false,
+      meta: '12 个文件 · 4.8 MB · 安装于 2026-12-08',
+    },
+  ];
+  return (
+    <Shell route="library" title="eraTW 画蛇添足">
+      <header className="hero">
+        <span className="hero-mark" aria-hidden="true">e</span>
+        <div className="hero-main">
+          <div className="hero-line">
+            <h1 className="hero-name">eraTW 画蛇添足</h1>
+            <span className="pill state-idle">就绪</span>
+          </div>
+          <div className="hero-meta">
+            <span>画蛇添足 · 4.980</span>
+            <span>已启动 9 次</span>
+          </div>
+        </div>
+        <div className="hero-actions">
+          <button className="button primary launch" type="button">启动</button>
+        </div>
+      </header>
+      <nav className="tabs" role="tablist">
+        <button className="tab" type="button">概览</button>
+        <button className="tab is-active" type="button">内容包</button>
+        <button className="tab" type="button">存档</button>
+        <button className="tab" type="button">日志</button>
+      </nav>
+      <div className="tab-body">
+        <div className="stack">
+          <section className="panel">
+            <div className="panel-head">
+              <h2 className="panel-title">内容包</h2>
+              <span className="muted">仅显示当前已安装的内容包。</span>
+            </div>
+            <div className="panel-body">
+              <div className="proto-pack-tools">
+                <button className="button compact primary" type="button">安装 ZIP 内容包</button>
+              </div>
+              <ul className="rows">
+                {packs.map((pack) => (
+                  <li key={pack.name} className={pack.enabled ? 'row-item' : 'row-item is-off'}>
+                    <div className="row-main">
+                      <div className="row-title">
+                        <span>{pack.name}</span>
+                        <span className="mono muted">{pack.version}</span>
+                        <span className={pack.enabled ? 'proto-flag is-enabled' : 'proto-flag is-disabled'}>
+                          {pack.enabled ? '已启用' : '已禁用'}
+                        </span>
+                      </div>
+                      <div className="row-sub">
+                        <span>{pack.meta}</span>
+                      </div>
+                    </div>
+                    <div className="row-actions">
+                      <button className="button tiny" type="button">
+                        {pack.enabled ? '禁用' : '启用'}
+                      </button>
+                      <button className="button tiny danger" type="button">卸载</button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <p className="install-note proto-pack-note">
+                口上资源已移至库页：展开对应实例后管理。
+              </p>
+            </div>
+          </section>
+        </div>
+      </div>
+    </Shell>
+  );
+}
+
+/** 方案 C：口上资源从实例详情抽到库页，点开实例条目就地展开统计与口上管理。 */
 function SchemeC() {
+  const [view, setView] = useState<'library' | 'detail'>(viewParam === 'detail' ? 'detail' : 'library');
+  const [expanded, setExpanded] = useState<string | null>('eratw');
   const [layout, setLayout] = useState<'list' | 'grid'>(layoutParam === 'grid' ? 'grid' : 'list');
   const [sort, setSort] = useState<'updated' | 'size'>(sortParam === 'size' ? 'size' : 'updated');
   const [filter, setFilter] = useState<FilterKey>('all');
   const [query, setQuery] = useState('');
+  const [resOpen, setResOpen] = useState(true);
+  const [loadedCount, setLoadedCount] = useState(BATCH_SIZE);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const resBodyId = useId();
+  const resScrollRef = useRef<HTMLDivElement>(null);
+  const loadTimer = useRef<number | null>(null);
   const [detailName, setDetailName] = useState<string | null>(null);
   const [pendingUninstall, setPendingUninstall] = useState<string | null>(null);
   const [lifecycles, setLifecycles] = useState<Record<string, 'enabled' | 'disabled' | undefined>>(() =>
-    Object.fromEntries(ORDERED_RESOURCES.map((item) => [item.name, item.lifecycle])),
+    Object.fromEntries(ALL_RESOURCES.map((item) => [item.name, item.lifecycle])),
   );
 
-  const live = ORDERED_RESOURCES.map((item) => ({ ...item, lifecycle: lifecycles[item.name] }));
+  const live = ALL_RESOURCES.map((item) => ({ ...item, lifecycle: lifecycles[item.name] }));
   const needle = query.trim().toLowerCase();
   const visible = live
     .filter((item) => {
@@ -653,6 +1025,41 @@ function SchemeC() {
       }
       return right.day.localeCompare(left.day);
     });
+  const shown = visible.slice(0, loadedCount);
+  const hasMore = shown.length < visible.length;
+
+  useEffect(
+    () => () => {
+      if (loadTimer.current !== null) window.clearTimeout(loadTimer.current);
+    },
+    [],
+  );
+
+  const resetFeed = () => {
+    if (loadTimer.current !== null) {
+      window.clearTimeout(loadTimer.current);
+      loadTimer.current = null;
+    }
+    setLoadingMore(false);
+    setLoadedCount(BATCH_SIZE);
+    if (resScrollRef.current) resScrollRef.current.scrollTop = 0;
+  };
+
+  const loadMore = () => {
+    if (loadingMore || loadTimer.current !== null || shown.length >= visible.length) return;
+    setLoadingMore(true);
+    // 保留一小段加载态：真接后端时这里换成下一次请求；连续滚动不会重复发。
+    loadTimer.current = window.setTimeout(() => {
+      loadTimer.current = null;
+      setLoadedCount((count) => Math.min(visible.length, count + BATCH_SIZE));
+      setLoadingMore(false);
+    }, 320);
+  };
+
+  const onResScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const box = event.currentTarget;
+    if (box.scrollTop + box.clientHeight >= box.scrollHeight - 120) loadMore();
+  };
 
   const install = (item: Resource) =>
     setLifecycles((prev) => ({ ...prev, [item.name]: 'enabled' }));
@@ -674,148 +1081,193 @@ function SchemeC() {
     ? live.find((item) => item.name === pendingUninstall) ?? null
     : null;
 
-  return (
-    <Shell route="library" title="eraTW 画蛇添足">
-      <header className="hero">
-        <span className="hero-mark" aria-hidden="true">e</span>
-        <div className="hero-main">
-          <div className="hero-line">
-            <h1 className="hero-name">eraTW 画蛇添足</h1>
-            <span className="pill state-idle">就绪</span>
-            <span className="proto-tag">方案 C · 实例内口上资源</span>
-          </div>
-          <div className="hero-meta">
-            <span>画蛇添足 · 4.980</span>
-            <span>已启动 9 次</span>
-          </div>
+  const resources = (
+    <section className="proto-res-section" aria-label="口上资源">
+      <div className="proto-res-section-head">
+        <h3 className="proto-sub-title">口上资源</h3>
+        <span className="muted">社区整理的口上资源。</span>
+        <span className="proto-res-count">共 {visible.length} 个</span>
+        <button
+          type="button"
+          className={`proto-res-collapse${resOpen ? ' is-open' : ''}`}
+          aria-expanded={resOpen}
+          aria-controls={resBodyId}
+          onClick={() => setResOpen((value) => !value)}
+        >
+          <span>{resOpen ? '收起' : '展开'}</span>
+          <IconChevron size={14} />
+        </button>
+      </div>
+      <div
+        id={resBodyId}
+        className={`proto-res-body${resOpen ? ' is-open' : ''}`}
+        aria-hidden={!resOpen}
+        inert={!resOpen}
+      >
+        <div className="proto-res-body-inner">
+      <div className="proto-res-tools">
+        <input
+          className="install-search proto-res-search"
+          placeholder="搜索口上资源、作者或标签"
+          aria-label="搜索口上资源"
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            resetFeed();
+          }}
+        />
+        <div className="segmented" role="group" aria-label="安装状态筛选">
+          {([
+            ['all', '全部'],
+            ['installed', '已安装'],
+            ['available', '未安装'],
+          ] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              className={filter === key ? 'seg is-active' : 'seg'}
+              aria-pressed={filter === key}
+              onClick={() => {
+                setFilter(key);
+                resetFeed();
+              }}
+            >
+              {label}
+            </button>
+          ))}
         </div>
-        <div className="hero-actions">
-          <button className="button primary launch" type="button">启动</button>
-        </div>
-      </header>
-
-      <nav className="tabs" role="tablist">
-        <button className="tab" type="button">概览</button>
-        <button className="tab is-active" type="button">内容包</button>
-        <button className="tab" type="button">存档</button>
-        <button className="tab" type="button">日志</button>
-      </nav>
-
-      <div className="tab-body">
-        <div className="stack">
-          <section className="panel">
-            <div className="panel-head">
-              <h2 className="panel-title">口上资源</h2>
-              <span className="muted">社区整理的口上资源。</span>
-            </div>
-            <div className="panel-body">
-              <div className="proto-res-tools">
-                <input
-                  className="install-search proto-res-search"
-                  placeholder="搜索口上资源、作者或标签"
-                  aria-label="搜索口上资源"
-                  value={query}
-                  onChange={(event) => setQuery(event.target.value)}
-                />
-                <div className="segmented" role="group" aria-label="安装状态筛选">
-                  {([
-                    ['all', '全部'],
-                    ['installed', '已安装'],
-                    ['available', '未安装'],
-                  ] as const).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      className={filter === key ? 'seg is-active' : 'seg'}
-                      aria-pressed={filter === key}
-                      onClick={() => setFilter(key)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <label className="proto-sort-wrap">
-                  <span className="muted">排序</span>
-                  <select
-                    className="proto-sort"
-                    aria-label="排序方式"
-                    value={sort}
-                    onChange={(event) => setSort(event.target.value === 'size' ? 'size' : 'updated')}
-                  >
-                    <option value="updated">最近更新</option>
-                    <option value="size">口上大小</option>
-                  </select>
-                </label>
-                <div className="proto-view-switch" role="group" aria-label="排列方式">
-                  <button
-                    type="button"
-                    className={layout === 'list' ? 'is-active' : ''}
-                    aria-pressed={layout === 'list'}
-                    aria-label="条状排列"
-                    title="条状排列"
-                    onClick={() => setLayout('list')}
-                  >
-                    <ListViewIcon />
-                  </button>
-                  <button
-                    type="button"
-                    className={layout === 'grid' ? 'is-active' : ''}
-                    aria-pressed={layout === 'grid'}
-                    aria-label="方块排列"
-                    title="方块排列"
-                    onClick={() => setLayout('grid')}
-                  >
-                    <GridViewIcon />
-                  </button>
-                </div>
-              </div>
-
-              {visible.length === 0 ? (
-                <div className="proto-empty">
-                  <span>没有符合条件的口上资源。</span>
-                  <button
-                    type="button"
-                    className="button tiny ghost"
-                    onClick={() => {
-                      setQuery('');
-                      setFilter('all');
-                    }}
-                  >
-                    显示全部
-                  </button>
-                </div>
-              ) : (
-                <div className={layout === 'grid' ? 'proto-res-grid' : 'proto-res-list'}>
-                  {visible.map((item) => (
-                    <ResourceCard
-                      key={item.name}
-                      item={item}
-                      onOpen={(target) => setDetailName(target.name)}
-                      onInstall={install}
-                      onToggle={toggle}
-                      onUninstall={(target) => setPendingUninstall(target.name)}
-                    />
-                  ))}
-                </div>
-              )}
-              <p className="install-note proto-res-note">
-                夸克、百度网盘需先在「设置 · 网盘」登录。
-              </p>
-            </div>
-          </section>
-
-          <section className="panel proto-dim">
-            <div className="panel-head">
-              <h2 className="panel-title">内容包</h2>
-              <span className="muted">安装 ZIP 内容包，或前往工坊浏览和安装内容。</span>
-            </div>
-            <div className="panel-body">
-              <p className="install-note">暂无内容包</p>
-            </div>
-          </section>
+        <label className="proto-sort-wrap">
+          <span className="muted">排序</span>
+          <select
+            className="proto-sort"
+            aria-label="排序方式"
+            value={sort}
+            onChange={(event) => {
+              setSort(event.target.value === 'size' ? 'size' : 'updated');
+              resetFeed();
+            }}
+          >
+            <option value="updated">最近更新</option>
+            <option value="size">口上大小</option>
+          </select>
+        </label>
+        <div className="proto-view-switch" role="group" aria-label="排列方式">
+          <button
+            type="button"
+            className={layout === 'list' ? 'is-active' : ''}
+            aria-pressed={layout === 'list'}
+            aria-label="条状排列"
+            title="条状排列"
+            onClick={() => setLayout('list')}
+          >
+            <ListViewIcon />
+          </button>
+          <button
+            type="button"
+            className={layout === 'grid' ? 'is-active' : ''}
+            aria-pressed={layout === 'grid'}
+            aria-label="方块排列"
+            title="方块排列"
+            onClick={() => setLayout('grid')}
+          >
+            <GridViewIcon />
+          </button>
         </div>
       </div>
-      {detail && (
+
+      {visible.length === 0 ? (
+        <div className="proto-empty">
+          <span>没有符合条件的口上资源。</span>
+          <button
+            type="button"
+            className="button tiny ghost"
+            onClick={() => {
+              setQuery('');
+              setFilter('all');
+              resetFeed();
+            }}
+          >
+            显示全部
+          </button>
+        </div>
+      ) : (
+        <div
+          ref={resScrollRef}
+          className="proto-res-scroll"
+          tabIndex={0}
+          role="region"
+          aria-label={`口上资源列表，已显示 ${shown.length} / ${visible.length} 个`}
+          onScroll={onResScroll}
+        >
+          <div className={layout === 'grid' ? 'proto-res-grid' : 'proto-res-list'}>
+            {shown.map((item) => (
+              <ResourceCard
+                key={item.name}
+                item={item}
+                onOpen={(target) => setDetailName(target.name)}
+                onInstall={install}
+                onToggle={toggle}
+                onUninstall={(target) => setPendingUninstall(target.name)}
+              />
+            ))}
+          </div>
+          <div className={`proto-res-more${loadingMore ? ' is-loading' : ''}`} role="status" aria-live="polite">
+            {loadingMore ? (
+              <>
+                <span className="proto-res-spinner" aria-hidden="true" />
+                正在加载更多…
+              </>
+            ) : hasMore ? (
+              `下滑加载更多（已显示 ${shown.length} / ${visible.length}）`
+            ) : (
+              `已加载全部 ${visible.length} 个`
+            )}
+          </div>
+        </div>
+      )}
+      <p className="install-note proto-res-note">
+        夸克、百度网盘需先在「设置 · 网盘」登录。
+      </p>
+        </div>
+      </div>
+    </section>
+  );
+
+  return (
+    <>
+      {view === 'detail' ? (
+        <DetailContentPack />
+      ) : (
+        <Shell route="library" title="库">
+          <header className="view-head">
+            <span className="view-sub">{GAMES.length} 个实例</span>
+            <div className="view-head-actions">
+              <button className="button ghost" type="button">检查本体更新</button>
+              <button className="button ghost" type="button">添加游戏</button>
+              <button className="button primary" type="button">在线安装</button>
+            </div>
+          </header>
+          <ul className="proto-games">
+            {GAMES.map((game) => (
+              <GameAccordion
+                key={game.id}
+                game={game}
+                open={expanded === game.id}
+                onToggle={() => setExpanded(expanded === game.id ? null : game.id)}
+                onOpenDetail={() => setView('detail')}
+              >
+                <PlaytimeStats game={game} />
+                {game.id === 'eratw' ? (
+                  resources
+                ) : (
+                  <p className="proto-no-res">该实例暂未适配口上资源。</p>
+                )}
+              </GameAccordion>
+            ))}
+          </ul>
+        </Shell>
+      )}
+      {detail && !pending && (
         <ResourceDetail
           item={detail}
           onClose={() => setDetailName(null)}
@@ -825,13 +1277,31 @@ function SchemeC() {
         />
       )}
       {pending && (
-        <div className="ask-backdrop proto-confirm">
-          <div className="ask" role="alertdialog" aria-modal="true" aria-label="卸载口上">
-            <p className="ask-text">
-              是否卸载「{pending.name}」？
+        <div
+          className="ask-backdrop proto-confirm"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setPendingUninstall(null);
+          }}
+        >
+          <div
+            className="ask proto-uninstall"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="proto-uninstall-title"
+            aria-describedby="proto-uninstall-desc"
+          >
+            <h2 className="proto-uninstall-title" id="proto-uninstall-title">
+              卸载「{pending.name}」？
+            </h2>
+            <p className="proto-uninstall-desc" id="proto-uninstall-desc">
+              将移除该口上的文件，并从游戏中停用。
             </p>
             <div className="ask-actions">
-              <button className="button ghost" type="button" onClick={() => setPendingUninstall(null)}>
+              <button
+                className="button ghost"
+                type="button"
+                onClick={() => setPendingUninstall(null)}
+              >
                 取消
               </button>
               <button className="button danger-solid" type="button" onClick={confirmUninstall}>
@@ -841,7 +1311,7 @@ function SchemeC() {
           </div>
         </div>
       )}
-    </Shell>
+    </>
   );
 }
 

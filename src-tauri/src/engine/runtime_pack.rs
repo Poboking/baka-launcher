@@ -709,7 +709,17 @@ fn ensure_with(
     }
     std::fs::create_dir_all(&dir)
         .map_err(|err| crate::core::error::io_failure("创建运行时目录", &dir, &err))?;
-    let client = crate::engine::install::client()?;
+    // 只有真的需要下载远端文件时才构造 HTTP 客户端；纯内置引擎不能因为
+    // TLS / 系统证书环境异常而在离线启动路径上被拦死。
+    let needs_network = manifest
+        .engine_files
+        .iter()
+        .any(|file| !file.url.is_empty() && !file_intact(&dir, file));
+    let client = if needs_network {
+        Some(crate::engine::install::client()?)
+    } else {
+        None
+    };
     let total: u64 = manifest.engine_files.iter().map(|file| file.bytes).sum();
     let mut offset = 0u64;
     for file in &manifest.engine_files {
@@ -723,16 +733,19 @@ fn ensure_with(
             continue;
         }
         // 坏文件（长度不符或 SHA-1 不符）先删：`download` 遇到已存在的目标会直接拒绝。
-        if dest.exists() {
-            let _ = std::fs::remove_file(&dest);
-        }
+        // 玩家可能把它改成了只读文件甚至目录，普通 remove_file 会静默失败。
+        crate::platform::fs::remove_path_force(&dest)
+            .map_err(|err| crate::core::error::io_failure("清理损坏的运行时文件", &dest, &err))?;
         // 空 url = 随安装包内置的字节，直接落盘（零网络），落完按同一把 sha1 校验。
         if file.url.is_empty() {
-            std::fs::write(&dest, BUNDLED_ENGINE)
-                .map_err(|err| crate::core::error::io_failure("写入内置引擎", &dest, &err))?;
+            crate::engine::store::atomic_write(&dest, BUNDLED_ENGINE)?;
             offset += file.bytes;
             continue;
         }
+        let client = client.as_ref().ok_or_else(|| {
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "准备游戏程序失败，检查网络后重试")
+                .detail("缺少下载客户端")
+        })?;
         let base = offset;
         let this = |done: u64, got_total: u64| {
             // 单个文件的自报总量不可信（重定向/续传），一律按它自己的固定长度折算。
@@ -744,7 +757,7 @@ fn ensure_with(
             progress(base + scaled.min(file.bytes), total);
         };
         tauri::async_runtime::block_on(crate::engine::download::download(
-            &client,
+            client,
             &file.url,
             &dest,
             Some(&file.sha1),
@@ -829,11 +842,43 @@ pub fn gc_old_buckets(layout: &LauncherLayout) {
     sweep_old_buckets(layout, &manifest.engine_dir);
 }
 
+/// 游戏自带引擎是不是「CLR 2 且本机没启用 .NET Framework 3.5」。
+///
+/// 这种引擎直接拉起只会被 CLR 拒绝；系统弹的 3.5 安装提示又随进程的 Job 一起回收，
+/// 玩家只能看到一条 crashed。改用内置引擎（.NET Framework 4.x）零安装直接跑。
+pub fn exe_needs_bundled_engine(path: &Path) -> bool {
+    let Some(image) = crate::platform::pe::inspect(path) else {
+        return false;
+    };
+    if !image.runnable_on_host() {
+        return true;
+    }
+    if image.clr_version.is_some() {
+        return engine_needs_replacing(Some(&image), crate::platform::dotnet::framework35_present());
+    }
+    // 框架依赖的 .NET 6+ apphost 缺共享运行时时同样弹框即退，内置 v24（CLR 4）可兜底。
+    crate::platform::pe::needs_core_runtime(path)
+        && crate::platform::dotnet::core_runtime_issue(path).is_some()
+}
+
+/// 纯判据（单测直接锁边界）：CLR 1/2 程序集 + 本机没有 .NET Framework 3.5。
+fn engine_needs_replacing(
+    image: Option<&crate::platform::pe::ManagedImage>,
+    has_framework35: bool,
+) -> bool {
+    image
+        .map(|image| image.needs_legacy_framework())
+        .unwrap_or(false)
+        && !has_framework35
+}
+
 /// 把引擎落进游戏根，返回 `executable.relativePath` 该写的名字。
 ///
 /// **包里已经有引擎就原样用**：`eraQueenA+.exe`、`EraSQN.exe` 这类改名引擎由游戏侧的
 /// 取证探测器认出来（[`crate::engine::execprobe`]），这里直接回报它的名字，
-/// 绝不为了"统一"把玩家自带的引擎换掉。找不到才注入内置的那份。
+/// 绝不为了"统一"把玩家自带的引擎换掉。找不到、或自带引擎在当前机器上不可用
+/// （CLR v1/v2 缺 .NET Framework 3.5、框架依赖 .NET 6+ 缺共享运行时、PE 架构与宿主不符）
+/// 时才注入内置的那份。
 ///
 /// 目标已存在时**先 unlink**：硬链接就地覆盖会写穿到共享缓存，把全机引擎改坏。
 pub fn inject(
@@ -843,13 +888,85 @@ pub fn inject(
     progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> LauncherResult<String> {
     if let Some(existing) = crate::engine::execprobe::probe(root) {
-        eprintln!("[launcher] 游戏自带引擎，不再注入：{existing}");
-        return Ok(existing);
+        let usable = crate::engine::paths::resolve_relative(root, &existing)
+            .map(|path| !exe_needs_bundled_engine(&path))
+            .unwrap_or(false);
+        if usable {
+            eprintln!("[launcher] 游戏自带引擎，不再注入：{existing}");
+            return Ok(existing);
+        }
+        eprintln!(
+            "[launcher] 游戏自带引擎在当前机器上不可用（缺运行时或架构不兼容），改用内置引擎：{existing}"
+        );
+        return inject_bundled(layout, root, cancel, progress);
     }
+    inject_bundled(layout, root, cancel, progress)
+}
+
+fn inject_bundled(
+    layout: &LauncherLayout,
+    root: &Path,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> LauncherResult<String> {
     let manifest = load_manifest(layout);
-    let cache = ensure_with(layout, &manifest, cancel, progress)?;
-    place_engine_files(&cache, root, &manifest.engine_files)?;
-    Ok(ENGINE_EXE.to_string())
+    let first_error = match ensure_with(layout, &manifest, cancel, progress)
+        .and_then(|cache| place_engine_files(&cache, root, &manifest.engine_files))
+    {
+        Ok(()) => return Ok(ENGINE_EXE.to_string()),
+        Err(err) => err,
+    };
+    if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(first_error);
+    }
+    // 本地清单可能被远端刷新成需要联网的版本；离线 / 远端失效 / 缓存目录异常时
+    // 必须退回编译进安装包的可信引擎，而不是让玩家卡在「检查网络后重试」。
+    eprintln!(
+        "[launcher] 运行时清单引擎不可用（{}），回退内置引擎",
+        first_error.message
+    );
+    let bundled = default_manifest();
+    if manifest != bundled {
+        if let Ok(cache) = ensure_with(layout, &bundled, cancel, progress) {
+            if place_engine_files(&cache, root, &bundled.engine_files).is_ok() {
+                return Ok(ENGINE_EXE.to_string());
+            }
+        }
+    }
+    // 最后兜底：缓存桶本身不可写（只读数据根 / 目录被占成文件 / 磁盘异常）时，
+    // 直接把编译内置字节原子写到游戏根；只要实例写域可用就能启动。
+    let last_error = match write_bundled_engine_direct(root) {
+        Ok(()) => return Ok(ENGINE_EXE.to_string()),
+        Err(err) => err,
+    };
+    Err(
+        LauncherErrorDto::new(ErrorCode::RuntimeMissing, "准备游戏程序失败，检查网络后重试")
+            .detail(format!("{}；内置兜底失败：{}", first_error.message, last_error.message)),
+    )
+}
+
+fn write_bundled_engine_direct(root: &Path) -> LauncherResult<()> {
+    std::fs::create_dir_all(root)
+        .map_err(|err| crate::core::error::io_failure("创建游戏目录", root, &err))?;
+    let dest = root.join(ENGINE_EXE);
+    crate::platform::fs::remove_path_force(&dest)
+        .map_err(|err| crate::core::error::io_failure("清理旧的引擎文件", &dest, &err))?;
+    crate::engine::store::atomic_write(&dest, BUNDLED_ENGINE)?;
+    let placed = crate::engine::download::sha1_file(&dest)
+        .map(|sha1| sha1.eq_ignore_ascii_case(BUNDLED_ENGINE_SHA1))
+        .unwrap_or(false);
+    if !placed {
+        return Err(fail("内置引擎落盘校验失败").detail(dest.display().to_string()));
+    }
+    Ok(())
+}
+
+/// 记录里的 .exe 根本无法被 Windows 加载（0 字节、文本残尸、损坏 PE）。
+///
+/// 与 `exe_needs_bundled_engine` 分开：安装阶段与既有夹具允许保留探测到的自带
+/// 引擎文件名（哪怕夹具是假字节）；只有真正要拉起进程的启动路径才据此替换。
+pub fn exe_is_unlaunchable(path: &Path) -> bool {
+    crate::platform::pe::inspect(path).is_none()
 }
 
 /// 不需要进度的地方（修复、后台自愈）：仍走同一条下载路径，只是不回报字节。
@@ -858,23 +975,23 @@ pub fn inject_silent(layout: &LauncherLayout, root: &Path) -> LauncherResult<Str
     inject(layout, root, &cancel, &|_: u64, _: u64| {})
 }
 
+/// 强制把内置引擎落进游戏根，不问包里有没有自带引擎。
+///
+/// 给启动路径的兜底用：自带引擎本身不可用（CLR 2 缺 .NET Framework 3.5）时
+/// 必须换掉，不能再让 `probe` 把同一份坏引擎报回来。
+pub fn inject_bundled_silent(layout: &LauncherLayout, root: &Path) -> LauncherResult<String> {
+    let cancel = AtomicBool::new(false);
+    inject_bundled(layout, root, &cancel, &|_: u64, _: u64| {})
+}
+
 fn place_engine_files(cache: &Path, root: &Path, files: &[PackFile]) -> LauncherResult<()> {
     for file in files {
         let source = cache.join(&file.path);
         let dest = root.join(&file.path);
-        if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| crate::core::error::io_failure("创建引擎文件目录", parent, &err))?;
-        }
-        if dest.exists() {
-            std::fs::remove_file(&dest)
-                .map_err(|err| crate::core::error::io_failure("清理旧的引擎文件", &dest, &err))?;
-        }
-        // 硬链接省一份 24 MB；跨卷（游戏装在 D 盘、缓存留在 C 盘）退回复制。
-        if std::fs::hard_link(&source, &dest).is_err() {
-            std::fs::copy(&source, &dest)
-                .map_err(|err| crate::core::error::io_failure("写入引擎文件", &dest, &err))?;
-        }
+        // 目标可能是玩家改成的只读文件/目录，或仍硬链接到旧缓存：统一先断目录项，
+        // 再硬链接/原子复制，绝不原地覆盖共享缓存。
+        crate::platform::fs::replace_file_from(&source, &dest)
+            .map_err(|err| crate::core::error::io_failure("写入引擎文件", &dest, &err))?;
     }
     Ok(())
 }
@@ -978,10 +1095,8 @@ fn place_font_files(cache: &Path, root: &Path, names: &[String]) -> LauncherResu
         if dest.exists() {
             continue;
         }
-        if std::fs::hard_link(&source, &dest).is_err() {
-            std::fs::copy(&source, &dest)
-                .map_err(|err| crate::core::error::io_failure("写入字符画字体", &dest, &err))?;
-        }
+        crate::platform::fs::replace_file_from(&source, &dest)
+            .map_err(|err| crate::core::error::io_failure("写入字符画字体", &dest, &err))?;
     }
     Ok(())
 }
@@ -1111,6 +1226,97 @@ mod tests {
         assert_eq!(placed, b"new");
         let cached = std::fs::read(cache.join(ENGINE_EXE)).unwrap();
         assert_eq!(cached, b"new", "缓存不能被写成旧壳的内容");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 风险：本地清单被远端源刷新后，断网 / 远端失效时启动仍去下载引擎，内置兜底形同虚设；
+    // 且目标被玩家做成只读/目录时清理失败，补位引擎写不进去。
+    #[test]
+    fn unreachable_manifest_falls_back_to_bundled_engine_over_blocked_target() {
+        let base = temp_dir("bundled-fallback");
+        let layout = LauncherLayout::new(&base);
+        layout.ensure_root().unwrap();
+        let root = base.join("game");
+        std::fs::create_dir_all(root.join(ENGINE_EXE)).unwrap();
+        std::fs::write(root.join(ENGINE_EXE).join("blocker"), b"x").unwrap();
+        let remote = RuntimePackManifest {
+            schema_version: SCHEMA_VERSION,
+            engine_dir: "remote-only-v99".to_string(),
+            engine_files: vec![PackFile {
+                path: ENGINE_EXE.to_string(),
+                url: "http://127.0.0.1:1/Emuera.exe".to_string(),
+                sha1: "0".repeat(40),
+                bytes: 1234,
+            }],
+            font_files: Vec::new(),
+        };
+        std::fs::write(
+            base.join(MANIFEST_FILE),
+            serde_json::to_vec(&remote).unwrap(),
+        )
+        .unwrap();
+
+        let name = inject_bundled_silent(&layout, &root).expect("离线必须回退内置引擎");
+        assert_eq!(name, ENGINE_EXE);
+        let placed = std::fs::read(root.join(ENGINE_EXE)).unwrap();
+        assert_eq!(placed, BUNDLED_ENGINE);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 风险：0 字节 / 非 PE 残尸无法被 Windows 拉起，启动路径必须能识别出来换内置引擎。
+    #[test]
+    fn non_pe_and_empty_targets_are_unlaunchable() {
+        let base = temp_dir("non-pe");
+        let empty = base.join("empty.exe");
+        std::fs::write(&empty, b"").unwrap();
+        let text = base.join("fake.exe");
+        std::fs::write(&text, b"not-a-pe").unwrap();
+        let real = base.join("real.exe");
+        std::fs::write(&real, BUNDLED_ENGINE).unwrap();
+        assert!(exe_is_unlaunchable(&empty));
+        assert!(exe_is_unlaunchable(&text));
+        assert!(!exe_is_unlaunchable(&real));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 风险：CLR v2 与 v4 混判 —— 缺 .NET Framework 3.5 时放行 v2 引擎（启动即 crashed），
+    // 或把本机能跑的 v4 / 有 3.5 的 v2 引擎无故换成内置引擎。
+    #[test]
+    fn legacy_engine_is_replaced_only_when_framework35_is_missing() {
+        use crate::platform::pe::ManagedImage;
+        let legacy = ManagedImage {
+            machine: 0x014C,
+            clr_version: Some("v2.0.50727".to_string()),
+        };
+        let modern = ManagedImage {
+            machine: 0x014C,
+            clr_version: Some("v4.0.30319".to_string()),
+        };
+        assert!(engine_needs_replacing(Some(&legacy), false));
+        assert!(!engine_needs_replacing(Some(&legacy), true));
+        assert!(!engine_needs_replacing(Some(&modern), false));
+        assert!(!engine_needs_replacing(None, false));
+    }
+
+    // 风险：v2 自带引擎缺 3.5 时兜底仍问「包里有没有引擎」，把同一份起不来的引擎报回来，
+    // 启动陷入崩溃循环；而强制注入时误删游戏自带的 exe 也不行。
+    #[test]
+    fn bundled_injection_replaces_an_unusable_own_engine() {
+        let base = temp_dir("bundled-force");
+        let layout = LauncherLayout::new(&base);
+        layout.ensure_root().unwrap();
+        let root = base.join("game");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("eraQueenA+.exe"), b"legacy-engine").unwrap();
+
+        let name = inject_bundled_silent(&layout, &root).expect("内置引擎注入必须成功");
+        assert_eq!(name, ENGINE_EXE);
+        assert!(root.join(ENGINE_EXE).is_file(), "必须落内置引擎");
+        assert_eq!(
+            std::fs::read(root.join("eraQueenA+.exe")).unwrap(),
+            b"legacy-engine",
+            "游戏自带的 exe 原样留着，不能因为换引擎被删"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 

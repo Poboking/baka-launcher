@@ -17,6 +17,10 @@ import type {
   InstalledContent,
   InstanceDto,
   InstanceSummary,
+  KoujouCatalog,
+  KoujouFeedbackLoadDto,
+  KoujouFeedbackLocalReview,
+  KoujouFeedbackTargetState,
   LaunchProfile,
   LauncherSnapshot,
   GameLog,
@@ -114,7 +118,9 @@ export const library = {
 
 export const runtime = {
   /** 打开下载页。只认白名单 id，不接受任意 URL。 */
-  download: (which: 'dotnet-desktop') => call<void>('launcher_runtime_download', { which }),
+  download: (
+    which: 'dotnet-desktop' | 'dotnet-framework35' | 'dotnet-framework4',
+  ) => call<void>('launcher_runtime_download', { which }),
 };
 
 /* --------------------------- 内置运行时包（引擎/字体） --------------------------- */
@@ -256,6 +262,53 @@ export const logs = {
       instanceId,
       sessionId,
       includeDiagnostics: false,
+    }),
+};
+
+/* ------------------------------- 口上资源 ------------------------------- */
+
+export const koujou = {
+  list: (instanceId: string, force = false) =>
+    call<KoujouCatalog>('launcher_koujou_list', { instanceId, force }),
+  /** 反馈快照 + 本机覆盖层；只在口上面板展开/进详情时懒加载，失败不影响目录。 */
+  feedbackLoad: (instanceId: string, force = false) =>
+    call<KoujouFeedbackLoadDto>('launcher_koujou_feedback_load', { instanceId, force }),
+  /** 整组覆盖该目标的本机标签选择；后端先写本地排队，不因网络失败阻塞点击。 */
+  feedbackSetTags: (instanceId: string, targetKey: string, tagIds: string[]) =>
+    call<KoujouFeedbackTargetState>('launcher_koujou_feedback_set_tags', {
+      instanceId,
+      targetKey,
+      tagIds,
+    }),
+  /** 提交评价；clientReviewId 为客户端 UUID，重试同 id 幂等。 */
+  feedbackSubmitReview: (
+    instanceId: string,
+    targetKey: string,
+    body: string,
+    clientReviewId?: string,
+  ) =>
+    call<KoujouFeedbackLocalReview>('launcher_koujou_feedback_submit_review', {
+      instanceId,
+      targetKey,
+      body,
+      clientReviewId,
+    }),
+  feedbackEditReview: (instanceId: string, reviewId: string, body: string) =>
+    call<KoujouFeedbackLocalReview>('launcher_koujou_feedback_edit_review', {
+      instanceId,
+      reviewId,
+      body,
+    }),
+  feedbackDeleteReview: (instanceId: string, reviewId: string) =>
+    call<KoujouFeedbackLocalReview>('launcher_koujou_feedback_delete_review', {
+      instanceId,
+      reviewId,
+    }),
+  feedbackReportReview: (instanceId: string, reviewId: string, reason: string) =>
+    call<{ reported: boolean }>('launcher_koujou_feedback_report_review', {
+      instanceId,
+      reviewId,
+      reason,
     }),
 };
 

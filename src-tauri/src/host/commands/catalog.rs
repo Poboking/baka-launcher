@@ -15,7 +15,7 @@ use crate::engine::origin;
 pub async fn launcher_catalog_touhou(
     state: HostState<'_>,
     force: Option<bool>,
-) -> LauncherResult<CatalogPageDto> {
+) -> LauncherResult<catalog::CatalogViewDto> {
     let host = state.inner().clone();
     catalog::ensure_root(&host.layout)?;
     // 走 emit_event 注入 seq，与进程/任务/实例事件同一套去重序号。

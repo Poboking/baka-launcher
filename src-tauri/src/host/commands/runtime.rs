@@ -21,10 +21,22 @@ type HostState<'a> = State<'a, std::sync::Arc<LauncherHost>>;
 ///
 /// 命令面只认白名单 id，**不接受任意 URL**：一个能打开任意地址的命令，等于把
 /// 「让玩家在我们的窗口里点开一个没审过的站点」这条面装进启动器（§1.5 的同一条道理）。
-const RUNTIME_DOWNLOADS: &[(&str, &str)] = &[(
-    "dotnet-desktop",
-    "https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0",
-)];
+const RUNTIME_DOWNLOADS: &[(&str, &str)] = &[
+    (
+        "dotnet-desktop",
+        "https://dotnet.microsoft.com/zh-cn/download/dotnet",
+    ),
+    // CLR 2 的 era 引擎要的是 Windows 可选功能「.NET Framework 3.5」，不是 .NET 8 桌面运行时。
+    (
+        "dotnet-framework35",
+        "https://learn.microsoft.com/zh-cn/dotnet/framework/install/dotnet-35-windows",
+    ),
+    // CLR 4 的引擎理论上 Win10/11 自带 4.8；真缺 4.x 时也不能把人带到 .NET 8 下载页。
+    (
+        "dotnet-framework4",
+        "https://dotnet.microsoft.com/zh-cn/download/dotnet-framework",
+    ),
+];
 
 #[tauri::command]
 pub async fn launcher_runtime_download(

@@ -29,6 +29,9 @@ pub const BASE_META_FILE: &str = "base.json";
 pub const BASE_MANIFEST_FILE: &str = "manifest.bin";
 pub const CACHE_DIR: &str = "cache";
 pub const VERIFY_CACHE_DIR: &str = "verify-cache";
+/// 口上反馈持久数据目录（`koujou/`）：匿名身份、本机标签/评价/outbox、反馈快照缓存。
+/// 不放进可被清理的 `cache/`（DESIGN.md §22.3）。
+pub const KOUJOU_DIR: &str = "koujou";
 pub const BASE_FILES_SUBDIR: &str = "files";
 pub const OVERLAY_SUBDIR: &str = "overlay";
 pub const RUNTIME_DIR: &str = "runtime";
@@ -489,6 +492,31 @@ impl LauncherLayout {
 
     pub fn runtime_dir(&self) -> PathBuf {
         self.root.join(RUNTIME_DIR)
+    }
+
+    /// 口上目录缓存：`cache/koujou/catalog.json`。只存目录元数据，不存下载文件。
+    pub fn koujou_cache_file(&self) -> PathBuf {
+        self.root.join(CACHE_DIR).join("koujou").join("catalog.json")
+    }
+
+    /// 口上反馈数据根：`koujou/`（身份与本机反馈状态，非缓存）。
+    pub fn koujou_data_dir(&self) -> PathBuf {
+        self.root.join(KOUJOU_DIR)
+    }
+
+    /// 匿名安装身份：`koujou/identity.json`（只生成一次，不进日志/错误 DTO）。
+    pub fn koujou_identity_file(&self) -> PathBuf {
+        self.koujou_data_dir().join("identity.json")
+    }
+
+    /// 本机标签/评价/outbox：`koujou/feedback-local.json`。
+    pub fn koujou_feedback_local_file(&self) -> PathBuf {
+        self.koujou_data_dir().join("feedback-local.json")
+    }
+
+    /// 远端反馈聚合快照缓存：`koujou/feedback-cache.json`（TTL 12h）。
+    pub fn koujou_feedback_cache_file(&self) -> PathBuf {
+        self.koujou_data_dir().join("feedback-cache.json")
     }
 
     /// 工坊根：`launcher/workshop/`（`sources.json` + `cache/<source>/`）。

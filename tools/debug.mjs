@@ -1227,6 +1227,7 @@ async function cmdProto(flags, name) {
   if (typeof flags.theme === 'string' && flags.theme) query.set('theme', flags.theme);
   if (typeof flags.layout === 'string' && flags.layout) query.set('layout', flags.layout);
   if (typeof flags.sort === 'string' && flags.sort) query.set('sort', flags.sort);
+  if (typeof flags.view === 'string' && flags.view) query.set('view', flags.view);
   const url = `http://localhost:${session.vitePort}/proto.html?${query}`;
   const out = path.resolve(flags.out || path.join(STATE_DIR, 'proto', `scheme-${variant}.png`));
   return withPage(session.cdpPort, async (page) => {

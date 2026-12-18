@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rayon::prelude::*;
-use walkdir::WalkDir;
 
 use super::paths::{self, LauncherLayout};
 use super::store::{self, BaseInstall};
@@ -50,18 +49,6 @@ fn skipped_relative(rel: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn should_skip(path: &Path, source: &Path, skip_roots: &[PathBuf]) -> bool {
-    if skip_roots
-        .iter()
-        .any(|root| paths::path_has_prefix(root, path))
-    {
-        return true;
-    }
-    path.strip_prefix(source)
-        .map(skipped_relative)
-        .unwrap_or(true)
-}
-
 fn copy_tree<F>(
     source: &Path,
     dest: &Path,
@@ -72,39 +59,37 @@ fn copy_tree<F>(
 where
     F: Fn(u64, u64) + Sync,
 {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    let mut files: Vec<(PathBuf, PathBuf, u64)> = Vec::new();
-    for entry in WalkDir::new(source).follow_links(false) {
-        let entry = entry.map_err(|err| {
-            internal("遍历源目录失败").detail(format!("{}：{err}", source.display()))
-        })?;
-        let path = entry.path();
-        if path == source {
-            continue;
-        }
-        if should_skip(path, source, skip_roots) {
-            continue;
-        }
-        let rel = path
-            .strip_prefix(source)
-            .map_err(|_| internal("源路径无法相对化").detail(path.display().to_string()))?;
-        let target = dest.join(rel);
-        if entry.file_type().is_dir() {
-            dirs.push(target);
-            continue;
-        }
-        if !entry.file_type().is_file() {
-            // 符号链接 / 设备文件不进入基座：基座必须是可复现的普通文件树。
-            continue;
-        }
-        let size = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-        files.push((path.to_path_buf(), target, size));
-    }
+    // 目录枚举与拷贝都并行；跳过根（sav/）和 logs/tmp 这类目录直接剪枝，不白遍历子树。
+    let prune = |abs: &Path, rel: &Path| {
+        skip_roots
+            .iter()
+            .any(|root| paths::path_has_prefix(root, abs))
+            || skipped_relative(rel)
+    };
+    let tree = crate::core::walk::walk_tree_strict(source, &prune).map_err(|(path, err)| {
+        internal("遍历源目录失败").detail(format!("{}：{err}", path.display()))
+    })?;
+    let dirs: Vec<PathBuf> = tree
+        .dirs
+        .iter()
+        .map(|rel| dest.join(rel))
+        .collect();
+    let files: Vec<(PathBuf, PathBuf, u64)> = tree
+        .files
+        .into_iter()
+        .filter(|file| !skipped_relative(&file.relative))
+        .map(|file| {
+            let size = file.metadata.len();
+            (file.absolute, dest.join(file.relative), size)
+        })
+        .collect();
 
     std::fs::create_dir_all(dest).map_err(|err| io_failure("创建基座根目录", dest, &err))?;
-    for dir in &dirs {
-        std::fs::create_dir_all(dir).map_err(|err| io_failure("创建基座目录", dir, &err))?;
-    }
+    crate::core::parallel::bulk_pool().install(|| {
+        dirs.par_iter().try_for_each(|dir| {
+            std::fs::create_dir_all(dir).map_err(|err| io_failure("创建基座目录", dir, &err))
+        })
+    })?;
     let total: u64 = files.iter().map(|(_, _, size)| *size).sum();
     let done = AtomicU64::new(0);
     progress(0, total);

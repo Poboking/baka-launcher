@@ -6,9 +6,11 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const sources = ['src/copy/zh-CN.json', 'src/copy/zh-CN.detail.json'].map((name) =>
-  resolve(root, name),
-);
+const sources = [
+  'src/copy/zh-CN.json',
+  'src/copy/zh-CN.detail.json',
+  'src/copy/zh-CN.library.json',
+].map((name) => resolve(root, name));
 const target = resolve(root, 'copy/zh-CN.json');
 
 const parts = await Promise.all(

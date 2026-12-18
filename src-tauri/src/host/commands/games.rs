@@ -8,23 +8,30 @@
 
 use tauri::State;
 
+use super::block;
 use crate::core::error::{internal, LauncherResult};
 use crate::core::ports::games::{GameCandidate, GameDefinitionView};
 use crate::engine::LauncherHost;
 
 /// `launcher_game_probe({ dir })`：列举目录里的可启动候选。
+///
+/// 探测会读盘（必要时还要读 exe 内容取证），放到阻塞线程池，别把 IPC 线程钉住。
 #[tauri::command]
 pub async fn launcher_game_probe(
     state: State<'_, std::sync::Arc<LauncherHost>>,
     dir: String,
 ) -> LauncherResult<Vec<GameCandidate>> {
-    state
-        .games
-        .probe(&dir)
-        .map_err(|e| internal("游戏探测失败").detail(e))
+    let host = state.inner().clone();
+    block("launcher_game_probe", move || {
+        host.games
+            .probe(&dir)
+            .map_err(|e| internal("游戏探测失败").detail(e))
+    })
+    .await
 }
 
 /// `launcher_game_define({ gameId })`：返回游戏定义；未知 or 定义坏掉都是错误，不给默认值。
+/// 只读内存里的定义，不涉及磁盘。
 #[tauri::command]
 pub async fn launcher_game_define(
     state: State<'_, std::sync::Arc<LauncherHost>>,

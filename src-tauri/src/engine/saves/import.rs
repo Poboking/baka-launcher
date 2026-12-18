@@ -1,7 +1,7 @@
 //! 存档导入：预检计划与两阶段落盘。
 
 use super::backup::{
-    create_backup, extract_backup, rollback_writes, task_error, write_backup_files,
+    extract_backup, rollback_writes, task_error, try_create_backup, write_backup_files,
 };
 use super::*;
 
@@ -92,8 +92,9 @@ pub fn plan_import(
             )
             .detail(plan_id.clone()));
         }
-        // 可回滚点：导入前把当前存档备一份（安全回退，不占用户配额）
-        let backup = create_backup(
+        // 可回滚点：导入前把当前存档备一份（安全回退，不占用户配额）；
+        // 新实例还没有任何存档，不把「没有旧存档」当成失败。
+        let backup = try_create_backup(
             host,
             &instance,
             Some("导入前自动备份".to_string()),
@@ -113,7 +114,7 @@ pub fn plan_import(
             instance_id: instance.id.clone(),
             created_at: iso_from_unix_ms(created),
             expires_at: iso_from_unix_ms(created + IMPORT_PLAN_TTL_MS),
-            backup_id: backup.id.clone(),
+            backup_id: backup.map(|item| item.id).unwrap_or_default(),
             overwrites: overwrites.clone(),
             warnings: warnings.clone(),
             files,
@@ -121,7 +122,7 @@ pub fn plan_import(
         store::write_json(&staging.join(PLAN_FILE), &stored)?;
         Ok(SaveImportPlanDto {
             plan_id,
-            backup_id: backup.id,
+            backup_id: stored.backup_id.clone(),
             overwrites,
             warnings,
             entry_count: stored.files.len() as u64,
@@ -294,10 +295,18 @@ pub fn apply_import(
             let target = paths::resolve_relative(&root, &file.path)?;
             targets.push((format!("{}/{}", file.root_id, file.path), target));
         }
-        let written = match write_backup_files(&instance, &layout, &unpacked, &todo, &op_dir) {
+        let mut attempted = 0usize;
+        let written = match write_backup_files(
+            &instance,
+            &layout,
+            &unpacked,
+            &todo,
+            &op_dir,
+            &mut attempted,
+        ) {
             Ok(count) => count,
             Err(err) => {
-                let problems = rollback_writes(&op_dir, &todo, &targets);
+                let problems = rollback_writes(&op_dir, &todo, &targets, attempted);
                 let _ = std::fs::remove_dir_all(&op_dir);
                 let detail = if problems.is_empty() {
                     err.detail.unwrap_or_default()

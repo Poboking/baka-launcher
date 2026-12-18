@@ -977,7 +977,8 @@ body {
 }
 
 .pill.state-failed,
-.pill.state-incomplete {
+.pill.state-incomplete,
+.pill.state-crashed {
   color: color-mix(in srgb, var(--color-danger) 72%, var(--color-text-primary));
   border-color: var(--color-ink);
   background: var(--color-danger-soft);
@@ -1356,8 +1357,35 @@ body {
 .inst-actions {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-4);
   flex: none;
+}
+
+/* 首页每行的主操作：启动键做大一号，成为行里唯一显眼的实心块。 */
+.inst-actions > .button.compact:not(.icon-only) {
+  min-width: 92px;
+  height: 40px;
+  padding: 0 var(--space-8);
+  font-size: var(--text-base);
+}
+
+/* 详情改成图标按钮：与启动键同高，无边框弱化，悬停才显形。 */
+.inst-actions > .button.icon-only {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-tertiary);
+}
+
+.inst-actions > .button.icon-only:hover:not(:disabled) {
+  border-color: var(--color-ink);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
 }
 
 /* 状态：一颗带墨圈的弹 + 两个字。不上边框药丸——每行都挂一块色会盖掉名字。
@@ -2314,6 +2342,26 @@ body {
   gap: var(--space-6);
 }
 
+.install-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.install-head-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex-shrink: 0;
+}
+
+.install-source {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
 .install-search {
   width: 100%;
   padding: var(--space-4) var(--space-5);
@@ -2403,6 +2451,13 @@ body {
   margin: 0;
   color: var(--color-text-tertiary);
   font-size: var(--text-sm);
+}
+
+.moved-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
 }
 
 /* 增量挂载的哨兵：本身没有高度，只当 IntersectionObserver 的靶子。 */

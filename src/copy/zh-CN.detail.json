@@ -141,6 +141,9 @@
   },
   "content": {
     "empty": "暂无内容包",
+    "subtitle": "仅显示当前已安装的内容包。",
+    "koujouMoved": "口上资源已移至库页：展开对应实例后管理。",
+    "goLibrary": "前往库页",
     "readFailed": "无法读取内容包列表。",
     "hint": "安装 ZIP 内容包，或前往工坊浏览和安装内容。",
     "installedAt": "安装于 {date}",

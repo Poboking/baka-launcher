@@ -379,35 +379,26 @@ struct RootFile {
 }
 
 fn walk_root(root: &Path, warnings: &mut Vec<String>) -> Vec<RootFile> {
-    let mut out = Vec::new();
-    let mut skipped = 0usize;
-    for entry in walkdir::WalkDir::new(root).follow_links(false) {
-        let Ok(entry) = entry else {
-            skipped += 1;
-            continue;
-        };
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let Ok(rel) = entry.path().strip_prefix(root) else {
-            continue;
-        };
-        let relative = rel.to_string_lossy().replace('\\', "/");
+    let walked = crate::core::walk::walk_tree_lenient(root);
+    let mut out = Vec::with_capacity(walked.files.len());
+    let mut skipped = walked.skipped;
+    for file in walked.files {
+        let relative = file.relative.to_string_lossy().replace('\\', "/");
         if paths::normalize_relative(&relative).is_err() {
             skipped += 1;
             continue;
         }
-        let meta = entry.metadata().ok();
-        let bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-        let mtime_ms = meta
-            .and_then(|m| m.modified().ok())
+        let mtime_ms = file
+            .metadata
+            .modified()
+            .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
         out.push(RootFile {
             relative,
-            absolute: entry.path().to_path_buf(),
-            bytes,
+            absolute: file.absolute,
+            bytes: file.metadata.len(),
             mtime_ms,
         });
     }

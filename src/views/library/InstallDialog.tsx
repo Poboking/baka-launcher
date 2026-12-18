@@ -8,16 +8,23 @@
  *
  * 关掉对话框不等于取消：任务照跑，「任务」图标上的红点会一直亮到它结束。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { catalog, changelog as changelogApi, tasks as taskApi } from '../../api/client';
-import type { CatalogEntry, CatalogLang, CatalogPage, TaskDto } from '../../api/types';
+import type { CatalogEntry, CatalogLang, TaskDto } from '../../api/types';
 import Modal from '../../components/Modal';
 import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
 import { ERA_GAME_ID, eraDefinition, eraProfile, eraRequest } from '../../lib/era';
 import { formatBytes } from '../../lib/format';
-import { refreshLibrary, refreshTasks, reportFrom, useTasks } from '../../store/launcher';
+import {
+  refreshCatalog,
+  refreshLibrary,
+  refreshTasks,
+  reportFrom,
+  useCatalog,
+  useTasks,
+} from '../../store/launcher';
 import ChangelogDialog from './ChangelogDialog';
 
 /** 安装渠道：发布树，或跟着开发分支。 */
@@ -155,11 +162,13 @@ function variantLabel(entry: CatalogEntry): string {
 }
 
 export default function InstallDialog({ onClose }: { onClose: () => void }) {
-  const [page, setPage] = useState<CatalogPage | null>(null);
-  /** 只表示「清单没取到」。以前装包失败也往这里塞，于是界面会说「清单取不到，检查网络」——
-   *  一次失败的下载被解释成了网络问题，玩家照着这句话去修网络，永远修不好。 */
-  const [catalogFailed, setCatalogFailed] = useState(false);
-  const [loading, setLoading] = useState(true);
+  const {
+    page,
+    loading,
+    refreshing,
+    error: catalogFailed,
+    refreshFailed,
+  } = useCatalog();
   /** 请求超过几秒还没回：补一句说明，别让骨架屏看起来像卡死。 */
   const [slow, setSlow] = useState(false);
   const [query, setQuery] = useState('');
@@ -189,31 +198,23 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     [all, taskId],
   );
 
-  /** 清单可重取：一次 DNS 抖动不该让玩家重开整个对话框。 */
-  const load = useCallback(async () => {
-    setLoading(true);
-    setCatalogFailed(false);
-    try {
-      setPage(await catalog.touhou(false));
-    } catch {
-      setCatalogFailed(true);
-    } finally {
-      setLoading(false);
-    }
+  // 打开对话框就读一次共享 store：宿主侧有内置种子/缓存会立即返回，Stale/Seed 由宿主自动排后台刷新。
+  useEffect(() => {
+    void refreshCatalog(false);
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (loading && !page) setSlow(false);
+  }, [loading, page]);
 
   useEffect(() => {
-    if (!loading) {
+    if (!(loading && !page)) {
       setSlow(false);
       return;
     }
     const timer = window.setTimeout(() => setSlow(true), 8000);
     return () => window.clearTimeout(timer);
-  }, [loading]);
+  }, [loading, page]);
 
   // 有更新汇报的条目是静态事实：一次 IPC 拿全，失败就当没有（这是可选入口）。
   useEffect(() => {
@@ -267,13 +268,26 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     return list;
   }, [groups, query, range, sort]);
 
-  /** 换日期档位时，之前挑中的条目可能已经不在列表里；清掉避免「看着 B、装着 A」。 */
+  /** 换日期档位只清掉已被筛掉的选中项；仍在列表里的选中保持不动（不清空玩家的选择）。 */
   const changeRange = (next: DateRange) => {
     if (next === range) return;
     setRange(next);
-    setPicked(null);
-    setOpenGroup(null);
   };
+
+  /** 筛选/搜索把当前选中项筛掉时才松手，避免「看着 B、装着 A」。 */
+  useEffect(() => {
+    if (!picked) return;
+    const stillVisible = shown.some((item) =>
+      item.entries.some((candidate) => candidate.id === picked),
+    );
+    if (!stillVisible) {
+      setPicked(null);
+      setOpenGroup(null);
+    }
+  }, [shown, picked]);
+  useEffect(() => {
+    if (openGroup && !shown.some((item) => item.name === openGroup)) setOpenGroup(null);
+  }, [shown, openGroup]);
 
   /** 筛到空列表时的一键退路：回到完整清单，而不是逼玩家自己逐个拨回去。 */
   const clearFilters = () => {
@@ -294,7 +308,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [limit, setLimit] = useState(INSTALL_STEP);
   useEffect(() => {
     setLimit(INSTALL_STEP);
-  }, [query, range, page]);
+  }, [query, range, page?.fetchedAt]);
   const windowed = useMemo(() => shown.slice(0, limit), [shown, limit]);
   const more = shown.length > windowed.length;
   const sentinel = useRef<HTMLDivElement | null>(null);
@@ -402,7 +416,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
       await refreshTasks();
     } catch (raw) {
       setTaskId(null);
-      void load();
+      void refreshCatalog(false);
       reportFrom(raw);
     } finally {
       setBusy(false);
@@ -411,6 +425,21 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
 
   const active = task !== null && (task.state === 'queued' || task.state === 'running');
   const failed = task?.state === 'failed' || task?.state === 'cancelled';
+  const originLabel = !page
+    ? ''
+    : page.origin === 'bundled'
+      ? copy.install.origin.bundled
+      : page.origin === 'remote'
+        ? copy.install.origin.remote
+        : copy.install.origin.cache;
+  const sourceStatus = refreshing
+    ? copy.install.refreshing
+    : page?.stale
+      ? copy.install.updating
+      : '';
+  const sourceMeta = page
+    ? [originLabel, page.fetchedAt?.slice(0, 10), sourceStatus].filter(Boolean).join(' · ')
+    : '';
   const percent =
     task?.progress && task.progress.total > 0
       ? Math.min(100, Math.floor((task.progress.done / task.progress.total) * 100))
@@ -419,10 +448,29 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal wide label={copy.install.title} onClose={onClose} className="install-dialog">
       <div className="install-head">
-        <h2>{copy.install.title}</h2>
-        <button className="button ghost tiny" onClick={onClose}>
-          {copy.actions.close}
-        </button>
+        <div className="install-heading">
+          <h2>{copy.install.title}</h2>
+          {sourceMeta && (
+            <span className="install-source" aria-live="polite">
+              {sourceMeta}
+            </span>
+          )}
+        </div>
+        <div className="install-head-actions">
+          {taskId === null && page && (
+            <button
+              type="button"
+              className="button ghost tiny"
+              disabled={refreshing}
+              onClick={() => void refreshCatalog(true)}
+            >
+              {refreshing ? copy.install.refreshing : copy.install.refresh}
+            </button>
+          )}
+          <button className="button ghost tiny" onClick={onClose}>
+            {copy.actions.close}
+          </button>
+        </div>
       </div>
 
       {taskId === null && (
@@ -436,9 +484,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
               autoFocus
               onChange={(event) => {
                 setQuery(event.target.value);
-                // 换了搜索词，之前那一条可能已经不在列表里了；不清掉就会"看着 B、装着 A"。
-                setPicked(null);
-                setOpenGroup(null);
               }}
               onKeyDown={(event) => {
                 if (event.key === 'Escape' && query) {
@@ -476,7 +521,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             </div>
             {/* 筛选生效时把「现在看到多少 / 一共多少」摆在明面上：列表变短不等于玩家能确定筛掉了什么。 */}
             {narrowed && page && (
-              <span className="install-count">
+              <span className="install-count" aria-live="polite">
                 {f(copy.install.shownCount, { shown: shown.length, total: groups.length })}
               </span>
             )}
@@ -509,10 +554,18 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
               {slow && <p className="install-note">{copy.install.loadingSlow}</p>}
             </div>
           )}
-          {catalogFailed && (
+          {catalogFailed && !page && (
             <div className="warn-line">
               <span>{copy.install.failed}</span>
-              <button className="button tiny ghost" onClick={() => void load()}>
+              <button className="button tiny ghost" onClick={() => void refreshCatalog(false)}>
+                {copy.actions.retry}
+              </button>
+            </div>
+          )}
+          {page && refreshFailed && (
+            <div className="warn-line">
+              <span>{copy.install.refreshFailed}</span>
+              <button className="button tiny ghost" onClick={() => void refreshCatalog(true)}>
                 {copy.actions.retry}
               </button>
             </div>
@@ -762,7 +815,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                     // 没有意图可重放（上一版留下的账）：回到清单重挑，
                     // 同一个条目的临时故障，重试一次往往就过了。
                     setTaskId(null);
-                    void load();
+                    void refreshCatalog(false);
                   }
                 }}
               >

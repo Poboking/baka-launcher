@@ -367,12 +367,21 @@ fn run_install(
             let relative = profile.executable.relative_path.trim().to_string();
             let target_ok = !relative.is_empty()
                 && crate::engine::paths::resolve_relative(&root, &relative)
-                    .map(|path| path.is_file())
+                    .map(|path| {
+                        path.is_file()
+                            && !crate::engine::runtime_pack::exe_needs_bundled_engine(&path)
+                    })
                     .unwrap_or(false);
             if !target_ok {
-                // 作者自带 .NET 壳启动器、或把引擎改了名（`eraQueenA+.exe`）：先按内容取证
-                // 认出来，认不出才注入内置的通用 Emuera（壳文件原样留着，只是不再当启动目标）。
-                let probed = match install::probe_executable(&root) {
+                // 作者自带 .NET 壳启动器、把引擎改了名（`eraQueenA+.exe`）、或自带引擎是
+                // CLR 2 而本机没启用 .NET Framework 3.5：先按内容取证认出来；认不出或
+                // 运行时不可用才注入内置的通用 Emuera（壳/旧引擎原样留着，只是不再当启动目标）。
+                let probed = install::probe_executable(&root).filter(|probed| {
+                    crate::engine::paths::resolve_relative(&root, probed)
+                        .map(|path| !crate::engine::runtime_pack::exe_needs_bundled_engine(&path))
+                        .unwrap_or(false)
+                });
+                let chosen = match probed {
                     Some(relative) => relative,
                     None => {
                         dto.progress = Some(TaskProgressDto {
@@ -397,10 +406,15 @@ fn run_install(
                                 "正在准备游戏程序",
                             );
                         };
-                        crate::engine::runtime_pack::inject(&host.layout, &root, &cancel, &progress)?
+                        crate::engine::runtime_pack::inject(
+                            &host.layout,
+                            &root,
+                            &cancel,
+                            &progress,
+                        )?
                     }
                 };
-                profile.executable.relative_path = probed;
+                profile.executable.relative_path = chosen;
             }
         } else {
             // 可执行体由运行时包提供（EraElectron）：游戏目录里没有 exe，也不注入内置引擎。

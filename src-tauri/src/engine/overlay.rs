@@ -13,7 +13,6 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rayon::prelude::*;
-use walkdir::WalkDir;
 
 use super::paths::{self, LauncherLayout};
 use super::store;
@@ -21,6 +20,8 @@ use crate::core::error::{internal, io_failure, LauncherResult};
 
 /// 只保护小文件：超过这个体积的多半是数据，不是配置。
 const DETACHED_MAX_BYTES: u64 = 512 * 1024;
+/// 老实例嵌套配置拆链的一次性标记；新实例在 `commit_staging` 直接落下。
+const CONFIG_DETACHED_MARKER: &str = ".overlay-configs-detached";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MaterializeReport {
@@ -76,29 +77,25 @@ pub(crate) fn build_staging(
     let copied = AtomicU64::new(0);
     let detached = AtomicU64::new(0);
     let result = (|| -> LauncherResult<()> {
-        let mut files: Vec<(std::path::PathBuf, std::path::PathBuf, bool)> = Vec::new();
-        for entry in WalkDir::new(base_files).follow_links(false) {
-            let entry = entry.map_err(|err| {
-                internal("遍历基座失败").detail(format!("{}：{err}", base_files.display()))
-            })?;
-            if entry.path() == base_files {
-                continue;
-            }
-            let rel = entry.path().strip_prefix(base_files).map_err(|_| {
-                internal("基座路径无法相对化").detail(entry.path().display().to_string())
-            })?;
-            let target = staging.join(rel);
-            if entry.file_type().is_dir() {
+        // 并行目录枚举 + 复用 DirEntry 元数据；目录创建与链接都走 bulk_pool。
+        let tree = crate::core::walk::walk_tree_strict(base_files, &|_, _| false).map_err(
+            |(path, err)| internal("遍历基座失败").detail(format!("{}：{err}", path.display())),
+        )?;
+        crate::core::parallel::bulk_pool().install(|| {
+            tree.dirs.par_iter().try_for_each(|rel| {
+                let target = staging.join(rel);
                 std::fs::create_dir_all(&target)
-                    .map_err(|err| io_failure("创建 overlay 目录", &target, &err))?;
-                continue;
-            }
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let bytes = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-            files.push((entry.path().to_path_buf(), target, detach_reason(rel, bytes)));
-        }
+                    .map_err(|err| io_failure("创建 overlay 目录", &target, &err))
+            })
+        })?;
+        let files: Vec<(std::path::PathBuf, std::path::PathBuf, bool)> = tree
+            .files
+            .into_iter()
+            .map(|file| {
+                let detach = detach_reason(&file.relative, file.metadata.len());
+                (file.absolute, staging.join(file.relative), detach)
+            })
+            .collect();
 
         // WalkDir 先产出目录再产出其子项；目录已建，这里只做并行链接。
         let total = files.len() as u64;
@@ -111,6 +108,9 @@ pub(crate) fn build_staging(
                 if *detach {
                     std::fs::copy(source, target)
                         .map_err(|err| io_failure("复制 overlay 顶层文件", target, &err))?;
+                    // 基座文件可能带只读位（光盘 / 只读导入）；拆链副本是游戏要写的，
+                    // 必须去掉只读，否则首次改配置就失败。
+                    let _ = crate::platform::fs::clear_readonly(target);
                     detached.fetch_add(1, Ordering::Relaxed);
                     copied.fetch_add(1, Ordering::Relaxed);
                     let finished = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -175,9 +175,58 @@ fn detach_reason(rel: &Path, bytes: u64) -> bool {
         .unwrap_or(false)
 }
 
+/// 老实例嵌套 `*.config.json` 的一次性自愈：按基座清单找候选，不扫整棵 overlay。
+///
+/// 新实例物化时已按 `detach_reason` 复制；这条只兜住规则加入前建好的老实例。
+/// 首次成功后落标记，之后启动只做常数时间检查。
+fn detach_nested_configs_once(
+    layout: &LauncherLayout,
+    instance: &store::StoredInstance,
+    base_id: &str,
+    overlay: &Path,
+) -> LauncherResult<u64> {
+    let marker = layout.instance_root(&instance.id)?.join(CONFIG_DETACHED_MARKER);
+    if marker.is_file() {
+        return Ok(0);
+    }
+    let manifest_path = layout.base_manifest_file(&instance.game_id, base_id)?;
+    let bytes = std::fs::read(&manifest_path)
+        .map_err(|err| io_failure("读取基座清单", &manifest_path, &err))?;
+    let manifest = crate::core::manifest::Manifest::decode(&bytes)
+        .map_err(|err| internal("基座清单无法解析").detail(err.to_string()))?;
+    let mut detached = 0u64;
+    for file in &manifest.files {
+        let rel_path = Path::new(&file.path);
+        if rel_path.components().count() <= 1 || !detach_reason(rel_path, file.size) {
+            continue;
+        }
+        let Ok(relative) = paths::normalize_relative(&file.path) else {
+            continue;
+        };
+        let Ok(path) = paths::resolve_relative(overlay, &relative) else {
+            continue;
+        };
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file()
+            || crate::platform::fs::link_count_of(&path, &meta).unwrap_or(0) <= 1
+        {
+            continue;
+        }
+        let content =
+            std::fs::read(&path).map_err(|err| io_failure("读取 overlay 配置文件", &path, &err))?;
+        // 原子替换目录项即断开硬链接，基座那份不受影响；失败时原链接仍在。
+        store::atomic_write(&path, &content)?;
+        detached += 1;
+    }
+    store::atomic_write(&marker, b"1")?;
+    Ok(detached)
+}
+
 /// 启动前自愈：老实例的文件是在这条规则之前链接的，就地拆成独立副本。
 ///
-/// 只扫 overlay 顶层（几个文件），只动「链接数 > 1」的那些；返回拆开几个。
+/// 顶层只扫几个文件；嵌套配置按基座清单一次性补拆；只动「链接数 > 1」的那些。
 pub fn detach_top_level_files(
     layout: &LauncherLayout,
     instance: &store::StoredInstance,
@@ -191,33 +240,33 @@ pub fn detach_top_level_files(
     }
     let base_files = layout.base_files_dir(&instance.game_id, base_id)?;
     let mut detached = 0u64;
-    let entries = match std::fs::read_dir(&overlay) {
-        Ok(entries) => entries,
-        Err(_) => return Ok(0),
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else { continue };
-        if !meta.is_file() || !detach_reason(Path::new(&entry.file_name()), meta.len()) {
-            continue;
+    if let Ok(entries) = std::fs::read_dir(&overlay) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if !meta.is_file() || !detach_reason(Path::new(&entry.file_name()), meta.len()) {
+                continue;
+            }
+            if crate::platform::fs::link_count(&path).unwrap_or(0) <= 1 {
+                continue;
+            }
+            let Some(name) = path.file_name() else {
+                continue;
+            };
+            let origin = base_files.join(name);
+            if !origin.is_file() {
+                continue;
+            }
+            // 先 unlink 再复制：绝不在链接上原地写。
+            crate::platform::fs::remove_path_force(&path)
+                .map_err(|err| io_failure("拆开 overlay 顶层文件", &path, &err))?;
+            std::fs::copy(&origin, &path)
+                .map_err(|err| io_failure("复制 overlay 顶层文件", &path, &err))?;
+            let _ = crate::platform::fs::clear_readonly(&path);
+            detached += 1;
         }
-        if crate::platform::fs::link_count(&path).unwrap_or(0) <= 1 {
-            continue;
-        }
-        let Some(name) = path.file_name() else {
-            continue;
-        };
-        let origin = base_files.join(name);
-        if !origin.is_file() {
-            continue;
-        }
-        // 先 unlink 再复制：绝不在链接上原地写。
-        std::fs::remove_file(&path)
-            .map_err(|err| io_failure("拆开 overlay 顶层文件", &path, &err))?;
-        std::fs::copy(&origin, &path)
-            .map_err(|err| io_failure("复制 overlay 顶层文件", &path, &err))?;
-        detached += 1;
     }
+    detached += detach_nested_configs_once(layout, instance, base_id, &overlay)?;
     Ok(detached)
 }
 
@@ -263,30 +312,42 @@ pub fn detach_linked_files(
         if !dir.is_dir() {
             continue;
         }
-        for entry in walkdir::WalkDir::new(&dir).follow_links(false) {
-            let Ok(entry) = entry else { continue };
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let path = entry.path();
-            if crate::platform::fs::link_count(path).unwrap_or(0) <= 1 {
-                continue;
-            }
+        let walked = crate::core::walk::walk_tree_lenient(&dir);
+        let count = AtomicU64::new(0);
+        crate::core::parallel::bulk_pool()
+            .install(|| -> LauncherResult<()> {
+                walked
+                    .files
+                    .par_iter()
+                    .try_for_each(|file| -> LauncherResult<()> {
+                        if crate::platform::fs::link_count_of(&file.absolute, &file.metadata)
+                            .unwrap_or(0)
+                            <= 1
+                        {
+                            return Ok(());
+                        }
+                        let path = &file.absolute;
             // 先把内容落进同目录的新文件，再断链、改名顶上：
-            // 中途失败时原链接还在，存档不会凭空消失。
-            // persist 走裸 Win32，长 overlay 路径下需 verbatim 前缀，否则 os error 3。
-            let dir_v = crate::platform::fs::verbatim(&dir);
-            let path_v = crate::platform::fs::verbatim(path);
-            let tmp = tempfile::NamedTempFile::new_in(&dir_v)
-                .map_err(|err| io_failure("创建拆链临时文件", &dir, &err))?;
-            std::fs::copy(path, tmp.path())
-                .map_err(|err| io_failure("复制 overlay 存档文件", path, &err))?;
-            std::fs::remove_file(path)
-                .map_err(|err| io_failure("拆开 overlay 存档文件", path, &err))?;
-            tmp.persist(&path_v)
-                .map_err(|err| io_failure("替换 overlay 存档文件", path, &err.error))?;
-            detached += 1;
-        }
+                        // 中途失败时原链接还在，存档不会凭空消失。
+                        // persist 走裸 Win32，长 overlay 路径下需 verbatim 前缀，否则 os error 3。
+                        let dir_v = crate::platform::fs::verbatim(&dir);
+                        let path_v = crate::platform::fs::verbatim(path);
+                        let tmp = tempfile::NamedTempFile::new_in(&dir_v)
+                            .map_err(|err| io_failure("创建拆链临时文件", &dir, &err))?;
+                        std::fs::copy(path, tmp.path())
+                            .map_err(|err| io_failure("复制 overlay 存档文件", path, &err))?;
+                        crate::platform::fs::clear_readonly(tmp.path()).map_err(|err| {
+                            io_failure("清除拆链存档只读属性", path, &err)
+                        })?;
+                        crate::platform::fs::remove_path_force(path)
+                            .map_err(|err| io_failure("拆开 overlay 存档文件", path, &err))?;
+                        tmp.persist(&path_v)
+                            .map_err(|err| io_failure("替换 overlay 存档文件", path, &err.error))?;
+                        count.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    })
+            })?;
+        detached += count.load(Ordering::Relaxed);
     }
     Ok(detached)
 }
@@ -319,36 +380,64 @@ pub fn adopt_save_roots(
         let from = source.join(&rel);
         let to = overlay.join(&rel);
         if from.is_dir() {
-            for entry in WalkDir::new(&from).follow_links(false) {
-                let entry = entry.map_err(|err| {
-                    internal("遍历源存档目录失败").detail(format!("{}：{err}", from.display()))
+            // 源存档目录可能是空的；overlay 里也得有这一层，游戏首次写存档才有地方落。
+            std::fs::create_dir_all(&to)
+                .map_err(|err| io_failure("创建 overlay 存档目录", &to, &err))?;
+            let tree = crate::core::walk::walk_tree_strict(&from, &|_, _| false).map_err(
+                |(path, err)| {
+                    internal("遍历源存档目录失败").detail(format!("{}：{err}", path.display()))
+                },
+            )?;
+            let dirs: Vec<std::path::PathBuf> =
+                tree.dirs.iter().map(|rel| to.join(rel)).collect();
+            crate::core::parallel::bulk_pool().install(|| {
+                dirs.par_iter().try_for_each(|dir| {
+                    std::fs::create_dir_all(dir)
+                        .map_err(|err| io_failure("创建 overlay 存档目录", dir, &err))
+                })
+            })?;
+            let files: Vec<(std::path::PathBuf, std::path::PathBuf)> = tree
+                .files
+                .into_iter()
+                .map(|file| {
+                    let target = to.join(&file.relative);
+                    (file.absolute, target)
+                })
+                .filter(|(_, target)| !target.exists())
+                .collect();
+            let count = AtomicU64::new(0);
+            crate::core::parallel::bulk_pool()
+                .install(|| -> LauncherResult<()> {
+                    files.par_iter().try_for_each(|(source, target)| {
+                        if let Some(parent) = target.parent() {
+                            std::fs::create_dir_all(parent).map_err(|err| {
+                                io_failure("创建 overlay 存档目录", parent, &err)
+                            })?;
+                        }
+                        std::fs::copy(source, target).map_err(|err| {
+                            io_failure("复制 overlay 存档文件", target, &err)
+                        })?;
+                        let _ = crate::platform::fs::clear_readonly(target);
+                        count.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    })
                 })?;
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-                let Ok(inner) = entry.path().strip_prefix(&from) else {
-                    continue;
-                };
-                let target = to.join(inner);
-                if target.exists() {
-                    continue;
-                }
-                if let Some(parent) = target.parent() {
+            copied += count.load(Ordering::Relaxed);
+        } else if from.is_file() {
+            if !to.exists() {
+                if let Some(parent) = to.parent() {
                     std::fs::create_dir_all(parent)
                         .map_err(|err| io_failure("创建 overlay 存档目录", parent, &err))?;
                 }
-                std::fs::copy(entry.path(), &target)
-                    .map_err(|err| io_failure("复制 overlay 存档文件", &target, &err))?;
+                std::fs::copy(&from, &to)
+                    .map_err(|err| io_failure("复制 overlay 存档文件", &to, &err))?;
+                let _ = crate::platform::fs::clear_readonly(&to);
                 copied += 1;
             }
-        } else if from.is_file() && !to.exists() {
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|err| io_failure("创建 overlay 存档目录", parent, &err))?;
-            }
-            std::fs::copy(&from, &to)
-                .map_err(|err| io_failure("复制 overlay 存档文件", &to, &err))?;
-            copied += 1;
+        } else {
+            // 源目录没有存档根（整合包精简掉了 sav）：同样补一个空目录给实例。
+            std::fs::create_dir_all(&to)
+                .map_err(|err| io_failure("创建 overlay 存档目录", &to, &err))?;
         }
     }
     Ok(copied)
@@ -374,6 +463,9 @@ pub(crate) fn commit_staging(layout: &LauncherLayout, instance_id: &str) -> Laun
     }
     if had_overlay {
         let _ = std::fs::remove_dir_all(&old);
+    }
+    if let Ok(root) = layout.instance_root(instance_id) {
+        let _ = store::atomic_write(&root.join(CONFIG_DETACHED_MARKER), b"1");
     }
     Ok(())
 }
@@ -403,8 +495,8 @@ pub fn replace_file(
         std::fs::create_dir_all(parent)
             .map_err(|err| io_failure("创建 overlay 目录", parent, &err))?;
     }
-    if target.exists() {
-        std::fs::remove_file(&target)
+    if target.exists() || target.is_symlink() {
+        crate::platform::fs::remove_path_force(&target)
             .map_err(|err| io_failure("断开 overlay 硬链接", &target, &err))?;
     }
     store::atomic_write(&target, bytes)
@@ -517,6 +609,89 @@ mod tests {
             std::fs::read(base.join("sav").join("save00.sav")).unwrap(),
             b"original",
             "源游戏的存档被写坏"
+        );
+    }
+
+    /// 风险：本地导入的整合包没有 `sav/`（或它为空）时 overlay 里也缺存档根目录，
+    /// 游戏首次存档可能失败。
+    #[test]
+    fn adopt_save_roots_creates_empty_save_dir_when_source_has_none() {
+        let app = TestDir::new("adopt-empty-app");
+        let src = TestDir::new("adopt-empty-src");
+        let base = TestDir::new("adopt-empty-base");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        layout.ensure_instance_dirs("id-empty").unwrap();
+        materialize(&layout, "id-empty", base.path()).unwrap();
+
+        let roots = vec![src.path().join("sav")];
+        assert_eq!(
+            adopt_save_roots(&layout, "id-empty", src.path(), &roots).unwrap(),
+            0
+        );
+        let overlay = layout.overlay_dir("id-empty").unwrap();
+        assert!(overlay.join("sav").is_dir(), "缺存档根目录");
+
+        // 第二次取回（已有空目录）不能报错。
+        adopt_save_roots(&layout, "id-empty", src.path(), &roots).unwrap();
+    }
+
+    /// 风险：规则加入前物化的老实例里嵌套配置仍链在基座上，启动自愈只扫顶层，
+    /// 游戏退出时写配置直接改坏基座。
+    #[test]
+    fn legacy_overlay_nested_config_is_detached_once() {
+        let app = TestDir::new("legacy-cfg-app");
+        let source = TestDir::new("legacy-cfg-src");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let mut instance = crate::engine::content::install_test_instance(
+            &layout,
+            "legacy-cfg",
+            source.path(),
+            "overlay",
+            Vec::new(),
+        )
+        .unwrap();
+        let base_files = layout
+            .base_files_dir("test-game", "legacy-base")
+            .unwrap();
+        std::fs::create_dir_all(base_files.join("game")).unwrap();
+        let base_config = base_files.join("game").join("ere.config.json");
+        std::fs::write(&base_config, b"base-config").unwrap();
+        let manifest = crate::core::manifest::Manifest::build(&base_files).unwrap();
+        let manifest_path = layout
+            .base_manifest_file("test-game", "legacy-base")
+            .unwrap();
+        if let Some(parent) = manifest_path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&manifest_path, manifest.encode().unwrap()).unwrap();
+
+        instance.base_id = Some("legacy-base".to_string());
+        store::save_instance(&layout, &instance).unwrap();
+        let overlay = layout.overlay_dir("legacy-cfg").unwrap();
+        std::fs::create_dir_all(overlay.join("game")).unwrap();
+        let config = overlay.join("game").join("ere.config.json");
+        std::fs::hard_link(&base_config, &config).unwrap();
+        assert!(crate::platform::fs::link_count(&config).unwrap_or(0) > 1);
+
+        assert_eq!(detach_top_level_files(&layout, &instance).unwrap(), 1);
+        assert_eq!(
+            crate::platform::fs::link_count(&config).unwrap_or(0),
+            1,
+            "老实例嵌套配置必须拆成独立副本"
+        );
+        assert_eq!(std::fs::read(&config).unwrap(), b"base-config");
+        std::fs::write(&config, b"player-config").unwrap();
+        assert_eq!(
+            std::fs::read(&base_config).unwrap(),
+            b"base-config",
+            "基座配置被写穿"
+        );
+        assert_eq!(
+            detach_top_level_files(&layout, &instance).unwrap(),
+            0,
+            "一次自愈后靠标记跳过，不再扫"
         );
     }
 }

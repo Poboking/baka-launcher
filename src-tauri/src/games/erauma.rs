@@ -89,6 +89,50 @@ impl EraElectronDriver {
     }
 }
 
+fn ensure_user_data(user_data: &std::path::Path) -> Result<(), String> {
+    // 玩家误操作可能把 userData 路径占成文件 / 链接；Electron 会直接起不来。
+    if let Ok(meta) = std::fs::symlink_metadata(user_data) {
+        if crate::platform::fs::is_link_like(&meta) || !meta.is_dir() {
+            crate::platform::fs::remove_path_force(user_data)
+                .map_err(|err| format!("清理被占用的数据目录失败：{err}"))?;
+        }
+    }
+    std::fs::create_dir_all(user_data).map_err(|err| format!("{err}"))?;
+
+    // 配置必须能解析且关闭游戏内更新器；被写坏 / 改成空文件 / 打开更新开关时
+    // 保守修复，保留玩家其它字段，update 开关强制落回 false。
+    let config = user_data.join("config.json");
+    let mut valid = false;
+    let mut rewritten: Option<Vec<u8>> = None;
+    if config.is_file() {
+        if let Ok(bytes) = std::fs::read(&config) {
+            if let Ok(serde_json::Value::Object(mut map)) =
+                serde_json::from_slice::<serde_json::Value>(&bytes)
+            {
+                let game_off = map.get("update-game").and_then(|v| v.as_bool()) == Some(false);
+                let engine_off =
+                    map.get("update-engine").and_then(|v| v.as_bool()) == Some(false);
+                if game_off && engine_off {
+                    valid = true;
+                } else {
+                    map.insert("update-game".to_string(), serde_json::Value::Bool(false));
+                    map.insert("update-engine".to_string(), serde_json::Value::Bool(false));
+                    rewritten = serde_json::to_vec(&map).ok();
+                }
+            }
+        }
+    }
+    if !valid {
+        let bytes = rewritten
+            .unwrap_or_else(|| br#"{"update-game":false,"update-engine":false}"#.to_vec());
+        crate::platform::fs::remove_path_force(&config)
+            .map_err(|err| format!("清理损坏的配置文件失败：{err}"))?;
+        std::fs::write(&config, &bytes).map_err(|err| format!("{err}"))?;
+        let _ = crate::platform::fs::clear_readonly(&config);
+    }
+    Ok(())
+}
+
 impl RuntimeDriver for EraElectronDriver {
     fn id(&self) -> &str {
         RUNTIME_ID
@@ -139,9 +183,11 @@ impl RuntimeDriver for EraElectronDriver {
             return Err(PrepareError::new("游戏目录不完整，无法启动").detail(detail));
         }
         let user_data = self.user_data_dir(ctx);
-        std::fs::create_dir_all(&user_data).map_err(|err| {
-            PrepareError::new("无法准备游戏数据目录")
-                .detail(format!("{}：{err}", user_data.display()))
+        ensure_user_data(&user_data).map_err(|detail| {
+            PrepareError::new("无法准备游戏数据目录").detail(format!(
+                "{}：{detail}",
+                user_data.display()
+            ))
         })?;
         // 存档根（overlay/game/sav）在官方游戏包里不存在，引擎首次存档直接写文件；
         // 提前在实例写域里建好，确保存档一定落在隔离区内。
@@ -152,10 +198,7 @@ impl RuntimeDriver for EraElectronDriver {
             })?;
         }
         // 隔离后的 store 里关闭游戏内更新器（默认 true 会写游戏根并触发 era:// 联网）。
-        let config = user_data.join("config.json");
-        if !config.exists() {
-            let _ = std::fs::write(&config, br#"{"update-game":false,"update-engine":false}"#);
-        }
+        // 配置修复已在 ensure_user_data 中完成，这里只保留参数与存档目录准备。
         let args = vec![format!("--user-data-dir={}", user_data.display())];
         validate_argv(&args)
             .map_err(|err| PrepareError::new(err.message).detail(err.detail.unwrap_or_default()))?;
@@ -327,6 +370,37 @@ mod tests {
         let user_data = spec.args[0].trim_start_matches("--user-data-dir=");
         assert!(Path::new(user_data).join("config.json").is_file());
         assert!(!driver.uses_game_root_config());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：玩家把隔离 userData 路径占成文件或把 config.json 写坏 / 打开更新开关，
+    // Electron 启动即崩或回写游戏根；prepare 必须自愈成可解析且更新关闭的配置。
+    #[test]
+    fn blocked_user_data_and_corrupt_config_are_repaired() {
+        let (dir, mut ctx) = temp_ctx("userdata");
+        let driver = fake_runtime(&dir);
+        let game = dir.join("game");
+        std::fs::create_dir_all(game.join("ere")).unwrap();
+        std::fs::create_dir_all(game.join("csv")).unwrap();
+        std::fs::write(game.join("ere").join("main.js"), b"// main").unwrap();
+        std::fs::write(game.join("ere").join("era-electron.js"), b"// sdk").unwrap();
+        ctx.save_roots = vec![game.join("sav")];
+        let user_data = dir.join(".era-electron-userdata");
+        std::fs::write(&user_data, b"blocked").unwrap();
+        driver.prepare(&ctx).expect("被占用的 userData 必须能自愈");
+        assert!(user_data.is_dir());
+        let config = user_data.join("config.json");
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(value["update-game"], false);
+        assert_eq!(value["update-engine"], false);
+
+        std::fs::write(&config, b"{broken").unwrap();
+        driver.prepare(&ctx).expect("损坏配置必须被修复");
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(value["update-game"], false);
+        assert_eq!(value["update-engine"], false);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::content;
 use super::content_tests::{content_root_json, save_root_json, test_host, write_zip, TestDir};
-use super::saves::{self, SaveBackupRequestDto, SaveExportRequestDto, SaveFileRefDto};
+use super::saves::{self, RestoreOptionsDto, SaveBackupRequestDto, SaveExportRequestDto, SaveFileRefDto};
 use super::store;
 use super::LauncherHost;
 use crate::core::error::ErrorCode;
@@ -443,6 +443,75 @@ fn export_writes_zip_under_root_entry_names() {
         .collect();
     names.sort();
     assert_eq!(names, vec!["saves/auto/slot2.bin", "saves/slot1.bin"]);
+}
+
+#[test]
+fn restore_and_import_work_when_current_save_dir_is_empty() {
+    // 风险：新实例还没有存档时强制预备份报“没有可备份”，恢复/导入被永久挡住。
+    let dir = TestDir::new("save-empty-current");
+    let host = test_host(dir.path());
+    let root = save_instance(&host, &dir, "inst-empty");
+    write_save(&root, "slot1.bin", b"v1");
+    let task = saves::backup(&host, "inst-empty", SaveBackupRequestDto::default()).expect("备份");
+    let backup_id = task
+        .result
+        .as_ref()
+        .and_then(|result| result.get("backupId"))
+        .and_then(|value| value.as_str())
+        .expect("id")
+        .to_string();
+    std::fs::remove_file(root.join("slot1.bin")).expect("清空当前存档");
+
+    let restored = saves::restore(&host, "inst-empty", &backup_id, RestoreOptionsDto::default())
+        .expect("空存档目录也必须能恢复");
+    assert_eq!(restored.state, "succeeded");
+    assert_eq!(std::fs::read(root.join("slot1.bin")).unwrap(), b"v1");
+
+    std::fs::remove_file(root.join("slot1.bin")).expect("再次清空当前存档");
+    let archive = make_save_import(&dir, "empty-import.zip", &[("slot1.bin", b"imported")]);
+    let plan = saves::plan_import(&host, "inst-empty", &archive.to_string_lossy())
+        .expect("空存档目录也必须能导入");
+    assert!(plan.backup_id.is_empty(), "没有旧存档时不生成空的自动备份 id");
+    let task = saves::apply_import(&host, &plan.plan_id, None).expect("应用");
+    assert_eq!(task.state, "succeeded");
+    assert_eq!(std::fs::read(root.join("slot1.bin")).unwrap(), b"imported");
+}
+
+#[test]
+fn failed_import_rollback_restores_written_and_keeps_unprocessed_saves() {
+    // 风险：失败回滚按全集处理，失败点之后的存档没写过却被当成“本次新建”删掉。
+    let dir = TestDir::new("save-import-rollback");
+    let host = test_host(dir.path());
+    let root = save_instance(&host, &dir, "inst-rb");
+    write_save(&root, "slot1.bin", b"local-one");
+    write_save(&root, "slot2.bin", b"local-two");
+    let archive = make_save_import(
+        &dir,
+        "rollback.zip",
+        &[("slot1.bin", b"new-one"), ("slot2.bin", b"new-two")],
+    );
+    let plan = saves::plan_import(&host, "inst-rb", &archive.to_string_lossy()).expect("预检");
+    let second = host
+        .layout
+        .staging_plan_dir("inst-rb", &plan.plan_id)
+        .expect("暂存目录")
+        .join("unpacked")
+        .join("saves")
+        .join("slot2.bin");
+    std::fs::write(&second, b"tampered").expect("破坏第二条暂存内容");
+
+    let err = saves::apply_import(&host, &plan.plan_id, None).expect_err("哈希不符必须失败");
+    assert_eq!(err.code, ErrorCode::SaveRestoreFailed.as_str());
+    assert_eq!(
+        std::fs::read(root.join("slot1.bin")).unwrap(),
+        b"local-one",
+        "已写文件必须回滚"
+    );
+    assert_eq!(
+        std::fs::read(root.join("slot2.bin")).unwrap(),
+        b"local-two",
+        "未处理存档不能被回滚删除"
+    );
 }
 
 #[test]

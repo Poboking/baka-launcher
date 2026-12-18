@@ -101,6 +101,26 @@ export function ErrorNotice({
   // （跳工坊并预选实例，去补装依赖或处理冲突包）。其余错误码不挂动作——不知道该让
   // 玩家干什么时，挂一个"重试"只是安慰。
   const dotnet = error.code === 'LAUNCHER_DOTNET_MISSING';
+  // 宿主 message 里的「缺少 .NET Framework 3.5 / Framework 运行时」分别走对应安装页；
+  // 其余缺 .NET 走 .NET 下载页。主行仍只按错误码取本地文案（缺 3.5 / Framework 时更精确）。
+  const dotnetMessage = error.message ?? '';
+  const framework35 = dotnet && dotnetMessage.includes('3.5');
+  const framework4 = dotnet && !framework35 && dotnetMessage.includes('Framework');
+  const dotnetHeadline = framework35
+    ? copy.errors.dotnetFramework35Missing
+    : framework4
+      ? copy.errors.dotnetFrameworkMissing
+      : errorHeadline(error);
+  const dotnetAction = framework35
+    ? copy.actions.installDotnet35
+    : framework4
+      ? copy.actions.installDotnetFramework
+      : copy.actions.installDotnet;
+  const dotnetTarget = framework35
+    ? 'dotnet-framework35'
+    : framework4
+      ? 'dotnet-framework4'
+      : 'dotnet-desktop';
   const dependency =
     error.code === 'LAUNCHER_PLUGIN_DEPENDENCY' || error.code === 'LAUNCHER_CONTENT_CONFLICT';
   const onWorkshop = routeKind === 'workshop';
@@ -108,15 +128,15 @@ export function ErrorNotice({
     <div className="notice" role="alert">
       <div className="notice-line">
         {/* 主行只认错误码对应的本地文案；宿主 message 是原始排障串，只能进技术详情。 */}
-        <span className="notice-text">{errorHeadline(error)}</span>
+        <span className="notice-text">{dotnet ? dotnetHeadline : errorHeadline(error)}</span>
         {dotnet && (
           <button
             className="ghost tiny"
             onClick={() => {
-              void runtimeApi.download('dotnet-desktop').catch((raw) => reportFrom(raw));
+              void runtimeApi.download(dotnetTarget).catch((raw) => reportFrom(raw));
             }}
           >
-            {copy.actions.installDotnet}
+            {dotnetAction}
           </button>
         )}
         {dependency && (

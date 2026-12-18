@@ -133,6 +133,8 @@
   "actions": {
     "addGame": "添加游戏",
     "installDotnet": "安装 .NET",
+    "installDotnet35": "安装 .NET 3.5",
+    "installDotnetFramework": "安装 .NET Framework",
     "probing": "正在检查…",
     "creating": "正在创建…",
     "installOnline": "在线安装",
@@ -227,13 +229,16 @@
     "running": "运行中",
     "stopping": "正在停止",
     "exited": "已退出",
-    "failed": "启动失败"
+    "failed": "启动失败",
+    "crashed": "异常退出"
   },
   "exitReason": {
     "user": "玩家主动结束",
     "killed": "进程被强制结束",
     "crashed": "异常退出",
-    "exited": "正常退出"
+    "crash": "异常退出",
+    "exited": "正常退出",
+    "clean": "正常退出"
   },
   "taskState": {
     "queued": "排队中",
@@ -420,6 +425,15 @@
     "loading": "正在获取游戏清单…",
     "loadingSlow": "网络响应较慢，仍在尝试获取游戏清单。",
     "failed": "无法获取游戏清单，请检查网络连接后重试。",
+    "refresh": "刷新清单",
+    "refreshing": "正在刷新…",
+    "refreshFailed": "更新失败，仍显示当前清单。",
+    "updating": "正在更新…",
+    "origin": {
+      "bundled": "内置目录",
+      "cache": "本地缓存",
+      "remote": "在线目录"
+    },
     "empty": "当前清单中没有可安装的游戏。",
     "noMatch": "没有找到符合条件的游戏。",
     "showAll": "显示全部",
@@ -539,6 +553,8 @@
   },
   "errors": {
     "generic": "操作未能完成。",
+    "dotnetFramework35Missing": "缺少 .NET Framework 3.5。",
+    "dotnetFrameworkMissing": "缺少 .NET Framework 运行时。",
     "noExecutable": "未找到游戏可执行程序。",
     "noCatalogEntry": "清单中没有可安装的游戏条目。",
     "noRestorePoint": "没有可供恢复的状态。",
@@ -552,7 +568,7 @@
     "LAUNCHER_TRUST_REQUIRED": "程序签名校验未通过。",
     "LAUNCHER_TRUST_CHANGED": "游戏程序与已登记的版本不一致。",
     "LAUNCHER_RUNTIME_MISSING": "缺少可用的运行环境。",
-    "LAUNCHER_DOTNET_MISSING": "缺少 .NET 桌面运行时。",
+    "LAUNCHER_DOTNET_MISSING": "缺少 .NET 运行时。",
     "LAUNCHER_PATH_ESCAPE": "所选路径超出允许范围。",
     "LAUNCHER_CONTENT_CONFLICT": "内容包之间存在文件冲突。",
     "LAUNCHER_CONTENT_BROKEN": "内容包已损坏。",

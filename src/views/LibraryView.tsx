@@ -4,13 +4,14 @@
  * 一个屏幕只有一个主操作：空态是「在线安装」，有实例时每行的「启动」是主操作。
  * 每行自己订阅自己那一片进程/任务快照，10 Hz 的进度事件不会重渲染整页。
  */
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import { process as processApi, tasks as taskApi } from '../api/client';
 import { complete, launch } from '../effects/sakuga';
 import { useProgressChase } from '../effects/chase';
 import type { InstanceSummary } from '../api/types';
 import { copy, errorDetail, errorHeadline, f, stateText, taskLine } from '../copy';
+import { libraryCopy } from '../copy/library';
 import brand from '../assets/brand.png';
 import { elapsedSince, useNow } from '../lib/clock';
 import { formatDate, formatElapsed, lastSegment } from '../lib/format';
@@ -32,6 +33,10 @@ import {
   useInstanceUpdate,
 } from '../store/instanceUpdates';
 import Loading from '../components/Loading';
+import { IconChevron, IconInfo } from '../components/icons';
+import PlaytimePanel from './library/PlaytimePanel';
+import KoujouPanel from './library/KoujouPanel';
+import './library/library.css';
 
 // 数据目录条在首屏折叠线以下，且要扫一遍数据根：按需加载，不占主包预算。
 const StorageBar = lazy(() => import('../components/StorageBar'));
@@ -43,7 +48,7 @@ const LibraryActions = lazy(() => import('./library/LibraryActions'));
 /** 状态点的语义色：在跑给强调色，失败给危险色，准备中给警告色，其余留灰。 */
 function stateTone(state: string): string {
   if (state === 'running' || state === 'starting' || state === 'stopping') return 'is-live';
-  if (state === 'failed' || state === 'incomplete') return 'is-bad';
+  if (state === 'failed' || state === 'incomplete' || state === 'crashed') return 'is-bad';
   if (state === 'preparing') return 'is-warn';
   return '';
 }
@@ -121,20 +126,44 @@ function BatchCheckButton() {
   );
 }
 
+/** 运行计时单独成组件：共享时钟一跳只重绘这段文字，不带着整张手风琴和隐藏面板重渲染。 */
+function RunningElapsed({ startedAt, pid }: { startedAt: string; pid?: number | null }) {
+  const now = useNow(true);
+  return (
+    <span
+      className="mono"
+      data-tip={pid ? f(copy.library.pid, { pid }) : undefined}
+    >
+      {f(copy.library.running, { time: formatElapsed(elapsedSince(startedAt, now)) })}
+    </span>
+  );
+}
+
 function InstanceRow({
   item,
   onOpen,
   locked,
+  open,
+  onToggle,
 }: {
   item: InstanceSummary;
-  onOpen: () => void;
+  onOpen: (id: string) => void;
   locked: boolean;
+  open: boolean;
+  onToggle: (id: string) => void;
 }) {
   const status = useProcess(item.id);
   const task = useTaskFor(item.id);
   const update = useInstanceUpdate(item.id);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const toggleId = useId();
+  const panelId = useId();
+  const headRef = useRef<HTMLDivElement>(null);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const prevOpen = useRef(open);
+  const restoreFocus = useRef(false);
 
   const state = status?.state ?? item.state;
   const running = state === 'running' || state === 'starting' || state === 'stopping';
@@ -146,9 +175,6 @@ function InstanceRow({
       ? Math.min(99, Math.floor((progress.done / progress.total) * 100))
       : null;
   const initial = Array.from(item.name)[0] ?? 'ば';
-
-  // 运行时长：只在真的在跑时订那只共享时钟（静息行零定时器）。
-  const now = useNow(running && Boolean(status?.startedAt));
 
   // 进度条：宿主按 10 Hz 抛数字，条按"每秒最多 90%、最少 12%"去追——跳变也是骑着走的，
   // 不会"啪"地闪过去。宽度逐帧写进 DOM，不进 state（否则整行每帧重渲染）。
@@ -201,114 +227,214 @@ function InstanceRow({
     }
   };
 
+  // 展开后把条目头部拉回视口；从面板里触发的收起，在提交后把焦点还给触发按钮。
+  useEffect(() => {
+    if (prevOpen.current === open) return;
+    prevOpen.current = open;
+    if (!open) {
+      if (restoreFocus.current) {
+        restoreFocus.current = false;
+        toggleRef.current?.focus();
+      }
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      headRef.current?.scrollIntoView({ block: 'nearest', behavior: reduced ? 'auto' : 'smooth' });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
+
+  const toggleFromPanel = () => {
+    restoreFocus.current = Boolean(panelRef.current?.contains(document.activeElement));
+    onToggle(item.id);
+  };
+
+  const onHeadClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    // 行内按钮/输入自己处理事件；拖选文字结束后的 click 也不该误触展开。
+    if ((event.target as Element).closest('button, a, input, select, textarea')) return;
+    const selection = window.getSelection();
+    if (
+      selection &&
+      !selection.isCollapsed &&
+      selection.toString() &&
+      selection.anchorNode &&
+      headRef.current?.contains(selection.anchorNode)
+    ) {
+      return;
+    }
+    onToggle(item.id);
+  };
+
+  const revision = `${item.updatedAt}|${status?.state ?? ''}|${status?.startedAt ?? ''}`;
+
   return (
-    <li className="inst" ref={rowRef} style={{ '--tone': toneOf(item) } as CSSProperties}>
-      <span className="inst-mark" aria-hidden="true">
-        {initial}
-      </span>
+    <li
+      className={`lib-game${open ? ' is-open' : ''}`}
+      ref={rowRef}
+      style={{ '--tone': toneOf(item) } as CSSProperties}
+    >
+      <div
+        ref={headRef}
+        className="inst lib-game-head lib-detail-rail-host"
+        onClick={onHeadClick}
+      >
+        <span className="inst-mark" aria-hidden="true">
+          {initial}
+        </span>
 
-      <div className="inst-main">
-        <div className="inst-line">
-          <button className="inst-name" onClick={onOpen} data-tip={item.name}>
-            {item.name}
-          </button>
-          {/* 就绪是常态，不值得一行字；只有偏离常态（在跑/失败/准备中）才报。 */}
-          {state !== 'ready' && (
-            <span className={`inst-state ${stateTone(state)}`}>{stateText(state)}</span>
-          )}
-          {/* 可更新只在有结论时亮一颗点；latest 不吵，unknown 是「推不出来」，不当错误标红。 */}
-          {update?.state === 'update_available' && (
-            <span className="inst-state is-update" data-tip={copy.library.updateAvailableTip}>
-              {copy.library.updateAvailable}
-            </span>
-          )}
-        </div>
-
-        <div className="inst-meta">
-          {/* gameRoot 的最后一段就是内部的 overlay 目录名，不该上界面：显示来源目录。 */}
-          {item.sourceRoot && <span>{lastSegment(item.sourceRoot)}</span>}
-          {/* 「启动 0 次」和「从未启动」说的是同一件事，只留一句。 */}
-          {item.launchCount > 0 ? (
-            <span>{f(copy.library.launchCount, { count: item.launchCount })}</span>
-          ) : (
-            <span>{copy.library.never}</span>
-          )}
-          {/* 跑着的时候「上次启动」指的就是这一次，再写一遍等于自相矛盾：
-              这一格换成「已运行」，PID 退进提示（排障时才要）。 */}
-          {running && status?.startedAt ? (
-            <span
-              className="mono"
-              data-tip={status.pid ? f(copy.library.pid, { pid: status.pid }) : undefined}
+        <div className="inst-main">
+          <div className="inst-line">
+            <button
+              ref={toggleRef}
+              id={toggleId}
+              type="button"
+              className="inst-name lib-game-toggle"
+              aria-expanded={open}
+              aria-controls={panelId}
+              data-tip={item.name}
+              onClick={() => onToggle(item.id)}
             >
-              {f(copy.library.running, {
-                time: formatElapsed(elapsedSince(status.startedAt, now)),
-              })}
-            </span>
-          ) : (
-            // 「从未启动」旁边再挂一个「上次启动」会自相矛盾；只信次数，时间只在真跑过时才有意义。
-            item.launchCount > 0 &&
-            item.lastLaunchedAt && (
-              <span>
-                {f(copy.library.lastLaunched, { time: formatDate(item.lastLaunchedAt) })}
-              </span>
-            )
-          )}
-        </div>
-
-        {task && (
-          <div className="inst-task">
-            <span>{taskLine(task)}</span>
-            {percent !== null && (
-              // key 每 5% 换一次：数字"跳一下"就靠重挂载重放那一段 spring（上游的 tag 弹簧）。
-              <span className="task-percent" key={Math.floor(percent / 5)}>
-                {percent}%
-              </span>
+              {item.name}
+            </button>
+            {/* 就绪是常态，不值得一行字；只有偏离常态（在跑/失败/准备中）才报。 */}
+            {state !== 'ready' && (
+              <span className={`inst-state ${stateTone(state)}`}>{stateText(state)}</span>
             )}
-            {percent !== null && (
-              <span className="task-track" aria-hidden="true">
-                <span className="task-bar" ref={barRef} />
+            {/* 可更新只在有结论时亮一颗点；latest 不吵，unknown 是「推不出来」，不当错误标红。 */}
+            {update?.state === 'update_available' && (
+              <span className="inst-state is-update" data-tip={copy.library.updateAvailableTip}>
+                {copy.library.updateAvailable}
               </span>
-            )}
-            {task.cancellable && (
-              <button
-                type="button"
-                className="button tiny ghost"
-                onClick={() => void cancelTask()}
-                disabled={cancelling}
-              >
-                {cancelling ? copy.tasks.cancelling : copy.actions.cancel}
-              </button>
             )}
           </div>
-        )}
+
+          <div className="inst-meta">
+            {/* gameRoot 的最后一段就是内部的 overlay 目录名，不该上界面：显示来源目录。 */}
+            {item.sourceRoot && <span>{lastSegment(item.sourceRoot)}</span>}
+            {/* 「启动 0 次」和「从未启动」说的是同一件事，只留一句。 */}
+            {item.launchCount > 0 ? (
+              <span>{f(copy.library.launchCount, { count: item.launchCount })}</span>
+            ) : (
+              <span>{copy.library.never}</span>
+            )}
+            {/* 跑着的时候「上次启动」指的就是这一次，再写一遍等于自相矛盾：
+                这一格换成「已运行」，PID 退进提示（排障时才要）。 */}
+            {running && status?.startedAt ? (
+              <RunningElapsed startedAt={status.startedAt} pid={status.pid} />
+            ) : (
+              // 「从未启动」旁边再挂一个「上次启动」会自相矛盾；只信次数，时间只在真跑过时才有意义。
+              item.launchCount > 0 &&
+              item.lastLaunchedAt && (
+                <span>
+                  {f(copy.library.lastLaunched, { time: formatDate(item.lastLaunchedAt) })}
+                </span>
+              )
+            )}
+          </div>
+
+          {task && (
+            <div className="inst-task">
+              <span>{taskLine(task)}</span>
+              {percent !== null && (
+                // key 每 5% 换一次：数字"跳一下"就靠重挂载重放那一段 spring（上游的 tag 弹簧）。
+                <span className="task-percent" key={Math.floor(percent / 5)}>
+                  {percent}%
+                </span>
+              )}
+              {percent !== null && (
+                <span className="task-track" aria-hidden="true">
+                  <span className="task-bar" ref={barRef} />
+                </span>
+              )}
+              {task.cancellable && (
+                <button
+                  type="button"
+                  className="button tiny ghost"
+                  onClick={() => void cancelTask()}
+                  disabled={cancelling}
+                >
+                  {cancelling ? copy.tasks.cancelling : copy.actions.cancel}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="inst-actions">
+          <button
+            className={running ? 'button compact' : 'button compact primary launch'}
+            onClick={(event) => void toggle(event.currentTarget)}
+            // 有任务压在这一行上（装包、导入、复制、修复…）时不能启动：搬到一半的目录
+            // 起不来，宿主只会回一句「实例正在忙」。理由就在上面的进度行里，不用另说。
+            disabled={busy || locked || removing || task !== undefined || item.state !== 'ready'}
+          >
+            {/* 被数据目录迁移挡住时，按钮自己说清楚为什么按不动——灰键不给理由是死路。 */}
+            {locked
+              ? copy.storage.migrating
+              : running
+                ? busy
+                  ? copy.state.stopping
+                  : copy.actions.stop
+                : busy
+                  ? copy.state.starting
+                  : copy.actions.start}
+          </button>
+          <span className="lib-row-arrow" aria-hidden="true">
+            <IconChevron size={18} />
+          </span>
+        </div>
+
+        <button
+          type="button"
+          className="lib-detail-rail"
+          title={libraryCopy.detail}
+          aria-label={f(libraryCopy.openDetail, { name: item.name })}
+          disabled={removing}
+          onClick={(event) => {
+            event.stopPropagation();
+            onOpen(item.id);
+          }}
+        >
+          <IconInfo size={17} />
+          <span>{libraryCopy.detail}</span>
+        </button>
       </div>
 
-      <div className="inst-actions">
-        <button
-          className={running ? 'button compact' : 'button compact primary launch'}
-          onClick={(event) => void toggle(event.currentTarget)}
-          // 有任务压在这一行上（装包、导入、复制、修复…）时不能启动：搬到一半的目录
-          // 起不来，宿主只会回一句「实例正在忙」。理由就在上面的进度行里，不用另说。
-          disabled={busy || locked || removing || task !== undefined || item.state !== 'ready'}
-        >
-          {/* 被数据目录迁移挡住时，按钮自己说清楚为什么按不动——灰键不给理由是死路。 */}
-          {locked
-            ? copy.storage.migrating
-            : running
-              ? busy
-                ? copy.state.stopping
-                : copy.actions.stop
-              : busy
-                ? copy.state.starting
-                : copy.actions.start}
-        </button>
-        <button className="button compact ghost" onClick={onOpen} disabled={removing}>
-          {copy.actions.details}
-        </button>
+      <div
+        ref={panelRef}
+        id={panelId}
+        className={`lib-jelly${open ? ' is-open' : ''}`}
+        role="region"
+        aria-labelledby={toggleId}
+        aria-hidden={!open}
+        inert={!open}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape' || event.defaultPrevented) return;
+          if ((event.target as HTMLElement).matches('input, textarea, select')) return;
+          if (document.querySelector('.overlay, .ask-backdrop')) return;
+          event.stopPropagation();
+          toggleFromPanel();
+        }}
+      >
+        <div className="lib-jelly-inner">
+          <div className="lib-expand">
+            <PlaytimePanel
+              open={open}
+              item={item}
+              status={status}
+              running={running}
+              revision={revision}
+            />
+            <KoujouPanel open={open} instanceId={item.id} />
+          </div>
+        </div>
       </div>
     </li>
   );
 }
+
+const MemoInstanceRow = memo(InstanceRow);
 
 export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }) {
   const { items, loaded, error } = useLibrary();
@@ -343,8 +469,22 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     }
     return list;
   }, [items, query, sort]);
-  // 超过一屏半才值得关掉离屏行的布局与绘制；几十行的 DOM 本身不贵。
-  const long = shown.length > 60;
+  // 首次进库默认展开第一条，让时长统计与口上资源入口可见；之后保持单开手风琴。
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const autoOpened = useRef(false);
+  const handleToggle = useCallback(
+    (id: string) => setExpanded((value) => (value === id ? null : id)),
+    [],
+  );
+  useEffect(() => {
+    if (!loaded || error || autoOpened.current) return;
+    autoOpened.current = true;
+    if (shown.length > 0) setExpanded((value) => value ?? shown[0].id);
+  }, [loaded, error, shown]);
+  // 条目被搜索/删除移出列表时收起，避免清空搜索后又突然弹开旧面板。
+  useEffect(() => {
+    if (expanded && !shown.some((item) => item.id === expanded)) setExpanded(null);
+  }, [expanded, shown]);
 
   return (
     <div className="view">
@@ -446,13 +586,15 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
       )}
 
       {shown.length > 0 && (
-        <ul className={long ? 'list long' : 'list'}>
+        <ul className="lib-games">
           {shown.map((item) => (
-            <InstanceRow
+            <MemoInstanceRow
               key={item.id}
               item={item}
-              onOpen={() => onOpen(item.id)}
+              onOpen={onOpen}
               locked={migrating}
+              open={expanded === item.id}
+              onToggle={handleToggle}
             />
           ))}
         </ul>

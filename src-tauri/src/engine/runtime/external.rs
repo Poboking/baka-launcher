@@ -83,15 +83,16 @@ impl RuntimeDriver for ExternalRuntimeDriver {
                 detail: err.detail,
             }),
         }
-        if self.package.kind == "jar" && !crate::engine::runtime::package::jdk_present() {
-            issues.push(ProbeIssue {
-                code: "runtime-jdk-missing".to_string(),
-                message: match self.package.requires.jdk.as_deref() {
-                    Some(min) => format!("需要 JDK {min} 或更高版本（本机没找到 java）"),
-                    None => "需要 JDK（本机没找到 java）".to_string(),
-                },
-                detail: Some(self.package.tag()),
-            });
+        if self.package.kind == "jar" {
+            if let Some(issue) =
+                crate::engine::runtime::package::jdk_requirement_issue(self.package.requires.jdk.as_deref())
+            {
+                issues.push(ProbeIssue {
+                    code: "runtime-jdk-missing".to_string(),
+                    message: issue,
+                    detail: Some(self.package.tag()),
+                });
+            }
         }
         if !ctx.game_root.is_dir() {
             issues.push(ProbeIssue {

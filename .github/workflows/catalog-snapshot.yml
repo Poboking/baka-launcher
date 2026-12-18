@@ -1,0 +1,78 @@
+# 在线安装清单快照：定时/手动抓取上游 → 生成不可变快照 → 发布到 R2 catalog/ 前缀。
+#
+# 需要仓库 secrets（值在仓库外密钥目录，不进 Git）：
+#   R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY / R2_ACCOUNT_ID（R2_BUCKET 走仓库 Variable，默认 eratw-updates）
+# 内容未变化时发布脚本直接跳过上传；变化时按 快照 → manifest → 直读回退 → latest.json 顺序发布并回读校验，
+# 同时把最新快照字节同步回 src-tauri/data/catalog-seed.v1.json 并以 PR 形式提交。
+
+name: catalog-snapshot
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+
+jobs:
+  snapshot:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      # lib 内含 tauri::generate_context!，编译 catalog-snapshot 前需要 dist 存在。
+      - name: Build frontend dist
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Build catalog snapshot
+        shell: pwsh
+        run: cargo run --manifest-path src-tauri/Cargo.toml --bin catalog-snapshot -- --out dist-catalog
+
+      - name: Validate snapshot artifacts
+        shell: pwsh
+        run: node scripts/publish-catalog-snapshot.mjs --dist dist-catalog --check
+
+      - name: Publish snapshot to R2
+        shell: pwsh
+        env:
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+        run: node scripts/publish-catalog-snapshot.mjs --dist dist-catalog --sync-seed src-tauri/data/catalog-seed.v1.json
+
+      - name: Open seed refresh PR
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if (git diff --quiet -- src-tauri/data/catalog-seed.v1.json) {
+            Write-Output "内置种子未变化，跳过 PR。"
+            exit 0
+          }
+          $branch = "chore/catalog-seed-${{ github.run_id }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b $branch
+          git add src-tauri/data/catalog-seed.v1.json
+          git commit -m "chore(catalog): 刷新内置种子"
+          git push origin $branch
+          gh pr create --title "chore(catalog): 刷新内置种子" --body "定时任务自动同步在线安装清单内置种子。" --head $branch --base main

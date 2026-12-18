@@ -162,27 +162,46 @@ fn carry_overlay_saves(
         let target = paths::resolve_relative(staging, relative)?;
         std::fs::create_dir_all(&target)
             .map_err(|err| io_failure("创建存档迁移目录", &target, &err))?;
-        for entry in walkdir::WalkDir::new(&source).follow_links(false) {
-            let entry = entry.map_err(|err| {
+        // 并行目录遍历；目录创建与拷贝走 bulk_pool。
+        let tree = crate::core::walk::walk_tree_strict(&source, &|_, _| false).map_err(
+            |(path, err)| {
                 LauncherErrorDto::new(ErrorCode::Internal, "遍历存档目录失败")
-                    .detail(format!("{}：{err}", source.display()))
+                    .detail(format!("{}：{err}", path.display()))
+            },
+        )?;
+        let dirs: Vec<PathBuf> = tree.dirs.iter().map(|rel| target.join(rel)).collect();
+        crate::core::parallel::bulk_pool()
+            .install(|| -> LauncherResult<()> {
+                use rayon::prelude::*;
+                dirs.par_iter().try_for_each(|dir| {
+                    std::fs::create_dir_all(dir)
+                        .map_err(|err| io_failure("创建存档迁移子目录", dir, &err))
+                })
             })?;
-            if entry.path() == source || !entry.file_type().is_file() {
-                continue;
-            }
-            let rel = entry.path().strip_prefix(&source).map_err(|_| {
-                LauncherErrorDto::new(ErrorCode::Internal, "存档路径无法相对化")
-                    .detail(entry.path().display().to_string())
+        let files: Vec<(PathBuf, PathBuf)> = tree
+            .files
+            .into_iter()
+            .map(|file| {
+                let dest = target.join(&file.relative);
+                (file.absolute, dest)
+            })
+            .collect();
+        let batch = std::sync::atomic::AtomicU64::new(0);
+        crate::core::parallel::bulk_pool()
+            .install(|| -> LauncherResult<()> {
+                use rayon::prelude::*;
+                files.par_iter().try_for_each(|(from, dest)| {
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|err| io_failure("创建存档迁移子目录", parent, &err))?;
+                    }
+                    std::fs::copy(from, dest)
+                        .map_err(|err| io_failure("迁移存档文件", dest, &err))?;
+                    batch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    Ok(())
+                })
             })?;
-            let dest = target.join(rel);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|err| io_failure("创建存档迁移子目录", parent, &err))?;
-            }
-            std::fs::copy(entry.path(), &dest)
-                .map_err(|err| io_failure("迁移存档文件", &dest, &err))?;
-            copied += 1;
-        }
+        copied += batch.load(std::sync::atomic::Ordering::Relaxed) as usize;
     }
     Ok(copied)
 }
@@ -438,11 +457,13 @@ pub fn repair_incomplete(
     overlay::discard_staging(&layout, instance_id);
 
     let overlay_root = layout.overlay_dir(instance_id)?;
-    let exe_present = paths::resolve_relative(&overlay_root, &instance.executable.relative_path)
-        .map(|path| path.is_file())
-        .unwrap_or(false);
+    // 外部运行时（EraElectron）的 exe 不在游戏根里，relativePath 为空；不能拿它去
+    // 游戏根解析或补 Emuera，否则 EraUma 的未完成实例永远修不好。
+    let external_exe = instance.runtime.is_some() && instance.executable.relative_path.trim().is_empty();
+    let exe_present = external_exe || process::resolve_executable(&instance, &overlay_root).is_ok();
+    let needs_rebuild = !overlay_root.is_dir() || (!external_exe && !exe_present);
 
-    if !exe_present {
+    if needs_rebuild {
         let base_id = instance.base_id.clone().ok_or_else(|| {
             LauncherErrorDto::new(ErrorCode::InstanceNotReady, "实例没有可用的基座")
                 .detail(format!("instance={instance_id}"))
@@ -457,31 +478,38 @@ pub fn repair_incomplete(
             .detail(base_files.display().to_string()));
         }
         if overlay_root.exists() {
-            // 残缺的 overlay 挪走而不是原地改：失败时还能放回来。
-            let broken = layout.overlay_dir(instance_id)?.with_extension("broken");
+            // 残缺的 overlay 挪走而不是原地改：失败时还能放回来。用唯一名字，
+            // 避免上一次失败留下的 .broken 让 rename 静默失败。
+            let broken = layout
+                .instance_root(instance_id)?
+                .join(format!("overlay.broken-{}", super::session_stamp()));
             let _ = std::fs::rename(&overlay_root, &broken);
         }
         let report = overlay::build_staging(&layout, instance_id, &base_files, progress)?;
         let staging_root = layout.overlay_staging_dir(instance_id)?;
         // 基座里没有记录里那条启动程序（旧版装成了作者自带壳、或文件被删）：
-        // 用内置引擎补位。写域是 staging，只读基座一个字都不动。
-        let mut exe = paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
-        if !exe.is_file() {
-            instance.executable.relative_path =
-                crate::engine::runtime_pack::inject_silent(&layout, &staging_root)?;
-            instance.executable.args.clear();
-            exe = paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
-        }
-        if !exe.is_file() {
-            overlay::discard_staging(&layout, instance_id);
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ExecutableInvalid,
-                "基座里没有这个游戏程序",
-            )
-            .detail(format!(
-                "base={} exe={}",
-                base.id, instance.executable.relative_path
-            )));
+        // 用内置引擎补位。写域是 staging，只读基座一个字都不动。外部运行时的游戏根
+        // 本来就没有 exe，跳过，避免把 Emuera 注进 EraUma 的游戏目录。
+        if !external_exe {
+            let mut exe =
+                paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
+            if !exe.is_file() {
+                instance.executable.relative_path =
+                    crate::engine::runtime_pack::inject_silent(&layout, &staging_root)?;
+                instance.executable.args.clear();
+                exe = paths::resolve_relative(&staging_root, &instance.executable.relative_path)?;
+            }
+            if !exe.is_file() {
+                overlay::discard_staging(&layout, instance_id);
+                return Err(LauncherErrorDto::new(
+                    ErrorCode::ExecutableInvalid,
+                    "基座里没有这个游戏程序",
+                )
+                .detail(format!(
+                    "base={} exe={}",
+                    base.id, instance.executable.relative_path
+                )));
+            }
         }
         reapply_packs(&layout, &instance, &staging_root)?;
         overlay::commit_staging(&layout, instance_id)?;
@@ -492,11 +520,13 @@ pub fn repair_incomplete(
         };
     }
 
-    let root = layout.overlay_dir(instance_id)?;
-    let target = process::resolve_executable(&instance, &root)?;
-    let digest = trust::sha256_file(&target)?;
-    instance.executable.sha256 = Some(digest.sha256.clone());
-    instance.executable_trust = Some(trust::make_auto_trust(&digest, &super::iso_now()));
+    if !external_exe {
+        let root = layout.overlay_dir(instance_id)?;
+        let target = process::resolve_executable(&instance, &root)?;
+        let digest = trust::sha256_file(&target)?;
+        instance.executable.sha256 = Some(digest.sha256.clone());
+        instance.executable_trust = Some(trust::make_auto_trust(&digest, &super::iso_now()));
+    }
     instance.state = "ready".to_string();
     instance.updated_at = super::iso_now();
     host.with_manifest(|layout| {
@@ -567,73 +597,98 @@ pub fn repair_overlay_drift(
         .detail(format!("base findings={}", base_findings.len())));
     }
 
+    let external_exe = instance.runtime.is_some() && instance.executable.relative_path.trim().is_empty();
     let overlay_root = layout.overlay_dir(instance_id)?;
     if !overlay_root.is_dir() {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::InstanceNotReady,
-            "实例运行目录缺失，无法修复",
-        )
-        .detail(overlay_root.display().to_string()));
-    }
+        // overlay 被整目录删除 / 替换成文件：从已验证的基座重建，并重放已装内容包。
+        if overlay_root.exists() {
+            crate::platform::fs::remove_path_force(&overlay_root)
+                .map_err(|err| io_failure("清理损坏的实例运行目录", &overlay_root, &err))?;
+        }
+        overlay::discard_staging(&layout, instance_id);
+        let outcome = (|| -> LauncherResult<()> {
+            let report = overlay::build_staging(&layout, instance_id, &base_files, None)?;
+            let staging_root = layout.overlay_staging_dir(instance_id)?;
+            if !external_exe {
+                let usable = paths::resolve_relative(
+                    &staging_root,
+                    &instance.executable.relative_path,
+                )
+                .ok()
+                .filter(|path| {
+                    path.is_file()
+                        && !crate::engine::runtime_pack::exe_needs_bundled_engine(path)
+                })
+                .is_some();
+                if !usable {
+                    instance.executable.relative_path =
+                        crate::engine::runtime_pack::inject_silent(&layout, &staging_root)?;
+                    instance.executable.args.clear();
+                }
+            }
+            reapply_packs(&layout, &instance, &staging_root)?;
+            overlay::commit_staging(&layout, instance_id)?;
+            instance.overlay_mode = if report.copied > report.detached {
+                "copy".to_string()
+            } else {
+                "hardlink".to_string()
+            };
+            Ok(())
+        })();
+        if let Err(err) = outcome {
+            overlay::discard_staging(&layout, instance_id);
+            return Err(err);
+        }
+    } else {
+        // 只取清单内漂移条目；overlay 的存档/日志/Mod 等额外文件不参与恢复。
+        let drift = manifest.verify_expected(&overlay_root).map_err(|err| {
+            internal("校验实例运行目录失败").detail(err.to_string())
+        })?;
+        if drift.is_empty() {
+            // 没有漂移：不做任何写盘，也不谎报已修。
+            return Ok(instance);
+        }
 
-    // 只取清单内漂移条目；overlay 的存档/日志/Mod 等额外文件不参与恢复。
-    let drift = manifest.verify_expected(&overlay_root).map_err(|err| {
-        internal("校验实例运行目录失败").detail(err.to_string())
-    })?;
-    if drift.is_empty() {
-        // 没有漂移：不做任何写盘，也不谎报已修。
-        return Ok(instance);
-    }
+        for finding in &drift {
+            let rel = std::path::Path::new(&finding.path);
+            let source = base_files.join(rel);
+            let target = overlay_root.join(rel);
+            if !source.is_file() {
+                return Err(LauncherErrorDto::new(
+                    ErrorCode::InstanceNotReady,
+                    "基座缺少恢复所需文件，无法修复",
+                )
+                .detail(format!("{}", source.display())));
+            }
+            // 先断目录项（含只读 / 被占成目录的目标），再硬链接或原子复制：
+            // 绝不原地写硬链接改坏共享基座，也绝不留半截文件。
+            crate::platform::fs::replace_file_from(&source, &target)
+                .map_err(|err| io_failure("恢复实例文件", &target, &err))?;
+        }
 
-    for finding in &drift {
-        let rel = std::path::Path::new(&finding.path);
-        let source = base_files.join(rel);
-        let target = overlay_root.join(rel);
-        if !source.is_file() {
+        // 修复后必须重验：仍有漂移就报错，绝不静默报 ok。
+        let remaining = manifest.verify_expected(&overlay_root).map_err(|err| {
+            internal("修复后校验失败").detail(err.to_string())
+        })?;
+        if !remaining.is_empty() {
             return Err(LauncherErrorDto::new(
                 ErrorCode::InstanceNotReady,
-                "基座缺少恢复所需文件，无法修复",
+                "部分文件修复后仍不一致，请重新导入游戏或重建实例。",
             )
-            .detail(format!("{}", source.display())));
+            .detail(format!("remaining={}", remaining.len())));
         }
-        // 覆盖前必须先 unlink：目标若是硬链接，原地写会改坏共享基座。
-        if target.exists() || target.is_symlink() {
-            std::fs::remove_file(&target)
-                .map_err(|err| io_failure("断开实例文件链接", &target, &err))?;
-        }
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| io_failure("创建实例目录", parent, &err))?;
-        }
-        match std::fs::hard_link(&source, &target) {
-            Ok(()) => {}
-            Err(_) => {
-                std::fs::copy(&source, &target)
-                    .map_err(|err| io_failure("恢复实例文件", &target, &err))?;
+    }
+
+    // 启动程序可能在重建 / 漂移修复里被恢复：重算信任，与 repair_incomplete 一致。
+    if !external_exe {
+        let root = layout.overlay_dir(instance_id)?;
+        if let Ok(exe) = process::resolve_executable(&instance, &root) {
+            if exe.is_file() {
+                let digest = trust::sha256_file(&exe)?;
+                instance.executable.sha256 = Some(digest.sha256.clone());
+                instance.executable_trust =
+                    Some(trust::make_auto_trust(&digest, &super::iso_now()));
             }
-        }
-    }
-
-    // 修复后必须重验：仍有漂移就报错，绝不静默报 ok。
-    let remaining = manifest.verify_expected(&overlay_root).map_err(|err| {
-        internal("修复后校验失败").detail(err.to_string())
-    })?;
-    if !remaining.is_empty() {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::InstanceNotReady,
-            "部分文件修复后仍不一致，请重新导入游戏或重建实例。",
-        )
-        .detail(format!("remaining={}", remaining.len())));
-    }
-
-    // 启动程序可能在漂移清单里被恢复：重算信任，与 repair_incomplete 一致。
-    let root = layout.overlay_dir(instance_id)?;
-    if let Ok(exe) = process::resolve_executable(&instance, &root) {
-        if exe.is_file() {
-            let digest = trust::sha256_file(&exe)?;
-            instance.executable.sha256 = Some(digest.sha256.clone());
-            instance.executable_trust =
-                Some(trust::make_auto_trust(&digest, &super::iso_now()));
         }
     }
     instance.updated_at = super::iso_now();
@@ -934,6 +989,34 @@ mod tests {
         )
         .unwrap();
         assert!(manifest.verify_expected(&overlay).unwrap().is_empty());
+    }
+
+    // 风险：玩家误删整个 overlay 目录后，启动前自动修复只报错或留下只有引擎的空壳；
+    // 修复必须从只读基座重建完整文件树，且不动基座。
+    #[test]
+    fn missing_overlay_is_rebuilt_from_base() {
+        let app = TestDir::new("overlay-missing-rebuild");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        build_base_with_manifest(&layout, "eratw", "base_old", "old");
+        let instance = ready_overlay_instance(&layout, "inst-1", "base_old");
+        let base_files = layout.base_files_dir("eratw", "base_old").unwrap();
+        overlay::materialize(&layout, &instance.id, &base_files).unwrap();
+        let overlay = layout.overlay_dir(&instance.id).unwrap();
+        std::fs::remove_dir_all(&overlay).unwrap();
+
+        let repaired = repair_overlay_drift(&test_host(app.path()), "inst-1").unwrap();
+        assert_eq!(repaired.state, "ready");
+        assert!(overlay.is_dir(), "overlay 必须被重建");
+        assert_eq!(
+            std::fs::read(overlay.join("ERB").join("main.ERB")).unwrap(),
+            b"old"
+        );
+        assert_eq!(
+            std::fs::read(base_files.join("ERB").join("main.ERB")).unwrap(),
+            b"old",
+            "重建不得写基座"
+        );
     }
 
     #[test]

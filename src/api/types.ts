@@ -269,6 +269,10 @@ export interface CatalogPage {
   warnings: string[];
   /** 清单来源版本，用来让旧缓存失效。 */
   revision: number;
+  /** 本次读取来自内置种子 / 本地缓存 / 远端快照。 */
+  origin?: 'bundled' | 'cache' | 'remote';
+  /** 是否在后台继续刷新。 */
+  stale?: boolean;
 }
 
 export interface BaseVersion {
@@ -566,6 +570,116 @@ export interface LogSession {
   exitCode: number | null;
   stdoutBytes: number;
   stderrBytes: number;
+}
+
+/** 一个口上/补丁发布帖里的网盘链接；提取码已拼在 URL 或单独列出。 */
+export interface KoujouLink {
+  provider: string;
+  kind: string;
+  url: string;
+  codes: string[];
+  floor?: number | null;
+  /** 稳定链接标识（`l` + 12 位 hex），由目录导出写入；旧目录缺省，缺省时隐藏链接反馈入口。 */
+  linkId?: string;
+}
+
+/** 库页展开面板里的口上资源条目：一帖一条，只含目录元数据。 */
+export interface KoujouResource {
+  id: string;
+  name: string;
+  character: string;
+  category: 'kojo' | 'patch' | string;
+  author: string;
+  platform: string;
+  sourceUrl: string;
+  note: string;
+  links: KoujouLink[];
+}
+
+export interface KoujouCatalog {
+  supported: boolean;
+  resources: KoujouResource[];
+  generatedAt: string;
+  source: 'bundled' | 'cache' | 'remote' | string;
+  stale: boolean;
+}
+
+/* ------------------------------ 口上反馈（P9-4） ------------------------------ */
+
+/** 反馈词表标签定义；`mode` 决定同组内单选/多选样式，`retired` 下线后不再渲染。 */
+export interface KoujouFeedbackTagDef {
+  id: string;
+  label: string;
+  group: string;
+  mode: 'single' | 'multi';
+  retired?: boolean;
+}
+
+export interface KoujouFeedbackCategory {
+  id: string;
+  label: string;
+  tags: KoujouFeedbackTagDef[];
+}
+
+/** 词表目标映射：`prefix` 命中目标键前缀（`kojo:` / `patch:` / `link:`），决定类目。 */
+export interface KoujouFeedbackTargetDef {
+  id: string;
+  category: string;
+  prefix: string;
+}
+
+export interface KoujouFeedbackSchema {
+  schemaVersion: number;
+  vocabVersion: number;
+  categories: KoujouFeedbackCategory[];
+  targets: KoujouFeedbackTargetDef[];
+}
+
+export interface KoujouFeedbackTagCount {
+  id: string;
+  n: number;
+}
+
+/** 远端已公开评价（快照最多 5 条）；正文只按纯文本渲染。 */
+export interface KoujouFeedbackReview {
+  id: string;
+  body: string;
+  createdAt: number;
+}
+
+export type KoujouFeedbackLocalReviewStatus = 'pending' | 'published' | 'failed' | 'deleted';
+
+/** 本机评价：待审核 / 已公开 / 提交失败 / 已删除。 */
+export interface KoujouFeedbackLocalReview {
+  id: string;
+  targetKey: string;
+  body: string;
+  status: KoujouFeedbackLocalReviewStatus;
+  createdAt: number;
+  updatedAt: number;
+  failCount: number;
+}
+
+/** 单个目标（资源或链接）的合并状态：远端计数/公开评价 + 本机选中/本机评价。 */
+export interface KoujouFeedbackTargetState {
+  targetKey: string;
+  selectedTagIds: string[];
+  tags: KoujouFeedbackTagCount[];
+  reviewTotal: number;
+  reviews: KoujouFeedbackReview[];
+  localReviews: KoujouFeedbackLocalReview[];
+}
+
+/** `launcher_koujou_feedback_load`：反馈快照 + 本机覆盖层，与目录读取解耦。 */
+export interface KoujouFeedbackLoadDto {
+  supported: boolean;
+  enabled: boolean;
+  schema: KoujouFeedbackSchema | null;
+  generatedAt: string | null;
+  cachedAt: number | null;
+  stale: boolean;
+  targets: KoujouFeedbackTargetState[];
+  pendingCount: number;
 }
 
 export interface LogChunk {

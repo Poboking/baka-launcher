@@ -147,6 +147,26 @@ export function IconCheck(props: Props) {
   );
 }
 
+/** 详情：信息圆标（ⓘ）。 */
+export function IconInfo(props: Props) {
+  return (
+    <Svg {...props}>
+      <circle cx="12" cy="12" r="8.6" />
+      <path d="M12 11.2v4.8" />
+      <circle cx="12" cy="7.9" r="1" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
+/** 进入详情：右向折角。 */
+export function IconChevronRight(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="m9.5 5.5 6.5 6.5-6.5 6.5" />
+    </Svg>
+  );
+}
+
 /** 折叠：折角。`open` 时由 CSS 转 180°（旋转归 transform，不另画一只向上的）。 */
 export function IconChevron(props: Props) {
   return (

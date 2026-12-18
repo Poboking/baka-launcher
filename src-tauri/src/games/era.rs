@@ -60,12 +60,9 @@ fn arch_of(name: &str) -> Option<&'static str> {
 }
 
 fn slug_of(name: &str) -> String {
-    let stem = name
-        .strip_suffix(".exe")
-        .or_else(|| name.strip_suffix(".EXE"))
-        .unwrap_or(name);
+    let lower = name.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(lower.as_str());
     let trimmed = stem
-        .to_ascii_lowercase()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect::<String>()
@@ -78,7 +75,8 @@ fn slug_of(name: &str) -> String {
     }
 }
 
-/// 列举候选可执行体：先看根层，根层没有时沿**唯一子目录**最多下探 3 层包装。
+/// 列举候选可执行体：先看根层，根层没有时沿**唯一子目录**最多下探 3 层包装；
+/// 确认是游戏根（命中多个声明的根目录）但引擎不在根层时，再在根内子目录找引擎。
 ///
 /// 判定来自 `games/eratw.json` + 内容取证：前缀 / 后缀决定"按惯例算不算候选"，
 /// `known` 决定"哪档是推荐的"，`ENGINE_MARK` 决定"名字被改过的算不算候选"。
@@ -92,6 +90,10 @@ pub fn probe_candidates(dir: &str) -> Result<Vec<GameCandidate>, String> {
 }
 
 const MAX_WRAPPER_DEPTH: usize = 3;
+/// 游戏根内再找引擎的子目录层数（ERB/CSV/sav 在根、`Emuera/Emuera.exe` 在子目录）。
+const MAX_ENGINE_SUBDIR_DEPTH: usize = 2;
+/// 子目录探测最多看多少个目录：数据目录可能有上千子目录，不能把探测拖成扫全树。
+const MAX_ENGINE_SUBDIR_VISITS: usize = 64;
 
 pub fn probe_candidates_of(
     dir: &str,
@@ -102,19 +104,19 @@ pub fn probe_candidates_of(
         return Err(format!("目录不可用：{dir}"));
     }
     let mut current = root.to_path_buf();
-    let mut prefix = String::new();
+    let mut prefix: Vec<String> = Vec::new();
     for depth in 0..=MAX_WRAPPER_DEPTH {
         let found = probe_root(&current, def)?;
         if !found.is_empty() {
-            return Ok(found
-                .into_iter()
-                .map(|mut candidate| {
-                    if !prefix.is_empty() {
-                        candidate.relative_path = format!("{prefix}{}", candidate.relative_path);
-                    }
-                    candidate
-                })
-                .collect());
+            return Ok(with_root_prefix(found, &prefix, ""));
+        }
+        // 引擎不一定在游戏根：有的整合包把 Emuera 放在子目录里，ERB/CSV/sav 仍在根层。
+        // 只在当前目录"长得像游戏根"时往下找；多目录的父目录/下载夹依旧不猜。
+        if has_layout_root(&current, def) {
+            let nested = probe_engine_in_subdirs(&current, def, &prefix)?;
+            if !nested.is_empty() {
+                return Ok(nested);
+            }
         }
         if depth == MAX_WRAPPER_DEPTH {
             break;
@@ -122,24 +124,187 @@ pub fn probe_candidates_of(
         let Some((name, child)) = single_wrapper_child(&current) else {
             break;
         };
-        prefix.push_str(&name);
-        prefix.push('/');
+        prefix.push(name);
         current = child;
     }
     Ok(Vec::new())
 }
 
-/// 根下有且只有一个子目录时返回它；`__MACOSX` 之类解压噪音不算目录。
+/// 给候选挂上两层前缀：`root_prefix` 是游戏根相对探测目录的路径，
+/// `extra` 是游戏根内 exe 所在子目录（空 = exe 就在游戏根）。
+fn with_root_prefix(
+    candidates: Vec<GameCandidate>,
+    root_prefix: &[String],
+    extra: &str,
+) -> Vec<GameCandidate> {
+    let root_rel = root_prefix.join("/");
+    let mut full_prefix = root_rel.clone();
+    if !extra.is_empty() {
+        if !full_prefix.is_empty() {
+            full_prefix.push('/');
+        }
+        full_prefix.push_str(extra);
+    }
+    candidates
+        .into_iter()
+        .map(|mut candidate| {
+            if !full_prefix.is_empty() {
+                candidate.relative_path = format!("{full_prefix}/{}", candidate.relative_path);
+            }
+            candidate.root_relative_path = root_rel.clone();
+            candidate
+        })
+        .collect()
+}
+
+/// 解压/仓库带来的噪音条目：不以目录身份参与包装目录判断，也不能被钻进去找 exe。
+fn is_noise_name(name: &str) -> bool {
+    if name.starts_with('.') {
+        return true;
+    }
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "__macosx"
+            | "thumbs.db"
+            | "desktop.ini"
+            | "system volume information"
+            | "$recycle.bin"
+            | "node_modules"
+            | "__pycache__"
+    )
+}
+
+/// 定义里声明的存档/内容根的第一段目录名（如 ERB / CSV / sav），小写。
+fn layout_first_segments(def: &GameDefinition) -> Vec<String> {
+    let mut out: Vec<String> = def
+        .layout
+        .save_roots
+        .iter()
+        .chain(def.layout.content_roots.iter())
+        .filter_map(|root| root.relative_path.split('/').next())
+        .map(|name| name.to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// 当前目录是否"像游戏根"：至少命中两个声明根目录，且其中至少一个是内容根。
+///
+/// 只认一个 `sav/` 不够——下载夹里可能恰好有个存档备份目录；宁可继续按包装目录下探。
+fn has_layout_root(root: &Path, def: &GameDefinition) -> bool {
+    let content: Vec<String> = def
+        .layout
+        .content_roots
+        .iter()
+        .filter_map(|root| root.relative_path.split('/').next())
+        .map(|name| name.to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let all = layout_first_segments(def);
+    if content.is_empty() || all.is_empty() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    let present: Vec<String> = entries
+        .flatten()
+        .filter(|entry| entry.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|entry| entry.file_name().to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let hits = all.iter().filter(|name| present.contains(name)).count();
+    hits >= 2 && content.iter().any(|name| present.contains(name))
+}
+
+/// 在"像游戏根"的目录下找引擎 exe（BFS，最多两层、最多访问固定数量目录）。
+/// 名字像引擎的目录优先：数据目录可能有大量子目录，不能挤掉真正的引擎目录。
+fn probe_engine_in_subdirs(
+    root: &Path,
+    def: &GameDefinition,
+    root_prefix: &[String],
+) -> Result<Vec<GameCandidate>, String> {
+    use std::collections::VecDeque;
+
+    let skip = layout_first_segments(def);
+    let engine_hint = def.executable.prefix.to_ascii_lowercase();
+    let mut out: Vec<GameCandidate> = Vec::new();
+    let mut visits = 0usize;
+    let mut queue: VecDeque<(PathBuf, String, usize)> =
+        VecDeque::from([(root.to_path_buf(), String::new(), 0usize)]);
+    while let Some((dir, rel, depth)) = queue.pop_front() {
+        if depth >= MAX_ENGINE_SUBDIR_DEPTH || visits >= MAX_ENGINE_SUBDIR_VISITS {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        let mut children: Vec<(String, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            if is_noise_name(&name) || skip.contains(&lower) {
+                continue;
+            }
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                children.push((name, entry.path()));
+            }
+        }
+        children.sort_by_key(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            let hint = if !engine_hint.is_empty() && lower.contains(&engine_hint) {
+                0
+            } else {
+                1
+            };
+            (hint, lower)
+        });
+        for (name, path) in children {
+            if visits >= MAX_ENGINE_SUBDIR_VISITS {
+                break;
+            }
+            visits += 1;
+            let child_rel = if rel.is_empty() {
+                name
+            } else {
+                format!("{rel}/{name}")
+            };
+            let found = probe_root(&path, def)?;
+            if !found.is_empty() {
+                for mut candidate in with_root_prefix(found, root_prefix, &child_rel) {
+                    candidate.id = ensure_unique_id(&out, candidate.id);
+                    out.push(candidate);
+                }
+            }
+            queue.push_back((path, child_rel, depth + 1));
+        }
+    }
+    Ok(out)
+}
+
+fn ensure_unique_id(existing: &[GameCandidate], id: String) -> String {
+    if !existing.iter().any(|candidate| candidate.id == id) {
+        return id;
+    }
+    let mut n = 2;
+    loop {
+        let next = format!("{id}-{n}");
+        if !existing.iter().any(|candidate| candidate.id == next) {
+            return next;
+        }
+        n += 1;
+    }
+}
+
+/// 根下有且只有一个子目录时返回它；解压噪音（`__MACOSX`、`.git` 等）不算目录。
 /// 符号链接/junction 不跟（`file_type` 不跟随），按"不是目录"忽略。
 fn single_wrapper_child(root: &Path) -> Option<(String, PathBuf)> {
     let entries = std::fs::read_dir(root).ok()?;
     let mut dirs: Vec<(String, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        if matches!(
-            name.as_str(),
-            "__MACOSX" | ".DS_Store" | "Thumbs.db" | "desktop.ini"
-        ) {
+        if is_noise_name(&name) {
             continue;
         }
         if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
@@ -195,6 +360,7 @@ fn probe_root(root: &Path, def: &GameDefinition) -> Result<Vec<GameCandidate>, S
             out.push(GameCandidate {
                 id: known.id.clone(),
                 relative_path: hit.clone(),
+                root_relative_path: String::new(),
                 arch: known.arch.clone(),
                 recommended: known.recommended,
             });
@@ -217,6 +383,7 @@ fn probe_root(root: &Path, def: &GameDefinition) -> Result<Vec<GameCandidate>, S
         out.push(GameCandidate {
             id: unique_id(&out, id_prefix, &slug_of(name)),
             relative_path: name.clone(),
+            root_relative_path: String::new(),
             arch: arch_of(name).map(str::to_string),
             recommended: false,
         });
@@ -234,6 +401,7 @@ fn probe_root(root: &Path, def: &GameDefinition) -> Result<Vec<GameCandidate>, S
         out.push(GameCandidate {
             id: unique_id(&out, id_prefix, &slug_of(name)),
             relative_path: name.clone(),
+            root_relative_path: String::new(),
             arch: Some(image.arch().to_string()),
             recommended: false,
         });
@@ -450,21 +618,24 @@ impl RuntimeDriver for EmueraDriver {
             })?;
         // 运行时预检的判据来自二进制本身，不来自文件名：改名引擎（`EraSQN.exe`）以前
         // 名字里没有 `emuera` 就整段跳过检查；换成 v24 这种 .NET Framework 引擎后，
-        // 按老口径又会把能跑的游戏误拦成"缺少 .NET 运行时"。两代运行时分别判。
+        // 按老口径又会把能跑的游戏误拦成"缺少 .NET 运行时"。三代运行时按 CLR 头与
+        // runtimeconfig 分流（判据在 platform::dotnet）；架构不兼容也在拉起前拦。
         if let Some(image) = pe::inspect(&program) {
-            if image.is_net_framework() && !crate::platform::dotnet::framework_present() {
-                return Err(PrepareError::new("缺少 .NET Framework 运行时")
-                    .detail("未找到 NDP\\v4\\Full（.NET Framework 4.6 及以上）")
-                    .code(ErrorCode::DotnetMissing));
+            if !image.runnable_on_host() {
+                return Err(PrepareError::new("程序不支持当前系统架构")
+                    .detail(format!(
+                        "{} 架构={}，本机={}",
+                        program.display(),
+                        image.arch(),
+                        crate::platform::pe::host_arch()
+                    ))
+                    .code(ErrorCode::PlatformUnsupported));
             }
-            if image.clr_version.is_none()
-                && pe::needs_core_runtime(&program)
-                && !crate::platform::dotnet::present()
-            {
-                return Err(PrepareError::new("缺少 .NET 运行时").detail(
-                    "未找到 dotnet/shared 下的 Microsoft.WindowsDesktop.App 或 Microsoft.NETCore.App",
-                )
-                .code(ErrorCode::DotnetMissing));
+            if let Some(missing) = crate::platform::dotnet::missing_runtime(&program, &image) {
+                let err = crate::engine::process::dotnet_missing_error(missing);
+                return Err(PrepareError::new(err.message)
+                    .detail(err.detail.unwrap_or_default())
+                    .code(ErrorCode::DotnetMissing));
             }
         }
         validate_argv(&ctx.executable_args)
@@ -608,5 +779,67 @@ mod tests {
         assert_eq!(picked.len(), 1, "{picked:?}");
         assert_eq!(picked[0].relative_path, "Emuera_skiaV18.0_x64.exe");
         let _ = std::fs::remove_dir_all(&direct);
+    }
+
+    /// 风险：克隆/解压目录里带着 `.git` 等隐藏目录，把唯一游戏包装目录判成"多目录"，探测为空。
+    #[test]
+    fn probe_ignores_noise_dirs_when_descending() {
+        let outer = temp_dir("noise");
+        let game = outer.join("eratw");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("Emuera_x64.exe"), b"MZ wrapper test").unwrap();
+        std::fs::create_dir_all(outer.join(".git")).unwrap();
+        std::fs::create_dir_all(outer.join(".vscode")).unwrap();
+        std::fs::create_dir_all(outer.join("__pycache__")).unwrap();
+
+        let def = definition::get("eratw").expect("内置定义");
+        let candidates = probe_candidates_of(outer.to_str().unwrap(), def).expect("探测必须成功");
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
+        assert_eq!(candidates[0].relative_path, "eratw/Emuera_x64.exe");
+        assert_eq!(candidates[0].root_relative_path, "eratw");
+        let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    /// 风险：整合包把引擎放在游戏根的子目录（ERB/CSV/sav 在根、`Emuera/Emuera.exe` 在下一层）时
+    /// 探测只看根层文件，玩家点中游戏根却报「未找到游戏程序」。
+    #[test]
+    fn probe_finds_engine_under_layout_game_root() {
+        let outer = temp_dir("layout-subdir");
+        let game = outer.join("wrapper").join("eratw");
+        std::fs::create_dir_all(game.join("ERB")).unwrap();
+        std::fs::create_dir_all(game.join("CSV")).unwrap();
+        std::fs::create_dir_all(game.join("sav")).unwrap();
+        std::fs::create_dir_all(game.join("Emuera")).unwrap();
+        std::fs::write(game.join("Emuera").join("Emuera_x64.exe"), b"MZ wrapped").unwrap();
+        let def = definition::get("eratw").expect("内置定义");
+
+        // 点中游戏根本身：root 保持游戏根，exe 路径带上子目录。
+        let picked = probe_candidates_of(game.to_str().unwrap(), def).expect("探测必须成功");
+        assert_eq!(picked.len(), 1, "{picked:?}");
+        assert_eq!(picked[0].relative_path, "Emuera/Emuera_x64.exe");
+        assert_eq!(picked[0].root_relative_path, "");
+
+        // 点中外层包装：root 指向包装里的游戏根，exe 仍带游戏根内的子目录。
+        let wrapped = probe_candidates_of(outer.to_str().unwrap(), def).expect("探测必须成功");
+        assert_eq!(wrapped.len(), 1, "{wrapped:?}");
+        assert_eq!(wrapped[0].relative_path, "wrapper/eratw/Emuera/Emuera_x64.exe");
+        assert_eq!(wrapped[0].root_relative_path, "wrapper/eratw");
+        let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    /// 风险：外层目录恰好有个 `sav` 备份目录时被当成游戏根，嵌套探测把子目录里的
+    /// exe 挂到外层根上（sav/ERB/CSV 全找错地方）。
+    #[test]
+    fn stray_save_dir_is_not_mistaken_for_game_root() {
+        let outer = temp_dir("stray-sav");
+        std::fs::create_dir_all(outer.join("sav")).unwrap();
+        let game = outer.join("eratw");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("Emuera_x64.exe"), b"MZ inner").unwrap();
+        let def = definition::get("eratw").expect("内置定义");
+
+        let candidates = probe_candidates_of(outer.to_str().unwrap(), def).expect("探测必须成功");
+        assert!(candidates.is_empty(), "{candidates:?}");
+        let _ = std::fs::remove_dir_all(&outer);
     }
 }

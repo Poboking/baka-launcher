@@ -50,3 +50,10 @@ export function lastSegment(path: string): string {
   const parts = path.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? path;
 }
+
+/** Windows 退出码：负的 32 位值按无符号十六进制显示（-1073741515 → 0xC0000135）。 */
+export function formatExitCode(code: number): string {
+  if (!Number.isFinite(code)) return '—';
+  if (code < 0) return `0x${(code >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
+  return String(code);
+}

@@ -272,34 +272,103 @@ fn prepare_and_spawn(
     // 要么是 CreateProcess 之后游戏自己初始化。分开计时，别再靠猜。
     let clock = Instant::now();
     let mut working = instance.clone();
-    // 持久化的窗口模式非法时，在任何 overlay 写操作（补字体 / 改窗口尺寸 / 补运行时）之前拦下，
-    // 避免先改了配置再报错；平台侧只认 hidden，其余值会静默退化成普通窗口。
-    validate_window_mode(&working.executable.window_mode)?;
+    // 持久化配置可能在磁盘上被误改/旧版本迁移留下脏值；启动路径只做保守归一，
+    // 不让一个拼写错误把整场游戏永远拦在启动前（写 API 仍走严格校验）。
+    if validate_window_mode(&working.executable.window_mode).is_err() {
+        eprintln!(
+            "[launcher] 启动窗口模式非法（{}），已按 auto 启动（instance={}）",
+            working.executable.window_mode, working.id
+        );
+        working.executable.window_mode = "auto".to_string();
+    }
+    if validate_argv(&working.executable.args).is_err() {
+        eprintln!(
+            "[launcher] 启动参数非法或超长，已忽略参数启动（instance={}）",
+            working.id
+        );
+        working.executable.args.clear();
+    }
+    let bad_env: Vec<String> = working
+        .executable
+        .env
+        .iter()
+        .filter(|(key, value)| validate_env(key, value).is_err())
+        .map(|(key, _)| key.clone())
+        .collect();
+    if !bad_env.is_empty() {
+        eprintln!(
+            "[launcher] 启动环境变量含非法项，已忽略：{}（instance={}）",
+            bad_env.join("、"),
+            working.id
+        );
+        for key in bad_env {
+            working.executable.env.remove(&key);
+        }
+    }
     let driver = super::runtime::driver_for(instance.runtime.as_ref())?;
     let uses_game_root_config = driver.uses_game_root_config();
-    // 记录里的启动程序不见了（被清理工具删掉、或旧版本装成了作者自带的壳）：
-    // 用内置引擎补位再启动，玩家只看到「启动」成功，不用去学什么叫运行时。
-    // 只写 overlay 这个写域，只读基座一个字都不动；换引擎后旧参数一并作废。
-    if working.isolation == "overlay" && uses_game_root_config {
+    // 记录里的启动程序不见了、路径被误改、变成非 PE 残尸，或自带引擎在当前机器上
+    // 起不来（旧 CLR2 缺 3.5 / 架构不兼容 / 框架依赖 .NET 缺运行时）：用内置引擎补位
+    // 再启动，玩家只看到「启动」成功。只写实例自己的 overlay / copy 写域，基座与源
+    // 目录一个字都不动；换引擎后旧参数一并作废。
+    let writable_game_root = matches!(working.isolation.as_str(), "overlay" | "copy");
+    if writable_game_root && uses_game_root_config {
         let root = working.game_root(&host.layout)?;
-        let recorded = super::paths::resolve_relative(&root, &working.executable.relative_path).ok();
-        if recorded.as_ref().map(|path| path.is_file()) != Some(true) {
-            let injected_rel = super::runtime_pack::inject_silent(&host.layout, &root)?;
+        let recorded = resolve_executable_in(&root, &working.executable.relative_path).ok();
+        let missing = recorded.is_none();
+        let unlaunchable = recorded
+            .as_deref()
+            .map(super::runtime_pack::exe_is_unlaunchable)
+            .unwrap_or(false);
+        let legacy_incompatible = recorded
+            .as_deref()
+            .map(super::runtime_pack::exe_needs_bundled_engine)
+            .unwrap_or(false);
+        if missing || unlaunchable || legacy_incompatible {
+            let mut injected_rel = if legacy_incompatible {
+                super::runtime_pack::inject_bundled_silent(&host.layout, &root)?
+            } else {
+                super::runtime_pack::inject_silent(&host.layout, &root)?
+            };
+            // probe 可能把根目录里名字像引擎、实际是 0 字节/文本残尸的文件报回来：
+            // 启动前再验一次 PE，仍不可加载就强制覆盖内置引擎。
+            let injected_ok = resolve_executable_in(&root, &injected_rel)
+                .ok()
+                .map(|path| {
+                    !super::runtime_pack::exe_is_unlaunchable(&path)
+                        && !super::runtime_pack::exe_needs_bundled_engine(&path)
+                })
+                .unwrap_or(false);
+            if !injected_ok {
+                injected_rel = super::runtime_pack::inject_bundled_silent(&host.layout, &root)?;
+            }
             working.executable.relative_path = injected_rel.clone();
             working.executable.args.clear();
             working.executable_trust = None;
-            // 补引擎只改了内存克隆；必须把新描述落盘，后台重算才能从磁盘解析到新 exe
-            // 并自动登记哈希（否则 worker 读旧缺失路径跳过，信任永不收敛）。
-            super::trust::persist_injected_executable(
+            // 补引擎只改了内存克隆；把新描述落盘能让后台重算收敛到新 exe。落盘失败
+            // 不拦启动：引擎已经在写域里，下次启动会再次幂等补位。
+            if let Err(err) = super::trust::persist_injected_executable(
                 host,
                 &working.id,
                 &injected_rel,
                 &working.executable.args,
-            )?;
-            eprintln!(
-                "[launcher] 启动程序缺失，已补内置引擎（instance={}）",
-                working.id
-            );
+            ) {
+                eprintln!(
+                    "[launcher] 补引擎后的可执行描述落盘失败（不拦启动）：instance={} err={} detail={:?}",
+                    working.id, err.message, err.detail
+                );
+            }
+            if legacy_incompatible {
+                eprintln!(
+                    "[launcher] 游戏自带引擎在当前机器上不可用（缺运行时或架构不兼容），已改用内置引擎（instance={} exe={}）",
+                    working.id, injected_rel
+                );
+            } else {
+                eprintln!(
+                    "[launcher] 启动程序缺失或不可用，已补内置引擎（instance={} exe={}）",
+                    working.id, injected_rel
+                );
+            }
         }
         // 字体兜底：配置指了一个本机没装的字体时，Emuera 不报错，只静默退回比例字体 ——
         // 表现是制表错位、字符画糊掉。换成本机确实装着的等宽字体，玩家什么都不用做。
@@ -361,15 +430,42 @@ fn prepare_and_spawn(
             issue.detail
         );
     }
-    let plan = driver.plan(&ctx).map_err(|err| {
-        // 驱动知道原因时用它给的稳定码（例如「机器上没有它要的运行库」），
-        // 不知道就还是「启动程序无效」—— 不让驱动凭空发明错误面。
-        let code = err.code.unwrap_or(ErrorCode::ExecutableInvalid);
-        LauncherErrorDto::new(code, err.message).detail(
-            err.detail
-                .unwrap_or_else(|| format!("runtime={} instance={}", driver.id(), ctx.instance_id)),
-        )
-    })?;
+    let plan = match driver.plan(&ctx) {
+        Ok(plan) => plan,
+        Err(err) => {
+            // 驱动知道原因时用它给的稳定码（例如「机器上没有它要的运行库」），
+            // 不知道就还是「启动程序无效」—— 不让驱动凭空发明错误面。
+            let code = err.code.unwrap_or(ErrorCode::ExecutableInvalid);
+            let plan_error = LauncherErrorDto::new(code, err.message).detail(
+                err.detail
+                    .unwrap_or_else(|| format!("runtime={} instance={}", driver.id(), ctx.instance_id)),
+            );
+            // 玩家误删了单个关键文件（如 EraUma 的 ere/main.js、某个 ERB 清单项）时，
+            // 驱动预检会先失败。仅对 overlay 实例、仅失败时跑一次定向漂移修复并重试；
+            // 修复没有产生变化就不重试，避免循环与无意义写盘。
+            if instance.isolation == "overlay" && instance.base_id.is_some() {
+                eprintln!(
+                    "[launcher] 启动预检失败，尝试自动修复 overlay 后重试：instance={} err={}",
+                    instance.id, plan_error.message
+                );
+                match super::rollback::repair_overlay_drift(host, &instance.id) {
+                    Ok(repaired)
+                        if repaired.updated_at != instance.updated_at
+                            || repaired.executable.relative_path
+                                != instance.executable.relative_path =>
+                    {
+                        return prepare_and_spawn(host, &repaired);
+                    }
+                    Ok(_) => {}
+                    Err(repair_err) => eprintln!(
+                        "[launcher] 自动修复 overlay 失败：instance={} err={} detail={:?}",
+                        instance.id, repair_err.message, repair_err.detail
+                    ),
+                }
+            }
+            return Err(plan_error);
+        }
+    };
     let at_plan = clock.elapsed();
     // 宿主形态的**唯一**分叉点：这里之外没有第二个 `if 平台` 或 `if 运行时`。
     // 形态读数进宿主日志：排"这台机器为什么起不来"第一眼看的就是它。
@@ -437,9 +533,55 @@ fn prepare_context(
 ///
 /// 挂起创建 + Job Object + resume 是平台事实，驱动不碰：驱动只描述"跑什么"。
 fn spawn(host: &LauncherHost, spec: &LaunchSpec, session_id: String) -> LauncherResult<Spawned> {
-    let mut command = Command::new(&spec.program);
+    let mut program = spec.program.clone();
+    let mut args = spec.args.clone();
+    let is_jar = program
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.eq_ignore_ascii_case("jar"))
+        .unwrap_or(false);
+    if is_jar {
+        // 第三方 jar 运行时：外部驱动给出的 program 是 jar 本体（参数模板里带 `-jar {entry}`），
+        // 直接 CreateProcess 一个 .jar 必然失败；这里统一交回 java.exe，并补齐 `-jar`。
+        let java = super::runtime::package::java_executable().ok_or_else(|| {
+            LauncherErrorDto::new(ErrorCode::RuntimeMissing, "缺少 Java 运行时").detail(format!(
+                "{}：未找到 JAVA_HOME/bin/java.exe 或 PATH 中的 java.exe",
+                spec.program.display()
+            ))
+        })?;
+        if !args.iter().any(|arg| arg == "-jar") {
+            if let Some(pos) = args
+                .iter()
+                .position(|arg| Path::new(arg) == spec.program.as_path())
+            {
+                args.insert(pos, "-jar".to_string());
+            } else {
+                args.insert(0, spec.program.to_string_lossy().into_owned());
+                args.insert(0, "-jar".to_string());
+            }
+        }
+        program = java;
+    } else if let Some(image) = crate::platform::pe::inspect(&program) {
+        // 所有 Process 形态共用的启动前闸：驱动忘了预检也不会把缺运行时的进程放出去。
+        if !image.runnable_on_host() {
+            return Err(LauncherErrorDto::new(
+                ErrorCode::PlatformUnsupported,
+                "程序不支持当前系统架构",
+            )
+            .detail(format!(
+                "{} 架构={}，本机={}",
+                program.display(),
+                image.arch(),
+                crate::platform::pe::host_arch()
+            )));
+        }
+        if let Some(missing) = crate::platform::dotnet::missing_runtime(&program, &image) {
+            return Err(dotnet_missing_error(missing));
+        }
+    }
+    let mut command = Command::new(&program);
     command
-        .args(&spec.args)
+        .args(&args)
         .current_dir(&spec.cwd)
         // 环境变量**只**留白名单 + 实例显式项（§13.1「环境变量泄露令牌」）
         .env_clear()
@@ -465,13 +607,76 @@ fn spawn(host: &LauncherHost, spec: &LaunchSpec, session_id: String) -> Launcher
     })
 }
 
+/// overlay 运行目录被整目录删除、或被删空关键内容根（ERB / CSV / game 等）时返回原因。
+///
+/// 只看目录存在性与是否为空，不扫整棵树，也不做哈希：启动路径不做全量校验。
+/// 只拿基座里确实存在的根做对照，可选目录（如 EraUma 的 res）缺失不误报。
+fn overlay_content_missing(layout: &paths::LauncherLayout, instance: &StoredInstance) -> Option<String> {
+    if instance.isolation != "overlay" {
+        return None;
+    }
+    let base_id = instance.base_id.as_deref()?;
+    let overlay = layout.overlay_dir(&instance.id).ok()?;
+    if !overlay.is_dir() {
+        return Some("overlay 目录缺失".to_string());
+    }
+    let base_files = layout.base_files_dir(&instance.game_id, base_id).ok()?;
+    for spec in &instance.content_roots {
+        let Some(rel) = store::root_spec_relative_path(spec) else {
+            continue;
+        };
+        let Ok(base_dir) = paths::resolve_relative(&base_files, &rel) else {
+            continue;
+        };
+        if !base_dir.is_dir() {
+            continue;
+        }
+        let Ok(dir) = paths::resolve_relative(&overlay, &rel) else {
+            return Some(format!("内容目录 {rel} 路径非法"));
+        };
+        let empty = std::fs::read_dir(&dir)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(true);
+        if !dir.is_dir() || empty {
+            return Some(format!("内容目录 {rel} 缺失"));
+        }
+    }
+    None
+}
+
 /// `start` 的同步实现（命令层用 `spawn_blocking` 包起来）。
+struct LaunchGuard<'a> {
+    host: &'a LauncherHost,
+    instance_id: String,
+}
+
+impl Drop for LaunchGuard<'_> {
+    fn drop(&mut self) {
+        self.host.finish_launch(&self.instance_id);
+    }
+}
+
 pub fn start_blocking(
     host: &Arc<LauncherHost>,
     instance_id: &str,
 ) -> LauncherResult<ProcessStatusDto> {
     platform_gate()?;
-    let instance = store::load_instance(&host.layout, instance_id)?;
+    // 双击 / 连点 / 两路命令并发：第一次启动还没走到 attach 时 running 表是空的，
+    // 必须用独立启动闸挡住第二次，否则会拉起两份游戏并让第二份覆盖运行表。
+    if !host.try_begin_launch(instance_id) {
+        return Err(busy_error(instance_id, "该实例正在启动中"));
+    }
+    let _launch_guard = LaunchGuard {
+        host: host.as_ref(),
+        instance_id: instance_id.to_string(),
+    };
+    let mut instance = store::load_instance(&host.layout, instance_id)?;
+    // 上次创建/复制被强杀留下的 incomplete 实例：玩家点「启动」就自动修，不要求
+    // 先去理解状态机或手动点修复。正在复制中的 preparing 仍然拒绝，避免和任务抢写。
+    if instance.state == "incomplete" && instance.isolation == "overlay" {
+        eprintln!("[launcher] 实例处于未完成状态，启动前自动修复：instance={instance_id}");
+        instance = super::rollback::repair_incomplete(host, instance_id, None)?;
+    }
     if instance.state != "ready" {
         return Err(LauncherErrorDto::new(
             ErrorCode::InstanceNotReady,
@@ -482,15 +687,39 @@ pub fn start_blocking(
     if host.running_map().contains_key(instance_id) {
         return Err(busy_error(instance_id, "本机已有该实例的运行进程"));
     }
-    if let Some(lock) = store::read_lock(&host.layout, instance_id)? {
-        if !store::lock_is_stale(&lock) {
-            return Err(busy_error(
-                instance_id,
-                &format!("另一个宿主进程正在运行它（pid={}）", lock.pid),
-            ));
+    let mut stale_lock = false;
+    match store::read_lock(&host.layout, instance_id) {
+        Ok(Some(lock)) => {
+            if !store::lock_is_stale(&lock) {
+                return Err(busy_error(
+                    instance_id,
+                    &format!("另一个宿主进程正在运行它（pid={}）", lock.pid),
+                ));
+            }
+            stale_lock = true;
         }
-        // 陈旧锁：pid 不存在 / 创建时间不符 ⇒ 上次异常退出，就地清理
-        let _ = std::fs::remove_file(host.layout.lock_file(instance_id)?);
+        Ok(None) => {}
+        Err(err) => {
+            // 运行锁被误改 / 写坏 / 变成目录时无法证明有活进程；当作陈旧锁清理，
+            // 否则玩家会永久卡在「已经在运行」。
+            eprintln!(
+                "[launcher] 运行锁不可读，按陈旧锁清理：instance={} err={} detail={:?}",
+                instance_id, err.message, err.detail
+            );
+            stale_lock = true;
+        }
+    }
+    if stale_lock {
+        // 陈旧锁：pid 不存在 / 创建时间不符 / 文件损坏 ⇒ 上次异常退出，就地清理。
+        let path = host.layout.lock_file(instance_id)?;
+        crate::platform::fs::remove_path_force(&path)
+            .map_err(|err| io_failure("清理陈旧运行锁", &path, &err))?;
+    }
+    // overlay 目录被玩家误删、或被删空关键内容目录：在启动前从只读基座重建/恢复，
+    // 而不是补一个只有引擎没有剧本的空壳后让游戏自己报错。
+    if let Some(reason) = overlay_content_missing(&host.layout, &instance) {
+        eprintln!("[launcher] 实例运行目录异常（{reason}），启动前自动修复：instance={instance_id}");
+        instance = super::rollback::repair_overlay_drift(host, instance_id)?;
     }
 
     let mut starting = ProcessStatusDto::idle(instance_id);
@@ -866,14 +1095,33 @@ pub fn describe_exit_code(code: Option<i64>) -> String {
     let as_u32 = code as u32;
     match as_u32 {
         0xC000_0005 => "进程因访问冲突（0xC0000005）退出".to_string(),
+        0xC000_007B => "进程因程序架构不兼容或依赖损坏（0xC000007B）退出".to_string(),
         0xC000_0135 => "进程因找不到依赖库（0xC0000135）退出".to_string(),
         0xC000_013A => "进程因入口点缺失（0xC000013A）退出".to_string(),
         0xC000_0142 => "进程因未处理的异常（0xC0000142）退出".to_string(),
         0xC000_0409 => "进程因快速失败（0xC0000409）退出".to_string(),
         0xC000_001D => "进程因非法指令（0xC000001D）退出".to_string(),
+        0xE043_4352 => "进程因 .NET 异常退出（0xE0434352）退出".to_string(),
         _ if code == 0 => "进程正常退出".to_string(),
         _ => format!("进程异常退出，退出码 {code}（0x{as_u32:08X}）"),
     }
+}
+
+/// 缺 .NET 的统一错误面（`games::era` 与 `engine::process` 共用，保证 UI 识别同一种 message）。
+pub fn dotnet_missing_error(missing: crate::platform::dotnet::MissingRuntime) -> LauncherErrorDto {
+    use crate::platform::dotnet::MissingRuntime;
+    let (message, detail) = match missing {
+        MissingRuntime::Framework35 => (
+            "缺少 .NET Framework 3.5",
+            "未启用 Windows 功能 .NET Framework 3.5（NDP\\v3.5\\Install）".to_string(),
+        ),
+        MissingRuntime::Framework4 => (
+            "缺少 .NET Framework 运行时",
+            "未找到 NDP\\v4\\Full（.NET Framework 4.x）".to_string(),
+        ),
+        MissingRuntime::Core(detail) => ("缺少 .NET 运行时", detail),
+    };
+    LauncherErrorDto::new(ErrorCode::DotnetMissing, message).detail(detail)
 }
 
 /* ------------------------------- 停止 / 查询 ------------------------------- */

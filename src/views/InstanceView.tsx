@@ -21,7 +21,7 @@ import TaskBar, { percentOf } from '../components/TaskBar';
 import { copy, exitReasonText, f, stateText, taskLine } from '../copy';
 import { detailCopy, isolationText, overlayModeText } from '../copy/detail';
 import { launch } from '../effects/sakuga';
-import { formatBytes, formatDate, shortHash } from '../lib/format';
+import { formatBytes, formatDate, formatExitCode, shortHash } from '../lib/format';
 import { toneOf } from '../lib/tone';
 import { usePlatformCaps } from '../lib/caps';
 import { notify } from '../store/notice';
@@ -635,6 +635,11 @@ export default function InstanceView({
                 <li>{detailCopy.incompleteHint}</li>
               </ul>
             )}
+            {status?.state === 'crashed' && status.lastError && (
+              <ul className="warns">
+                <li>{status.lastError.message}</li>
+              </ul>
+            )}
 
             {warnings.length > 0 && (
               <ul className="warns">
@@ -673,7 +678,9 @@ export default function InstanceView({
                   <span className="tile-hint">
                     {formatDate(item.lastExit.endedAt)}
                     {item.lastExit.exitCode !== null && item.lastExit.exitCode !== 0
-                      ? ` · ${f(detailCopy.exitCode, { code: item.lastExit.exitCode })}`
+                      ? ` · ${f(detailCopy.exitCode, {
+                          code: formatExitCode(item.lastExit.exitCode),
+                        })}`
                       : ''}
                   </span>
                 )}
@@ -1130,7 +1137,14 @@ export default function InstanceView({
           </div>
         )}
 
-        {tab === 'content' && <ContentPanel instanceId={instanceId} revision={revision} running={running} />}
+        {tab === 'content' && (
+          <ContentPanel
+            instanceId={instanceId}
+            revision={revision}
+            running={running}
+            onOpenLibrary={onBack}
+          />
+        )}
         {tab === 'saves' && (
           <SavesPanel
             instanceId={instanceId}

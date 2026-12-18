@@ -238,6 +238,8 @@ pub fn uninstall(
         }
         let (removed, notes) =
             withdraw_files(&layout, &instance, pack_id, &ownership, only.as_ref())?;
+        // 清单就在包目录里，必须在删除目录前读取，否则 saveImpact 永远是 null。
+        let manifest = load_manifest(&layout, instance_id, pack_id).ok().flatten();
         let pack_dir = layout.pack_dir(instance_id, pack_id)?;
         if pack_dir.exists() {
             std::fs::remove_dir_all(&pack_dir)
@@ -248,7 +250,6 @@ pub fn uninstall(
             std::fs::remove_dir_all(&backups)
                 .map_err(|e| io_failure("清理内容包备份", &backups, &e))?;
         }
-        let manifest = load_manifest(&layout, instance_id, pack_id).ok().flatten();
         // 锁是唯一真相：包撤了，锁里还留着它，下次解析就会拿一条幽灵记录做冲突判定。
         drop_lock_entry(&layout, instance_id, pack_id)?;
         host.emit_instance_change("updated", instance_id);

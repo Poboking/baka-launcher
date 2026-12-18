@@ -89,6 +89,16 @@ const GITHUB_GAMES: &[(&str, &str, &str)] = &[
 ///       老缓存没有 `sources`/`gameId` 由 `default` 兜住，版本变化只触发一次重拉。
 /// v11 = 内置在线 EraUma 3.304 条目（MEGA 游戏包 + 资源包，`gameId = erauma`）。
 const CATALOG_REVISION: u32 = 11;
+/// 远端快照信封版本（与缓存信封 `CACHE_SCHEMA_VERSION`、清单内容 `CATALOG_REVISION` 正交）。
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
+const REMOTE_SOURCES: [&str; 2] = [
+    "https://eratw-android.asia/updates/catalog/latest.json",
+    "https://eratw-android.asia/updates/catalog/catalog.v1.json",
+];
+const MAX_POINTER_BYTES: usize = 64 * 1024;
+pub const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
+const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+const BUNDLED_CATALOG: &str = include_str!("../../data/catalog-seed.v1.json");
 
 /// 条目的健康标签。目前只有一种：**已失效**——下载地址已经不存在（上游删包、仓库改名、
 /// 作者清空 Release）。它不进清单正文，由 `catalog/dead.json` 台账叠加（见 [`mark_dead`]），
@@ -195,6 +205,55 @@ pub struct CatalogPageDto {
     pub revision: u32,
 }
 
+/// 返回给前端的视图：在清单正文外带来源与新鲜度，避免和正文里的上游 `source` 冲突。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogViewDto {
+    #[serde(flatten)]
+    pub page: CatalogPageDto,
+    /// bundled / cache / remote
+    pub origin: String,
+    pub stale: bool,
+}
+
+/// 远端不可变快照与本地内置种子的统一信封。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogSnapshotFile {
+    schema_version: u32,
+    #[serde(flatten)]
+    page: CatalogPageDto,
+}
+
+/// 远端 `latest.json` 指针。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPointer {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub revision: Option<u32>,
+    #[serde(default)]
+    pub generated_at: Option<String>,
+    pub path: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub bytes: Option<u64>,
+    #[serde(default)]
+    pub content_hash: Option<String>,
+}
+
+/// 生成器产物：一份不可变快照 + 指向它的指针。
+#[derive(Debug, Clone)]
+pub struct BuiltSnapshot {
+    pub snapshot_rel_path: String,
+    pub snapshot_bytes: Vec<u8>,
+    pub pointer: CatalogPointer,
+    pub pointer_bytes: Vec<u8>,
+    pub content_hash: String,
+    pub revision: u32,
+    pub entry_count: usize,
+}
+
 /// 只看东方向页面的测试入口；生产路径按世界观分页各跑一次 `parse_series`。
 #[cfg(test)]
 pub fn parse(html: &str) -> Result<CatalogPageDto, String> {
@@ -275,6 +334,9 @@ fn apply_ledger(
 struct CatalogCacheFile {
     schema_version: u32,
     cached_at: u64,
+    /// 最近写入缓存的远端快照 sha256；用于指针比对，命中则跳过快照下载。
+    #[serde(default)]
+    snapshot_sha256: Option<String>,
     page: CatalogPageDto,
 }
 
@@ -285,6 +347,12 @@ struct CachedCatalog {
     cached_at: u64,
 }
 
+#[derive(Debug, Clone)]
+struct CachedEntry {
+    cached: CachedCatalog,
+    snapshot_sha256: Option<String>,
+}
+
 /// 兼容两种落盘形状：新信封 / 旧裸清单。untagged 按字段有无区分，旧文件无需迁移写回。
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -293,29 +361,50 @@ enum CacheFile {
     Legacy(CatalogPageDto),
 }
 
-fn read_cache(layout: &LauncherLayout) -> Option<CachedCatalog> {
+fn read_cache_entry(layout: &LauncherLayout) -> Option<CachedEntry> {
     let raw = std::fs::read(cache_path(layout)).ok()?;
     let file: CacheFile = serde_json::from_slice(&raw).ok()?;
-    let cached = match file {
-        CacheFile::Current(envelope) => CachedCatalog {
-            page: envelope.page,
-            cached_at: envelope.cached_at,
+    let entry = match file {
+        CacheFile::Current(envelope) => CachedEntry {
+            cached: CachedCatalog {
+                page: envelope.page,
+                cached_at: envelope.cached_at,
+            },
+            snapshot_sha256: envelope.snapshot_sha256,
         },
         // 旧缓存无版本号/写入时间：按迁移规则视为时间 0（过期但可用），不丢弃正文。
-        CacheFile::Legacy(page) => CachedCatalog { page, cached_at: 0 },
+        CacheFile::Legacy(page) => CachedEntry {
+            cached: CachedCatalog { page, cached_at: 0 },
+            snapshot_sha256: None,
+        },
     };
     // 清单内容来源 revision 太旧（加了新来源）仍按无缓存处理，强制当场更新一次；
     // 这与持久化信封版本是两回事，不影响旧缓存正文的迁移保留。
-    (cached.page.revision >= CATALOG_REVISION).then_some(cached)
+    (entry.cached.page.revision >= CATALOG_REVISION).then_some(entry)
 }
 
+#[cfg(test)]
+fn read_cache(layout: &LauncherLayout) -> Option<CachedCatalog> {
+    read_cache_entry(layout).map(|entry| entry.cached)
+}
+
+#[cfg(test)]
 fn write_cache(layout: &LauncherLayout, page: &CatalogPageDto) -> LauncherResult<()> {
+    write_cache_with_snapshot(layout, page, None)
+}
+
+fn write_cache_with_snapshot(
+    layout: &LauncherLayout,
+    page: &CatalogPageDto,
+    snapshot_sha256: Option<String>,
+) -> LauncherResult<()> {
     let path = cache_path(layout);
     let dir = path.parent().ok_or_else(|| fail("catalog 缓存路径无效"))?;
     std::fs::create_dir_all(dir).map_err(|e| fail(format!("创建 catalog 目录失败：{e}")))?;
     let envelope = CatalogCacheFile {
         schema_version: CACHE_SCHEMA_VERSION,
         cached_at: super::unix_ms() as u64,
+        snapshot_sha256: snapshot_sha256.map(|sha| sha.to_ascii_lowercase()),
         page: page.clone(),
     };
     let bytes = serde_json::to_vec_pretty(&envelope)
@@ -351,10 +440,13 @@ enum LoadPlan {
     Fresh,
     /// 缓存过期但可用：先返回旧列表，后台静默刷新。
     Stale,
-    /// 无可用缓存，或显式 force：前台刷新（force 跳过 TTL）。
+    /// 无缓存但有内置种子：先返回种子，后台静默刷新。
+    Seed,
+    /// 无可用缓存/种子，或显式 force：前台刷新（force 跳过 TTL）。
     Foreground,
 }
 
+#[cfg(test)]
 fn plan_for(cached: Option<&CachedCatalog>, force: bool, now_ms: u128) -> LoadPlan {
     if force {
         return LoadPlan::Foreground;
@@ -364,6 +456,208 @@ fn plan_for(cached: Option<&CachedCatalog>, force: bool, now_ms: u128) -> LoadPl
         Some(_) => LoadPlan::Stale,
         None => LoadPlan::Foreground,
     }
+}
+
+fn plan_for_with_seed(
+    cached: Option<&CachedCatalog>,
+    force: bool,
+    now_ms: u128,
+    has_seed: bool,
+) -> LoadPlan {
+    if force {
+        return LoadPlan::Foreground;
+    }
+    match cached {
+        Some(cached) if cache_is_fresh(cached.cached_at, now_ms) => LoadPlan::Fresh,
+        Some(_) => LoadPlan::Stale,
+        None if has_seed => LoadPlan::Seed,
+        None => LoadPlan::Foreground,
+    }
+}
+
+fn schema_error(detail: impl Into<String>) -> LauncherErrorDto {
+    LauncherErrorDto::new(ErrorCode::SchemaUnsupported, "游戏清单版本不支持").detail(detail)
+}
+
+fn valid_snapshot_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > 160 || path.starts_with('/') || path.contains('\\') {
+        return false;
+    }
+    if !path.starts_with("v1/snapshots/") || !path.ends_with(".json") {
+        return false;
+    }
+    path.split('/').all(|seg| {
+        !seg.is_empty()
+            && seg != "."
+            && seg != ".."
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    })
+}
+
+fn validate_snapshot_page(page: &CatalogPageDto) -> LauncherResult<()> {
+    if page.revision < CATALOG_REVISION {
+        return Err(schema_error(format!(
+            "revision={} expected>={CATALOG_REVISION}",
+            page.revision
+        )));
+    }
+    if page.fetched_at.trim().is_empty() {
+        return Err(fail("游戏清单缺少 fetchedAt"));
+    }
+    if page.entries.is_empty() {
+        return Err(fail("游戏清单没有可用条目"));
+    }
+    let mut seen = std::collections::HashSet::with_capacity(page.entries.len());
+    for entry in &page.entries {
+        if entry.id.trim().is_empty() || entry.name.trim().is_empty() {
+            return Err(fail("游戏清单存在缺少 id/name 的条目"));
+        }
+        if !seen.insert(entry.id.as_str()) {
+            return Err(fail(format!("游戏清单存在重复 id：{}", entry.id)));
+        }
+    }
+    Ok(())
+}
+
+fn parse_snapshot_bytes(bytes: &[u8]) -> LauncherResult<CatalogPageDto> {
+    if bytes.len() > MAX_CATALOG_BYTES {
+        return Err(fail("游戏清单体积超过上限"));
+    }
+    let file: CatalogSnapshotFile = serde_json::from_slice(bytes)
+        .map_err(|err| fail("游戏清单无法解析").detail(err.to_string()))?;
+    if file.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        return Err(schema_error(format!(
+            "schemaVersion={} expected={SNAPSHOT_SCHEMA_VERSION}",
+            file.schema_version
+        )));
+    }
+    validate_snapshot_page(&file.page)?;
+    Ok(file.page)
+}
+
+/// 内置种子只解析一次；坏种子不能把界面打成错误，调用方会降级到前台刷新。
+pub fn bundled_catalog() -> LauncherResult<CatalogPageDto> {
+    static BUNDLED: std::sync::OnceLock<Result<CatalogPageDto, String>> =
+        std::sync::OnceLock::new();
+    let parsed = BUNDLED.get_or_init(|| {
+        parse_snapshot_bytes(BUNDLED_CATALOG.as_bytes())
+            .map_err(|err| format!("{}：{:?}", err.message, err.detail))
+    });
+    parsed
+        .clone()
+        .map_err(|detail| fail("内置游戏清单无法解析").detail(detail))
+}
+
+/// 内容指纹：只覆盖 revision 与按 id 排序后的条目，不受抓取时间/条目顺序影响。
+pub fn content_hash(page: &CatalogPageDto) -> String {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct HashDoc<'a> {
+        revision: u32,
+        entries: &'a [CatalogEntryDto],
+    }
+    let mut entries = page.entries.clone();
+    entries.sort_by(|left, right| left.id.cmp(&right.id));
+    let doc = HashDoc {
+        revision: page.revision,
+        entries: &entries,
+    };
+    let bytes = serde_json::to_vec(&doc).unwrap_or_default();
+    crate::engine::trust::sha256_bytes(&bytes)
+}
+
+/// 生成器：把抓取结果规范成稳定快照字节和 `latest.json` 指针。
+pub fn build_snapshot(
+    mut page: CatalogPageDto,
+    stamp: &str,
+) -> LauncherResult<BuiltSnapshot> {
+    page.entries
+        .sort_by(|left, right| left.id.cmp(&right.id));
+    validate_snapshot_page(&page)?;
+    let safe_stamp: String = stamp
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+        .collect();
+    if safe_stamp.is_empty() {
+        return Err(fail("快照时间戳为空或不合法"));
+    }
+    let content_hash = content_hash(&page);
+    let revision = page.revision;
+    let entry_count = page.entries.len();
+    let fetched_at = page.fetched_at.clone();
+    let snapshot_file = CatalogSnapshotFile {
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        page,
+    };
+    let mut snapshot_bytes = serde_json::to_vec(&snapshot_file)
+        .map_err(|err| fail("序列化游戏清单失败").detail(err.to_string()))?;
+    snapshot_bytes.push(b'\n');
+    let sha256 = crate::engine::trust::sha256_bytes(&snapshot_bytes);
+    let short = &sha256[..12];
+    let snapshot_rel_path = format!("v1/snapshots/{safe_stamp}-{short}.json");
+    let pointer = CatalogPointer {
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        revision: Some(revision),
+        generated_at: Some(fetched_at),
+        path: snapshot_rel_path.clone(),
+        sha256: sha256.clone(),
+        bytes: Some(snapshot_bytes.len() as u64),
+        content_hash: Some(content_hash.clone()),
+    };
+    let mut pointer_bytes = serde_json::to_vec_pretty(&pointer)
+        .map_err(|err| fail("序列化清单指针失败").detail(err.to_string()))?;
+    pointer_bytes.push(b'\n');
+    Ok(BuiltSnapshot {
+        snapshot_rel_path,
+        snapshot_bytes,
+        pointer,
+        pointer_bytes,
+        content_hash,
+        revision,
+        entry_count,
+    })
+}
+
+fn parse_pointer(bytes: &[u8]) -> Result<CatalogPointer, String> {
+    if bytes.len() > MAX_POINTER_BYTES {
+        return Err("latest.json 体积异常".to_string());
+    }
+    let pointer: CatalogPointer =
+        serde_json::from_slice(bytes).map_err(|err| format!("latest.json 无效：{err}"))?;
+    if pointer.schema_version != SNAPSHOT_SCHEMA_VERSION {
+        return Err(format!(
+            "latest.json schemaVersion={} 不受支持",
+            pointer.schema_version
+        ));
+    }
+    if let Some(revision) = pointer.revision {
+        if revision < CATALOG_REVISION {
+            return Err(format!(
+                "latest.json revision={revision} 过旧（需要>={CATALOG_REVISION}）"
+            ));
+        }
+    }
+    if !valid_snapshot_path(&pointer.path) {
+        return Err(format!("latest.json 快照路径不合法：{}", pointer.path));
+    }
+    let sha = pointer.sha256.trim();
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("latest.json sha256 不合法".to_string());
+    }
+    if let Some(expected) = pointer.bytes {
+        if expected > MAX_CATALOG_BYTES as u64 {
+            return Err(format!("latest.json bytes={expected} 超过上限"));
+        }
+    }
+    if let Some(hash) = pointer.content_hash.as_deref() {
+        let hash = hash.trim();
+        if hash.len() != 64 || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err("latest.json contentHash 不合法".to_string());
+        }
+    }
+    Ok(pointer)
 }
 
 fn text_of(node: scraper::ElementRef<'_>, selector: &Selector) -> Option<String> {
@@ -1114,37 +1408,91 @@ fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
     })
 }
 
+struct RefreshSnapshot {
+    page: CatalogPageDto,
+    origin: &'static str,
+}
+
+enum SnapshotSourceOutcome {
+    Updated {
+        page: CatalogPageDto,
+        snapshot_sha: String,
+    },
+    Unchanged {
+        snapshot_sha: String,
+    },
+}
+
+enum RefreshOutcome {
+    Updated {
+        page: CatalogPageDto,
+        snapshot_sha: String,
+    },
+    Unchanged {
+        snapshot_sha: String,
+    },
+}
+
 /// 操作面（安装 / 重试 / 更新检查）用的清单读取：
 /// - `force`：跳过缓存前台联网刷新；
-/// - 否则有任何可用缓存就直接返回（**不**做 TTL 后台刷新——安装解析不该被后台网络打断）；
-/// - 无缓存才前台抓取（首次冷启动必须有清单才能安装）。
+/// - 否则有可用缓存就直接返回（**不**做 TTL 后台刷新——安装解析不该被后台网络打断）；
+/// - 无缓存先回退内置种子，仍没有才前台抓取。
 pub async fn page(layout: &LauncherLayout, force: bool) -> LauncherResult<CatalogPageDto> {
     let page = page_unwrapped(layout, force).await?;
     Ok(decorate(layout, page))
 }
 
 async fn page_unwrapped(layout: &LauncherLayout, force: bool) -> LauncherResult<CatalogPageDto> {
-    let cached = read_cache(layout);
     if !force {
-        if let Some(cached) = cached {
-            return Ok(cached.page);
+        if let Some(entry) = read_cache_entry(layout) {
+            return Ok(entry.cached.page);
+        }
+        if let Ok(seed) = bundled_catalog() {
+            return Ok(seed);
         }
     }
-    foreground_refresh(layout).await
+    Ok(foreground_refresh(layout).await?.page)
 }
 
-/// 前台抓取并落盘：force 跳过 TTL、首次无缓存、UI 冷启动 miss 都走这里。
-async fn foreground_refresh(layout: &LauncherLayout) -> LauncherResult<CatalogPageDto> {
-    let page = fetch_remote().await?;
-    write_cache(layout, &page)?;
-    Ok(page)
+/// 前台抓取并落盘：force 跳过 TTL、无缓存且种子不可用时走这里。
+async fn foreground_refresh(layout: &LauncherLayout) -> LauncherResult<RefreshSnapshot> {
+    let known_sha = read_cache_entry(layout).and_then(|entry| entry.snapshot_sha256);
+    match fetch_remote_snapshot(known_sha.as_deref()).await? {
+        RefreshOutcome::Updated {
+            page,
+            snapshot_sha,
+        } => {
+            write_cache_with_snapshot(layout, &page, Some(snapshot_sha))?;
+            Ok(RefreshSnapshot {
+                page,
+                origin: "remote",
+            })
+        }
+        RefreshOutcome::Unchanged { snapshot_sha } => {
+            let entry = read_cache_entry(layout).ok_or_else(|| fail("本地游戏清单缓存不存在"))?;
+            write_cache_with_snapshot(layout, &entry.cached.page, Some(snapshot_sha))?;
+            Ok(RefreshSnapshot {
+                page: entry.cached.page,
+                origin: "cache",
+            })
+        }
+    }
 }
 
-/// 玩家打开清单界面的入口：TTL + stale-while-revalidate。
+fn catalog_view(page: CatalogPageDto, origin: &str, stale: bool) -> CatalogViewDto {
+    CatalogViewDto {
+        page,
+        origin: origin.to_string(),
+        stale,
+    }
+}
+
+/// 玩家打开清单界面的入口：TTL + stale-while-revalidate + 内置种子兜底。
 ///
 /// - 缓存新鲜：立即返回，零网络；
 /// - 缓存过期：立即返回旧数据，同时后台并发刷新，成功后静默替换缓存并发 `baka:catalog`；
-/// - 无缓存或 `force`：前台刷新（force 跳过 TTL，玩家明确要最新）。
+/// - 无缓存但种子可用：立即返回内置种子并后台刷新；
+/// - 无缓存且种子不可用，或 `force`：前台刷新（force 跳过 TTL，玩家明确要最新）。
 ///
 /// `in_flight` 去重：同一时刻只允许一个后台刷新，避免反复打开界面并发打远端。
 pub async fn load_for_ui(
@@ -1152,9 +1500,13 @@ pub async fn load_for_ui(
     force: bool,
     emit: Option<EmitFn>,
     in_flight: Arc<AtomicBool>,
-) -> LauncherResult<CatalogPageDto> {
-    let page = load_for_ui_unwrapped(layout, force, emit, in_flight).await?;
-    Ok(decorate(layout, page))
+) -> LauncherResult<CatalogViewDto> {
+    let view = load_for_ui_unwrapped(layout, force, emit, in_flight).await?;
+    Ok(CatalogViewDto {
+        page: decorate(layout, view.page),
+        origin: view.origin,
+        stale: view.stale,
+    })
 }
 
 async fn load_for_ui_unwrapped(
@@ -1162,26 +1514,46 @@ async fn load_for_ui_unwrapped(
     force: bool,
     emit: Option<EmitFn>,
     in_flight: Arc<AtomicBool>,
-) -> LauncherResult<CatalogPageDto> {
-    let cached = read_cache(layout);
+) -> LauncherResult<CatalogViewDto> {
+    let cached = read_cache_entry(layout);
     let now_ms = super::unix_ms();
-    match plan_for(cached.as_ref(), force, now_ms) {
+    let seed = bundled_catalog().ok();
+    let plan = plan_for_with_seed(
+        cached.as_ref().map(|entry| &entry.cached),
+        force,
+        now_ms,
+        seed.is_some(),
+    );
+    match plan {
         LoadPlan::Fresh => {
             // 决策与缓存读取一致：Fresh 必有缓存；理论不可达，兜底走前台而不是 panic。
-            let Some(cached) = cached else {
-                return foreground_refresh(layout).await;
+            let Some(entry) = cached else {
+                let refreshed = foreground_refresh(layout).await?;
+                return Ok(catalog_view(refreshed.page, refreshed.origin, false));
             };
-            Ok(cached.page)
+            Ok(catalog_view(entry.cached.page, "cache", false))
         }
         LoadPlan::Stale => {
-            let Some(cached) = cached else {
-                return foreground_refresh(layout).await;
+            let Some(entry) = cached else {
+                let refreshed = foreground_refresh(layout).await?;
+                return Ok(catalog_view(refreshed.page, refreshed.origin, false));
             };
-            let stale = cached.page.clone();
+            let stale = entry.cached.page.clone();
             spawn_background_refresh(layout.clone(), emit, in_flight);
-            Ok(stale)
+            Ok(catalog_view(stale, "cache", true))
         }
-        LoadPlan::Foreground => foreground_refresh(layout).await,
+        LoadPlan::Seed => {
+            let Some(seed_page) = seed else {
+                let refreshed = foreground_refresh(layout).await?;
+                return Ok(catalog_view(refreshed.page, refreshed.origin, false));
+            };
+            spawn_background_refresh(layout.clone(), emit, in_flight);
+            Ok(catalog_view(seed_page, "bundled", true))
+        }
+        LoadPlan::Foreground => {
+            let refreshed = foreground_refresh(layout).await?;
+            Ok(catalog_view(refreshed.page, refreshed.origin, false))
+        }
     }
 }
 
@@ -1197,8 +1569,122 @@ pub(crate) fn client() -> LauncherResult<reqwest::Client> {
         .map_err(|e| fail(format!("创建 HTTP 客户端失败：{e}")))
 }
 
-/// 实际联网抓取并合并清单（不读缓存、不写缓存）；落盘由调用方负责。
-async fn fetch_remote() -> LauncherResult<CatalogPageDto> {
+/// 快照读取专用客户端：连接 4 秒、总超时 10 秒，别让指针/快照请求拖住界面。
+fn snapshot_client() -> LauncherResult<reqwest::Client> {
+    #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代。
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
+        .connect_timeout(std::time::Duration::from_secs(4))
+        .timeout(FETCH_TIMEOUT)
+        .build()
+        .map_err(|e| fail(format!("创建 HTTP 客户端失败：{e}")))
+}
+
+fn known_snapshot_sha(known_sha: Option<&str>) -> Option<String> {
+    known_sha
+        .map(|sha| sha.trim().to_ascii_lowercase())
+        .filter(|sha| sha.len() == 64 && sha.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+async fn fetch_snapshot_from_source(
+    client: &reqwest::Client,
+    source_url: &str,
+    known_sha: Option<&str>,
+) -> Result<SnapshotSourceOutcome, String> {
+    let bytes = read_bounded_bytes(client, source_url, MAX_CATALOG_BYTES, Some(FETCH_TIMEOUT))
+        .await
+        .map_err(|err| err.to_string())?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|err| format!("JSON 无效：{err}"))?;
+    let is_pointer = value.get("path").is_some() || value.get("sha256").is_some();
+    if !is_pointer {
+        let page = parse_snapshot_bytes(&bytes)
+            .map_err(|err| format!("{}（{:?}）", err.message, err.detail))?;
+        let snapshot_sha = crate::engine::trust::sha256_bytes(&bytes);
+        if known_snapshot_sha(known_sha).as_deref() == Some(snapshot_sha.as_str()) {
+            return Ok(SnapshotSourceOutcome::Unchanged { snapshot_sha });
+        }
+        return Ok(SnapshotSourceOutcome::Updated {
+            page,
+            snapshot_sha,
+        });
+    }
+
+    let pointer = parse_pointer(&bytes)?;
+    let pointer_sha = pointer.sha256.trim().to_ascii_lowercase();
+    if known_snapshot_sha(known_sha).as_deref() == Some(pointer_sha.as_str()) {
+        return Ok(SnapshotSourceOutcome::Unchanged {
+            snapshot_sha: pointer_sha,
+        });
+    }
+    let base = source_url
+        .rsplit_once('/')
+        .map(|(base, _)| base)
+        .ok_or_else(|| "latest.json 地址没有目录前缀".to_string())?;
+    let snapshot_url = format!("{base}/{}", pointer.path);
+    let snapshot = read_bounded_bytes(client, &snapshot_url, MAX_CATALOG_BYTES, Some(FETCH_TIMEOUT))
+        .await
+        .map_err(|err| format!("快照读取失败：{err}"))?;
+    if let Some(expected) = pointer.bytes {
+        if expected != snapshot.len() as u64 {
+            return Err(format!(
+                "快照字节数不符：期望 {expected} 实际 {}",
+                snapshot.len()
+            ));
+        }
+    }
+    let actual = crate::engine::trust::sha256_bytes(&snapshot);
+    if !actual.eq_ignore_ascii_case(&pointer_sha) {
+        return Err(format!(
+            "快照 sha256 不符：期望 {} 实际 {actual}",
+            pointer.sha256
+        ));
+    }
+    let page = parse_snapshot_bytes(&snapshot)
+        .map_err(|err| format!("{}（{:?}）", err.message, err.detail))?;
+    if let Some(expected) = pointer.revision {
+        if expected != page.revision {
+            return Err(format!(
+                "快照 revision 与指针不符：指针 {expected} 快照 {}",
+                page.revision
+            ));
+        }
+    }
+    Ok(SnapshotSourceOutcome::Updated {
+        page,
+        snapshot_sha: pointer_sha,
+    })
+}
+
+async fn fetch_remote_snapshot(known_sha: Option<&str>) -> LauncherResult<RefreshOutcome> {
+    let client = snapshot_client()?;
+    let mut failures = Vec::new();
+    for source in REMOTE_SOURCES {
+        match fetch_snapshot_from_source(&client, source, known_sha).await {
+            Ok(SnapshotSourceOutcome::Updated {
+                page,
+                snapshot_sha,
+            }) => {
+                return Ok(RefreshOutcome::Updated {
+                    page,
+                    snapshot_sha,
+                })
+            }
+            Ok(SnapshotSourceOutcome::Unchanged { snapshot_sha }) => {
+                return Ok(RefreshOutcome::Unchanged { snapshot_sha })
+            }
+            Err(message) => failures.push(format!("{source}: {message}")),
+        }
+    }
+    Err(
+        LauncherErrorDto::new(ErrorCode::SourceNetwork, "无法更新游戏清单")
+            .detail(failures.join("；")),
+    )
+}
+
+/// 实际联网抓取并合并清单（不读缓存、不写缓存）；供快照生成器与 ignored 实网测试使用。
+pub async fn scrape_upstream() -> LauncherResult<CatalogPageDto> {
     let client = client()?;
 
     // 画蛇添足排最前：它是东方这边玩家最常指名要的那个版本，且 wiki 里没有。
@@ -1271,7 +1757,7 @@ impl Drop for RefreshGuard {
     }
 }
 
-/// 过期缓存的后台静默刷新：同一时刻只放一个；成功/失败都经 [`settle_background`] 落地。
+/// 过期缓存/内置种子的后台静默刷新：同一时刻只放一个；成功/失败都经 [`settle_background_snapshot`] 落地。
 fn spawn_background_refresh(
     layout: LauncherLayout,
     emit: Option<EmitFn>,
@@ -1285,15 +1771,74 @@ fn spawn_background_refresh(
     }
     tokio::spawn(async move {
         let _guard = RefreshGuard { in_flight };
-        let result = fetch_remote().await;
-        settle_background(&layout, &result, emit.as_ref());
+        let known_sha = read_cache_entry(&layout).and_then(|entry| entry.snapshot_sha256);
+        let result = fetch_remote_snapshot(known_sha.as_deref()).await;
+        settle_background_snapshot(&layout, &result, emit.as_ref());
     });
+}
+
+/// 新后台刷新结果落地：内容变了替换缓存并报 changed=true；指针未变只刷新 cachedAt。
+fn settle_background_snapshot(
+    layout: &LauncherLayout,
+    result: &LauncherResult<RefreshOutcome>,
+    emit: Option<&EmitFn>,
+) {
+    let outcome: LauncherResult<(String, usize, bool)> = match result {
+        Ok(RefreshOutcome::Updated {
+            page,
+            snapshot_sha,
+        }) => write_cache_with_snapshot(layout, page, Some(snapshot_sha.clone()))
+            .map(|_| (page.fetched_at.clone(), page.entries.len(), true)),
+        Ok(RefreshOutcome::Unchanged { snapshot_sha }) => match read_cache_entry(layout) {
+            Some(entry) => write_cache_with_snapshot(
+                layout,
+                &entry.cached.page,
+                Some(snapshot_sha.clone()),
+            )
+            .map(|_| {
+                (
+                    entry.cached.page.fetched_at.clone(),
+                    entry.cached.page.entries.len(),
+                    false,
+                )
+            }),
+            None => Err(fail("本地游戏清单缓存不存在")),
+        },
+        Err(err) => Err(err.clone()),
+    };
+    let Some(emit) = emit else {
+        return;
+    };
+    match outcome {
+        Ok((fetched_at, count, changed)) => emit(
+            super::EVENT_CATALOG,
+            json!({
+                "ok": true,
+                "stale": false,
+                "origin": if changed { "remote" } else { "cache" },
+                "changed": changed,
+                "fetchedAt": fetched_at,
+                "entryCount": count,
+            }),
+        ),
+        Err(err) => emit(
+            super::EVENT_CATALOG,
+            json!({
+                "stale": true,
+                "ok": false,
+                "errorCode": err.code,
+                "error": err.message,
+                "detail": err.detail,
+            }),
+        ),
+    }
 }
 
 /// 后台刷新结果落地：成功才替换缓存并发 `baka:catalog`；失败保留旧缓存，只发 stale 事件。
 ///
 /// 抓取失败时不调用 `write_cache`，旧文件原样保留，界面继续显示旧列表；
 /// 原始错误码/消息/详情进事件 payload，供前端折叠的技术详情展示。
+#[cfg(test)]
 fn settle_background(
     layout: &LauncherLayout,
     result: &LauncherResult<CatalogPageDto>,
@@ -2067,7 +2612,7 @@ mod tests {
         let layout = LauncherLayout::new(&root);
         ensure_root(&layout).unwrap();
 
-        let first = tauri::async_runtime::block_on(page(&layout, true)).expect("抓取 wiki");
+        let first = tauri::async_runtime::block_on(scrape_upstream()).expect("抓取 wiki");
         // wiki 16 条 + 画蛇添足 3 变体 + 群组其余仓（≥60）+ 追加组 + GitHub 整合仓。
         assert!(
             first.entries.len() > 95,
@@ -2110,11 +2655,32 @@ mod tests {
             eprintln!("  {} {}", entry.id, entry.name);
         }
 
+        let built = build_snapshot(first.clone(), "2026-12-18T00-00-00").expect("构建快照");
+        assert!(!built.snapshot_bytes.is_empty());
+        assert_eq!(built.entry_count, first.entries.len());
+        assert!(parse_snapshot_bytes(&built.snapshot_bytes).is_ok());
+        assert!(valid_snapshot_path(&built.snapshot_rel_path));
+
+        write_cache_with_snapshot(&layout, &first, Some(built.pointer.sha256.clone())).unwrap();
         let cached = tauri::async_runtime::block_on(page(&layout, false)).expect("读缓存");
         assert_eq!(cached.entries.len(), first.entries.len());
         assert_eq!(cached.fetched_at, first.fetched_at);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 真网络冒烟（默认不跑）：`cargo test --lib live_snapshot -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_snapshot_fetch() {
+        let page = tauri::async_runtime::block_on(fetch_remote_snapshot(None))
+            .expect("读取线上快照");
+        let (entry_count, revision) = match page {
+            RefreshOutcome::Updated { page, .. } => (page.entries.len(), page.revision),
+            RefreshOutcome::Unchanged { .. } => (0, 0),
+        };
+        assert!(entry_count > 90, "线上快照条目数 {entry_count}");
+        assert!(revision >= CATALOG_REVISION);
     }
 
     // 风险：v10 清单的 sources/gameId 被 serde 丢掉，或旧缓存缺字段读失败，网盘条目会退化成「缺下载地址」。
@@ -2361,5 +2927,162 @@ mod tests {
         let page: CatalogPageDto = serde_json::from_str(text).expect("老缓存必须能读");
         assert!(page.entries[0].flags.is_empty());
         assert!(page.entries[0].dead_reason.is_none());
+    }
+
+    fn snapshot_payload(page: &CatalogPageDto, schema: u32) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": schema,
+            "source": page.source,
+            "series": page.series,
+            "fetchedAt": page.fetched_at,
+            "etag": page.etag,
+            "entries": page.entries,
+            "warnings": page.warnings,
+            "revision": page.revision,
+        }))
+        .unwrap()
+    }
+
+    // 风险：无缓存又没接上种子时，玩家打开在线安装会退回前台阻塞；种子分支必须立即命中。
+    #[test]
+    fn seed_plan_returns_bundled_without_network() {
+        assert!(matches!(
+            plan_for_with_seed(None, false, 1_000, true),
+            LoadPlan::Seed
+        ));
+        assert!(matches!(
+            plan_for_with_seed(None, false, 1_000, false),
+            LoadPlan::Foreground
+        ));
+        assert!(matches!(
+            plan_for_with_seed(None, true, 1_000, true),
+            LoadPlan::Foreground
+        ));
+    }
+
+    // 风险：内置种子丢失/损坏或被 release 剥离时，冷启动只剩联网失败；种子必须始终可解析且非空。
+    #[test]
+    fn bundled_seed_is_valid_and_current() {
+        let page = bundled_catalog().expect("内置种子必须可解析");
+        assert!(!page.entries.is_empty());
+        assert!(page.revision >= CATALOG_REVISION);
+        assert!(BUNDLED_CATALOG.len() <= MAX_CATALOG_BYTES);
+        let rebuilt = build_snapshot(page, "2026-12-18T00-00-00Z").expect("种子必须能重新打包");
+        assert!(parse_snapshot_bytes(&rebuilt.snapshot_bytes).is_ok());
+    }
+
+    // 风险：快照路径逃逸、sha 伪造或旧 revision 被接受，会把错误/恶意清单写进缓存。
+    #[test]
+    fn pointer_validation_rejects_bad_paths_sha_and_old_revision() {
+        let valid = serde_json::json!({
+            "schemaVersion": SNAPSHOT_SCHEMA_VERSION,
+            "revision": CATALOG_REVISION,
+            "generatedAt": "2026-12-18T00:00:00Z",
+            "path": "v1/snapshots/2026-12-18T00-00-00-abcdef123456.json",
+            "sha256": "a".repeat(64),
+            "bytes": 100,
+            "contentHash": "b".repeat(64),
+        });
+        assert!(parse_pointer(&serde_json::to_vec(&valid).unwrap()).is_ok());
+
+        let cases = [
+            ("path", serde_json::json!("v1/snapshots/../evil.json")),
+            ("path", serde_json::json!("/v1/snapshots/a.json")),
+            ("path", serde_json::json!("v1/other/a.json")),
+            ("sha256", serde_json::json!("abc")),
+            ("schemaVersion", serde_json::json!(2)),
+            ("revision", serde_json::json!(CATALOG_REVISION - 1)),
+            ("bytes", serde_json::json!(MAX_CATALOG_BYTES as u64 + 1)),
+            ("contentHash", serde_json::json!("not-a-hash")),
+        ];
+        for (field, value) in cases {
+            let mut broken = valid.clone();
+            broken[field] = value;
+            assert!(
+                parse_pointer(&serde_json::to_vec(&broken).unwrap()).is_err(),
+                "字段 {field} 的坏值必须被拒"
+            );
+        }
+    }
+
+    // 风险：坏信封/旧 revision/重复 id 的快照替换掉好缓存，界面会直接空白或出现重复条目。
+    #[test]
+    fn snapshot_parse_rejects_bad_schema_old_revision_and_duplicates() {
+        let page = test_cached(0).page;
+        assert!(parse_snapshot_bytes(&snapshot_payload(&page, SNAPSHOT_SCHEMA_VERSION)).is_ok());
+
+        let bad_schema = parse_snapshot_bytes(&snapshot_payload(&page, 2)).expect_err("坏 schema");
+        assert_eq!(bad_schema.code, ErrorCode::SchemaUnsupported.as_str());
+
+        let mut old = page.clone();
+        old.revision = CATALOG_REVISION - 1;
+        assert!(parse_snapshot_bytes(&snapshot_payload(&old, SNAPSHOT_SCHEMA_VERSION)).is_err());
+
+        let mut dup = page.clone();
+        let again = dup.entries[0].clone();
+        dup.entries.push(again);
+        assert!(parse_snapshot_bytes(&snapshot_payload(&dup, SNAPSHOT_SCHEMA_VERSION)).is_err());
+    }
+
+    // 风险：内容哈希受条目顺序/抓取时间影响，会让「内容没变」也每次重下快照。
+    #[test]
+    fn content_hash_and_snapshot_ignore_entry_order() {
+        let page = test_cached(0).page;
+        let mut reordered = page.clone();
+        reordered.entries.push(test_entry("zz-another"));
+        reordered.entries.reverse();
+        reordered.fetched_at = "2099-01-01T00:00:00Z".to_string();
+
+        let mut sorted = page.clone();
+        sorted.entries.push(test_entry("zz-another"));
+        assert_eq!(content_hash(&sorted), content_hash(&reordered));
+
+        let built_a = build_snapshot(sorted, "2026-12-18T00-00-00").unwrap();
+        let built_b = build_snapshot(reordered, "2026-12-18T00-00-00").unwrap();
+        assert_eq!(built_a.content_hash, built_b.content_hash);
+        assert!(valid_snapshot_path(&built_a.pointer.path));
+        let parsed = serde_json::from_slice::<serde_json::Value>(&built_a.snapshot_bytes).unwrap();
+        assert_eq!(
+            parsed["schemaVersion"],
+            serde_json::json!(SNAPSHOT_SCHEMA_VERSION)
+        );
+        assert_eq!(
+            built_a.pointer.bytes,
+            Some(built_a.snapshot_bytes.len() as u64)
+        );
+        assert_eq!(
+            built_a.pointer.sha256,
+            crate::engine::trust::sha256_bytes(&built_a.snapshot_bytes)
+        );
+    }
+
+    // 风险：缓存信封新增 snapshotSha 后，旧缓存（没有该字段）若读不回来，升级后首次打开会丢列表。
+    #[test]
+    fn cache_snapshot_sha_roundtrip_and_old_envelope_without_sha_still_reads() {
+        let layout = temp_layout("sha");
+        ensure_root(&layout).unwrap();
+        let page = test_cached(0).page;
+        let sha = "c".repeat(64);
+        write_cache_with_snapshot(&layout, &page, Some(sha.clone())).unwrap();
+        let entry = read_cache_entry(&layout).expect("写入后必须能读回");
+        assert_eq!(entry.snapshot_sha256.as_deref(), Some(sha.as_str()));
+        assert_eq!(entry.cached.page.entries.len(), page.entries.len());
+
+        // 模拟旧信封：没有 snapshotSha256 字段。
+        let old_envelope = serde_json::json!({
+            "schemaVersion": CACHE_SCHEMA_VERSION,
+            "cachedAt": 1_000u64,
+            "page": page,
+        });
+        std::fs::write(
+            cache_path(&layout),
+            serde_json::to_vec(&old_envelope).unwrap(),
+        )
+        .unwrap();
+        let old = read_cache_entry(&layout).expect("旧信封必须仍可读");
+        assert!(old.snapshot_sha256.is_none());
+        assert!(old.cached.cached_at == 1_000);
+
+        let _ = std::fs::remove_dir_all(layout.root());
     }
 }

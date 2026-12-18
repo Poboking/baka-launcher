@@ -31,13 +31,61 @@ impl ManagedImage {
         }
     }
 
-    /// 是不是 .NET Framework 那一代（CLR 2 / CLR 4）。两者的运行时由系统组件提供，
-    /// 与 `dotnet/shared` 下的 .NET 6+ 完全无关——判错就会把能跑的拦下来。
-    pub fn is_net_framework(&self) -> bool {
+    /// 需要 .NET Framework 3.5（CLR 1.x / 2.x）。Win10/11 默认未启用这一可选功能，
+    /// 不能拿「有 .NET Framework 4.x」来代替。
+    pub fn needs_legacy_framework(&self) -> bool {
         matches!(
             self.clr_version.as_deref(),
-            Some("v2.0.50727") | Some("v4.0.30319")
+            Some(version) if version.starts_with("v1.") || version.starts_with("v2.")
         )
+    }
+
+    /// 需要 .NET Framework 4.x（CLR 4）。
+    pub fn needs_framework4(&self) -> bool {
+        self.clr_version.as_deref() == Some("v4.0.30319")
+    }
+
+    /// 这个镜像能不能在当前系统架构上启动（x86 程序可在 x64/ARM64 上跑）。
+    pub fn runnable_on_host(&self) -> bool {
+        arch_runs_on(host_arch(), self.machine)
+    }
+}
+
+/// 宿主真实 OS 架构（不是启动器进程的位数）：32 位进程跑在 64 位系统上时，
+/// `PROCESSOR_ARCHITEW6432` 才是 OS 架构，`PROCESSOR_ARCHITECTURE` 仍是 x86。
+pub fn host_arch() -> &'static str {
+    #[cfg(windows)]
+    {
+        let raw = std::env::var("PROCESSOR_ARCHITEW6432")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| std::env::var("PROCESSOR_ARCHITECTURE").ok())
+            .unwrap_or_default();
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "amd64" | "x64" => "amd64",
+            "arm64" => "arm64",
+            "x86" | "i386" | "i686" => "x86",
+            _ => "unknown",
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        "unknown"
+    }
+}
+
+/// 纯判据：PE `Machine` 能否在指定系统架构上运行。
+/// 未知架构一律放行（宁可让系统自己报错，也不误拦能跑的程序）。
+pub fn arch_runs_on(host: &str, machine: u16) -> bool {
+    if host == "unknown" {
+        return true;
+    }
+    match machine {
+        0x014C => matches!(host, "x86" | "amd64" | "arm64"),
+        0x8664 => matches!(host, "amd64" | "arm64"),
+        0xAA64 => host == "arm64",
+        0x01C4 => matches!(host, "arm" | "arm64"),
+        _ => true,
     }
 }
 
@@ -149,8 +197,16 @@ pub fn inspect(path: &Path) -> Option<ManagedImage> {
 /// 这个 exe 是不是「框架依赖的 .NET 6+」apphost：本身是原生程序，但会把宿主
 /// `hostfxr.dll` 拉起来。这类程序缺运行时时不回报错误，只弹个框就退出。
 ///
-/// 只看文件头 2 MiB：apphost 的导入信息就在这几页里，不需要读完整包。
+/// 优先看 PE 导入表里有没有 `hostfxr.dll`（自包含单文件也常带 `hostfxr` 字符串，
+/// 只扫字节会把不需要共享运行时的程序误拦）；导入表看不到时，仅在同目录存在
+/// `<stem>.runtimeconfig.json` 的前提下才回退到字节探查（延迟加载的 apphost）。
 pub fn needs_core_runtime(path: &Path) -> bool {
+    if imports_dll(path, "hostfxr.dll") {
+        return true;
+    }
+    if !path.with_extension("runtimeconfig.json").is_file() {
+        return false;
+    }
     const NEEDLE: &[u8] = b"hostfxr";
     const LIMIT: usize = 2 * 1024 * 1024;
     let Ok(mut file) = File::open(path) else {
@@ -161,6 +217,99 @@ pub fn needs_core_runtime(path: &Path) -> bool {
     buffer[..read]
         .windows(NEEDLE.len())
         .any(|window| window == NEEDLE)
+}
+
+/// PE 导入表里是否引用了指定 DLL（大小写不敏感）。
+fn imports_dll(path: &Path, wanted: &str) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Some(head) = read_at(&mut file, 0, 1024) else {
+        return false;
+    };
+    if u16_at(&head, 0) != Some(DOS_SIGNATURE) {
+        return false;
+    }
+    let Some(pe_offset) = u32_at(&head, 0x3C).map(|value| value as usize) else {
+        return false;
+    };
+    let Some(nt) = read_at(&mut file, pe_offset as u64, 24) else {
+        return false;
+    };
+    if u32_at(&nt, 0) != Some(PE_SIGNATURE) {
+        return false;
+    }
+    let Some(section_count) = u16_at(&nt, 6).map(|value| value as usize) else {
+        return false;
+    };
+    let Some(optional_size) = u16_at(&nt, 20).map(|value| value as usize) else {
+        return false;
+    };
+    let optional_offset = pe_offset + 24;
+    let optional_len = optional_size.min(512);
+    let Some(optional) = read_at(&mut file, optional_offset as u64, optional_len) else {
+        return false;
+    };
+    let Some(magic) = u16_at(&optional, 0) else {
+        return false;
+    };
+    let (dir_base, declared_dirs) = match magic {
+        MAGIC_PE32 => (96usize, u32_at(&optional, 92).unwrap_or(0) as usize),
+        MAGIC_PE32_PLUS => (112usize, u32_at(&optional, 108).unwrap_or(0) as usize),
+        _ => return false,
+    };
+    if declared_dirs <= 1 {
+        return false;
+    }
+    let Some(import_rva) = u32_at(&optional, dir_base + 8).map(|value| value as usize) else {
+        return false;
+    };
+    if import_rva == 0 {
+        return false;
+    }
+    let Some(section_bytes) = read_at(
+        &mut file,
+        (optional_offset + optional_size) as u64,
+        section_count.saturating_mul(40),
+    ) else {
+        return false;
+    };
+    let Some(import_offset) = rva_to_offset(&section_bytes, section_count, import_rva) else {
+        return false;
+    };
+    // 导入表描述符最多看 512 项：正常程序远小于这个数，坏文件也不会读爆。
+    for index in 0..512 {
+        let Some(desc) = read_at(&mut file, import_offset as u64 + (index * 20) as u64, 20) else {
+            return false;
+        };
+        if desc.iter().all(|byte| *byte == 0) {
+            break;
+        }
+        let Some(name_rva) = u32_at(&desc, 12).map(|value| value as usize) else {
+            continue;
+        };
+        if name_rva == 0 {
+            continue;
+        }
+        let Some(name_offset) = rva_to_offset(&section_bytes, section_count, name_rva) else {
+            continue;
+        };
+        let Some(name) = read_cstr_at(&mut file, name_offset as u64, 256) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case(wanted) {
+            return true;
+        }
+    }
+    false
+}
+
+fn read_cstr_at(file: &mut File, offset: u64, max: usize) -> Option<String> {
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut buffer = vec![0u8; max];
+    let read = file.read(&mut buffer).ok()?;
+    let end = buffer[..read].iter().position(|byte| *byte == 0)?;
+    std::str::from_utf8(&buffer[..end]).ok().map(str::to_string)
 }
 
 /// RVA → 文件偏移。落在哪个节就减去节起点；越界即 `None`。
@@ -197,9 +346,105 @@ mod tests {
     #[test]
     fn reads_clr_version_of_a_real_engine() {
         let image = inspect(&asset()).expect("内置引擎必须可解析");
-        assert!(image.is_net_framework(), "{image:?}");
+        assert!(image.needs_framework4(), "{image:?}");
+        assert!(!image.needs_legacy_framework(), "{image:?}");
         assert_eq!(image.clr_version.as_deref(), Some("v4.0.30319"));
         assert_eq!(image.arch(), "x86");
+        assert!(!needs_core_runtime(&asset()), "Framework 引擎不是 core apphost");
+    }
+
+    /// 风险：把 CLR 1.x 当成未知/原生程序放过，缺 3.5 的机器上仍然启动即失败。
+    #[test]
+    fn treats_all_legacy_clr_versions_as_framework35() {
+        for version in ["v1.0.3705", "v1.1.4322", "v2.0.50727"] {
+            let image = ManagedImage {
+                machine: 0x014C,
+                clr_version: Some(version.to_string()),
+            };
+            assert!(image.needs_legacy_framework(), "{version}");
+            assert!(!image.needs_framework4(), "{version}");
+        }
+    }
+
+    /// 风险：把 x64/ARM64 exe 放到不支持的 Windows 上直接拉起，CreateProcess 失败；
+    /// 或把 x86 程序在 32 位系统上误拦。
+    #[test]
+    fn maps_pe_machine_to_host_support() {
+        assert!(arch_runs_on("x86", 0x014C));
+        assert!(!arch_runs_on("x86", 0x8664));
+        assert!(!arch_runs_on("x86", 0xAA64));
+        assert!(arch_runs_on("amd64", 0x014C));
+        assert!(arch_runs_on("amd64", 0x8664));
+        assert!(!arch_runs_on("amd64", 0xAA64));
+        assert!(arch_runs_on("arm64", 0x014C));
+        assert!(arch_runs_on("arm64", 0x8664));
+        assert!(arch_runs_on("arm64", 0xAA64));
+        assert!(arch_runs_on("unknown", 0x8664), "未知宿主不误拦");
+    }
+
+    fn synthetic_import_pe(import_name: &str) -> Vec<u8> {
+        let mut bytes = vec![0u8; 0x600];
+        bytes[0..2].copy_from_slice(b"MZ");
+        bytes[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
+        // COFF：machine / section count / optional size
+        bytes[0x84..0x86].copy_from_slice(&0x014Cu16.to_le_bytes());
+        bytes[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&224u16.to_le_bytes());
+        // PE32 optional header
+        let optional = 0x98usize;
+        bytes[optional..optional + 2].copy_from_slice(&MAGIC_PE32.to_le_bytes());
+        bytes[optional + 92..optional + 96].copy_from_slice(&16u32.to_le_bytes());
+        // Import directory entry（data directory 下标 1）
+        let import_entry = optional + 96 + 8;
+        bytes[import_entry..import_entry + 4].copy_from_slice(&0x1010u32.to_le_bytes());
+        bytes[import_entry + 4..import_entry + 8].copy_from_slice(&40u32.to_le_bytes());
+        // 一个节：RVA 0x1000 -> 文件偏移 0x400
+        let section = optional + 224;
+        bytes[section + 8..section + 12].copy_from_slice(&0x1000u32.to_le_bytes());
+        bytes[section + 12..section + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        bytes[section + 16..section + 20].copy_from_slice(&0x200u32.to_le_bytes());
+        bytes[section + 20..section + 24].copy_from_slice(&0x400u32.to_le_bytes());
+        // IMAGE_IMPORT_DESCRIPTOR.Name -> RVA 0x1030（偏移 0x430）
+        bytes[0x410 + 12..0x410 + 16].copy_from_slice(&0x1030u32.to_le_bytes());
+        let name = import_name.as_bytes();
+        bytes[0x430..0x430 + name.len()].copy_from_slice(name);
+        bytes
+    }
+
+    /// 风险：只按 `hostfxr` 字符串判 core apphost，会把自包含单文件误判成缺 .NET 运行时。
+    #[test]
+    fn detects_core_apphost_from_import_table() {
+        let dir = std::env::temp_dir().join(format!("baka-pe-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("app.exe");
+        std::fs::write(&exe, synthetic_import_pe("hostfxr.dll")).unwrap();
+        assert!(imports_dll(&exe, "HOSTFXR.DLL"));
+        assert!(needs_core_runtime(&exe));
+
+        // 只有字符串、没有导入表也没有 runtimeconfig：自包含单文件，不能算框架依赖。
+        let self_contained = dir.join("self.exe");
+        std::fs::write(&self_contained, b"MZ self-contained hostfxr.dll").unwrap();
+        assert!(!needs_core_runtime(&self_contained));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：把 CLR 2 和 CLR 4 混成同一档 → 只查了 .NET Framework 4.x 就放行，
+    /// 缺 .NET Framework 3.5 的机器上 v2 引擎直接启动失败（玩家只看到 crashed）。
+    #[test]
+    fn separates_clr2_from_clr4() {
+        let legacy = ManagedImage {
+            machine: 0x014C,
+            clr_version: Some("v2.0.50727".to_string()),
+        };
+        assert!(legacy.needs_legacy_framework());
+        assert!(!legacy.needs_framework4());
+        let modern = ManagedImage {
+            machine: 0x014C,
+            clr_version: Some("v4.0.30319".to_string()),
+        };
+        assert!(!modern.needs_legacy_framework());
+        assert!(modern.needs_framework4());
     }
 
     /// 风险：把任意文件当 PE 读，越界 panic 或误判为托管程序集。

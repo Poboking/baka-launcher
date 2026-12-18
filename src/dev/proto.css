@@ -63,11 +63,19 @@ body,
   color: var(--color-text-secondary);
 }
 
-.proto-provider.is-lanzou,
-.proto-provider.is-quark,
+.proto-provider.is-lanzou {
+  background: color-mix(in srgb, var(--color-success) 16%, transparent);
+  color: var(--color-text-primary);
+}
+
+.proto-provider.is-quark {
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  color: var(--color-text-primary);
+}
+
 .proto-provider.is-baidu {
-  background: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
-  color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--color-warning) 22%, transparent);
+  color: var(--color-text-primary);
 }
 
 .proto-addons {
@@ -498,9 +506,9 @@ body,
 }
 
 .proto-chip {
-  padding: 0 7px;
+  padding: 1px var(--space-4);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  background: var(--color-accent-soft);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
   white-space: nowrap;
@@ -591,10 +599,10 @@ body,
   margin-top: var(--space-5);
 }
 
-/* 详情弹窗：去掉重复容器与彩底标签，只留行为按钮使用主题色。 */
+/* 详情弹窗：分区小标题 + 正文 + 标签 + 元信息，保留足够的信息密度。 */
 .proto-detail-dialog {
-  width: min(540px, calc(100vw - 48px));
-  gap: var(--space-4);
+  width: min(560px, calc(100vw - 48px));
+  gap: var(--space-5);
 }
 
 .proto-detail-dialog .install-head {
@@ -615,22 +623,29 @@ body,
   font-size: var(--text-xs);
 }
 
-.proto-detail-text {
+.proto-detail-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.proto-detail-block p {
   margin: 0;
   color: var(--color-text-primary);
   font-size: var(--text-md);
   line-height: 1.6;
 }
 
-.proto-detail-text.is-muted {
-  color: var(--color-text-secondary);
-  font-size: var(--text-sm);
+.proto-detail-label {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-wide);
 }
 
 .proto-detail-tags {
-  margin: 0;
-  color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .proto-detail-meta {
@@ -640,7 +655,7 @@ body,
   gap: var(--space-2) var(--space-4);
   margin: 0;
   color: var(--color-text-tertiary);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
 }
 
 .proto-detail-actions {
@@ -672,6 +687,567 @@ body,
   z-index: 60;
 }
 
+/* 卸载确认：标准破坏性操作提示框，标题 + 后果说明 + 右对齐动作。 */
+.ask.proto-uninstall {
+  width: min(400px, calc(100vw - 48px));
+  padding: var(--space-9) var(--space-10);
+}
+
+.proto-uninstall-title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-lg);
+  font-weight: var(--weight-semibold);
+  line-height: 1.4;
+  color: var(--color-text-primary);
+}
+
+.proto-uninstall-desc {
+  margin: 0 0 var(--space-8);
+  font-size: var(--text-sm);
+  line-height: var(--leading-relaxed);
+  color: var(--color-text-secondary);
+}
+
 .proto-dim {
   opacity: 0.72;
+}
+/* 方案 C 首页：实例条目即手风琴，展开后挤出下方条目。 */
+.proto-games {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.proto-game {
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-hard);
+  overflow: hidden;
+}
+
+.proto-game .proto-game-head {
+  padding: var(--space-5) var(--space-5) var(--space-5) var(--space-6);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.proto-game .proto-game-head:hover {
+  background: color-mix(in srgb, var(--color-accent-soft) 55%, transparent);
+}
+
+.proto-game-toggle {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.proto-game-toggle:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 3px;
+}
+
+.proto-game-toggle:hover {
+  color: var(--color-accent);
+}
+
+.proto-game .proto-game-head .inst-line {
+  gap: 5px;
+}
+
+/* 游戏名后的详情入口：轻量内联箭头，跳实例详情页。 */
+/* 详情入口：卡片右端独立竖栏，图标 + 文字贴在卡片边缘。 */
+.proto-game-head.proto-detail-style-3 {
+  padding-right: 0;
+  gap: var(--space-4);
+}
+
+.proto-detail-rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  align-self: stretch;
+  width: 64px;
+  margin: calc(var(--space-5) * -1) 0;
+  border: 0;
+  border-left: 1px solid var(--color-border);
+  border-radius: 0;
+  background: color-mix(in srgb, var(--color-surface-sunken) 70%, transparent);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition:
+    background var(--dur-1) var(--ease-ui),
+    color var(--dur-1) var(--ease-ui);
+}
+
+.proto-detail-rail svg {
+  stroke-width: 2;
+}
+
+.proto-detail-rail:hover {
+  background: var(--color-accent-soft);
+  color: var(--color-text-primary);
+}
+
+.proto-detail-rail:hover svg {
+  color: var(--color-accent);
+}
+
+.proto-detail-rail:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.proto-game .proto-game-head .inst-main {
+  display: flex;
+}
+
+.proto-row-arrow {
+  pointer-events: none;
+}
+
+.proto-row-arrow {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  color: var(--color-text-tertiary);
+  transition:
+    transform 360ms cubic-bezier(0.34, 1.56, 0.64, 1),
+    color var(--dur-2) var(--ease-ui);
+}
+
+.proto-game.is-open .proto-row-arrow {
+  transform: rotate(180deg);
+  color: var(--color-text-primary);
+}
+
+/* 果冻展开：grid 0fr -> 1fr，回弹曲线带一点过冲，下面的条目被真实地挤下去。 */
+.proto-jelly {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 480ms cubic-bezier(0.22, 1.35, 0.36, 1),
+    opacity 200ms var(--ease-ui);
+}
+
+.proto-jelly.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-jelly,
+  .proto-row-arrow {
+    transition: none;
+  }
+}
+
+.proto-jelly-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.proto-expand {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  padding: var(--space-6) var(--space-6) var(--space-7);
+  border-top: 1px solid var(--color-border);
+  border-radius: 0 0 var(--radius-card) var(--radius-card);
+  background: color-mix(in srgb, var(--color-surface-sunken) 55%, transparent);
+}
+
+/* 游戏时长统计：左侧累计读数，右侧 14 天柱状图。 */
+.proto-stats {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-7);
+  padding: var(--space-5) var(--space-6);
+  border: var(--stroke) solid var(--color-ink);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+}
+
+.proto-stat-summary {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--space-2);
+  min-width: 236px;
+  padding-right: var(--space-6);
+  border-right: 1px solid var(--color-border);
+}
+
+.proto-stat-label {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  letter-spacing: var(--tracking-wide);
+}
+
+.proto-stat-number {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--color-text-primary);
+  font-size: 30px;
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.proto-stat-number small {
+  margin-right: 4px;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-regular);
+}
+
+.proto-stat-meta {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.proto-chart {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.proto-chart-head {
+  display: flex;
+  justify-content: space-between;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.proto-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 66px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.proto-bar-col {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  justify-content: center;
+  height: 100%;
+}
+
+.proto-bar {
+  width: 100%;
+  max-width: 24px;
+  min-height: 2px;
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--color-accent) 72%, transparent);
+}
+
+.proto-bar[data-zero='true'] {
+  height: 2px;
+  background: var(--color-border-strong);
+}
+
+.proto-bar-col:last-child .proto-bar {
+  background: var(--color-accent);
+}
+
+.proto-bar-label {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  padding-top: 4px;
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+/* 展开区里的口上资源。 */
+.proto-res-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.proto-res-section-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+
+.proto-res-count {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 口上资源折叠开关：默认展开，收起后展开区只剩一条标题行。 */
+.proto-res-collapse {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  margin-left: auto;
+  padding: 0 10px;
+  border: var(--stroke) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.proto-res-collapse:hover {
+  border-color: var(--color-ink);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+}
+
+.proto-res-collapse:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.proto-res-collapse svg {
+  transition: transform 300ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.proto-res-collapse.is-open svg {
+  transform: rotate(180deg);
+}
+
+.proto-res-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 420ms cubic-bezier(0.22, 1.35, 0.36, 1),
+    opacity 180ms var(--ease-ui);
+}
+
+.proto-res-body.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.proto-res-body-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* 固定高度滚动区：滚轮在列表内只滚列表，不把外层页面一起带走。 */
+.proto-res-scroll {
+  height: 400px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding-right: var(--space-3);
+}
+
+.proto-res-scroll:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--radius-card);
+}
+
+.proto-res-scroll::-webkit-scrollbar {
+  width: 10px;
+}
+
+.proto-res-scroll::-webkit-scrollbar-track {
+  border-radius: 999px;
+  background: var(--color-surface-sunken);
+}
+
+.proto-res-scroll::-webkit-scrollbar-thumb {
+  border: 2px solid var(--color-surface-sunken);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-text-tertiary) 78%, transparent);
+}
+
+.proto-res-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--color-text-tertiary);
+}
+
+.proto-res-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 44px;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.proto-res-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--color-border-strong);
+  border-top-color: var(--color-accent);
+  border-radius: 50%;
+  animation: proto-spin 700ms linear infinite;
+}
+
+@keyframes proto-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proto-res-body,
+  .proto-res-collapse svg {
+    transition: none;
+  }
+
+  .proto-res-spinner {
+    animation: none;
+  }
+}
+
+.proto-sub-title {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+}
+
+.proto-expand .proto-res-tools {
+  margin-bottom: var(--space-4);
+}
+
+.proto-expand .proto-res-note {
+  margin-top: var(--space-4);
+}
+
+.proto-no-res {
+  margin: 0;
+  padding: var(--space-5) var(--space-6);
+  border: 1px dashed var(--color-border-strong);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+}
+
+.proto-library-note {
+  margin-top: calc(var(--space-4) * -1);
+}
+
+/* 实例详情 · 内容包页：只列已安装的内容包。 */
+.proto-pack-tools {
+  margin-bottom: var(--space-5);
+}
+
+.proto-pack-note {
+  margin-top: var(--space-5);
+}
+
+/* 口上资源分页：几十条时每页只渲染 6 条，展开区高度有界。 */
+.proto-res-section-head {
+  scroll-margin-top: var(--space-6);
+}
+
+.proto-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4) var(--space-5);
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+
+.proto-pager-status {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.proto-pager-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.proto-page-btn {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 6px;
+  border: var(--stroke) solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.proto-page-btn.is-wide {
+  padding: 0 var(--space-4);
+}
+
+.proto-page-btn:hover:not(:disabled) {
+  border-color: var(--color-ink);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+
+.proto-page-btn:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.proto-page-btn[aria-current='page'] {
+  border-color: var(--color-ink);
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  font-weight: var(--weight-semibold);
+}
+
+.proto-page-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.proto-page-gap {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-sm);
+  user-select: none;
 }

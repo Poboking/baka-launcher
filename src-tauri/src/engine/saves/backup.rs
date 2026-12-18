@@ -67,6 +67,37 @@ pub(super) fn create_backup(
                 .detail(format!("instance={}", instance.id)),
         );
     }
+    write_backup(host, &layout, &limits, instance, label, reason, selection)
+}
+
+/// 当前没有任何存档文件时返回 `Ok(None)`：恢复/导入/启动快照共用，
+/// 不把「还没有旧存档」当成失败（否则新实例永远无法恢复或导入）。
+pub(super) fn try_create_backup(
+    host: &Arc<LauncherHost>,
+    instance: &StoredInstance,
+    label: Option<String>,
+    reason: &str,
+    entries: Option<&Vec<SaveFileRefDto>>,
+) -> LauncherResult<Option<SaveBackupDto>> {
+    let layout = host.layout.clone();
+    let limits = default_staging_limits()?;
+    let mut warnings: Vec<String> = Vec::new();
+    let selection = collect_selection(instance, &layout, entries, &mut warnings)?;
+    if selection.is_empty() {
+        return Ok(None);
+    }
+    write_backup(host, &layout, &limits, instance, label, reason, selection).map(Some)
+}
+
+fn write_backup(
+    host: &Arc<LauncherHost>,
+    layout: &LauncherLayout,
+    limits: &StagingLimits,
+    instance: &StoredInstance,
+    label: Option<String>,
+    reason: &str,
+    selection: Vec<(String, String, PathBuf, u64)>,
+) -> LauncherResult<SaveBackupDto> {
     let backup_id = new_backup_id();
     let created_at = iso_now();
     let mut zip_entries: Vec<(String, PathBuf)> = Vec::new();
@@ -74,7 +105,7 @@ pub(super) fn create_backup(
     let mut total: u64 = 0;
     for (root_id, relative, absolute, bytes) in selection {
         let name = format!("{root_id}/{relative}");
-        assert_entry_name(&name, &limits)?;
+        assert_entry_name(&name, limits)?;
         let digest = trust::sha256_file(&absolute)?;
         total = total.saturating_add(digest.size);
         files.push(BackupFileEntry {
@@ -85,7 +116,7 @@ pub(super) fn create_backup(
         });
         zip_entries.push((name, absolute));
     }
-    let zip_path = backup_zip_path(&layout, &instance.id, &backup_id)?;
+    let zip_path = backup_zip_path(layout, &instance.id, &backup_id)?;
     write_zip(&zip_path, &zip_entries)?;
     let meta = SaveBackupMeta {
         schema_version: SAVE_SCHEMA_VERSION,
@@ -108,10 +139,10 @@ pub(super) fn create_backup(
     if reason == "pre-launch" {
         // 引擎只认 exe 同目录的 `emuera.config`；存档快照顺手留一份设置，避免回滚存档后
         // 配置与存档对不上。复制失败不阻断，存档 ZIP 仍是有效的回退点。
-        if let Ok(root) = instance.game_root(&layout) {
+        if let Ok(root) = instance.game_root(layout) {
             let config = root.join("emuera.config");
             if config.is_file() {
-                let target = config_path_for(&layout, &instance.id, &backup_id)?;
+                let target = config_path_for(layout, &instance.id, &backup_id)?;
                 if let Err(err) = std::fs::copy(&config, &target) {
                     eprintln!(
                         "[launcher] 启动前配置快照失败：instance={} err={}",
@@ -121,7 +152,7 @@ pub(super) fn create_backup(
             }
         }
     }
-    prune_backups(&layout, &instance.id, DEFAULT_SAVE_BACKUP_KEEP)?;
+    prune_backups(layout, &instance.id, DEFAULT_SAVE_BACKUP_KEEP)?;
     host.emit_instance_change("updated", &instance.id);
     Ok(SaveBackupDto {
         id: meta.id,
@@ -269,20 +300,18 @@ pub fn snapshot_before_launch(
     if instance.save_roots.is_empty() {
         return Ok(None);
     }
-    let result = create_backup(
+    match try_create_backup(
         host,
         instance,
         Some("启动前快照".to_string()),
         "pre-launch",
         None,
-    );
-    match result {
-        Ok(backup) => {
+    )? {
+        Some(backup) => {
             prune_prelaunch(&host.layout, &instance.id)?;
             Ok(Some(backup))
         }
-        Err(err) if err.message.contains("没有可备份") => Ok(None),
-        Err(err) => Err(err),
+        None => Ok(None),
     }
 }
 
@@ -370,8 +399,10 @@ pub(super) fn write_backup_files(
     unpacked: &Path,
     files: &[BackupFileEntry],
     op_dir: &Path,
+    attempted: &mut usize,
 ) -> LauncherResult<usize> {
     // 先把每个根都解析出来：一个根没授权就整体不写（不留半截）
+    *attempted = 0;
     let mut written: Vec<(String, PathBuf, Option<PathBuf>)> = Vec::new();
     for file in files {
         let root = content::write_root(instance, layout, &file.root_id, true)?;
@@ -379,7 +410,6 @@ pub(super) fn write_backup_files(
         paths::assert_no_reparse_between(&root, &target)?;
         written.push((format!("{}/{}", file.root_id, file.path), target, None));
     }
-    let mut done = 0usize;
     for (index, file) in files.iter().enumerate() {
         let source = paths::resolve_relative(unpacked, &format!("{}/{}", file.root_id, file.path))?;
         let bytes = std::fs::read(&source).map_err(|e| io_failure("读取备份内容", &source, &e))?;
@@ -401,20 +431,27 @@ pub(super) fn write_backup_files(
                 .map_err(|e| io_failure("写入当次快照", &snapshot, &e))?;
             written[index].2 = Some(snapshot);
         }
+        // atomic_write 失败时目标保持原样；只有成功替换的条目才纳入回滚范围。
         store::atomic_write(&target, &bytes)?;
-        done += 1;
+        *attempted = index + 1;
     }
-    Ok(done)
+    Ok(*attempted)
 }
 
 /// 回滚：用 `op_dir` 里的当次快照把刚才写过的文件放回去（逆序）。
+///
+/// 只处理 `attempted` 以内的条目：失败点之后的存档根本没动过，
+/// 遍历全集会把它们误当“本次新建”删掉。
 pub(super) fn rollback_writes(
     op_dir: &Path,
     files: &[BackupFileEntry],
     targets: &[(String, PathBuf)],
+    attempted: usize,
 ) -> Vec<String> {
     let mut problems = Vec::new();
-    for (index, file) in files.iter().enumerate().rev() {
+    let limit = attempted.min(files.len()).min(targets.len());
+    for index in (0..limit).rev() {
+        let file = &files[index];
         let snapshot = op_dir.join(&file.root_id).join(&file.path);
         let Some((label, target)) = targets.get(index) else {
             continue;
@@ -437,7 +474,7 @@ pub(super) fn rollback_writes(
     problems
 }
 
-/// `launcher_save_restore`：解包 → 核哈希 → 自动备份当前 → 停游戏 → 写回（§11.3）。
+/// `launcher_save_restore`：停游戏 → 自动备份当前 → 解包 → 核哈希 → 写回（§11.3）。
 pub fn restore(
     host: &Arc<LauncherHost>,
     instance_id: &str,
@@ -479,21 +516,21 @@ pub fn restore(
             ));
         }
 
-        // [1] 先自动备份当前（没有回退点的写回不做）
+        // [1] 停游戏（未运行则继续）；必须在自动备份之前，不能在游戏写档中途取快照
+        content::ensure_stopped(host, instance_id)?;
+
+        // [2] 自动备份当前；当前本来就没有存档时不阻断恢复
         let auto_backup = if opts.backup_current.unwrap_or(true) {
-            Some(create_backup(
+            try_create_backup(
                 host,
                 &instance,
                 Some(format!("恢复前自动备份（{}）", meta.label)),
                 "pre-restore",
                 None,
-            )?)
+            )?
         } else {
             None
         };
-
-        // [2] 停游戏（未运行则继续）
-        content::ensure_stopped(host, instance_id)?;
 
         // [3] 解包 + 逐条核哈希
         let limits = default_staging_limits()?;
@@ -519,12 +556,19 @@ pub fn restore(
                 let target = paths::resolve_relative(&root, &file.path)?;
                 targets.push((format!("{}/{}", file.root_id, file.path), target));
             }
-            let written =
-                match write_backup_files(&instance, &layout, &unpacked, &meta.files, &op_dir) {
-                    Ok(count) => count,
-                    Err(err) => {
-                        let problems = rollback_writes(&op_dir, &meta.files, &targets);
-                        let _ = std::fs::remove_dir_all(&op_dir);
+            let mut attempted = 0usize;
+            let written = match write_backup_files(
+                &instance,
+                &layout,
+                &unpacked,
+                &meta.files,
+                &op_dir,
+                &mut attempted,
+            ) {
+                Ok(count) => count,
+                Err(err) => {
+                    let problems = rollback_writes(&op_dir, &meta.files, &targets, attempted);
+                    let _ = std::fs::remove_dir_all(&op_dir);
                         let detail = if problems.is_empty() {
                             err.detail.unwrap_or_default()
                         } else {

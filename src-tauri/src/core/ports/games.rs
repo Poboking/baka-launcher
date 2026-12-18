@@ -10,7 +10,10 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct GameCandidate {
     pub id: String,
+    /// 相对探测目录的 exe 路径，包装目录前缀也在里面（保持旧契约）。
     pub relative_path: String,
+    /// 游戏根相对探测目录的路径（解压多套一层时非空；空 = 探测目录即游戏根）。
+    pub root_relative_path: String,
     pub arch: Option<String>,
     pub recommended: bool,
 }

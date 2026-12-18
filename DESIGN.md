@@ -202,6 +202,7 @@ src-tauri/src/
 - 用户手改文件（当前哈希 ≠ 清单哈希）不覆盖，记 Finding。
 - **清单来源**（2026-12-15）：era 宇宙 wiki 三个世界观分页 + gitgud 主群组与三个补充群组（按"根层有引擎"筛）+ GitHub 整合仓（`GITHUB_GAMES`，判据同为"根层有引擎 + ERB/CSV 齐全"，不看仓库描述）。分支名非 ASCII 时 codeload 地址做百分号编码，`version` 仍显示可读原文。
 - **条目健康标签**（2026-12-15）：`flags: ["dead"]`，判据只有一条确定的——下载返回 404/410（`LAUNCHER_SOURCE_GONE`）。台账落 `launcher/catalog/dead.json`（`entryId → { reason, at }`），装载时叠加到清单上而不是写进缓存：清单缓存会被整页替换，失效是玩家侧观测到的事实，刷新不该抹掉它。界面据此封死「开始安装」并给一句原因；断网/限流/超时**不**记账，一次抖动不该永久污名化一个条目。
+- **清单快照与内置种子**（2026-12-18）：上游抓取移到 `catalog-snapshot` 定时任务，产物发布到 R2 `catalog/`（`latest.json` 指针 + `v1/snapshots/` 不可变快照 + `catalog.v1.json` 直读回退），`latest.json` 最后推、内容 `contentHash` 未变则跳过整轮上传。客户端 `load_for_ui` 复用口上模式：新鲜缓存 → 过期缓存先回旧表 → 无缓存用 `src-tauri/data/catalog-seed.v1.json` 兜底，后台按指针 sha256 比对、未变则只刷新 `cachedAt`；返回视图带 `origin`（bundled/cache/remote）与 `stale`，`baka:catalog` 驱动界面静默换表。操作面 `page()` 在无缓存时同样回退种子；开发版仍现场取 HEAD。
 
 ---
 
@@ -488,9 +489,9 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 
 `known[].file` 只要求"根层 + 该扩展名"，不再强制 `emuera*` 前缀：引擎被作者改名（`eraQueenA+.exe`、`EraSQN.exe`）是常态，强制前缀会让这类游戏连定义都写不进去。
 
-**通用兜底引擎 = 随包内置的通用 Emuera**（`Emuera1824+v24`，.NET Framework 4.x / x86 / 744 KB，`include_bytes!` 进二进制，落 `runtime/emuera-v24/` 后硬链接进游戏根，全程零网络）。绝不从任何具体游戏的仓库（尤其蛇版 `eratw-sub-modding` 的 main）拉引擎：那是某个分支的魔改，只适用于那个分支的游戏。`inject` 先问"包里已经有引擎吗"，有就原样回报，不覆盖、不新增。
+**通用兜底引擎 = 随包内置的通用 Emuera**（`Emuera1824+v24`，.NET Framework 4.x / x86 / 744 KB，`include_bytes!` 进二进制，落 `runtime/emuera-v24/` 后硬链接进游戏根，全程零网络）。绝不从任何具体游戏的仓库（尤其蛇版 `eratw-sub-modding` 的 main）拉引擎：那是某个分支的魔改，只适用于那个分支的游戏。`inject` 先问"包里已经有引擎吗"，有就原样回报，不覆盖、不新增；但自带引擎在当前机器上不可用时（CLR v1/v2 而本机未启用 .NET Framework 3.5、框架依赖的 .NET 6+ 缺共享运行时、PE 架构与宿主不符）视为不可用（`eraQueenA+.exe` 这类旧引擎直接拉会被 CLR 拒掉，玩家只看到 crashed），安装期与启动兜底都改用内置 Emuera，原 exe 原样保留。
 
-运行时预检按**二进制世代**分流，不按文件名：CLR `v4/v2` → 查 .NET Framework（注册表 `NDP\v4\Full`）；原生但有 `hostfxr` → 查 .NET 6+（`dotnet/shared`）。
+运行时预检按**二进制世代**分流，不按文件名：CLR `v1`/`v2` → 查 .NET Framework 3.5（`NDP\v3.5\Install`，Win10/11 是默认未启用的可选功能）；CLR `v4` → 查 .NET Framework 4.x（`NDP\v4\Full\Install` / `Release`）；原生且导入 `hostfxr.dll`（或同目录有 `runtimeconfig.json` 且带标记）→ 读 `<stem>.runtimeconfig.json` 按框架名、版本下限与 `rollForward` 核对 `dotnet/shared`（`includedFrameworks` 自包含直接放行；读不到配置才退回「有共享框架目录」粗判）；PE `Machine` 与宿主架构不符 → `LAUNCHER_PLATFORM_UNSUPPORTED`。`engine::process::spawn` 对所有 Process 形态统一复跑这道闸；第三方 jar 运行时由 `java.exe -jar` 拉起并静态校验 JDK 下限。进程跑在 Job Object 里、退出即回收整棵进程树，系统自己的 3.5 安装提示也会随进程一起消失——不能把系统弹窗当兜底：缺 3.5 的 v1/v2 引擎与缺共享运行时的 core apphost 都在启动前就用内置引擎替换（overlay 只写 `overlay/`），无法替换时在拉起前返回 `LAUNCHER_DOTNET_MISSING`，不让它变成 `crashed`。UI 状态表含 `crashed → 异常退出`，退出原因兼容宿主 `crash`/`clean`，崩溃时的退出码解释直接显示在实例页。
 
 ---
 
@@ -852,3 +853,258 @@ pub struct ResolvedLink { pub url: String, pub headers: Vec<(String, String)>, p
 - MEGA 助手协议：握手版本不符、未知 op、超时/退出归类、取消杀进程、`dest` 限制在暂存目录。
 - 真实冒烟（`#[ignore]`）：一个可用 MEGA 小文件 `list → fetch → 哈希一致`；EraUma 全链（引擎 + 游戏包 + 资源包）安装并启动。
 - 许可证门：主仓库不含 AGPL/GPL-2.0 源码；助手仓库 LICENSE=MIT；EraUma/EraElectron 只以外部来源出现。
+
+---
+
+## 22. 口上资源标签与评价（P9，2026-12-17 裁定）
+
+> **决策**：不做邮箱/账号登录；用本地随机匿名身份 + 共享聚合。标签按类目独立词表，评价/推荐语走“先本地、后投稿、审核后公开”。读侧继续走缓存快照，不做逐条实时查库。
+> **新增云资源**：仅 1 个免费 D1 数据库（Worker 绑定 `KOJO_DB`）；复用现有 Worker、R2 桶 `eratw-updates` 的 `kojo/` 前缀与 Cron Trigger 免费额度，不新增桶、域名或付费服务。
+> **范围外（v1 不做）**：账号、邮箱、跨设备同步、图片/附件、评价回复/点赞、自动探测网盘链接是否有效、按评价自动下架资源。
+
+### 22.1 不变量
+
+1. **匿名可用**：不登录也能打标签、写评价；服务端不存邮箱、IP、UA、设备号。身份只是随机 `installId`，丢失不可找回（见 22.8）。
+2. **服务端词表唯一权威**：客户端只能渲染`feedback-schema.v1.json`里当前类目的标签；未知 `tagId` 一律丢弃并拒绝，不在 UI 代码里硬编码分类规则。
+3. **标签是众包信号，不是裁决**：标签计数不能直接删除/隐藏资源或阻断打开链接；“已失效”达到阈值只显示“疑似失效”提示。
+4. **评价先审后发**：`pending` 不进入公开快照；编辑已公开评价必须退回 `pending`，旧正文立即从公开快照摘掉。
+5. **读侧零实时查库**：客户端只读 R2 上的聚合快照 + 本地缓存/本地待同步覆盖层；D1 只服务写入、审核与快照构建。
+6. **目录链路解耦**：反馈不阻塞口上目录读取；反馈接口失败时，目录继续可用，本地标签/草稿继续保留。
+
+### 22.2 稳定 ID 与标签词表
+
+#### 目标键
+
+| 目标 | `targetKey` | 说明 |
+|---|---|---|
+| 资源 | `kojo:<threadId>` / `patch:<threadId>` | 沿用目录 `resources[].id` |
+| 链接 | `link:<resourceId>:<linkId>` | **v1 需先给目录链接补稳定 `linkId`** |
+
+- `linkId = "l" + sha256(规范化 URL).slice(0, 12)`：由 `export_catalog.py` 导出时写入，随目录快照发布并同步到 `src-tauri/data/kojo-catalog.v1.json` 的内置种子；客户端不自行计算，避免不同语言 URL 规范化不一致。
+- URL 规范化只做：去首尾空白、统一 `https://`/小写 host；**不删除 query**（`?pwd=` 是提取码的一部分），不猜 provider 跳转前后的别名。URL 改变视为新链接，旧票自然失效，不做跨 URL 迁移。
+- 词表与快照里的 `targetKey` 都是纯数据；Rust/JS 不接受自由拼接的目标路径到磁盘或 URL，命令只接收 `resourceId`、`linkId`、`tagIds`、`body`。
+
+#### 词表文件与初始示例
+
+- 位置：`eratw-kojo-links` 生成 `dist/feedback-schema.v1.json`（随目录一起发布到 R2 与仓根），启动器内置一份种子到 `src-tauri/data/feedback-schema.v1.json`。
+- 顶层带 `schemaVersion: 1`、`vocabVersion`、`categories`、`targets`。服务端与客户端都按版本校验；旧客户端忽略未知类目/未知字段，不崩。
+- **`id` 永不复用**：改文案只改 `label`；下线用 `retired: true`，后续快照不再返回该标签，历史票可保留在 D1 但不展示。
+
+| 类目/目标 | 初始标签示例 | 选择方式 |
+|---|---|---|
+| `kojo`（口上） | 纯爱、NTR、后宫、日常、剧情、玩法扩展、其他（按社区反馈再扩） | 多选，按 `group` 分组展示 |
+| `patch`（ERB 补丁） | 推荐、好用、稳定、BUG多、兼容性好（按需扩） | 多选 |
+| `link`（网盘链接） | 有效、已失效 | **单选**；同一用户切换时覆盖旧状态 |
+
+- 词表项字段建议：`{ id, label, group, mode: "single" | "multi", retired?: true }`；同一 `group` 内若有互斥语义，服务端校验并在 UI 用单选框样式，避免“稳定+Bug多”同时点亮造成误导（`patch` 质量组可配置 `mode: "single"`，或拆成质量/观感两个组）。
+- 客户端缺失/损坏词表时：只展示本地已选标签并禁用新增选择，不展示无定义的裸 `tagId`。
+
+### 22.3 本地身份、本地存储与离线队列
+
+存储落在数据根的 `koujou/`（不是可被清理的 `cache/`），全部经 `engine::store::write_json` 原子替换：
+
+| 文件 | 内容 | `schemaVersion` |
+|---|---|---:|
+| `koujou/identity.json` | `installId`（32 字节随机数的 64 位小写十六进制）、`createdAt` | 1 |
+| `koujou/feedback-local.json` | 本机已选标签（按 `targetKey`）、本机评价（id、targetKey、body、状态、时间）、待提交队列 outbox | 1 |
+| `koujou/feedback-cache.json` | 最近一次远端聚合快照 + `cachedAt` + `vocabVersion` | 1 |
+
+- `installId` 仅本机生成一次，**不进日志、不进诊断包、不导出**；网络只提交到固定 HTTPS 端点。服务端存 `userKey = HMAC-SHA256(KOJO_ID_SALT, installId)`，D1 不存原始 `installId`。
+- **标签同步用整组覆盖语义**：`PUT /kojo/feedback/tags` 携带该目标当前完整 `tagIds`；服务端读取该用户该目标旧集合算差量，只删旧有、只增新有，并同步更新 `tag_counts`。请求幂等；客户端对同一 `targetKey` 串行发送，失败进 outbox 退避重试。
+- **评价同步用客户端 UUID + 幂等约束**：`id` 由客户端生成（UUID v4），服务端 `id` 主键 + `client_event_id` 唯一；重试同 id 返回同结果，不重复插行。`body` 原样提交、服务端校验/规范化；不吞掉原文，只在展示时按纯文本渲染。
+- **合并优先级**：本地 outbox/已选标签/待审评价 > 远端聚合快照。远端快照不包含自己的待审评价，UI 在详情里用“本机待审核”状态展示；审核通过并刷新快照后再收敛。
+- 离线启动：不用任何网络也能读写本机标签、写评价草稿、查看上次缓存的公开评价；恢复网络后按 outbox 顺序补发，指数退避（1 s→2 s→…上限 5 min）+ 随机抖动，收到 429 按 `Retry-After` 等待，最多保留 N 次后标失败但保留草稿供重试。
+- **不做身份导出/恢复**：退出、清数据或重装后获得新的 `installId`，无法再编辑/删除旧评价；这是不做账号的明确代价，不承诺找回。若未来加可选登录，再把旧 `installId` 绑定到账号做迁移。
+
+### 22.4 云端结构：D1 + 现有 Worker + R2
+
+复用 `eratw-android/tools/report-endpoint` 的 Worker 与 `UPDATES` R2 绑定；新增 D1 绑定 `KOJO_DB`、固定 secret `KOJO_ID_SALT`、`KOJO_ADMIN_TOKEN`（不进仓库、不下发客户端）。**不要使用现有 `REPORTS` KV 存反馈**（KV 免费档每天 1,000 写 / 1,000 list，且正在承载错误报告与漏斗）。
+
+#### D1 表（建议最小集）
+
+```sql
+-- 用户对某目标的标签选择；只存 HMAC 后的匿名键
+CREATE TABLE tag_votes (
+  user_key TEXT NOT NULL,
+  target_key TEXT NOT NULL,
+  tag_id TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (user_key, target_key, tag_id)
+);
+
+-- 聚合计数：随差量同一批更新，避免快照构建全表扫描 tag_votes
+CREATE TABLE tag_counts (
+  target_key TEXT NOT NULL,
+  tag_id TEXT NOT NULL,
+  n INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (target_key, tag_id)
+);
+
+CREATE TABLE reviews (
+  id TEXT PRIMARY KEY,
+  user_key TEXT NOT NULL,
+  target_key TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending','published','hidden','deleted')),
+  client_event_id TEXT NOT NULL UNIQUE,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  moderation_note TEXT
+);
+CREATE INDEX idx_reviews_target_published ON reviews(target_key, status, created_at DESC);
+CREATE INDEX idx_reviews_status_updated ON reviews(status, updated_at DESC);
+
+CREATE TABLE review_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  review_id TEXT NOT NULL,
+  reporter_key TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  UNIQUE(review_id, reporter_key)
+);
+
+CREATE TABLE rate_limits (
+  user_key TEXT PRIMARY KEY,
+  window_day TEXT NOT NULL,
+  day_count INTEGER NOT NULL DEFAULT 0,
+  last_action_at INTEGER NOT NULL
+);
+
+CREATE TABLE meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+```
+
+- 标签写入：`SELECT tag_id FROM tag_votes WHERE user_key=? AND target_key=?` → 算差量 → 同一 `db.batch` 里删/增 `tag_votes` + 对 `tag_counts` 做 `INSERT ... ON CONFLICT DO UPDATE SET n=n+1` / `n=n-1`（`n <= 0` 删除或保留 0）；不要用“读出计数再写回”的非原子方式，会并发丢失计数。
+- `tag_counts` 与投票偶发不一致时，用人工/低频对账脚本 `GROUP BY` 重算；不要每次请求全量重算。
+- 评价写入只插 `pending`；审核通过用管理员接口把 `status` 改 `published`，并刷新快照；编辑刚改回 `pending`，删除置 `deleted`（内容按需清空，保留审计 id 与时间；用户要求彻底删除时清 `body`）。
+- `rate_limits` 只按 `userKey + UTC 日` 限流，不落 IP；需要 IP 级防护时交给 Cloudflare 边缘/WAF/Turnstile，禁止把 IP 写进 D1。
+- D1 免费额度：每天 500 万行读、10 万行写、总存储 5 GB、单库 500 MB、最多 10 库；本项目估算万级用户也只有几十 MB。**任何全表扫描/缺索引都会把行读放大**，提交前用 `EXPLAIN QUERY PLAN` 检查 `idx_reviews_target_published` 命中。
+
+#### 快照与发布
+
+- 公开快照对象：`kojo/feedback.v1.json`（R2 key，`httpMetadata.contentType = application/json; charset=utf-8`），单文件、无指针层，节省一次请求；客户端校验 `schemaVersion`、长度上限后使用。
+- 建议格式：
+
+```json
+{
+  "schemaVersion": 1,
+  "vocabVersion": 3,
+  "generatedAt": "2026-12-17T12:00:00Z",
+  "targets": {
+    "kojo:9876351692": {
+      "tags": [{ "id": "pure_love", "n": 12 }, { "id": "ntr", "n": 3 }],
+      "reviewTotal": 8,
+      "reviews": [{ "id": "uuid", "body": "纯文本", "createdAt": 1790000000000 }]
+    },
+    "link:kojo:9876351692:l9f2a1c3d4e5f": {
+      "tags": [{ "id": "valid", "n": 5 }, { "id": "dead", "n": 1 }]
+    }
+  }
+}
+```
+
+- 构建由 Worker Cron 触发（`scheduled` handler，建议 15 分钟一次；免费账号最多 5 个 Cron Trigger），失败保留上一版 R2 对象，绝不覆盖成半份。写入前做长度硬上限（`MAX_FEEDBACK_BYTES = 512 * 1024`）：当前 47 个资源、每目标最多 5 条最新已公开评价、正文最多 300 个 Unicode 码位，理论总量稳定低于上限；超限时构建失败告警，不静默截断评价。
+- **Worker 免费档单次 CPU 只有 10 ms**：聚合尽量交给 D1 SQL（`GROUP BY`、`LIMIT`），Worker 只做拼装 + `JSON.stringify` + 1 次 R2 PUT。上线前在真实数据量下测 Cron CPU；若接近 10 ms，先把 Cron 降频（30 分钟）或把构建挪到 GitHub Actions（用 D1 HTTP API 导出），不硬扛超时。
+- **R2 行读预算**：快照构建只读 `tag_counts`（≤47×标签数，几百行）与每目标 `LIMIT 5` 的已公开评价（走索引）；不要每次全量扫 `tag_votes`/`reviews`。上线后看 D1 行读曲线，超过免费日额度 70% 就降频/改为增量物化表。
+- 客户端读取：`launcher_koujou_feedback_load` 由引擎拉固定地址 `https://eratw-android.asia/updates/kojo/feedback.v1.json`，本地缓存 TTL 12 小时；只在库页口上面板真正展开/进入详情时懒加载，不随应用启动联网；同一进程内 single-flight 防抖，失败保留旧缓存 + 本地状态。**失败事件不得触发重读**（避免过期缓存 + 失败回调形成无限刷新循环，沿用现有 `baka:koujou` 的修复原则）。
+- 请求预算：现有目录刷新 2 次请求/12h；反馈快照按需 +1 次/12h，最坏约 6 次/天/日活用户（目录两次 + 反馈两次），免费 100,000 次/天仍可承载约 16k–33k 日活（取决于目录/反馈实际刷新次数）。监控 Workers 日请求超过 70% 时，再评估把反馈合入目录快照（双快照合并为单快照，保持 2 次请求/刷新），不在 P9 第一版改造目录发布链路。
+
+### 22.5 Worker 接口契约
+
+公开写接口挂在 `/kojo/feedback/...`，**必须放在现有 `REPORT_TOKEN` 校验之前**（与 `/updates/`、`/market/` 同级），但不复用 `REPORT_TOKEN`；读快照继续走 `/updates/kojo/feedback.v1.json` 的既有 `handleUpdates`。所有接口 `Content-Type: application/json; charset=utf-8`，请求体上限 4 KB，错误返回稳定 `code` + 玩家话，细节只进日志且不含正文/`installId`。
+
+| 方法/路径 | 入参（JSON） | 行为 |
+|---|---|---|
+| `PUT /kojo/feedback/tags` | `{schemaVersion, installId, targetKey, tagIds[]}` | 校验目标存在、词表类目匹配、标签未退役、数量 ≤16；HMAC 取 `userKey`；差量更新投票与计数；幂等 |
+| `POST /kojo/feedback/reviews` | `{schemaVersion, id, clientEventId, installId, targetKey, body}` | 校验长度/控制字符/无 URL；按 `id`/`clientEventId` 幂等插入 `pending` |
+| `POST /kojo/feedback/reviews/:id/edit` | `{schemaVersion, installId, body}` | 仅作者本人；改正文并强制回到 `pending`，旧公开副本不再进入后续快照 |
+| `POST /kojo/feedback/reviews/:id/delete` | `{schemaVersion, installId}` | 仅作者本人；置 `deleted`、清空 `body`（或按策略保留审计空壳） |
+| `POST /kojo/feedback/reviews/:id/report` | `{schemaVersion, installId, reason}` | 记录举报，限频；达到阈值置 `hidden`/进入人工队列（阈值可配，不自动永封） |
+| `GET /kojo/feedback/admin/pending` | Header `Authorization: Bearer <KOJO_ADMIN_TOKEN>` | 列出待审评价（管理脚本用，不暴露给启动器 UI） |
+| `POST /kojo/feedback/admin/reviews/:id/status` | Header 同上，`{status, note?}` | 审核通过/隐藏/恢复；置脏标记，下一次 Cron 刷新快照 |
+| `GET /updates/kojo/feedback.v1.json` | 无（既有 R2 直读） | 客户端读公开聚合快照；缺失/损坏时客户端退回本地缓存与本地状态 |
+
+- 目标存在性校验：启动器提交的 `targetKey` 必须属于当前公开目录/词表允许的资源或链接；服务端可缓存当前目录的 `targetKey` 集合（启动时/Cron 读 R2，或直接校验 `kojo:/patch:` 前缀 + `resourceId` 格式 + 词表类目，完整校验以快照构建时过滤兜底）。
+- 限频：同一 `userKey` 标签写入建议 ≤30 次/分钟、评价提交 ≤5 次/天；标签/评价写入都经过 `rate_limits` 计数（每次 1 行写）；超限 429 + `Retry-After`。限频是防误触/脚本，不是强安全边界；恶意流量靠 Cloudflare WAF/Turnstile 或临时关闭写入口。
+- 关闭开关：Worker 变量 `KOJO_FEEDBACK_ENABLED` 或 `meta` 里的 `enabled=false` 时写接口返回 503、快照可继续返回旧数据或 `enabled:false`，客户端只读本地/隐藏投稿入口；保留运维止血能力。
+- **部署风险**：`worker.js` 同时承载 Android 更新、错误上报、玩家统计与市场发布；新增路由必须补 `worker.test.mjs` 并在部署前跑全套既有测试。不得改动 `handleUpdates` 对 `player/`、`active/`、`market/` 的拒收逻辑，也不得改动 `/updates/` 的 Range/CORS 行为。
+
+### 22.6 审核、反滥用与隐私
+
+- **评价先审后发**：默认无自动化文本审核也能上线（或先接简单规则：拒绝 URL、超长、控制字符、重复刷屏）；审核通过前只有作者本机可见；管理员通过受令牌保护的脚本/接口批量处理；保留举报入口。
+- **标签即时生效**：只允许白名单标签，重复点击幂等；同一用户对链接“有效/已失效”单选覆盖；不同用户计数累加。最低样本阈值（如 ≥3 人且“已失效”占比 ≥70%）才展示“疑似失效”，原始计数始终显示为参考，不直接隐藏链接。
+- **正文安全**：服务端只做 `trim`、CRLF→LF、拒绝 NUL/控制字符与超过 300 码位/1800 字节；文档渲染用 React 文本节点，**禁止 `dangerouslySetInnerHTML`**；不允许 HTML/Markdown 链接自动跳转，检测到 `http://`/`https://`/常见网盘域名时直接 400 并提示删去链接（防止广告/钓鱼）。
+- **匿名 ID 的边界**：不存邮箱/IP/UA；随机 `installId` 不是实名身份，不能阻止刷票，只能提高批量成本；客户端本地身份可被复制，故不把标签结果当安全结论；服务端按 `userKey` 限频，必要时加 Turnstile/Cloudflare 边缘限流。
+- **隐私文案与路径**：评价框下方只放一句官方极简提示（如“公开展示，请勿填写个人信息。”）并进 `src/copy/zh-CN.library.json`；提供本机删除自己的评价、举报他人评价；管理端可彻底清空违规正文；日志、错误 DTO 不含 `body`/`installId`。
+- **缓存延迟**：审核通过/下架后，快照最多等下一轮 Cron（≤15 分钟），客户端本地缓存最多 12 小时；UI 不承诺“秒级全网消失”。紧急内容通过 `enabled:false` 或发版再加客户端强刷；本地已缓存的旧文本无法立即从离线副本抹掉，需在文案与流程上接受这一边界。
+
+### 22.7 Rust / 前端落点与命令面
+
+新增模块 `src-tauri/src/engine/koujou_feedback.rs`（或并入 `engine/koujou.rs` 的独立子模块），严格保持 `UI → host → engine → core`：
+
+- 路径：`LauncherLayout::koujou_data_dir()`、`koujou_identity_file()`、`koujou_feedback_local_file()`、`koujou_feedback_cache_file()`；写入全部 staging/原子替换，读损坏文件按空状态处理并保留坏文件 `*.corrupt` 便于排查，不崩。
+- 引擎职责：匿名 ID 生成/读取；本地文件 schema 校验与读写；固定 URL（不接收外部 URL）；`reqwest` 4/10 s 超时、响应体 ≤512 KB、拒收非 https；聚合快照解析/词表匹配；本地+远端合并；outbox 退避重试；事件 `baka:koujou-feedback`（成功才通知 UI 重读，失败只报告状态）。
+- 命令面（加入 `host/commands/mod.rs` 的 `COMMAND_NAMES` 与 `lib.rs` 的 `invoke_handler`，同步跑 `command_surface_never_takes_a_target_path`）：
+  - `launcher_koujou_feedback_load(instance_id, force?)`：返回快照 + 本地覆盖层（含本机标签、待审评价、缓存时间、词表）。
+  - `launcher_koujou_feedback_set_tags(instance_id, target_key, tag_ids)`：校验后先写本地并排队，返回本地状态；不因网络失败阻塞点击。
+  - `launcher_koujou_feedback_submit_review(instance_id, target_key, body, client_review_id?)`：先落本地草稿/队列，后台提交，返回本地评价 ID/状态。
+  - `launcher_koujou_feedback_edit_review(instance_id, review_id, body)`、`launcher_koujou_feedback_delete_review(instance_id, review_id)`、`launcher_koujou_feedback_report_review(instance_id, review_id, reason)`（可选 v1 先做删除与举报）。
+  - 命令只接收实例 ID、目录中的资源/链接标识、词表 tag id 与文本，不接受 URL/落点/任意 JSON 文件路径。
+- 前端 `KoujouPanel.tsx`：
+  - 资源卡片保持现有固定滚动区/下滑加载/折叠/详情；卡片底部只读展示 Top 3 标签计数（来自合并后快照），点击卡片进入详情才有编辑入口，避免卡片过密。
+  - 详情弹窗：按当前类目渲染标签组（单选/多选、计数、本机选中态），链接行渲染“有效/已失效”与“疑似失效”提示；下方“评价”区显示已公开评价（最多展示快照中的 5 条 + 总数）、本机待审核/失败状态、输入框（最多 300 字、纯文本、字数提示）、提交按钮；编辑/删除自己的评价前需确认（或 inline 操作），文案全部进 `zh-CN.library.json` 并通过 `pnpm copy:export` 与 `check:copy-style`。
+  - 性能：快照只加载一次放进面板 state，`memo` 保持现有卡片不因输入评价整页重渲染；`useDeferredValue` 搜索不变；不新增全局轮询，只用现有事件 + 手动刷新。
+  - mock/dev：`src/dev/koujouMock.ts` 补 `feedback-schema` 与 `feedback.v1.json` 夹具；`src/dev/mock.ts` 补新命令默认响应；`fail-reads` 场景失败反馈读取但目录仍可展示（验证解耦）。
+
+### 22.8 踩坑点与防线（逐项）
+
+| # | 坑 | 后果 | 防线 |
+|---:|---|---|---|
+| 1 | 匿名 ID 被当账号 | 重装/清数据丢编辑权；被复制后无法防刷 | 明确不承诺找回；本地持久目录不是缓存；限频+边缘防护；不存邮箱/IP |
+| 2 | 词表 ID 改动/复用 | 旧客户端误解标签，统计数据串义 | `id` 永不复用；`retired` 下线保留历史；`vocabVersion`；未知 ID 丢弃 |
+| 3 | 链接 URL 变化/带 `pwd` 参数 | 误删 query 导致链接失效；URL 变化导致票丢失 | 导出时算 `linkId`；只做最小规范化；URL 变更为新链接，不跨目标迁移 |
+| 4 | 资源与链接目标混用 | “有效/已失效”标到整帖，误导 | `targetKey` 区分 `kojo:`/`patch:`/`link:`；词表按目标类目绑；服务端拒绝错类目 |
+| 5 | 计数并发读改写 | 并发丢增量，标签计数长期偏差 | `tag_votes` 差量 + `tag_counts` 原子 UPSERT；同批事务；低频对账任务 |
+| 6 | D1 行读放大 | 免费 5M 行/天被 Cron 扫表打爆 | 聚合表 + 索引 + `LIMIT`；上线前 `EXPLAIN` 与真实数据压测；70% 阈值降频/物化 |
+| 7 | Worker 10 ms CPU 限制 | Cron 构建超时/失败，快照不更新 | SQL 聚合、快照 ≤512 KB、每目标 ≤5 条；先测真实 CPU；超限降频或挪 Actions；失败保留旧快照 |
+| 8 | 额外快照请求吃 Workers 日额度 | 免费 100k/天提前耗尽，Android 更新被 1027 拒绝 | 单文件直读不指针；TTL 12h 懒加载；事件失败不回读；70% 阈值评估合并单快照 |
+| 9 | 失败重试风暴/重复提交 | 请求刷爆、重复评价/重复计数 | 成功事件才触发重读；outbox 指数退避+抖动；429 遵守 `Retry-After`；客户端 UUID+唯一索引幂等 |
+| 10 | 已公开评价被编辑绕过审核 | 审核后改正文注入垃圾/违规内容 | 编辑一律退回 `pending`，旧正文从快照撤下；删除清正文 |
+| 11 | 文本长度口径不一致 | JS 按 UTF-16、Rust 按字节/字符不一致，客户端能过服务端拒或被绕过 | 服务端以 Unicode 码位 + UTF-8 字节双上限；客户端同样口径；换行规范化；控制字符/URL 拒绝 |
+| 12 | XSS/HTML/Markdown/链接注入 | 评价变成钓鱼入口或破坏 UI | React 文本节点渲染，禁 `dangerouslySetInnerHTML`；禁自动链接；拒绝 URL/HTML；不拼接 DOM |
+| 13 | 链接失效被少数票绑架 | 恶意/误操作把可用链接盖成失效 | 单选覆盖、最低样本阈值、只提示“疑似失效”；不自动隐藏/阻断打开 |
+| 14 | 审核/下架延迟误判 | 管理员以为已全网删除 | 快照 15 分钟内更新、客户端缓存 12h；紧急开关 `enabled:false`；文案不承诺秒删 |
+| 15 | 共享 Worker 改动回归 | Android 更新/错误上报/统计被打断 | 新路由独立前缀并置于令牌门之前；全套既有 `worker.test.mjs` 必须通过；部署可回滚；生产先灰度验证 `/updates/` |
+| 16 | 运维密钥/日志泄漏 | `KOJO_ADMIN_TOKEN`/`KOJO_ID_SALT` 或评价正文进日志 | Secret 只放 Worker secret；管理接口独立令牌；日志只记错误码/计数；错误 DTO 不含正文/installId |
+| 17 | R2 快照损坏/构建半成品 | 客户端解析失败或展示半份评价 | 先完整构建并校验 schema/大小，再一次 PUT 原子覆盖；失败保留上一版；客户端损坏时回退本地缓存 |
+| 18 | D1 数据误删/迁移失败 | 评价与标签丢失不可恢复 | 迁移脚本入仓库、只向前迁移；D1 Time Travel 免费 7 天恢复窗口；重要操作前导出；不接未审批的破坏性 SQL |
+| 19 | 本地文件损坏/版本旧 | 身份丢失或合并冲突 | 每文件带 `schemaVersion`；损坏隔离为 `.corrupt` 后重建但提示不再可编辑旧评价；合并规则固定为本地覆盖层优先 |
+| 20 | 免费额度无监控 | 超额后 R2 扣费或 Worker 1027 停服 | Cloudflare 面板/日志监控 Workers 日请求、D1 行读/写、R2 A/B；70% 告警阈值；先降频/合并快照/挪构建，再考虑付费 |
+| 21 | 词表来源耦合目录发布 | 只更新目录没更新词表，客户端标签错位 | `feedback-schema.v1.json` 与目录同批导出、同版本校验；内置种子兜底；缺词表时只读本机状态 |
+| 22 | 跨端字段序列化差异（Rust snake_case / JS camelCase） | 命令入参或快照字段对不上 | DTO 全部 `serde(rename_all = "camelCase")`，与 TS interface 同名字段；单测覆盖 round-trip；mock 与真实 DTO 同形 |
+
+### 22.9 施工顺序与验收
+
+| 阶段 | 内容 | 验收 |
+|---|---|---|
+| P9-0 | 目录导出补 `linkId`；新增 `feedback-schema.v1.json`（导出/内置种子/Workflow） | 导出文件字节稳定；链接凭 `linkId` 可复现；旧目录字段不破坏 |
+| P9-1 | Worker：D1 schema/迁移、写入/编辑/删除/举报/管理接口、限频与校验、D1 测试 | `worker.test.mjs` 全绿；未知标签/越权编辑/重复提交/文本超限/URL 注入均被拒；既有 Android 接口回归通过 |
+| P9-2 | Worker Cron 聚合快照 → R2 `kojo/feedback.v1.json`；`worker.test.mjs` 覆盖构建与失败保留 | 测试写入后快照含对应计数/仅 published 评价；空库可生成合法快照；R2 内容类型正确；Cron CPU/行读有实测记录 |
+| P9-3 | Rust `engine/koujou_feedback` + 本地身份/缓存/outbox + host 命令；mock 夹具 | `cargo test --lib`；命令面测试通过；离线写标签/评价不报错且重连补发幂等；快照损坏回退本地缓存 |
+| P9-4 | 前端详情标签/评价 UI、本机状态、举报/删除、文案 | `pnpm build`、`pnpm copy:export`、`check:copy-style`；人工展开资源详情可打标签、提交评价并在本机显示待审核 |
+| P9-5 | 上线标签先开、评价后开（先审后发）；监控 7 天 | 手动审核通过后 15 分钟内快照出现评价；免费额度各指标 <70%；关闭 Worker 写入口时目录面板仍正常 |
+
+**验收清单（人工）**
+1. 打开库页 → 展开“口上资源” → 进入某条口上详情，应看到当前类目标签与计数；点击后立即高亮并写入本机，断网重启仍保留。
+2. 在详情写一条评价提交：本机显示“待审核”，其他设备暂不可见；审核通过后重新拉取快照可见，且正文只按纯文本显示。
+3. 打开“已失效”投票的链接目标，未达到样本阈值时只显示计数，不出现“疑似失效”强提示，也不阻断“打开”。
+4. 断网/接口 500/429 时：列表没有无限重试请求，目录仍能读取，本地草稿仍在；恢复后最多补发一次成功。
+
+### 22.10 部署与运维备忘
+
+- 新资源准备：`wrangler d1 create baka-kojo-feedback`（免费 1 库）→ 将 database_id 写入 `wrangler.toml` 的 `[[d1_databases]]`（binding `KOJO_DB`）→ 执行迁移 SQL → `wrangler secret put KOJO_ID_SALT` / `KOJO_ADMIN_TOKEN` → 部署 Worker（保留现有 `/updates/`、`/report`、`/site` 路径与绑定）→ 首次触发快照构建。
+- 本地凭据与 R2 发布仍走仓库外 `local.r2.properties`/环境变量；不把 D1 id、secret、token 写入客户端或 Git。
+- 回滚：Worker 版本回滚保持旧 D1 schema 向后兼容（新增表/列只加不删）；快照构建失败自动保留上一版；客户端功能开关/内置种子可停留在“仅本地标签”模式。
+- 本方案不涉及邮箱登录、账号、跨设备同步；若未来引入可选绑定，另在本节追加并保持“匿名可用”不变量。

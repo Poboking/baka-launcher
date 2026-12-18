@@ -438,18 +438,14 @@ fn scan_issues(
                 .iter()
                 .map(|file| format!("{}/{}", file.root_id, file.path))
                 .collect();
-            for entry in walkdir::WalkDir::new(&payload)
-                .follow_links(false)
-                .into_iter()
-                .flatten()
-            {
-                if !entry.file_type().is_file() {
-                    continue;
-                }
-                let Ok(rel) = entry.path().strip_prefix(&payload) else {
-                    continue;
-                };
-                let name = rel.to_string_lossy().replace('\\', "/");
+            let walked = crate::core::walk::walk_tree_lenient(&payload);
+            let mut names: Vec<String> = walked
+                .files
+                .iter()
+                .map(|file| file.relative.to_string_lossy().replace('\\', "/"))
+                .collect();
+            names.sort();
+            for name in names {
                 if !owned.contains(&name) {
                     issues.push(IssueDto {
                         pack_id: pack_id.clone(),

@@ -591,19 +591,63 @@ fn read_package(dir: &Path) -> Option<RuntimePackage> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// JDK 主版本：只看 `JAVA_HOME/bin/java.exe` 与 `PATH` 里的 `java.exe`，**不执行**。
-///
-/// 真要版本号得跑 `java -version`（spawn + 慢），安装期不值得；这里只回答"有没有 java"，
-/// 版本下限的严格判定留给启动预检。
-pub fn jdk_present() -> bool {
+/// 找到可用的 `java.exe`：先 `JAVA_HOME/bin`，再 `PATH`；**不执行**任何东西。
+pub fn java_executable() -> Option<PathBuf> {
     if let Ok(home) = std::env::var("JAVA_HOME") {
-        if Path::new(&home).join("bin").join("java.exe").is_file() {
-            return true;
+        let java = Path::new(&home).join("bin").join("java.exe");
+        if java.is_file() {
+            return Some(java);
         }
     }
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join("java.exe").is_file()))
-        .unwrap_or(false)
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join("java.exe"))
+        .find(|java| java.is_file())
+}
+
+/// 需要 JDK 时本机缺什么（`None` = 满足或无法判定版本）。
+///
+/// 版本从 JDK 根目录的 `release` 文件（`JAVA_VERSION="17.0.2"`）静态读取，不 spawn `java -version`。
+/// 读不到 `release`（例如系统目录里的 java 转发器）时不拦——宁可漏判也不误拦。
+pub fn jdk_requirement_issue(min_version: Option<&str>) -> Option<String> {
+    let Some(java) = java_executable() else {
+        return Some(match min_version {
+            Some(min) => format!("需要 JDK {min} 或更高版本（本机没找到 java）"),
+            None => "需要 JDK（本机没找到 java）".to_string(),
+        });
+    };
+    let min = min_version?;
+    let need = min
+        .trim()
+        .split('.')
+        .next()
+        .and_then(|part| part.parse::<u32>().ok())?;
+    match jdk_major_of(&java) {
+        Some(have) if have < need => Some(format!(
+            "需要 JDK {min} 或更高版本（本机是 {have}）"
+        )),
+        _ => None,
+    }
+}
+
+fn jdk_major_of(java_exe: &Path) -> Option<u32> {
+    let home = java_exe.parent()?.parent()?;
+    let release = std::fs::read_to_string(home.join("release")).ok()?;
+    for line in release.lines() {
+        if let Some(rest) = line.strip_prefix("JAVA_VERSION=") {
+            return parse_java_major(rest.trim().trim_matches('"'));
+        }
+    }
+    None
+}
+
+fn parse_java_major(version: &str) -> Option<u32> {
+    let mut parts = version.split(['.', '-', '+']);
+    let first = parts.next()?;
+    if first == "1" {
+        return parts.next()?.parse().ok();
+    }
+    first.parse().ok()
 }
 
 fn evaluate(dir: &Path, package: &RuntimePackage) -> (bool, Vec<String>) {
@@ -612,11 +656,10 @@ fn evaluate(dir: &Path, package: &RuntimePackage) -> (bool, Vec<String>) {
     if !entry.is_file() {
         issues.push("入口文件缺失，建议重新安装这个运行时".to_string());
     }
-    if package.kind == "jar" && !jdk_present() {
-        issues.push(match package.requires.jdk.as_deref() {
-            Some(min) => format!("需要 JDK {min} 或更高版本（本机没找到 java）"),
-            None => "需要 JDK（本机没找到 java）".to_string(),
-        });
+    if package.kind == "jar" {
+        if let Some(issue) = jdk_requirement_issue(package.requires.jdk.as_deref()) {
+            issues.push(issue);
+        }
     }
     // 进程内包能装、能校验、能回滚，但**本机承载器**是另一回事：如实标不可用。
     if package.host_kind() == RuntimeHostKind::InProcess
@@ -1069,5 +1112,16 @@ mod tests {
         assert!(manifest_problem(&package).is_none(), "正常清单必须过");
         package.args = vec!["-jar".to_string(), "{unknown}".to_string()];
         assert!(manifest_problem(&package).is_some(), "未知占位符必须拒");
+    }
+
+    // 风险：JDK 版本解析把 1.8 当主版本 1 或把带构建号的版本判成不满足，
+    // 会让装了正确 JDK 的机器被误拦（或反过来放行过旧 JDK）。
+    #[test]
+    fn parses_java_major_versions() {
+        assert_eq!(parse_java_major("17.0.2"), Some(17));
+        assert_eq!(parse_java_major("1.8.0_392"), Some(8));
+        assert_eq!(parse_java_major("25.0.5.1+2"), Some(25));
+        assert_eq!(parse_java_major("21-ea"), Some(21));
+        assert_eq!(parse_java_major("bogus"), None);
     }
 }

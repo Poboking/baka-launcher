@@ -149,8 +149,15 @@ pub async fn launcher_instance_usage(
 ) -> LauncherResult<DiskUsageDto> {
     let host = state.inner().clone();
     block("launcher_instance_usage", move || {
-        let root = host.layout.instance_root(&instance_id)?;
-        Ok(owned_usage(&root))
+        let layout = &host.layout;
+        let root = layout.instance_root(&instance_id)?;
+        let base_files = store::load_instance(layout, &instance_id)
+            .ok()
+            .and_then(|instance| {
+                let base_id = instance.base_id?;
+                layout.base_files_dir(&instance.game_id, &base_id).ok()
+            });
+        Ok(owned_usage_with_base(&root, base_files.as_deref()))
     })
     .await
 }

@@ -1663,6 +1663,22 @@ fn command_surface_never_takes_a_target_path() {
             );
         }
     }
+    // P9-3 口上反馈命令面：六条必须在册，且命令名不携带路径/URL 语义（参数面由类型与
+    // 引擎校验共同保证：只认 instanceId/targetKey/tagIds/body/reviewId/reason）。
+    for name in [
+        "launcher_koujou_feedback_load",
+        "launcher_koujou_feedback_set_tags",
+        "launcher_koujou_feedback_submit_review",
+        "launcher_koujou_feedback_edit_review",
+        "launcher_koujou_feedback_delete_review",
+        "launcher_koujou_feedback_report_review",
+    ] {
+        assert!(
+            crate::host::commands::COMMAND_NAMES.contains(&name),
+            "缺少命令 {name}"
+        );
+        assert!(!name.contains("path") && !name.contains("url"), "{name} 不得携带路径/URL 语义");
+    }
     // 注册表必须把上面每一条都登记进 invoke_handler（少一条就红）
     let lib_rs = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3733,4 +3749,40 @@ fn inject_keeps_game_own_engine() {
         !root.join("Emuera.exe").exists(),
         "不该再往游戏根塞第二份引擎"
     );
+}
+
+/// 风险：CLR 2 引擎（`eraQueenA+.exe`）在未启用 .NET Framework 3.5 的机器上仍被当可用引擎
+/// 原样返回 —— 启动即被 CLR 拒绝、系统提示随 Job 一起被回收，玩家只看到 crashed。
+#[test]
+fn legacy_clr2_engine_falls_back_to_bundled_when_framework35_missing() {
+    let app = TestDir::new("legacy-fallback");
+    let (host, _events) = test_host(app.path());
+    let root = app.join("game");
+    std::fs::create_dir_all(&root).unwrap();
+    let asset = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/engine/Emuera1824+v24.exe");
+    let mut bytes = std::fs::read(&asset).expect("读内置引擎");
+    // 同长度替换元数据版本串：造一份 CLR 2 画像的引擎（内容取证标记仍在）。
+    let modern = b"v4.0.30319";
+    let legacy = b"v2.0.50727";
+    let pos = bytes
+        .windows(modern.len())
+        .position(|window| window == modern)
+        .expect("内置引擎应有 CLR 版本串");
+    bytes[pos..pos + legacy.len()].copy_from_slice(legacy);
+    std::fs::write(root.join("eraQueenA+.exe"), &bytes).unwrap();
+
+    let image = crate::platform::pe::inspect(&root.join("eraQueenA+.exe")).unwrap();
+    assert!(image.needs_legacy_framework(), "夹具必须被读成 CLR 2");
+
+    let name = super::runtime_pack::inject_silent(&host.layout, &root).expect("注入必须成功");
+    if crate::platform::dotnet::framework35_present() {
+        assert_eq!(name, "eraQueenA+.exe", "本机有 3.5 时保留自带引擎");
+    } else {
+        assert_eq!(name, "Emuera.exe", "缺 3.5 时必须换内置引擎");
+        assert!(root.join("Emuera.exe").is_file());
+        assert!(
+            root.join("eraQueenA+.exe").is_file(),
+            "游戏自带 exe 原样保留"
+        );
+    }
 }

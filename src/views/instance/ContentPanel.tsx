@@ -23,10 +23,12 @@ export default function ContentPanel({
   instanceId,
   revision,
   running,
+  onOpenLibrary,
 }: {
   instanceId: string;
   revision: string;
   running: boolean;
+  onOpenLibrary?: () => void;
 }) {
   const [packs, setPacks] = useState<InstalledContent[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -207,6 +209,7 @@ export default function ContentPanel({
         {/* 跑着的时候装包会撞上被占用的文件：先说明，再让按钮自己灰着。 */}
         {running && <span className="muted">{detailCopy.stopFirst}</span>}
       </div>
+      <p className="install-note">{contentCopy.subtitle}</p>
 
       {issues && issues.length > 0 && (
         <ul className="findings">
@@ -307,6 +310,15 @@ export default function ContentPanel({
           ))}
         </ul>
       )}
+
+      <div className="install-note moved-note">
+        <span>{contentCopy.koujouMoved}</span>
+        {onOpenLibrary && (
+          <button type="button" className="button tiny ghost" onClick={onOpenLibrary}>
+            {contentCopy.goLibrary}
+          </button>
+        )}
+      </div>
 
       {plan && (
         <Modal

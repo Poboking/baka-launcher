@@ -77,6 +77,110 @@ pub fn link_count(path: &Path) -> Option<u32> {
     std::fs::metadata(path).ok().map(|meta| meta.nlink() as u32)
 }
 
+/// 读硬链接数：Unix 直接取 `Metadata::nlink()`；Windows 的 `MetadataExt::number_of_links`
+/// 仍不稳定，只能走 `CreateFileW + GetFileInformationByHandle`（传入路径与已取元数据，
+/// 让调用方明确知道 Windows 上每个文件仍有一次句柄开销、需要放进并行池）。
+#[cfg(windows)]
+pub fn link_count_of(path: &Path, _meta: &std::fs::Metadata) -> Option<u32> {
+    link_count(path)
+}
+
+#[cfg(not(windows))]
+pub fn link_count_of(_path: &Path, meta: &std::fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.nlink() as u32)
+}
+
+/// 一次目录句柄枚举目录下所有普通文件的 `(文件名, FileId, 字节数)`。
+///
+/// 为什么需要：硬链接判断在 Windows 上本来要逐文件 `CreateFileW`（Defender 环境下
+/// 每个文件数毫秒，18k 文件的 overlay 盘点要数秒）；`FileIdBothDirectoryInfo` 把
+/// 整个目录的 FileId 一次带回来——硬链接共享同一 FileId，与基座目录的 FileId 集合
+/// 比对即可，无需逐文件开句柄。跳过目录与 reparse point（符号链接/junction）。
+#[cfg(windows)]
+pub fn dir_file_entries(
+    dir: &Path,
+) -> std::io::Result<Vec<(std::ffi::OsString, u64, u64)>> {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileInformationByHandleEx, FileIdBothDirectoryInfo,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const ERROR_NO_MORE_FILES: u32 = 18;
+
+    let mut wide: Vec<u16> = verbatim(dir).as_os_str().encode_wide().collect();
+    wide.push(0);
+    unsafe {
+        let handle = CreateFileW(
+            wide.as_ptr(),
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        );
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        // 64 KiB 缓冲，按 u64 分配保证 FILE_ID_BOTH_DIR_INFO 的 8 字节对齐。
+        let mut buffer: Vec<u64> = vec![0; 8192];
+        let mut out = Vec::new();
+        loop {
+            let ok = GetFileInformationByHandleEx(
+                handle,
+                FileIdBothDirectoryInfo,
+                buffer.as_mut_ptr() as *mut core::ffi::c_void,
+                (buffer.len() * std::mem::size_of::<u64>()) as u32,
+            );
+            if ok == 0 {
+                let code = GetLastError();
+                if code == ERROR_NO_MORE_FILES {
+                    break;
+                }
+                CloseHandle(handle);
+                return Err(std::io::Error::from_raw_os_error(code as i32));
+            }
+            let base = buffer.as_ptr() as *const u8;
+            let mut offset = 0usize;
+            loop {
+                let info = &*(base.add(offset) as *const FILE_ID_BOTH_DIR_INFO);
+                let next = info.NextEntryOffset as usize;
+                let attrs = info.FileAttributes;
+                let name_units = info.FileNameLength as usize / 2;
+                let name_ptr = std::ptr::addr_of!(info.FileName) as *const u16;
+                let name = std::slice::from_raw_parts(name_ptr, name_units);
+                let is_dot = (name_units == 1 && name[0] == b'.' as u16)
+                    || (name_units == 2
+                        && name[0] == b'.' as u16
+                        && name[1] == b'.' as u16);
+                if attrs & FILE_ATTRIBUTE_DIRECTORY == 0
+                    && attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0
+                    && !is_dot
+                {
+                    out.push((
+                        std::ffi::OsString::from_wide(name),
+                        info.FileId as u64,
+                        u64::try_from(info.EndOfFile).unwrap_or(0),
+                    ));
+                }
+                if next == 0 {
+                    break;
+                }
+                offset += next;
+            }
+        }
+        CloseHandle(handle);
+        Ok(out)
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
@@ -113,6 +217,30 @@ mod tests {
         );
         assert_eq!(link_count(&file), Some(2));
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // 风险：玩家把目标文件设成只读、或误建成目录后，补引擎 / 恢复文件静默删不掉旧目标。
+    #[test]
+    fn replace_file_from_replaces_readonly_file_and_directory() {
+        let base = std::env::temp_dir().join(format!("baka-fs-replace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let source = base.join("source.bin");
+        fs::write(&source, b"fresh").unwrap();
+        let target = base.join("target.bin");
+        fs::write(&target, b"old").unwrap();
+        let mut perms = fs::metadata(&target).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&target, perms).unwrap();
+        replace_file_from(&source, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"fresh");
+
+        fs::remove_file(&target).unwrap();
+        fs::create_dir_all(target.join("nested")).unwrap();
+        fs::write(target.join("nested").join("x"), b"x").unwrap();
+        replace_file_from(&source, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"fresh");
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -326,6 +454,137 @@ pub fn is_readonly(path: &Path) -> bool {
     std::fs::metadata(path)
         .map(|meta| meta.permissions().mode() & 0o222 == 0)
         .unwrap_or(false)
+}
+
+/// 去掉单个文件（非链接）的只读位；不存在视为成功。
+///
+/// 玩家从只读介质拷来的游戏、手动改过属性、或旧版本留下的只读配置文件都会让
+/// 删除 / 原子替换失败。只对实例自有的可写目标调用，不碰只读基座与源游戏目录。
+pub fn clear_readonly(path: &Path) -> std::io::Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if is_link_like(&meta) || meta.is_dir() || !meta.permissions().readonly() {
+        return Ok(());
+    }
+    let mut permissions = meta.permissions();
+    permissions.set_readonly(false);
+    std::fs::set_permissions(path, permissions)
+}
+
+fn clear_readonly_tree(path: &Path) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return;
+    };
+    if is_link_like(&meta) {
+        return;
+    }
+    if meta.is_dir() {
+        if let Ok(entries) = std::fs::read_dir(path) {
+            for entry in entries.flatten() {
+                clear_readonly_tree(&entry.path());
+            }
+        }
+        if meta.permissions().readonly() {
+            let mut permissions = meta.permissions();
+            permissions.set_readonly(false);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
+        return;
+    }
+    if meta.permissions().readonly() {
+        let mut permissions = meta.permissions();
+        permissions.set_readonly(false);
+        let _ = std::fs::set_permissions(path, permissions);
+    }
+}
+
+fn remove_file_retry(path: &Path) -> std::io::Result<()> {
+    let mut last = None;
+    for attempt in 0..3 {
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => {
+                if attempt == 0 {
+                    let _ = clear_readonly(path);
+                }
+                last = Some(err);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("删除文件失败")))
+}
+
+/// 强行移除一个文件 / 目录 / 链接：清只读位、对杀软短暂占用做有限重试。
+///
+/// 只用于实例写域、缓存桶与锁文件等启动器自有路径；不跟随符号链接 / junction。
+pub fn remove_path_force(path: &Path) -> std::io::Result<()> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+    if is_link_like(&meta) {
+        if meta.is_dir() {
+            return std::fs::remove_dir(path);
+        }
+        return remove_file_retry(path);
+    }
+    if meta.is_dir() {
+        let mut last = None;
+        for attempt in 0..2 {
+            match std::fs::remove_dir_all(path) {
+                Ok(()) => return Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(err) => {
+                    if attempt == 0 {
+                        clear_readonly_tree(path);
+                    }
+                    last = Some(err);
+                }
+            }
+        }
+        return Err(last.unwrap_or_else(|| std::io::Error::other("删除目录失败")));
+    }
+    remove_file_retry(path)
+}
+
+/// 用 `source` 替换 `target`：先断开旧目录项，再优先硬链接，跨卷回退到
+/// 同目录临时文件 + rename，绝不留下半截目标文件。
+pub fn replace_file_from(source: &Path, target: &Path) -> std::io::Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    remove_path_force(target)?;
+    if std::fs::hard_link(source, target).is_ok() {
+        return Ok(());
+    }
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut tmp_name = target
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_default();
+    tmp_name.push(format!(".baka-tmp-{}-{seq}", std::process::id()));
+    let tmp = target.with_file_name(tmp_name);
+    let _ = remove_path_force(&tmp);
+    if let Err(err) = std::fs::copy(source, &tmp) {
+        let _ = remove_path_force(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, target) {
+        let _ = remove_path_force(&tmp);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// 去掉 Windows verbatim 前缀：原生目录对话框与 `canonicalize` 都可能给出 `\\?\D:\…`，
