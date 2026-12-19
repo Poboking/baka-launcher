@@ -222,6 +222,59 @@ fn session_file(layout: &LauncherLayout, instance_id: &str, session_id: &str) ->
         .map(|dir| dir.join(format!("{session_id}.json")))
 }
 
+/// 当前活跃会话的指针（每实例一个）。启动恢复只读它，不再逐份解析历史会话 JSON。
+const OPEN_SESSION_MARKER: &str = ".open-session";
+/// 一次性迁移标记：首次启用指针方案时仍按旧口径扫一遍历史未闭合会话。
+const SESSION_SWEEP_SENTINEL: &str = ".logs-open-swept";
+
+fn open_marker_path(layout: &LauncherLayout, instance_id: &str) -> Option<PathBuf> {
+    layout
+        .logs_dir(instance_id)
+        .ok()
+        .map(|dir| dir.join(OPEN_SESSION_MARKER))
+}
+
+fn session_sweep_sentinel(layout: &LauncherLayout) -> PathBuf {
+    layout
+        .root()
+        .join(paths::CACHE_DIR)
+        .join(SESSION_SWEEP_SENTINEL)
+}
+
+fn clear_open_marker(dir: &Path, session_id: &str) {
+    let marker = dir.join(OPEN_SESSION_MARKER);
+    let matches = std::fs::read_to_string(&marker)
+        .map(|raw| raw.trim() == session_id)
+        .unwrap_or(false);
+    if matches {
+        let _ = std::fs::remove_file(&marker);
+    }
+}
+
+fn close_session_file(layout: &LauncherLayout, instance_id: &str, path: &Path) -> bool {
+    let Ok(Some(mut session)) = store::read_json::<LogSessionDto>(path, "日志会话") else {
+        return false;
+    };
+    if session.ended_at.is_some() {
+        return false;
+    }
+    session.ended_at = Some(iso_now());
+    // 泵线程随强杀消失，字节计数停在 0；用落盘日志文件大小补齐台账。
+    let Some(dir) = layout.logs_dir(instance_id).ok() else {
+        return false;
+    };
+    for (suffix, counter) in [
+        ("stdout", &mut session.stdout_bytes),
+        ("stderr", &mut session.stderr_bytes),
+    ] {
+        let log_path = dir.join(format!("{}.{suffix}.log", session.id));
+        if let Ok(meta) = std::fs::metadata(&log_path) {
+            *counter = meta.len();
+        }
+    }
+    store::write_json(path, &session).is_ok()
+}
+
 /// 游戏自己写的日志（Emuera 的 `emuera.log` 那类：**在游戏目录里，不在会话里**）。
 ///
 /// eratw 的报错全落在这里，而它从不往 stdout 写一个字——只看会话日志会以为「什么都没发生」。
@@ -352,6 +405,11 @@ pub fn begin_session(
     };
     let path =
         session_file(layout, instance_id, session_id).ok_or_else(|| internal("日志目录不可用"))?;
+    // 指针先于会话 JSON 落盘：中途被杀时恢复逻辑知道该去查这份会话；若会话 JSON
+    // 根本没写成，恢复会清掉悬空指针。普通 write 不做 fsync，避免拖慢点击启动。
+    let marker = dir.join(OPEN_SESSION_MARKER);
+    std::fs::write(&marker, session_id.as_bytes())
+        .map_err(|e| io_failure("记录当前日志会话", &marker, &e))?;
     store::write_json(&path, &session)
 }
 
@@ -380,7 +438,11 @@ pub fn finish_session(
     session.exit_code = exit_code;
     session.stdout_bytes = stdout_bytes;
     session.stderr_bytes = stderr_bytes;
-    store::write_json(&path, &session)
+    store::write_json(&path, &session)?;
+    if let Ok(dir) = layout.logs_dir(instance_id) {
+        clear_open_marker(&dir, session_id);
+    }
+    Ok(())
 }
 
 /// 启动恢复：闭合上一任进程被强杀/异常退出时没来得及收尾的会话。
@@ -390,50 +452,72 @@ pub fn finish_session(
 /// Primary 的 setup 阶段运行，此时没有任何游戏进程（Secondary 直接退出），
 /// 所以所有未闭合会话都属于死掉的上一任。退出码保持 `null`：界面据此显示
 /// 「已中断」，与正常退出（必有退出码）区分。
+///
+/// 启动路径只读每实例的 `.open-session` 指针（O(实例数)），不再枚举并解析全部
+/// 历史会话 JSON（O(历史会话数)，会随使用无限增长）。升级后首次运行按旧口径
+/// 全量扫一遍并写一次性哨兵，兼容旧版本留下的未闭合会话。
 pub fn recover_open_sessions(layout: &LauncherLayout) -> usize {
     let instances_dir = layout.instances_dir();
     let Ok(entries) = std::fs::read_dir(&instances_dir) else {
         return 0;
     };
-    let mut closed = 0usize;
+    let mut instances: Vec<String> = Vec::new();
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().to_string();
-        if !entry.path().is_dir() || !paths::valid_instance_id(&id) {
-            continue;
+        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)
+            && paths::valid_instance_id(&id)
+        {
+            instances.push(id);
         }
-        let Ok(dir) = layout.logs_dir(&id) else {
-            continue;
-        };
-        let Ok(files) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(Some(mut session)) = store::read_json::<LogSessionDto>(&path, "日志会话")
-            else {
+    }
+    let sentinel = session_sweep_sentinel(layout);
+    let mut closed = 0usize;
+    if !sentinel.exists() {
+        for id in &instances {
+            let Ok(dir) = layout.logs_dir(id) else {
                 continue;
             };
-            if session.ended_at.is_some() {
+            let Ok(files) = std::fs::read_dir(&dir) else {
                 continue;
-            }
-            session.ended_at = Some(iso_now());
-            // 泵线程随强杀消失，字节计数停在 0；用落盘日志文件大小补齐台账。
-            for (suffix, counter) in [
-                ("stdout", &mut session.stdout_bytes),
-                ("stderr", &mut session.stderr_bytes),
-            ] {
-                let log_path = dir.join(format!("{}.{suffix}.log", session.id));
-                if let Ok(meta) = std::fs::metadata(&log_path) {
-                    *counter = meta.len();
+            };
+            for file in files.flatten() {
+                let path = file.path();
+                if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                    continue;
+                }
+                if close_session_file(layout, id, &path) {
+                    closed += 1;
                 }
             }
-            if store::write_json(&path, &session).is_ok() {
+        }
+        if let Some(parent) = sentinel.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&sentinel, b"1");
+        for id in &instances {
+            if let Some(marker) = open_marker_path(layout, id) {
+                let _ = std::fs::remove_file(marker);
+            }
+        }
+        return closed;
+    }
+    for id in &instances {
+        let Some(marker) = open_marker_path(layout, id) else {
+            continue;
+        };
+        let Ok(raw) = std::fs::read_to_string(&marker) else {
+            continue;
+        };
+        let session_id = raw.trim();
+        if paths::valid_instance_id(session_id) {
+            let Some(path) = session_file(layout, id, session_id) else {
+                continue;
+            };
+            if close_session_file(layout, id, &path) {
                 closed += 1;
             }
         }
+        let _ = std::fs::remove_file(&marker);
     }
     closed
 }
@@ -892,6 +976,84 @@ mod tests {
     fn decode_tail_uses_declared_shift_jis() {
         let (sjis, _, _) = encoding_rs::SHIFT_JIS.encode("日本語ログ");
         assert_eq!(decode_tail(&sjis, Some("shift_jis")), "日本語ログ");
+    }
+
+    // 风险：日志恢复退化为逐份解析全部历史会话（随会话数增长拖慢启动），或指针方案
+    // 漏掉未结束会话 / 结束会话后残留指针，导致幽灵会话被反复处理。
+    #[test]
+    fn recover_open_sessions_tracks_active_marker_and_clears_it() {
+        use super::{
+            begin_session, finish_session, recover_open_sessions, session_sweep_sentinel, sessions,
+            OPEN_SESSION_MARKER,
+        };
+        use crate::engine::paths::LauncherLayout;
+        let root = std::env::temp_dir().join(format!(
+            "baka-w-log-marker-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let layout = LauncherLayout::new(&root);
+        layout.ensure_instance_dirs("id-rec").unwrap();
+        let dir = layout.logs_dir("id-rec").unwrap();
+
+        // 旧版数据没有指针也没有哨兵：首次恢复必须按旧口径闭合遗留的未结束会话。
+        begin_session(&layout, "id-rec", "sess-legacy", "2026-01-01T00:00:00Z").unwrap();
+        std::fs::remove_file(dir.join(OPEN_SESSION_MARKER)).unwrap();
+        assert_eq!(recover_open_sessions(&layout), 1);
+        assert!(
+            session_sweep_sentinel(&layout).exists(),
+            "首次全量扫过后应落哨兵"
+        );
+        let legacy = sessions(&layout, "id-rec").unwrap();
+        assert!(
+            legacy
+                .iter()
+                .any(|session| session.id == "sess-legacy" && session.ended_at.is_some()),
+            "旧版遗留未结束会话必须被恢复闭合"
+        );
+
+        begin_session(&layout, "id-rec", "sess-open", "2026-01-01T00:01:00Z").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(OPEN_SESSION_MARKER)).unwrap(),
+            "sess-open"
+        );
+        assert_eq!(recover_open_sessions(&layout), 1);
+        assert!(!dir.join(OPEN_SESSION_MARKER).exists());
+        let listed = sessions(&layout, "id-rec").unwrap();
+        assert!(
+            listed
+                .iter()
+                .any(|session| session.id == "sess-open" && session.ended_at.is_some()),
+            "未闭合会话必须被指针恢复闭合"
+        );
+
+        begin_session(&layout, "id-rec", "sess-done", "2026-01-01T00:02:00Z").unwrap();
+        finish_session(
+            &layout,
+            "id-rec",
+            "sess-done",
+            "2026-01-01T00:03:00Z",
+            Some(0),
+            1,
+            0,
+        )
+        .unwrap();
+        assert!(
+            !dir.join(OPEN_SESSION_MARKER).exists(),
+            "正常结束必须清掉指针"
+        );
+        let before = std::fs::read(dir.join("sess-done.json")).unwrap();
+        assert_eq!(recover_open_sessions(&layout), 0);
+        assert_eq!(
+            std::fs::read(dir.join("sess-done.json")).unwrap(),
+            before,
+            "已完成的会话不得被恢复逻辑改写"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     // 风险：日志文件被删 / 会话轮转后读旧会话，read_tail 必须返回空而不是报错。
