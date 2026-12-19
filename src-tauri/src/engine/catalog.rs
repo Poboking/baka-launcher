@@ -203,7 +203,8 @@ const EN_WIKI_BUILDS: &[(&str, &str)] = &[
 /// v13 = 追加 Rorona 三版本、EraAzurLane、MistERA、eraKanColle 社群改版、erablue_resort
 ///       中文版；通用 Emuera 条目改归 `emuera`，只有 eraTW 显示口上资源。
 /// v14 = 重新上架魔王 Redux（改挂 v1.5.0 Win64 完整整合包并接入原生启动）。
-const CATALOG_REVISION: u32 = 14;
+/// v15 = 补全 era 碧蓝度假村（erablue_resort）中文显示名，在线安装可直接按「度假村」检索。
+const CATALOG_REVISION: u32 = 15;
 /// 远端快照信封版本（与缓存信封 `CACHE_SCHEMA_VERSION`、清单内容 `CATALOG_REVISION` 正交）。
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 const REMOTE_SOURCES: [&str; 2] = [
@@ -870,11 +871,18 @@ impl GitgudProject {
         self.path.rsplit('/').next().unwrap_or(&self.name)
     }
 
+    fn display_name(&self) -> &str {
+        match self.leaf() {
+            "erablue_resort" => "era碧蓝度假村（erablue_resort）",
+            _ => self.name.trim(),
+        }
+    }
+
     fn into_entry(&self, author: &str) -> Option<CatalogEntryDto> {
         let download_url = gitgud_archive(&self.path, &self.branch)?;
         Some(CatalogEntryDto {
             id: format!("gg-{}", slug(self.leaf())),
-            name: self.name.trim().to_string(),
+            name: self.display_name().to_string(),
             version: Some(self.branch.clone()),
             author: Some(author.to_string()),
             description: String::new(),
@@ -927,7 +935,7 @@ fn rorona_entries(project: &GitgudProject) -> Vec<CatalogEntryDto> {
             let download_url = gitgud_archive(&project.path, branch)?;
             Some(CatalogEntryDto {
                 id: id.to_string(),
-                name: project.name.trim().to_string(),
+                name: project.display_name().to_string(),
                 version: Some(version.to_string()),
                 author: Some("中文 era 宇宙".to_string()),
                 description: description.to_string(),
@@ -2507,7 +2515,7 @@ pub(super) fn curated_entries() -> Vec<CatalogEntryDto> {
     kancolle.file_name = Some("eraKanColle_v0.90.zip".to_string());
     kancolle.commit_url = Some("https://gitgud.io/C0trail/erakancolle".to_string());
 
-    let mut erablue = base("erablue-resort-zh", "erablue_resort");
+    let mut erablue = base("erablue-resort-zh", "era碧蓝度假村（erablue_resort）");
     erablue.version = Some("v0.111 汉化测试1.611版".to_string());
     erablue.description = "erablue_resort 中文版：游戏本体 + 截至 11 月 18 日的图像包，解压密码 era。"
         .to_string();
