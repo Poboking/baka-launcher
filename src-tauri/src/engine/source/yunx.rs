@@ -18,7 +18,7 @@ use crate::engine::paths::LauncherLayout;
 
 use super::helpers::{helper_program, status_of, YUNX_HELPER};
 use super::mega::choose_entry;
-use super::sidecar::SidecarClient;
+use super::sidecar::{CallPolicy, SidecarClient};
 
 /// 已接入的登录型网盘（顺序即界面展示顺序）。
 pub const LOGIN_PROVIDERS: [&str; 5] = ["quark", "uc", "pan123", "baidu", "aliyun"];
@@ -28,10 +28,20 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(300);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
+/// 退出时给助手的优雅收尾宽限：覆盖关 stdin 后 checkpoint 数据库、释放 CEF 的时间。
+const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 
 /// 会话收尾：无论解析成功、失败还是取消都要 best-effort 通知助手清理临时直链/缓存。
+/// 只清缓存队列，既不取消也不杀进程——等不到响应就放弃，绝不动常驻助手。
 fn cleanup_session(client: &mut SidecarClient) {
-    let _ = client.call("cleanup", json!({}), None, None, Some(CLEANUP_TIMEOUT));
+    let _ = client.call_with(
+        "cleanup",
+        json!({}),
+        None,
+        None,
+        Some(CLEANUP_TIMEOUT),
+        CallPolicy::BEST_EFFORT,
+    );
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -89,8 +99,9 @@ pub fn unavailable_statuses() -> Vec<ProviderStatusDto> {
         .collect()
 }
 
-/// 常驻的网盘登录助手：启动器初始化时预热一次，之后所有状态/解析/登录复用同一进程，
-/// 不再每次点击下载都重新冷启动 JVM。进程随宿主退出由 Job Object 一并收掉。
+/// 常驻的网盘登录助手：首次用到网盘（设置页状态/登录/解析）时懒启动，之后复用同一进程。
+/// 启动器启动时不预热——没碰网盘的玩家不白养一棵 JVM，也避免启动期任何助手窗口。
+/// 进程随宿主退出由 [`shutdown_warm_if_idle`] 优雅收尾，Job Object 做兜底。
 fn warm_slot() -> &'static Mutex<Option<SidecarClient>> {
     static WARM: OnceLock<Mutex<Option<SidecarClient>>> = OnceLock::new();
     WARM.get_or_init(|| Mutex::new(None))
@@ -118,7 +129,10 @@ fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>
     let Some((program, _)) = helper_program(layout, YUNX_HELPER) else {
         return Ok(None);
     };
-    let args = vec!["--baka-rpc".to_string()];
+    // 助手 1.3.5 的启动器 stub 除 `--jcef-smoke` 外无条件画「正在准备运行环境」闪屏，
+    // 且只在出现可见主窗口时淡出；RPC 模式永不建窗，闪屏会赖在屏幕上直到 45 s 超时。
+    // `--jcef-smoke` 是 stub 里跳过闪屏的唯一开关；Java 侧先判 `--baka-rpc` 直接走 stdio 循环。
+    let args = vec!["--jcef-smoke".to_string(), "--baka-rpc".to_string()];
     let client = SidecarClient::spawn(
         &program,
         &args,
@@ -151,36 +165,32 @@ fn with_warm_client<T>(
     };
     let outcome = op(client);
     if !client.is_alive() {
-        // 超时/取消会 terminate 子进程；从槽里拿走并 drop，下一次调用重新冷启动。
+        // 硬超时/进程崩溃已把子进程收掉；从槽里拿走并 drop，下一次调用重新冷启动。
         *slot = None;
     }
     outcome.map(Some)
 }
 
-/// 启动器进入就绪后调用：后台预热已安装的网盘登录助手（只完成 hello 握手，不联网、不阻塞启动）。
-pub fn prewarm(layout: &LauncherLayout) {
-    if !status_of(layout, YUNX_HELPER).available {
-        return;
+/// 收掉常驻助手（助手更新后/测试用）：关 stdin 让助手自行收尾（checkpoint 数据库、释放 CEF），
+/// 宽限期内没退再由 Job 强杀。会等锁：正有操作执行时等它结束再收。
+pub fn shutdown_warm() {
+    let mut slot = warm_lock();
+    if let Some(mut client) = slot.take() {
+        client.shutdown(SHUTDOWN_GRACE);
     }
-    let layout = layout.clone();
-    let _ = std::thread::Builder::new()
-        .name("yunx-prewarm".to_string())
-        .spawn(move || {
-            let result = with_warm_client(&layout, |_| Ok(()));
-            if let Err(err) = result {
-                crate::blog!(
-                    "[source] 网盘登录助手预热失败：{} {}",
-                    err.code,
-                    err.message
-                );
-            }
-        });
 }
 
-/// 尽力关闭常驻助手（测试/退出用）；宿主退出时 Job Object 也会兜底收尸。
-#[allow(dead_code)]
-pub fn shutdown_warm() {
-    *warm_lock() = None;
+/// 启动器退出路径调用：拿不到锁说明还有操作在跑（可能是挂着登录窗的 connect），
+/// 不阻塞退出，交给进程退出时的 stdin EOF 与 Job Object 兜底；空闲时优雅收尾。
+pub fn shutdown_warm_if_idle() {
+    let mut slot = match warm_slot().try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return,
+    };
+    if let Some(mut client) = slot.take() {
+        client.shutdown(SHUTDOWN_GRACE);
+    }
 }
 
 pub fn statuses(layout: &LauncherLayout) -> LauncherResult<Vec<ProviderStatusDto>> {
@@ -344,7 +354,7 @@ pub fn resolve_direct(
             let entry_id = if let Some(id) = source.file_id.as_deref() {
                 id.to_string()
             } else {
-                let resolved = client.call(
+                let resolved = client.call_with(
                     "resolve",
                     json!({
                         "provider": source.provider,
@@ -354,12 +364,13 @@ pub fn resolve_direct(
                     Some(cancel),
                     None,
                     Some(RESOLVE_TIMEOUT),
+                    CallPolicy::SOFT_CANCEL,
                 )?;
                 let entries = parse_entries(&resolved)?;
                 choose_yunx_entry(&entries)?.entry_id
             };
 
-            let direct = client.call(
+            let direct = client.call_with(
                 "direct",
                 json!({
                     "provider": source.provider,
@@ -369,6 +380,7 @@ pub fn resolve_direct(
                 Some(cancel),
                 None,
                 Some(DIRECT_TIMEOUT),
+                CallPolicy::SOFT_CANCEL,
             )?;
 
             let url = direct
@@ -390,7 +402,13 @@ pub fn resolve_direct(
             })
         })();
         // 直链带有临时凭据，不能留在助手缓存里；只清 cleanup 队列，不关闭常驻进程。
-        cleanup_session(client);
+        // 取消是软返回：助手还在跑被放弃的 resolve/direct，此刻排 cleanup 只会白等 5 s 超时。
+        if !outcome
+            .as_ref()
+            .is_err_and(|err| err.code == ErrorCode::TaskCancelled.as_str())
+        {
+            cleanup_session(client);
+        }
         outcome
     });
     match result {

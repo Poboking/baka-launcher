@@ -1028,6 +1028,11 @@ fn install_helper_locked(
         installed_at: crate::engine::iso_now(),
     };
     store::write_json(&install_file(layout, &package.id), &doc)?;
+    if package.id == YUNX_HELPER {
+        // 常驻助手可能还占着旧版本目录里的文件：先收掉（关 stdin 优雅退出），旧目录才删得干净；
+        // 下一次用到网盘时懒启动自然拉起新版本。这里不做预热。
+        crate::engine::source::yunx::shutdown_warm();
+    }
     // 成功落盘后再清旧版本目录（best effort；正被占用的目录删不掉也不影响新版本）。
     if let Ok(entries) = std::fs::read_dir(&root) {
         for entry in entries.flatten() {
@@ -1039,10 +1044,6 @@ fn install_helper_locked(
                 let _ = std::fs::remove_dir_all(entry.path());
             }
         }
-    }
-    if package.id == YUNX_HELPER {
-        // 新装/更新完成后立即在后台预热常驻助手，玩家下一次点击下载无需等待冷启动。
-        crate::engine::source::yunx::prewarm(layout);
     }
     Ok(status_of(layout, &package.id))
 }

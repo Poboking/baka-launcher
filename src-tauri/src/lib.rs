@@ -209,8 +209,15 @@ pub fn run() {
             host::commands::launcher_assets_rollback,
             host::commands::launcher_repo_stars,
         ])
-        .run(tauri::generate_context!())
-        .expect("Baka Launcher 启动失败");
+        .build(tauri::generate_context!())
+        .expect("Baka Launcher 启动失败")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                // 退出前先让常驻网盘助手自己收尾（checkpoint 数据库、释放 CEF）；
+                // 期间若仍有操作在跑则不等它，Job Object 随进程退出兜底收尸。
+                crate::engine::source::yunx::shutdown_warm_if_idle();
+            }
+        });
 }
 
 /// 首实例收到第二进程的激活事件后，把主窗口还原并提到前台。

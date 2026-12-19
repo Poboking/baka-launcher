@@ -27,6 +27,31 @@ pub const PROTOCOL_VERSION: u32 = 1;
 const KILL_EXIT_CODE: u32 = 0x4C41_554E;
 const STDERR_TAIL_LIMIT: usize = 20;
 
+/// 取消/超时时是否硬杀伴随进程。
+#[derive(Debug, Clone, Copy)]
+pub struct CallPolicy {
+    pub terminate_on_cancel: bool,
+    pub terminate_on_timeout: bool,
+}
+
+impl CallPolicy {
+    /// 一次性进程（MEGA）：取消/超时后状态未知，直接杀掉最省心。
+    pub const HARD: Self = Self {
+        terminate_on_cancel: true,
+        terminate_on_timeout: true,
+    };
+    /// 常驻进程（YunX）：用户取消只放弃等待、不杀共享进程；超时仍视为进程失联并回收。
+    pub const SOFT_CANCEL: Self = Self {
+        terminate_on_cancel: false,
+        terminate_on_timeout: true,
+    };
+    /// best-effort 收尾（cleanup）：等不到响应就算了，绝不能把常驻进程带走。
+    pub const BEST_EFFORT: Self = Self {
+        terminate_on_cancel: false,
+        terminate_on_timeout: false,
+    };
+}
+
 /// 伴随进程的最小环境：宿主白名单 + 选定代理。`PATH`、`JAVA_HOME`、`JAVA_TOOL_OPTIONS`、
 /// `_JAVA_OPTIONS`、`JDK_JAVA_OPTIONS` 一律不传：YunX 用包内 `runtime\bin\server\jvm.dll`，
 /// 不查 PATH、不认系统 JDK，也不允许宿主环境变量往 JVM 里塞参数。
@@ -80,7 +105,8 @@ pub fn sidecar_routes_for(target: &str) -> Vec<crate::platform::proxy::ProxyEnv>
 
 pub struct SidecarClient {
     child: Child,
-    stdin: ChildStdin,
+    /// 关掉它 = 给伴随进程发 EOF，协议循环退出后自己 checkpoint / 释放资源。
+    stdin: Option<ChildStdin>,
     lines: Receiver<Result<String, String>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
     job: Arc<dyn ProcessContainment>,
@@ -231,7 +257,7 @@ impl SidecarClient {
 
         let mut client = Self {
             child,
-            stdin,
+            stdin: Some(stdin),
             lines: rx,
             stderr_tail,
             job,
@@ -287,8 +313,24 @@ impl SidecarClient {
         op: &str,
         params: Value,
         cancel: Option<&AtomicBool>,
+        progress: Option<&mut dyn FnMut(u64, u64)>,
+        timeout: Option<Duration>,
+    ) -> LauncherResult<Value> {
+        self.call_with(op, params, cancel, progress, timeout, CallPolicy::HARD)
+    }
+
+    /// 同 [`Self::call`]，但按 `policy` 决定取消/超时是否硬杀进程。
+    ///
+    /// 常驻助手（YunX）被多个操作共享：取消下载任务或一次 best-effort 超时不该把整棵 JVM 送走。
+    /// 软返回留下的迟到响应会按请求 `id` 被后续调用丢弃，无需重启进程对齐流。
+    pub fn call_with(
+        &mut self,
+        op: &str,
+        params: Value,
+        cancel: Option<&AtomicBool>,
         mut progress: Option<&mut dyn FnMut(u64, u64)>,
         timeout: Option<Duration>,
+        policy: CallPolicy,
     ) -> LauncherResult<Value> {
         self.next_id += 1;
         let id = self.next_id;
@@ -301,10 +343,14 @@ impl SidecarClient {
         let line = serde_json::to_string(&Value::Object(payload)).map_err(|err| {
             crate::core::error::internal("伴随进程请求序列化失败").detail(err.to_string())
         })?;
-        self.stdin
+        let stdin = self.stdin.as_mut().ok_or_else(|| {
+            LauncherErrorDto::new(self.unavailable_code, format!("{}连接中断", self.label))
+                .detail("stdin 已关闭")
+        })?;
+        stdin
             .write_all(line.as_bytes())
-            .and_then(|_| self.stdin.write_all(b"\n"))
-            .and_then(|_| self.stdin.flush())
+            .and_then(|_| stdin.write_all(b"\n"))
+            .and_then(|_| stdin.flush())
             .map_err(|err| {
                 LauncherErrorDto::new(self.unavailable_code, format!("{}连接中断", self.label))
                     .detail(err.to_string())
@@ -314,7 +360,9 @@ impl SidecarClient {
         let mut deadline = Instant::now() + budget;
         loop {
             if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
-                self.terminate();
+                if policy.terminate_on_cancel {
+                    self.terminate();
+                }
                 return Err(LauncherErrorDto::new(
                     ErrorCode::TaskCancelled,
                     "操作已取消",
@@ -361,7 +409,9 @@ impl SidecarClient {
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     if Instant::now() >= deadline {
-                        self.terminate();
+                        if policy.terminate_on_timeout {
+                            self.terminate();
+                        }
                         return Err(LauncherErrorDto::new(
                             ErrorCode::SourceNetwork,
                             format!("{}响应超时", self.label),
@@ -415,6 +465,21 @@ impl SidecarClient {
     fn stderr_snapshot(&self) -> String {
         let guard = self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
         guard.iter().cloned().collect::<Vec<_>>().join(" | ")
+    }
+
+    /// 先关 stdin 请伴随进程自行收尾（YunX 会在 EOF 后 checkpoint 数据库、释放 CEF），
+    /// 宽限期内没退再走 Job 强杀。退出路径必须尽量优雅：硬杀会让 JCEF 下次启动报异常退出并重建数据目录。
+    pub fn shutdown(&mut self, grace: Duration) {
+        let _ = self.stdin.take();
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        self.terminate();
     }
 
     fn terminate(&mut self) {
