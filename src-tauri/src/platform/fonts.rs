@@ -9,11 +9,30 @@
 
 /// 已装字体族，去重后原样返回系统报出的名字。
 ///
+/// 详情页每次状态刷新、启动前字体自检都会问一遍；`EnumFontFamiliesExW` 枚举
+/// 全机字体族并不便宜，短 TTL 缓存既吸收连续调用，又允许用户刚装完字体后
+/// 很快重新判定（修复按钮不会一直读到旧表）。
+///
 /// 非 Windows 返回空：调用方据此**放弃判定**，不能把「查不到」当成「没有」。
 pub fn families() -> Vec<String> {
     #[cfg(windows)]
     {
-        windows_families()
+        use std::sync::{Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+        const TTL: Duration = Duration::from_secs(3);
+        static CACHE: OnceLock<Mutex<Option<(Instant, Vec<String>)>>> = OnceLock::new();
+        if let Some(guard) = CACHE.get().and_then(|cache| cache.lock().ok()) {
+            if let Some((at, cached)) = guard.as_ref() {
+                if at.elapsed() < TTL {
+                    return cached.clone();
+                }
+            }
+        }
+        let fresh = windows_families();
+        if let Ok(mut guard) = CACHE.get_or_init(|| Mutex::new(None)).lock() {
+            *guard = Some((Instant::now(), fresh.clone()));
+        }
+        fresh
     }
     #[cfg(not(windows))]
     {
