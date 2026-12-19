@@ -331,19 +331,8 @@ impl SidecarClient {
         self.call_with(op, params, cancel, progress, timeout, CallPolicy::HARD)
     }
 
-    /// 同 [`Self::call`]，但按 `policy` 决定取消/超时是否硬杀进程。
-    ///
-    /// 常驻助手（YunX）被多个操作共享：取消下载任务或一次 best-effort 超时不该把整棵 JVM 送走。
-    /// 软返回留下的迟到响应会按请求 `id` 被后续调用丢弃，无需重启进程对齐流。
-    pub fn call_with(
-        &mut self,
-        op: &str,
-        params: Value,
-        cancel: Option<&AtomicBool>,
-        mut progress: Option<&mut dyn FnMut(u64, u64)>,
-        timeout: Option<Duration>,
-        policy: CallPolicy,
-    ) -> LauncherResult<Value> {
+    /// 把一条请求写进协议流并返回本次请求 id（不等待响应）。
+    fn write_request(&mut self, op: &str, params: Value) -> LauncherResult<u64> {
         self.next_id += 1;
         let id = self.next_id;
         let mut payload = match params {
@@ -367,6 +356,30 @@ impl SidecarClient {
                 LauncherErrorDto::new(self.unavailable_code, format!("{}连接中断", self.label))
                     .detail(err.to_string())
             })?;
+        Ok(id)
+    }
+
+    /// 只把请求写进协议流、不等待响应：给「伴随进程正忙，但这件收尾请求不能丢」的场景用。
+    ///
+    /// 助手按行串行处理；本请求会排在在途请求之后执行，它的响应因 `id` 不匹配被后续调用丢弃。
+    pub fn send_no_wait(&mut self, op: &str, params: Value) -> LauncherResult<()> {
+        self.write_request(op, params).map(|_| ())
+    }
+
+    /// 同 [`Self::call`]，但按 `policy` 决定取消/超时是否硬杀进程。
+    ///
+    /// 常驻助手（YunX）被多个操作共享：取消下载任务或一次 best-effort 超时不该把整棵 JVM 送走。
+    /// 软返回留下的迟到响应会按请求 `id` 被后续调用丢弃，无需重启进程对齐流。
+    pub fn call_with(
+        &mut self,
+        op: &str,
+        params: Value,
+        cancel: Option<&AtomicBool>,
+        mut progress: Option<&mut dyn FnMut(u64, u64)>,
+        timeout: Option<Duration>,
+        policy: CallPolicy,
+    ) -> LauncherResult<Value> {
+        let id = self.write_request(op, params)?;
 
         let budget = timeout.unwrap_or(self.timeout);
         let mut deadline = Instant::now() + budget;

@@ -31,7 +31,7 @@ const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// 退出时给助手的优雅收尾宽限：覆盖关 stdin 后 checkpoint 数据库、释放 CEF 的时间。
 const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
 
-/// 会话收尾：无论解析成功、失败还是取消都要 best-effort 通知助手清理临时直链/缓存。
+/// 会话收尾：无论解析成功还是失败都 best-effort 通知助手清理临时转存目录。
 /// 只清缓存队列，既不取消也不杀进程——等不到响应就放弃，绝不动常驻助手。
 fn cleanup_session(client: &mut SidecarClient) {
     let _ = client.call_with(
@@ -42,6 +42,19 @@ fn cleanup_session(client: &mut SidecarClient) {
         Some(CLEANUP_TIMEOUT),
         CallPolicy::BEST_EFFORT,
     );
+}
+
+/// 取消路径的收尾：助手还在跑被放弃的请求，同步等 cleanup 只会排到它后面白等超时，
+/// 但已转存的临时目录又绝不能不清。把 cleanup 写进协议流就返回，助手忙完会顺序执行；
+/// 迟到响应按 id 被后续调用丢弃。
+fn queue_cleanup_session(client: &mut SidecarClient) {
+    if let Err(err) = client.send_no_wait("cleanup", json!({})) {
+        crate::blog!(
+            "[source] 网盘临时目录清理请求未送出：{} {}",
+            err.code,
+            err.message
+        );
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -422,12 +435,14 @@ pub fn resolve_direct(
                 expires_at_ms,
             })
         })();
-        // 直链带有临时凭据，不能留在助手缓存里；只清 cleanup 队列，不关闭常驻进程。
-        // 取消是软返回：助手还在跑被放弃的 resolve/direct，此刻排 cleanup 只会白等 5 s 超时。
-        if !outcome
+        // 直链带有临时凭据、转存可能留下云端临时目录，每次会话结束都要清 cleanup 队列。
+        // 取消是软返回：取消本身必须立刻返回，但清理不能省——改成把 cleanup 排进协议流不等响应。
+        if outcome
             .as_ref()
             .is_err_and(|err| err.code == ErrorCode::TaskCancelled.as_str())
         {
+            queue_cleanup_session(client);
+        } else {
             cleanup_session(client);
         }
         outcome
