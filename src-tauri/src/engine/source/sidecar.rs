@@ -111,13 +111,82 @@ pub fn default_route() -> crate::platform::proxy::ProxyEnv {
         .unwrap_or_default()
 }
 
+/// 伴随进程的控制句柄：进程、stdin、Job 从协议状态里拆出来，可跨线程共享。
+///
+/// 退出路径只需要关掉 stdin 请助手收尾，不该依赖拿到 [`SidecarClient`]（业务线程可能正阻塞在
+/// `connect` / `resolve` 的等待里持有常驻槽锁）；拿到这个句柄就能独立发起优雅关闭。
+pub struct SidecarProcess {
+    child: Mutex<Child>,
+    stdin: Mutex<Option<ChildStdin>>,
+    job: Arc<dyn ProcessContainment>,
+}
+
+impl SidecarProcess {
+    /// 进程仍活着才可复用；已退出/超时被终止的实例必须丢弃重拉。
+    pub fn is_alive(&self) -> bool {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(child.try_wait(), Ok(None))
+    }
+
+    pub fn close_stdin(&self) {
+        let _ = self.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+
+    fn write_line(&self, line: &[u8]) -> std::io::Result<()> {
+        let mut guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
+        let stdin = guard.as_mut().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "stdin 已关闭")
+        })?;
+        stdin.write_all(line)?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()
+    }
+
+    /// 先关 stdin 请伴随进程自行收尾（取消在途请求、冲清理队列、checkpoint 数据库、释放 CEF），
+    /// 宽限期内没退再走 Job 强杀。退出路径必须尽量优雅：硬杀会让 JCEF 下次启动报异常退出并重建数据目录。
+    pub fn shutdown(&self, grace: Duration) {
+        self.close_stdin();
+        let deadline = Instant::now() + grace;
+        loop {
+            let exited = {
+                let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => true,
+                    Ok(None) => false,
+                }
+            };
+            if exited {
+                return;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.terminate();
+    }
+
+    fn terminate(&self) {
+        let _ = self.job.terminate(KILL_EXIT_CODE);
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+impl Drop for SidecarProcess {
+    fn drop(&mut self) {
+        let _ = self.job.terminate(KILL_EXIT_CODE);
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
 pub struct SidecarClient {
-    child: Child,
-    /// 关掉它 = 给伴随进程发 EOF，协议循环退出后自己 checkpoint / 释放资源。
-    stdin: Option<ChildStdin>,
+    process: Arc<SidecarProcess>,
     lines: Receiver<Result<String, String>>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
-    job: Arc<dyn ProcessContainment>,
     next_id: u64,
     timeout: Duration,
     unavailable_code: ErrorCode,
@@ -127,9 +196,6 @@ pub struct SidecarClient {
 
 impl SidecarClient {
     /// 只完成进程创建、挂进 Job、接管 stdio；**不做 hello 握手**。
-    ///
-    /// `contained` 在子进程确认进入 Job 之后、任何等待协议响应的动作之前立即回调：调用方
-    /// 用它放行「宿主退出等待」闸门——退出路径只需等创建→挂 Job 这一段，不必等握手超时。
     pub fn spawn_process(
         program: &Path,
         args: &[String],
@@ -137,7 +203,6 @@ impl SidecarClient {
         unavailable_code: ErrorCode,
         proxy: &crate::platform::proxy::ProxyEnv,
         timeout: Duration,
-        contained: impl FnOnce(),
     ) -> LauncherResult<Self> {
         // 只接受绝对路径：相对程序名会被 CreateProcess 按 PATH / 系统目录搜索，等于留了一条劫持缝。
         // 助手入口由 helper_program 从 launcher 根目录拼出，永远是绝对路径。
@@ -176,20 +241,20 @@ impl SidecarClient {
             let _ = child.wait();
             return Err(err);
         }
-        // 子进程此刻已进入 Job；放行退出等待，后续握手/业务等待不再阻塞宿主退出。
-        contained();
-
         let Some(stdin) = child.stdin.take() else {
+            let _ = job.terminate(KILL_EXIT_CODE);
             let _ = child.kill();
             let _ = child.wait();
             return Err(crate::core::error::internal("伴随进程标准输入不可用"));
         };
         let Some(stdout) = child.stdout.take() else {
+            let _ = job.terminate(KILL_EXIT_CODE);
             let _ = child.kill();
             let _ = child.wait();
             return Err(crate::core::error::internal("伴随进程标准输出不可用"));
         };
         let Some(stderr) = child.stderr.take() else {
+            let _ = job.terminate(KILL_EXIT_CODE);
             let _ = child.kill();
             let _ = child.wait();
             return Err(crate::core::error::internal("伴随进程标准错误不可用"));
@@ -217,6 +282,7 @@ impl SidecarClient {
             })
         {
             // 子进程还没交给 SidecarClient 托管，spawn 失败必须在这里收尸，不能留给操作系统。
+            let _ = job.terminate(KILL_EXIT_CODE);
             let _ = child.kill();
             let _ = child.wait();
             return Err(
@@ -240,17 +306,24 @@ impl SidecarClient {
             });
 
         Ok(Self {
-            child,
-            stdin: Some(stdin),
+            process: Arc::new(SidecarProcess {
+                child: Mutex::new(child),
+                stdin: Mutex::new(Some(stdin)),
+                job,
+            }),
             lines: rx,
             stderr_tail,
-            job,
             next_id: 0,
             timeout,
             unavailable_code,
             kinds: Vec::new(),
             label: label.to_string(),
         })
+    }
+
+    /// 进程控制句柄（关 stdin / 等退出 / 强杀），可交给退出路径跨线程使用。
+    pub fn process_handle(&self) -> Arc<SidecarProcess> {
+        self.process.clone()
     }
 
     /// 用指定网络出口启动并握手；出口只通过环境变量交给伴随进程（不落配置、不读其它环境）。
@@ -271,7 +344,6 @@ impl SidecarClient {
             unavailable_code,
             proxy,
             timeout,
-            || {},
         )?;
         client.handshake(verify_kind, version_code)?;
         Ok(client)
@@ -314,9 +386,9 @@ impl SidecarClient {
         &self.kinds
     }
 
-    /// 常驻伴随进程仍活着才可复用；已退出/超时被终止的实例必须丢弃重拉。
-    pub fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+    /// 伴随进程仍活着才可复用；已退出/超时被终止的实例必须丢弃重拉。
+    pub fn is_alive(&self) -> bool {
+        self.process.is_alive()
     }
 
     /// 发一条业务请求并等最终响应；`event: progress` 会回调并重置超时。
@@ -344,18 +416,10 @@ impl SidecarClient {
         let line = serde_json::to_string(&Value::Object(payload)).map_err(|err| {
             crate::core::error::internal("伴随进程请求序列化失败").detail(err.to_string())
         })?;
-        let stdin = self.stdin.as_mut().ok_or_else(|| {
+        self.process.write_line(line.as_bytes()).map_err(|err| {
             LauncherErrorDto::new(self.unavailable_code, format!("{}连接中断", self.label))
-                .detail("stdin 已关闭")
+                .detail(err.to_string())
         })?;
-        stdin
-            .write_all(line.as_bytes())
-            .and_then(|_| stdin.write_all(b"\n"))
-            .and_then(|_| stdin.flush())
-            .map_err(|err| {
-                LauncherErrorDto::new(self.unavailable_code, format!("{}连接中断", self.label))
-                    .detail(err.to_string())
-            })?;
         Ok(id)
     }
 
@@ -386,7 +450,7 @@ impl SidecarClient {
         loop {
             if cancel.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
                 if policy.terminate_on_cancel {
-                    self.terminate();
+                    self.process.terminate();
                 }
                 return Err(LauncherErrorDto::new(
                     ErrorCode::TaskCancelled,
@@ -435,7 +499,7 @@ impl SidecarClient {
                 Err(RecvTimeoutError::Timeout) => {
                     if Instant::now() >= deadline {
                         if policy.terminate_on_timeout {
-                            self.terminate();
+                            self.process.terminate();
                         }
                         return Err(LauncherErrorDto::new(
                             ErrorCode::SourceNetwork,
@@ -490,35 +554,6 @@ impl SidecarClient {
     fn stderr_snapshot(&self) -> String {
         let guard = self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
         guard.iter().cloned().collect::<Vec<_>>().join(" | ")
-    }
-
-    /// 先关 stdin 请伴随进程自行收尾（YunX 会在 EOF 后 checkpoint 数据库、释放 CEF），
-    /// 宽限期内没退再走 Job 强杀。退出路径必须尽量优雅：硬杀会让 JCEF 下次启动报异常退出并重建数据目录。
-    pub fn shutdown(&mut self, grace: Duration) {
-        let _ = self.stdin.take();
-        let deadline = Instant::now() + grace;
-        while Instant::now() < deadline {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) => thread::sleep(Duration::from_millis(20)),
-                Err(_) => break,
-            }
-        }
-        self.terminate();
-    }
-
-    fn terminate(&mut self) {
-        let _ = self.job.terminate(KILL_EXIT_CODE);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Drop for SidecarClient {
-    fn drop(&mut self) {
-        let _ = self.job.terminate(KILL_EXIT_CODE);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 

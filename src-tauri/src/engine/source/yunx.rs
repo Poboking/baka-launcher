@@ -6,7 +6,7 @@
 //! 前端据此提示安装助手，而不是把玩家丢去浏览器手动下。
 
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, Weak};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use crate::engine::paths::LauncherLayout;
 
 use super::helpers::{helper_program, status_of, YUNX_HELPER};
 use super::mega::choose_entry;
-use super::sidecar::{default_route, CallPolicy, SidecarClient};
+use super::sidecar::{default_route, CallPolicy, SidecarClient, SidecarProcess};
 
 /// 已接入的登录型网盘（顺序即界面展示顺序）。
 pub const LOGIN_PROVIDERS: [&str; 5] = ["quark", "uc", "pan123", "baidu", "aliyun"];
@@ -28,8 +28,8 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
 const DIRECT_TIMEOUT: Duration = Duration::from_secs(45);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(300);
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(5);
-/// 退出时给助手的优雅收尾宽限：覆盖关 stdin 后 checkpoint 数据库、释放 CEF 的时间。
-const SHUTDOWN_GRACE: Duration = Duration::from_millis(1500);
+/// 退出时给助手的优雅收尾宽限：覆盖取消在途请求（关登录窗）、断开收尾、checkpoint 数据库与释放 CEF 的时间。
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(3);
 
 /// 会话收尾：无论解析成功还是失败都 best-effort 通知助手清理临时转存目录。
 /// 只清缓存队列，既不取消也不杀进程——等不到响应就放弃，绝不动常驻助手。
@@ -114,7 +114,7 @@ pub fn unavailable_statuses() -> Vec<ProviderStatusDto> {
 
 /// 常驻的网盘登录助手：首次用到网盘（设置页状态/登录/解析）时懒启动，之后复用同一进程。
 /// 启动器启动时不预热——没碰网盘的玩家不白养一棵 JVM，也避免启动期任何助手窗口。
-/// 进程随宿主退出由 [`shutdown_warm_if_idle`] 优雅收尾，Job Object 做兜底。
+/// 进程随宿主退出由 [`shutdown_warm_on_exit`] 优雅收尾，Job Object 做兜底。
 fn warm_slot() -> &'static Mutex<Option<SidecarClient>> {
     static WARM: OnceLock<Mutex<Option<SidecarClient>>> = OnceLock::new();
     WARM.get_or_init(|| Mutex::new(None))
@@ -130,6 +130,34 @@ fn warm_lock() -> MutexGuard<'static, Option<SidecarClient>> {
 fn spawn_gate() -> &'static RwLock<()> {
     static GATE: OnceLock<RwLock<()>> = OnceLock::new();
     GATE.get_or_init(|| RwLock::new(()))
+}
+
+/// 当前常驻助手的进程控制句柄（弱引用，不延长进程寿命）。
+///
+/// 单独登记而不是从 `warm_slot` 取：业务线程可能正拿着槽锁阻塞在 `call` 里（典型是开着
+/// 登录窗的 `connect`，最长 5 分钟），退出路径不能因此拿不到进程来关 stdin。
+fn active_process() -> &'static Mutex<Option<Weak<SidecarProcess>>> {
+    static ACTIVE: OnceLock<Mutex<Option<Weak<SidecarProcess>>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(None))
+}
+
+fn register_active_process(process: &Arc<SidecarProcess>) {
+    *active_process()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::downgrade(process));
+}
+
+/// 对登记的活跃助手进程发起优雅关闭：关 stdin 让助手取消在途请求、冲清理队列、checkpoint、释放 CEF，
+/// 宽限期内没退由 Job 强杀。与助手是否被业务调用占用无关。
+fn shutdown_active_process() {
+    let process = active_process()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+        .and_then(|weak| weak.upgrade());
+    if let Some(process) = process {
+        process.shutdown(SHUTDOWN_GRACE);
+    }
 }
 
 fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>> {
@@ -151,15 +179,15 @@ fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>
         return Ok(None);
     };
     // 助手 1.3.6 起启动器 stub 把 `--baka-rpc` 视为无界面入口：不初始化 WinForms、不画启动闪屏、
-    // 错误只写 stderr。1.3.5 及更早的 stub 会为 RPC 模式画出「正在准备运行环境」闪屏并滞留 45 s，
-    // 所以官方表要求 1.3.6（旧版状态为 outdated，由前端引导更新）。
+    // 错误只写 stderr；1.3.7 起 RPC 循环读执行分离，EOF 能取消在途请求（关登录窗）并持久化清理队列。
+    // 1.3.5 及更早的 stub 会为 RPC 模式画出「正在准备运行环境」闪屏并滞留 45 s，
+    // 所以官方表要求 1.3.7（旧版状态为 outdated，由前端引导更新）。
     let args = vec!["--baka-rpc".to_string()];
-    // 读锁只护住「创建→挂 Job」；子进程进入 Job 后立即由回调放行，退出路径不用等握手。
-    let mut gate = Some(
-        spawn_gate()
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()),
-    );
+    // 读锁护住「创建→挂 Job→登记控制句柄」：退出路径取写锁等这一段走完，确保不会漏掉
+    // 刚创建还没登记的助手；登记后立刻放行，握手与业务调用不持锁。
+    let gate = spawn_gate()
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut client = SidecarClient::spawn_process(
         &program,
         &args,
@@ -167,10 +195,9 @@ fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>
         ErrorCode::NetdiskSidecarUnavailable,
         &default_route(),
         HANDSHAKE_TIMEOUT,
-        || {
-            drop(gate.take());
-        },
     )?;
+    register_active_process(&client.process_handle());
+    drop(gate);
     client.handshake("yunx", ErrorCode::NetdiskSidecarVersion)?;
     Ok(Some(client))
 }
@@ -201,30 +228,30 @@ fn with_warm_client<T>(
     outcome.map(Some)
 }
 
-/// 收掉常驻助手（助手更新后/测试用）：关 stdin 让助手自行收尾（checkpoint 数据库、释放 CEF），
-/// 宽限期内没退再由 Job 强杀。会等锁：正有操作执行时等它结束再收。
+/// 收掉常驻助手（助手更新后/测试用）：关 stdin 让助手自行收尾（取消在途请求、冲清理队列、
+/// checkpoint 数据库、释放 CEF），宽限期内没退再由 Job 强杀。不等业务槽锁——即使正开着登录窗
+/// 也能立刻让助手取消并退出；槽里的旧客户端在下次调用时因 `is_alive=false` 被替换。
 pub fn shutdown_warm() {
-    let mut slot = warm_lock();
-    if let Some(mut client) = slot.take() {
-        client.shutdown(SHUTDOWN_GRACE);
+    {
+        let _gate = spawn_gate()
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        shutdown_active_process();
+    }
+    if let Ok(mut slot) = warm_slot().try_lock() {
+        if slot.as_ref().is_some_and(|client| !client.is_alive()) {
+            *slot = None;
+        }
     }
 }
 
-/// 启动器退出路径调用：先在 [`spawn_gate`] 上等在途的「创建→挂 Job」走完（正常几十毫秒），
-/// 再尝试拿常驻槽。槽拿不到说明还有业务操作在跑（可能是挂着登录窗的 connect，不持闸门锁），
-/// 不阻塞退出，交给进程退出时的 stdin EOF 与 Job Object 兜底；拿得到就优雅收尾。
-pub fn shutdown_warm_if_idle() {
+/// 启动器退出路径调用：先在 [`spawn_gate`] 上等在途的「创建→挂 Job→登记」走完，再直接对登记的
+/// 活跃助手进程发起优雅关闭——不依赖拿到常驻槽锁，挂在登录窗/解析上的业务线程不会挡住收尾。
+pub fn shutdown_warm_on_exit() {
     let _gate = spawn_gate()
         .write()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut slot = match warm_slot().try_lock() {
-        Ok(guard) => guard,
-        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => return,
-    };
-    if let Some(mut client) = slot.take() {
-        client.shutdown(SHUTDOWN_GRACE);
-    }
+    shutdown_active_process();
 }
 
 pub fn statuses(layout: &LauncherLayout) -> LauncherResult<Vec<ProviderStatusDto>> {

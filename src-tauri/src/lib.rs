@@ -213,9 +213,9 @@ pub fn run() {
         .expect("Baka Launcher 启动失败")
         .run(|_, event| {
             if let tauri::RunEvent::Exit = event {
-                // 退出前先让常驻网盘助手自己收尾（checkpoint 数据库、释放 CEF）；
-                // 期间若仍有操作在跑则不等它，Job Object 随进程退出兜底收尸。
-                crate::engine::source::yunx::shutdown_warm_if_idle();
+                // 退出前对活跃的常驻网盘助手发起优雅关闭（关 stdin：助手取消在途请求如登录窗、
+                // 冲清理队列、checkpoint 数据库、释放 CEF）；不依赖业务槽锁，拿不到退路由 Job 兜底。
+                crate::engine::source::yunx::shutdown_warm_on_exit();
             }
         });
 }
