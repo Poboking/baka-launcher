@@ -213,10 +213,30 @@ fn write_cache(
 ///
 /// 搜索每敲一个字都会走这里；不缓存就要每次重读几 MB、重跑一遍 Ed25519。
 /// 缓存键里放签名内容而不是只有 mtime：签名变了必须重验，这是唯一真实的信任输入。
+pub(crate) struct CachedWorkshopIndex {
+    pub(crate) index: WorkshopIndexDto,
+    search: std::sync::OnceLock<super::search::SearchIndex>,
+}
+
+impl std::ops::Deref for CachedWorkshopIndex {
+    type Target = WorkshopIndexDto;
+
+    fn deref(&self) -> &Self::Target {
+        &self.index
+    }
+}
+
+impl CachedWorkshopIndex {
+    pub(crate) fn search_index(&self) -> &super::search::SearchIndex {
+        self.search
+            .get_or_init(|| super::search::SearchIndex::new(&self.index.packages))
+    }
+}
+
 pub(crate) fn read_cached_arc(
     layout: &LauncherLayout,
     source: &WorkshopSourceDto,
-) -> LauncherResult<Option<Arc<WorkshopIndexDto>>> {
+) -> LauncherResult<Option<Arc<CachedWorkshopIndex>>> {
     let (index_path, sig_path) = cache_pair(layout, &source.id)?;
     if !index_path.is_file() || !sig_path.is_file() {
         return Ok(None);
@@ -251,7 +271,10 @@ pub(crate) fn read_cached_arc(
             LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "索引缓存不可用").detail(problem),
         );
     }
-    let index = Arc::new(index);
+    let index = Arc::new(CachedWorkshopIndex {
+        index,
+        search: std::sync::OnceLock::new(),
+    });
     cache_put(cache_key, stamp, Arc::clone(&index));
     Ok(Some(index))
 }
@@ -263,19 +286,19 @@ struct Stamp {
     mtime: u64,
 }
 
-fn cache() -> &'static Mutex<HashMap<String, (Stamp, Arc<WorkshopIndexDto>)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (Stamp, Arc<WorkshopIndexDto>)>>> =
+fn cache() -> &'static Mutex<HashMap<String, (Stamp, Arc<CachedWorkshopIndex>)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Stamp, Arc<CachedWorkshopIndex>)>>> =
         OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn cache_get(key: &str, stamp: &Stamp) -> Option<Arc<WorkshopIndexDto>> {
+fn cache_get(key: &str, stamp: &Stamp) -> Option<Arc<CachedWorkshopIndex>> {
     let guard = cache().lock().ok()?;
     let (cached, index) = guard.get(key)?;
     (cached == stamp).then(|| Arc::clone(index))
 }
 
-fn cache_put(key: String, stamp: Stamp, index: Arc<WorkshopIndexDto>) {
+fn cache_put(key: String, stamp: Stamp, index: Arc<CachedWorkshopIndex>) {
     if let Ok(mut guard) = cache().lock() {
         // 一个源只留一条；源删了缓存跟着重写时被覆盖。
         guard.insert(key, (stamp, index));

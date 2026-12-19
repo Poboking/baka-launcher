@@ -15,7 +15,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::json;
 
-use super::index::{IndexPackageDto, WorkshopIndexDto};
+use super::index::{CachedWorkshopIndex, IndexPackageDto};
 use super::resolve::{self, ContentLockDto, LockPackageDto};
 use super::source::WorkshopSourceDto;
 use super::verify::{self, PackageGate};
@@ -333,7 +333,7 @@ fn run_install(
     host: Arc<LauncherHost>,
     task_id: String,
     source: WorkshopSourceDto,
-    index: Arc<WorkshopIndexDto>,
+    index: Arc<CachedWorkshopIndex>,
     instance_id: String,
     resolved: Vec<LockPackageDto>,
     cancel: Arc<AtomicBool>,

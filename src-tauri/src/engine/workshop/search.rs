@@ -7,6 +7,8 @@
 //!
 //! 排序刻意简单可解释：名字前缀 > 名字包含 > 标签 > 描述；同分按包名。
 
+use std::sync::OnceLock;
+
 use super::index::IndexPackageDto;
 
 /// 一次搜索的上限：UI 只虚拟化几十行，回太多只是浪费 IPC。
@@ -15,29 +17,122 @@ const DEFAULT_LIMIT: usize = 200;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(crate) struct Score(u8);
 
-fn score_of(package: &IndexPackageDto, needle: &str) -> Option<Score> {
-    let name = package.name.to_ascii_lowercase();
-    let id = package.id.to_ascii_lowercase();
-    if name.starts_with(needle) || id.starts_with(needle) {
-        return Some(Score(4));
-    }
-    if name.contains(needle) || id.contains(needle) {
-        return Some(Score(3));
-    }
-    if package
-        .tags
-        .iter()
-        .any(|tag| tag.to_ascii_lowercase().contains(needle))
-    {
-        return Some(Score(2));
-    }
-    if package.description.to_ascii_lowercase().contains(needle) {
-        return Some(Score(1));
-    }
-    None
+/// 预先把每个包的检索字段小写化。键击搜索每改一个字都会跑一遍匹配，
+/// 若每次都在循环里 `to_ascii_lowercase()`，1 万包就是 4–6 万次分配；
+/// 这份索引随签名缓存常驻，只在索引重载时构建一次。名字/包 id 每次都要查，
+/// 建索引时直接备好；标签与描述按需小写并缓存，避免首查为命中的高优先级
+/// 字段白白复制万条描述，后续同一字段仍复用同一份结果。
+pub(crate) struct SearchIndex {
+    docs: Vec<SearchDoc>,
 }
 
-/// 在已加载的索引上搜索；`query` 为空 = 全列（按加载顺序）。
+struct SearchDoc {
+    name: String,
+    id: String,
+    tags: OnceLock<Vec<String>>,
+    description: OnceLock<String>,
+}
+
+impl SearchIndex {
+    pub(crate) fn new(packages: &[IndexPackageDto]) -> Self {
+        Self {
+            docs: packages
+                .iter()
+                .map(|package| SearchDoc {
+                    name: package.name.to_ascii_lowercase(),
+                    id: package.id.to_ascii_lowercase(),
+                    tags: OnceLock::new(),
+                    description: OnceLock::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn score_of(doc: &SearchDoc, package: &IndexPackageDto, needle: &str) -> Option<Score> {
+        if doc.name.starts_with(needle) || doc.id.starts_with(needle) {
+            return Some(Score(4));
+        }
+        if doc.name.contains(needle) || doc.id.contains(needle) {
+            return Some(Score(3));
+        }
+        let tags = doc.tags.get_or_init(|| {
+            package
+                .tags
+                .iter()
+                .map(|tag| tag.to_ascii_lowercase())
+                .collect()
+        });
+        if tags.iter().any(|tag| tag.contains(needle)) {
+            return Some(Score(2));
+        }
+        let description = doc
+            .description
+            .get_or_init(|| package.description.to_ascii_lowercase());
+        if description.contains(needle) {
+            return Some(Score(1));
+        }
+        None
+    }
+
+    /// 在已加载的索引上搜索；`query` 为空 = 全列（按加载顺序）。
+    pub(crate) fn search(
+        &self,
+        packages: &[IndexPackageDto],
+        query: &str,
+        game_id: Option<&str>,
+        kind: Option<&str>,
+        limit: Option<usize>,
+    ) -> Vec<IndexPackageDto> {
+        debug_assert_eq!(packages.len(), self.docs.len());
+        let needle = query.trim().to_ascii_lowercase();
+        let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 1000);
+        let mut buckets: [Vec<(usize, &IndexPackageDto)>; 5] = Default::default();
+        for (position, (package, doc)) in packages.iter().zip(&self.docs).enumerate() {
+            if let Some(game) = game_id.filter(|game| !game.is_empty()) {
+                if package.game_id != game {
+                    continue;
+                }
+            }
+            if let Some(kind) = kind.filter(|kind| !kind.is_empty()) {
+                if package.kind != kind {
+                    continue;
+                }
+            }
+            let score = if needle.is_empty() {
+                Some(Score(0))
+            } else {
+                Self::score_of(doc, package, &needle)
+            };
+            if let Some(score) = score {
+                buckets[score.0 as usize].push((position, package));
+            }
+        }
+        let rank = |left: &(usize, &IndexPackageDto), right: &(usize, &IndexPackageDto)| {
+            left.1
+                .id
+                .cmp(&right.1.id)
+                .then_with(|| right.1.version.cmp(&left.1.version))
+                .then_with(|| left.0.cmp(&right.0))
+        };
+        let mut out = Vec::with_capacity(limit.min(packages.len()));
+        for bucket in buckets.iter_mut().rev() {
+            let remaining = limit - out.len();
+            if remaining == 0 {
+                break;
+            }
+            if bucket.len() > remaining {
+                bucket.select_nth_unstable_by(remaining - 1, rank);
+                bucket.truncate(remaining);
+            }
+            bucket.sort_unstable_by(rank);
+            out.extend(bucket.iter().map(|(_, package)| (*package).clone()));
+        }
+        out
+    }
+}
+
+/// 在已加载的索引上搜索；`query` 为空 = 全列（按加载顺序）。测试用一次性入口。
+#[cfg(test)]
 pub(crate) fn search(
     packages: &[IndexPackageDto],
     query: &str,
@@ -45,37 +140,8 @@ pub(crate) fn search(
     kind: Option<&str>,
     limit: Option<usize>,
 ) -> Vec<IndexPackageDto> {
-    let needle = query.trim().to_ascii_lowercase();
-    let limit = limit.unwrap_or(DEFAULT_LIMIT).clamp(1, 1000);
-    let mut hits: Vec<(Score, &IndexPackageDto)> = packages
-        .iter()
-        .filter(|package| match game_id {
-            Some(game) if !game.is_empty() => package.game_id == game,
-            _ => true,
-        })
-        .filter(|package| match kind {
-            Some(kind) if !kind.is_empty() => package.kind == kind,
-            _ => true,
-        })
-        .filter_map(|package| {
-            if needle.is_empty() {
-                Some((Score(0), package))
-            } else {
-                score_of(package, &needle).map(|score| (score, package))
-            }
-        })
-        .collect();
-    // 稳定排序：同分按包名，再按版本，保证同一个 query 两次结果一致。
-    hits.sort_by(|(left_score, left), (right_score, right)| {
-        right_score
-            .cmp(left_score)
-            .then_with(|| left.id.cmp(&right.id))
-            .then_with(|| right.version.cmp(&left.version))
-    });
-    hits.into_iter()
-        .take(limit)
-        .map(|(_, p)| p.clone())
-        .collect()
+    let index = SearchIndex::new(packages);
+    index.search(packages, query, game_id, kind, limit)
 }
 
 /// 装之前才需要的那一条（详情页用；同 id 取最高版本）。

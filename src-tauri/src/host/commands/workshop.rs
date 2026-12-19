@@ -132,7 +132,7 @@ pub async fn launcher_workshop_search(
         let Some(index) = index::read_cached_arc(&host.layout, &source)? else {
             return Ok(Vec::new());
         };
-        Ok(search::search(
+        Ok(index.search_index().search(
             &index.packages,
             &query,
             game_id.as_deref(),
