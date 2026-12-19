@@ -6,7 +6,7 @@
 //! 前端据此提示安装助手，而不是把玩家丢去浏览器手动下。
 
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard, OnceLock, RwLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use crate::engine::paths::LauncherLayout;
 
 use super::helpers::{helper_program, status_of, YUNX_HELPER};
 use super::mega::choose_entry;
-use super::sidecar::{CallPolicy, SidecarClient};
+use super::sidecar::{default_route, CallPolicy, SidecarClient};
 
 /// 已接入的登录型网盘（顺序即界面展示顺序）。
 pub const LOGIN_PROVIDERS: [&str; 5] = ["quark", "uc", "pan123", "baidu", "aliyun"];
@@ -111,6 +111,14 @@ fn warm_lock() -> MutexGuard<'static, Option<SidecarClient>> {
     warm_slot().lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// 创建子进程的闸门：`spawn_process` 只在「CreateProcess → 挂进 Job」这一段持有读锁
+/// （握手和业务调用不持锁）；退出路径取写锁等待这一段走完，确保宿主退出时不会有一个
+/// 「已经创建、还没来得及进 Job」的助手子进程被丢成孤儿。
+fn spawn_gate() -> &'static RwLock<()> {
+    static GATE: OnceLock<RwLock<()>> = OnceLock::new();
+    GATE.get_or_init(|| RwLock::new(()))
+}
+
 fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>> {
     let status = status_of(layout, YUNX_HELPER);
     if !status.available {
@@ -129,19 +137,28 @@ fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>
     let Some((program, _)) = helper_program(layout, YUNX_HELPER) else {
         return Ok(None);
     };
-    // 助手 1.3.5 的启动器 stub 除 `--jcef-smoke` 外无条件画「正在准备运行环境」闪屏，
-    // 且只在出现可见主窗口时淡出；RPC 模式永不建窗，闪屏会赖在屏幕上直到 45 s 超时。
-    // `--jcef-smoke` 是 stub 里跳过闪屏的唯一开关；Java 侧先判 `--baka-rpc` 直接走 stdio 循环。
-    let args = vec!["--jcef-smoke".to_string(), "--baka-rpc".to_string()];
-    let client = SidecarClient::spawn(
+    // 助手 1.3.6 起启动器 stub 把 `--baka-rpc` 视为无界面入口：不初始化 WinForms、不画启动闪屏、
+    // 错误只写 stderr。1.3.5 及更早的 stub 会为 RPC 模式画出「正在准备运行环境」闪屏并滞留 45 s，
+    // 所以官方表要求 1.3.6（旧版状态为 outdated，由前端引导更新）。
+    let args = vec!["--baka-rpc".to_string()];
+    // 读锁只护住「创建→挂 Job」；子进程进入 Job 后立即由回调放行，退出路径不用等握手。
+    let mut gate = Some(
+        spawn_gate()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+    );
+    let mut client = SidecarClient::spawn_process(
         &program,
         &args,
         "网盘登录组件",
-        "yunx",
         ErrorCode::NetdiskSidecarUnavailable,
-        ErrorCode::NetdiskSidecarVersion,
+        &default_route(),
         HANDSHAKE_TIMEOUT,
+        || {
+            drop(gate.take());
+        },
     )?;
+    client.handshake("yunx", ErrorCode::NetdiskSidecarVersion)?;
     Ok(Some(client))
 }
 
@@ -180,9 +197,13 @@ pub fn shutdown_warm() {
     }
 }
 
-/// 启动器退出路径调用：拿不到锁说明还有操作在跑（可能是挂着登录窗的 connect），
-/// 不阻塞退出，交给进程退出时的 stdin EOF 与 Job Object 兜底；空闲时优雅收尾。
+/// 启动器退出路径调用：先在 [`spawn_gate`] 上等在途的「创建→挂 Job」走完（正常几十毫秒），
+/// 再尝试拿常驻槽。槽拿不到说明还有业务操作在跑（可能是挂着登录窗的 connect，不持闸门锁），
+/// 不阻塞退出，交给进程退出时的 stdin EOF 与 Job Object 兜底；拿得到就优雅收尾。
 pub fn shutdown_warm_if_idle() {
+    let _gate = spawn_gate()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut slot = match warm_slot().try_lock() {
         Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),

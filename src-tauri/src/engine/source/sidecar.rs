@@ -103,6 +103,14 @@ pub fn sidecar_routes_for(target: &str) -> Vec<crate::platform::proxy::ProxyEnv>
     routes
 }
 
+/// 单次选择的默认出口：环境代理 → 系统代理（PAC 按通用目标解析）→ 直连。
+pub fn default_route() -> crate::platform::proxy::ProxyEnv {
+    sidecar_routes_for("https://www.baidu.com/")
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
 pub struct SidecarClient {
     child: Child,
     /// 关掉它 = 给伴随进程发 EOF，协议循环退出后自己 checkpoint / 释放资源。
@@ -118,44 +126,18 @@ pub struct SidecarClient {
 }
 
 impl SidecarClient {
-    /// 启动并握手。`verify_kind` 是调用方要求的业务族（`mega` / `yunx`），
-    /// 助手 `hello.kinds` 没声明它就按版本不匹配拒绝。
-    pub fn spawn(
+    /// 只完成进程创建、挂进 Job、接管 stdio；**不做 hello 握手**。
+    ///
+    /// `contained` 在子进程确认进入 Job 之后、任何等待协议响应的动作之前立即回调：调用方
+    /// 用它放行「宿主退出等待」闸门——退出路径只需等创建→挂 Job 这一段，不必等握手超时。
+    pub fn spawn_process(
         program: &Path,
         args: &[String],
         label: &str,
-        verify_kind: &str,
         unavailable_code: ErrorCode,
-        version_code: ErrorCode,
-        timeout: Duration,
-    ) -> LauncherResult<Self> {
-        // 单次选择的默认出口：环境代理 → 系统代理（PAC 按通用目标解析）→ 直连。
-        let proxy = sidecar_routes_for("https://www.baidu.com/")
-            .into_iter()
-            .next()
-            .unwrap_or_default();
-        Self::spawn_with_proxy(
-            program,
-            args,
-            label,
-            verify_kind,
-            unavailable_code,
-            version_code,
-            timeout,
-            &proxy,
-        )
-    }
-
-    /// 用指定网络出口启动并握手；出口只通过环境变量交给伴随进程（不落配置、不读其它环境）。
-    pub fn spawn_with_proxy(
-        program: &Path,
-        args: &[String],
-        label: &str,
-        verify_kind: &str,
-        unavailable_code: ErrorCode,
-        version_code: ErrorCode,
-        timeout: Duration,
         proxy: &crate::platform::proxy::ProxyEnv,
+        timeout: Duration,
+        contained: impl FnOnce(),
     ) -> LauncherResult<Self> {
         // 只接受绝对路径：相对程序名会被 CreateProcess 按 PATH / 系统目录搜索，等于留了一条劫持缝。
         // 助手入口由 helper_program 从 launcher 根目录拼出，永远是绝对路径。
@@ -194,6 +176,8 @@ impl SidecarClient {
             let _ = child.wait();
             return Err(err);
         }
+        // 子进程此刻已进入 Job；放行退出等待，后续握手/业务等待不再阻塞宿主退出。
+        contained();
 
         let Some(stdin) = child.stdin.take() else {
             let _ = child.kill();
@@ -255,7 +239,7 @@ impl SidecarClient {
                 }
             });
 
-        let mut client = Self {
+        Ok(Self {
             child,
             stdin: Some(stdin),
             lines: rx,
@@ -266,10 +250,38 @@ impl SidecarClient {
             unavailable_code,
             kinds: Vec::new(),
             label: label.to_string(),
-        };
+        })
+    }
 
-        let hello = client.call("hello", json!({}), None, None, None)?;
+    /// 用指定网络出口启动并握手；出口只通过环境变量交给伴随进程（不落配置、不读其它环境）。
+    pub fn spawn_with_proxy(
+        program: &Path,
+        args: &[String],
+        label: &str,
+        verify_kind: &str,
+        unavailable_code: ErrorCode,
+        version_code: ErrorCode,
+        timeout: Duration,
+        proxy: &crate::platform::proxy::ProxyEnv,
+    ) -> LauncherResult<Self> {
+        let mut client = Self::spawn_process(
+            program,
+            args,
+            label,
+            unavailable_code,
+            proxy,
+            timeout,
+            || {},
+        )?;
+        client.handshake(verify_kind, version_code)?;
+        Ok(client)
+    }
+
+    /// hello 握手：校验协议版本与业务族（`hello.kinds` 没声明 `verify_kind` 就按版本不匹配拒绝）。
+    pub fn handshake(&mut self, verify_kind: &str, version_code: ErrorCode) -> LauncherResult<()> {
+        let hello = self.call("hello", json!({}), None, None, None)?;
         let version = hello.get("v").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let label = self.label.clone();
         if version != PROTOCOL_VERSION {
             return Err(
                 LauncherErrorDto::new(version_code, format!("{label}版本不匹配"))
@@ -293,8 +305,8 @@ impl SidecarClient {
                     .detail(format!("kinds={kinds:?} required={verify_kind}")),
             );
         }
-        client.kinds = kinds;
-        Ok(client)
+        self.kinds = kinds;
+        Ok(())
     }
 
     #[allow(dead_code)]
