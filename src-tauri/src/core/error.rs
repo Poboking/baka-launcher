@@ -72,6 +72,8 @@ pub enum ErrorCode {
     SourceHelperVersion,
     SourceLinkInvalid,
     SourceQuotaExceeded,
+    /// 补丁结构无法安全识别：安装器已把压缩包与解压内容保留到手动安装目录，等待玩家自己放置。
+    PatchManualRequired,
     SourceNetwork,
     Internal,
 }
@@ -114,6 +116,7 @@ impl ErrorCode {
             Self::SourceHelperVersion => "LAUNCHER_SOURCE_HELPER_VERSION",
             Self::SourceLinkInvalid => "LAUNCHER_SOURCE_LINK_INVALID",
             Self::SourceQuotaExceeded => "LAUNCHER_SOURCE_QUOTA_EXCEEDED",
+            Self::PatchManualRequired => "LAUNCHER_PATCH_MANUAL_REQUIRED",
             Self::SourceNetwork => "LAUNCHER_SOURCE_NETWORK",
             Self::Internal => "LAUNCHER_INTERNAL",
         }
@@ -187,6 +190,7 @@ impl ErrorCode {
             Self::SourceHelperVersion,
             Self::SourceLinkInvalid,
             Self::SourceQuotaExceeded,
+            Self::PatchManualRequired,
             Self::SourceNetwork,
             Self::Internal,
         ];

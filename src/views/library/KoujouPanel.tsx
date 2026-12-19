@@ -118,6 +118,27 @@ function resourceCharacters(item: KoujouResource): string[] {
   return item.character && item.character !== '综合' ? [item.character] : [];
 }
 
+/** 卡片/详情头部的角色摘要：角色过多时只展示前三个并给出总数，完整名单放 title。 */
+function characterMeta(item: KoujouResource): { text: string; full: string } | null {
+  const copy = libraryCopy.koujou;
+  const characters = resourceCharacters(item);
+  if (characters.length > 3) {
+    return {
+      text: f(copy.metaCharactersMore, {
+        names: characters.slice(0, 3).join('、'),
+        count: characters.length,
+      }),
+      full: characters.join('、'),
+    };
+  }
+  if (characters.length > 0) {
+    const full = characters.join('、');
+    return { text: f(copy.detailMeta, { character: full }), full };
+  }
+  const raw = (item.character || '').trim();
+  return raw ? { text: f(copy.detailMeta, { character: raw }), full: raw } : null;
+}
+
 /* ------------------------------ 反馈纯函数 ------------------------------ */
 
 function buildLinkTargetKey(resourceId: string, linkId: string): string {
@@ -310,6 +331,7 @@ const ResourceCard = memo(function ResourceCard({
   onInstall,
   onCancelTask,
   onRetryTask,
+  onOpenManual,
 }: {
   item: KoujouResource;
   topTags: CardTopTag[];
@@ -321,6 +343,7 @@ const ResourceCard = memo(function ResourceCard({
   onInstall: (item: KoujouResource) => void;
   onCancelTask: (taskId: string) => void;
   onRetryTask: (taskId: string) => void;
+  onOpenManual: (item: KoujouResource) => void;
 }) {
   const copy = libraryCopy.koujou;
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
@@ -329,6 +352,7 @@ const ResourceCard = memo(function ResourceCard({
   const active = task !== null && (task.state === 'queued' || task.state === 'running');
   const summary = resourceSummary(item);
   const gameType = gameTypeLabel(item.gameType);
+  const character = characterMeta(item);
   return (
     <article className="lib-res-card is-clickable" onClick={() => onOpen(item)}>
       <div className="lib-res-main">
@@ -357,8 +381,10 @@ const ResourceCard = memo(function ResourceCard({
           {item.gameVersion && (
             <span className="lib-chip">{f(copy.metaGameVersion, { version: item.gameVersion })}</span>
           )}
-          {!item.version && !gameType && !item.gameVersion && (
-            <span className="lib-chip">{f(copy.detailMeta, { character: item.character })}</span>
+          {!item.version && !gameType && !item.gameVersion && character && (
+            <span className="lib-chip is-character" title={character.full}>
+              {character.text}
+            </span>
           )}
           {item.updatedAt && (
             <span className="lib-chip">{f(copy.metaUpdated, { date: formatTime(item.updatedAt) })}</span>
@@ -431,6 +457,7 @@ const ResourceCard = memo(function ResourceCard({
               compact
               onCancel={() => onCancelTask(task.id)}
               onRetry={() => onRetryTask(task.id)}
+              onOpenManual={() => onOpenManual(item)}
             />
           </div>
         )}
@@ -1368,15 +1395,21 @@ export function KoujouTaskStatus({
   task,
   onCancel,
   onRetry,
+  onOpenManual,
   compact = false,
 }: {
   task: TaskDto;
   onCancel: () => void;
   onRetry: () => void;
+  onOpenManual?: () => void;
   compact?: boolean;
 }) {
   const copy = libraryCopy.koujou;
   const active = task.state === 'queued' || task.state === 'running';
+  const manualRequired =
+    task.state === 'failed' && task.error?.code === 'LAUNCHER_PATCH_MANUAL_REQUIRED';
+  const manualSucceeded =
+    task.state === 'succeeded' && (task.koujouIntent?.manual === true || (task.result as { manual?: boolean } | null)?.manual === true);
   const percent =
     task.progress && task.progress.total > 0
       ? Math.min(100, Math.floor((task.progress.done / task.progress.total) * 100))
@@ -1395,10 +1428,17 @@ export function KoujouTaskStatus({
           ? taskLine(task)
           : copy.installing
         : task.state === 'failed'
-          ? copy.taskFailed
+          ? manualRequired
+            ? copy.taskManualRequired
+            : copy.taskFailed
           : task.state === 'cancelled'
             ? copy.taskCancelled
-            : copy.taskSucceeded;
+            : manualSucceeded
+              ? copy.taskManualSucceeded
+              : copy.taskSucceeded;
+  const showOpenManual =
+    (manualRequired && Boolean(onOpenManual)) ||
+    (manualSucceeded && Boolean(onOpenManual));
   return (
     <div
       className={`lib-koujou-task is-${task.state}${compact ? ' is-compact' : ''}`}
@@ -1418,7 +1458,17 @@ export function KoujouTaskStatus({
             {copy.taskCancel}
           </button>
         )}
-        {(task.state === 'failed' || task.state === 'cancelled') && (
+        {showOpenManual && onOpenManual && (
+          <button
+            type="button"
+            className="button compact primary"
+            data-testid="koujou-task-open-manual"
+            onClick={onOpenManual}
+          >
+            {compact ? copy.openManualDirShort : copy.openManualDir}
+          </button>
+        )}
+        {(task.state === 'failed' && !manualRequired || task.state === 'cancelled') && (
           <button
             type="button"
             className="button compact primary"
@@ -1476,6 +1526,8 @@ function ResourceDetail({
   onInstall,
   onCancelTask,
   onRetryTask,
+  onManualInstall,
+  onOpenManual,
 }: {
   item: KoujouResource;
   copiedKey: string | null;
@@ -1497,6 +1549,8 @@ function ResourceDetail({
   onInstall: (indices: number[]) => void;
   onCancelTask: (taskId: string) => void;
   onRetryTask: (taskId: string) => void;
+  onManualInstall: (indices: number[]) => void;
+  onOpenManual: () => void;
 }) {
   const copy = libraryCopy.koujou;
   const feedbackCopy = copy.feedback;
@@ -1546,6 +1600,10 @@ function ResourceDetail({
   const summary = resourceSummary(item);
   const gameType = gameTypeLabel(item.gameType);
   const characters = resourceCharacters(item);
+  const character = characterMeta(item);
+  const autoManualIndex = firstAutoIndex(item);
+  const manualIndices =
+    selectedSorted.length > 0 ? selectedSorted : autoManualIndex === null ? [] : [autoManualIndex];
   const passwordKey = `pwd:${item.id}`;
   const hasInfo =
     Boolean(item.version || gameType || item.gameVersion || item.updatedAt || item.unpackPassword) ||
@@ -1564,7 +1622,11 @@ function ResourceDetail({
         </span>
         {item.status && <span className="lib-flag is-meta">{item.status}</span>}
         <AuthorTag item={item} />
-        <span>{f(copy.detailMeta, { character: item.character })}</span>
+        {character && (
+          <span className="lib-detail-meta-character" title={character.full}>
+            {character.text}
+          </span>
+        )}
       </div>
 
       <div className="lib-detail-block">
@@ -1603,7 +1665,9 @@ function ResourceDetail({
             {characters.length > 0 && (
               <div className="lib-info-item">
                 <span>{copy.infoCharacters}</span>
-                <b>{characters.join('、')}</b>
+                <b className="lib-info-characters" title={characters.join('、')}>
+                  {characters.join('、')}
+                </b>
               </div>
             )}
             {item.unpackPassword && (
@@ -1753,6 +1817,7 @@ function ResourceDetail({
             task={task}
             onCancel={() => onCancelTask(task.id)}
             onRetry={() => onRetryTask(task.id)}
+            onOpenManual={onOpenManual}
           />
         </div>
       )}
@@ -1787,6 +1852,18 @@ function ResourceDetail({
             onClick={() => onInstall(selectedSorted)}
           >
             {f(copy.installSelected, { count: selectedSorted.length })}
+          </button>
+        )}
+        {item.category === 'patch' && item.links.length > 0 && (
+          <button
+            className="button"
+            type="button"
+            data-testid="koujou-manual-install"
+            data-tip={copy.manualInstallTip}
+            disabled={activeTask || manualIndices.length === 0}
+            onClick={() => onManualInstall(manualIndices)}
+          >
+            {copy.manualInstall}
           </button>
         )}
         <button
@@ -2191,6 +2268,61 @@ function KoujouPanel({
       }
     },
     [instanceId, doKoujouInstall],
+  );
+
+  const doKoujouManualInstall = useCallback(
+    async (resource: KoujouResource, indices: number[]) => {
+      try {
+        await koujouApi.manual(instanceId, resource.id, indices);
+        await refreshTasks();
+      } catch (raw) {
+        reportFrom(raw);
+      }
+    },
+    [instanceId],
+  );
+
+  /** 手动安装入口：和自动安装同走助手门控，但只准备文件、不改游戏目录。 */
+  const installKoujouManual = useCallback(
+    async (resource: KoujouResource, indices: number[]) => {
+      const valid = [...new Set(indices)]
+        .filter((i) => Number.isInteger(i) && i >= 0 && i < resource.links.length)
+        .slice(0, BATCH_SIZE)
+        .sort((a, b) => a - b);
+      if (valid.length === 0) return;
+      const key = `manual:${resource.id}`;
+      if (installInflightRef.current.has(key)) return;
+      const current = pickKoujouTask(tasksRef.current, instanceId, resource.id);
+      if (current && (current.state === 'queued' || current.state === 'running')) return;
+      installInflightRef.current.add(key);
+      try {
+        const requirement = await sourcesApi.helperRequirements({
+          resourceId: resource.id,
+          linkIndices: valid,
+        });
+        if (requirement.needsInstall === true && requirement.requiresHelper === true) {
+          openHelperGate(requirement.requirements, () => void doKoujouManualInstall(resource, valid));
+          return;
+        }
+        await doKoujouManualInstall(resource, valid);
+      } catch (raw) {
+        reportFrom(raw);
+      } finally {
+        installInflightRef.current.delete(key);
+      }
+    },
+    [instanceId, doKoujouManualInstall],
+  );
+
+  const openKoujouManual = useCallback(
+    async (resourceId: string) => {
+      try {
+        await koujouApi.openManual(instanceId, resourceId);
+      } catch (raw) {
+        reportFrom(raw);
+      }
+    },
+    [instanceId],
   );
 
   /** 卡片主按钮：默认第一条可自动下载链接；全部不支持时按钮已禁用。 */
@@ -2809,6 +2941,7 @@ function KoujouPanel({
                       onInstall={installCard}
                       onCancelTask={cancelKoujouTask}
                       onRetryTask={retryKoujouTask}
+                      onOpenManual={(resource) => void openKoujouManual(resource.id)}
                     />
                   ))}
                 </div>
@@ -2858,6 +2991,8 @@ function KoujouPanel({
           onInstall={(indices) => void installKoujou(detail, indices)}
           onCancelTask={cancelKoujouTask}
           onRetryTask={retryKoujouTask}
+          onManualInstall={(indices) => void installKoujouManual(detail, indices)}
+          onOpenManual={() => void openKoujouManual(detail.id)}
         />
       )}
 

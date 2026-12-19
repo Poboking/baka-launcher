@@ -294,6 +294,12 @@ export const koujou = {
   /** 按所选链接序号（按列表顺序回退，≤8、去重）启动口上资源下载安装任务。 */
   install: (instanceId: string, resourceId: string, linkIndices: number[]) =>
     call<TaskDto>('launcher_koujou_install', { instanceId, resourceId, linkIndices }),
+  /** 手动安装：只下载并解压到实例手动安装目录，不改动游戏文件。 */
+  manual: (instanceId: string, resourceId: string, linkIndices: number[]) =>
+    call<TaskDto>('launcher_koujou_manual', { instanceId, resourceId, linkIndices }),
+  /** 打开该资源的手动安装目录。 */
+  openManual: (instanceId: string, resourceId: string) =>
+    call<void>('launcher_koujou_open_manual', { instanceId, resourceId }),
   /** 反馈快照 + 本机覆盖层；只在口上面板展开/进详情时懒加载，失败不影响目录。 */
   feedbackLoad: (instanceId: string, force = false) =>
     call<KoujouFeedbackLoadDto>('launcher_koujou_feedback_load', { instanceId, force }),

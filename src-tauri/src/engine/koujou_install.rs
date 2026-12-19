@@ -35,6 +35,9 @@ pub struct KoujouInstallIntentDto {
     pub resource_id: String,
     pub link_indices: Vec<usize>,
     pub label: String,
+    /// 手动安装模式：只下载并解压到实例手动安装目录，不改动游戏文件。
+    #[serde(default)]
+    pub manual: bool,
 }
 
 /* --------------------------- 目录 / 链接映射 --------------------------- */
@@ -346,7 +349,13 @@ fn map_archive_files(
             "安装包为空",
         ));
     }
+    map_legacy_file_list(&roots, files)
+}
 
+fn map_legacy_file_list(
+    roots: &[RootSpec],
+    files: Vec<(String, PathBuf)>,
+) -> LauncherResult<(Vec<MappedFile>, usize)> {
     let first_segments: BTreeSet<String> = files
         .iter()
         .filter_map(|(rel, _)| rel.split_once('/').map(|(first, _)| first.to_string()))
@@ -354,7 +363,7 @@ fn map_archive_files(
     let all_nested = files.iter().all(|(rel, _)| rel.contains('/'));
     let strip_prefix = if all_nested && first_segments.len() == 1 {
         let only = first_segments.iter().next().cloned().unwrap_or_default();
-        if root_by_name(&roots, &only).is_none() && !only.is_empty() {
+        if root_by_name(roots, &only).is_none() && !only.is_empty() {
             Some(format!("{only}/"))
         } else {
             None
@@ -363,7 +372,7 @@ fn map_archive_files(
         None
     };
 
-    let manifest_kind = resource_kind(instance);
+    let manifest_kind = "mod";
     let mut mapped = Vec::new();
     let mut seen = BTreeSet::new();
     let mut skipped = 0usize;
@@ -385,7 +394,7 @@ fn map_archive_files(
                 }
                 (root.id.clone(), rest.to_string())
             } else {
-                match map_by_extension(&roots, &rel, &manifest_kind) {
+                match map_by_extension(roots, &rel, manifest_kind) {
                     Some((root, inner)) => (root.id.clone(), inner),
                     None => {
                         skipped += 1;
@@ -394,7 +403,7 @@ fn map_archive_files(
                 }
             }
         } else {
-            match map_by_extension(&roots, &rel, &manifest_kind) {
+            match map_by_extension(roots, &rel, manifest_kind) {
                 Some((root, inner)) => (root.id.clone(), inner),
                 None => {
                     skipped += 1;
@@ -477,6 +486,28 @@ pub struct BuildSummary {
     pub skipped: usize,
 }
 
+struct LayoutBuildCtx<'a> {
+    layout: &'a LauncherLayout,
+}
+
+fn resource_characters(resource: &KoujouResourceDto) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |raw: &str| {
+        for part in raw.split(|c: char| matches!(c, ',' | '，' | '、' | '/' | ';' | '；' | '|')) {
+            let name = part.trim();
+            if !name.is_empty() && !out.iter().any(|existing| existing == name) {
+                out.push(name.to_string());
+            }
+        }
+    };
+    push(&resource.character);
+    for character in &resource.characters {
+        push(character);
+    }
+    out
+}
+
+#[cfg(test)]
 fn build_content_pack(
     instance: &StoredInstance,
     resource: &KoujouResourceDto,
@@ -484,7 +515,17 @@ fn build_content_pack(
     pack_zip: &Path,
     cancel: &AtomicBool,
 ) -> LauncherResult<BuildSummary> {
-    let (mapped, skipped) = map_archive_files(instance, unpacked)?;
+    build_content_pack_inner(instance, resource, unpacked, pack_zip, cancel, None)
+}
+
+fn build_content_pack_inner(
+    instance: &StoredInstance,
+    resource: &KoujouResourceDto,
+    unpacked: &Path,
+    pack_zip: &Path,
+    cancel: &AtomicBool,
+    ctx: Option<&LayoutBuildCtx<'_>>,
+) -> LauncherResult<BuildSummary> {
     let pack_id = pack_id_for(&resource.id);
     if !crate::engine::paths::valid_component(&pack_id) {
         return Err(
@@ -492,11 +533,41 @@ fn build_content_pack(
                 .detail(format!("packId={pack_id}")),
         );
     }
+    let (mapped, skipped) = match ctx {
+        Some(ctx) if resource.category != "patch" => {
+            map_archive_files_with_layout(instance, resource, unpacked, ctx, &pack_id, cancel)?
+        }
+        _ => map_archive_files(instance, unpacked)?,
+    };
     let manifest_kind = if resource.category == "patch" {
         "patch".to_string()
     } else {
         resource_kind(instance)
     };
+    write_pack_from_mapped(
+        &pack_id,
+        resource,
+        instance,
+        mapped,
+        skipped,
+        &manifest_kind,
+        pack_zip,
+        cancel,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_pack_from_mapped(
+    pack_id: &str,
+    resource: &KoujouResourceDto,
+    instance: &StoredInstance,
+    mapped: Vec<MappedFile>,
+    skipped: usize,
+    manifest_kind: &str,
+    pack_zip: &Path,
+    cancel: &AtomicBool,
+) -> LauncherResult<BuildSummary> {
+    let pack_id = pack_id.to_string();
     let mut manifest_files = Vec::with_capacity(mapped.len());
     let mut total_bytes = 0u64;
     for file in &mapped {
@@ -517,7 +588,7 @@ fn build_content_pack(
         id: pack_id.clone(),
         name: resource.name.clone(),
         version: PACK_VERSION.to_string(),
-        kind: manifest_kind,
+        kind: manifest_kind.to_string(),
         game_id: instance.game_id.clone(),
         files: manifest_files,
         load_order: PACK_LOAD_ORDER,
@@ -580,6 +651,634 @@ fn build_content_pack(
         bytes: total_bytes,
         skipped,
     })
+}
+
+fn map_archive_files_with_layout(
+    instance: &StoredInstance,
+    resource: &KoujouResourceDto,
+    unpacked: &Path,
+    ctx: &LayoutBuildCtx<'_>,
+    pack_id: &str,
+    cancel: &AtomicBool,
+) -> LauncherResult<(Vec<MappedFile>, usize)> {
+    let roots = instance_roots(instance);
+    if roots.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::ContentConflict,
+            "该实例没有声明可安装的内容目录",
+        ));
+    }
+    let mut files = Vec::new();
+    collect_files(unpacked, "", &mut files)?;
+    files.retain(|(rel, _)| !is_junk_entry(rel));
+    if files.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::ArchiveInvalid,
+            "安装包为空",
+        ));
+    }
+    let Some(erb_root) = root_by_name(&roots, "ERB")
+        .or_else(|| {
+            roots.iter().find(|root| {
+                root.accepts
+                    .as_ref()
+                    .is_some_and(|items| items.iter().any(|item| item == "mod"))
+            })
+        })
+        .cloned()
+    else {
+        return map_legacy_file_list(&roots, files);
+    };
+    let existing_erb_root = match instance.isolation.as_str() {
+        "copy" => ctx
+            .layout
+            .game_dir(&instance.id)?
+            .join(&erb_root.relative_path),
+        _ => ctx
+            .layout
+            .overlay_dir(&instance.id)?
+            .join(&erb_root.relative_path),
+    };
+    let characters = resource_characters(resource);
+    let request = crate::engine::koujou_layout::LayoutRequest {
+        resource_name: &resource.name,
+        resource_author: &resource.author,
+        characters: &characters,
+        existing_erb_root: &existing_erb_root,
+    };
+    let Some(plan) = crate::engine::koujou_layout::plan_layout(&files, &request, unpacked)? else {
+        return map_legacy_file_list(&roots, files);
+    };
+
+    let mut mapped: Vec<MappedFile> = Vec::with_capacity(plan.files.len());
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    for planned in &plan.files {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        let normalized =
+            crate::engine::paths::normalize_relative(&planned.target_rel).map_err(|err| {
+                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包内路径非法")
+                    .detail(err.detail.unwrap_or_else(|| planned.target_rel.clone()))
+            })?;
+        let dedupe = format!("{}/{}", erb_root.id.to_lowercase(), normalized.to_lowercase());
+        if !seen.insert(dedupe) {
+            continue;
+        }
+        let size = std::fs::metadata(&planned.source_path)
+            .map_err(|err| {
+                crate::core::error::io_failure("读取安装包文件信息", &planned.source_path, &err)
+            })?
+            .len();
+        mapped.push(MappedFile {
+            root_id: erb_root.id.clone(),
+            relative: normalized,
+            source_path: planned.source_path.clone(),
+            size,
+        });
+    }
+    let mut skipped = plan.skipped;
+
+    // 未归口上的剩余文件（例如顶层 CSV 表补丁）按旧逻辑落根；读不懂的 README 等直接跳过。
+    let remaining: Vec<(String, PathBuf)> = files
+        .into_iter()
+        .filter(|(rel, _)| !plan.consumed.contains(rel))
+        .collect();
+    if !remaining.is_empty() {
+        match map_legacy_file_list(&roots, remaining.clone()) {
+            Ok((legacy_mapped, legacy_skipped)) => {
+                skipped += legacy_skipped;
+                for file in legacy_mapped {
+                    let dedupe = format!(
+                        "{}/{}",
+                        file.root_id.to_lowercase(),
+                        file.relative.to_lowercase()
+                    );
+                    if !seen.insert(dedupe) {
+                        return Err(LauncherErrorDto::new(
+                            ErrorCode::ContentConflict,
+                            "安装包内存在同名文件",
+                        )
+                        .detail(format!("{}/{}", file.root_id, file.relative)));
+                    }
+                    mapped.push(file);
+                }
+            }
+            Err(err) if err.code == ErrorCode::ArchiveInvalid.as_str() => {
+                skipped += remaining.len();
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    // 旧版安装把文件错写到 ERB 根（或改名前的旧文件）时，重装同资源要顺手清理：
+    // 有原始快照的恢复原始文件，没有快照的旧脚本写无害占位，防止 Emuino 重复加载。
+    let mut scratch_counter = 0usize;
+    let stale = collect_stale_cleanup(
+        instance,
+        ctx,
+        &roots,
+        pack_id,
+        unpacked,
+        &seen,
+        &mut scratch_counter,
+    )?;
+    for file in stale {
+        let dedupe = format!(
+            "{}/{}",
+            file.root_id.to_lowercase(),
+            file.relative.to_lowercase()
+        );
+        if seen.insert(dedupe) {
+            mapped.push(file);
+        }
+    }
+    if mapped.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::ArchiveInvalid,
+            "安装包里没有可安装到该实例的文件",
+        ));
+    }
+    Ok((mapped, skipped))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_stale_cleanup(
+    instance: &StoredInstance,
+    ctx: &LayoutBuildCtx<'_>,
+    roots: &[RootSpec],
+    pack_id: &str,
+    unpacked: &Path,
+    seen: &BTreeSet<String>,
+    scratch_counter: &mut usize,
+) -> LauncherResult<Vec<MappedFile>> {
+    let ownership_path = ctx
+        .layout
+        .pack_dir(&instance.id, pack_id)?
+        .join(crate::engine::paths::OWNERSHIP_FILE);
+    if !ownership_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let Ok(bytes) = std::fs::read(&ownership_path) else {
+        return Ok(Vec::new());
+    };
+    let Ok(doc) = serde_json::from_slice::<crate::engine::content::OwnershipDoc>(&bytes) else {
+        return Ok(Vec::new());
+    };
+    let mut out: Vec<MappedFile> = Vec::new();
+    for owned in &doc.files {
+        let Ok(normalized) = crate::engine::paths::normalize_relative(&owned.path) else {
+            continue;
+        };
+        let Some(root) = roots.iter().find(|root| {
+            root.id.eq_ignore_ascii_case(&owned.root_id)
+                || root_matches_segment(root, &owned.root_id)
+        }) else {
+            continue;
+        };
+        let old_key = format!(
+            "{}/{}",
+            owned.root_id.to_lowercase(),
+            normalized.to_lowercase()
+        );
+        let new_key = format!(
+            "{}/{}",
+            root.id.to_lowercase(),
+            normalized.to_lowercase()
+        );
+        if seen.contains(&old_key) || seen.contains(&new_key) {
+            continue;
+        }
+        let root_base = match instance.isolation.as_str() {
+            "copy" => ctx.layout.game_dir(&instance.id)?.join(&root.relative_path),
+            _ => ctx.layout.overlay_dir(&instance.id)?.join(&root.relative_path),
+        };
+        let Ok(target) = crate::engine::paths::resolve_relative(&root_base, &normalized) else {
+            continue;
+        };
+        if !target.is_file() {
+            continue;
+        }
+        let Ok(digest) = crate::engine::trust::sha256_file(&target) else {
+            continue;
+        };
+        if !digest.sha256.eq_ignore_ascii_case(owned.sha256.trim()) {
+            // 玩家手改过就不碰。
+            continue;
+        }
+        let backups = ctx.layout.pack_backups_dir(&instance.id, pack_id)?;
+        let original = [
+            backups
+                .join(crate::engine::paths::ORIGINAL_SNAPSHOT_DIR)
+                .join(&owned.root_id)
+                .join(&normalized),
+            backups
+                .join(crate::engine::paths::ORIGINAL_SNAPSHOT_DIR)
+                .join(&root.id)
+                .join(&normalized),
+        ]
+        .into_iter()
+        .find(|path| path.is_file());
+        let source_path = if let Some(original) = original {
+            original
+        } else if is_script_relative(&normalized) {
+            let scratch = unpacked.join(".baka_koujou_cleanup");
+            std::fs::create_dir_all(&scratch).map_err(|err| {
+                crate::core::error::io_failure("创建口上清理临时目录", &scratch, &err)
+            })?;
+            *scratch_counter += 1;
+            let stub = scratch.join(format!("stale-{}.ERB", *scratch_counter));
+            std::fs::write(&stub, b"; superseded by Baka Launcher\n").map_err(|err| {
+                crate::core::error::io_failure("写入口上清理占位文件", &stub, &err)
+            })?;
+            stub
+        } else {
+            continue;
+        };
+        let size = std::fs::metadata(&source_path)
+            .map_err(|err| {
+                crate::core::error::io_failure("读取清理文件信息", &source_path, &err)
+            })?
+            .len();
+        out.push(MappedFile {
+            root_id: root.id.clone(),
+            relative: normalized,
+            source_path,
+            size,
+        });
+    }
+    Ok(out)
+}
+
+fn is_script_relative(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".erb")
+        || lower.ends_with(".erh")
+        || lower.ends_with(".emu")
+        || lower.ends_with(".er")
+}
+
+/* --------------------------- 嵌套压缩包展开 --------------------------- */
+
+fn contains_koujou_script(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_junk_entry(&name) {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            if contains_koujou_script(&path) {
+                return true;
+            }
+        } else if ft.is_file() && is_script_relative(&name) {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_nested_archives(dir: &Path, out: &mut Vec<PathBuf>) {
+    if out.len() >= 8 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if out.len() >= 8 {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_junk_entry(&name) || name.starts_with(".baka") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_dir() {
+            collect_nested_archives(&path, out);
+        } else if ft.is_file() {
+            let lower = name.to_lowercase();
+            if [".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz", ".zst"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+            {
+                out.push(path);
+            }
+        }
+    }
+}
+
+fn expand_nested_archives(
+    dir: &Path,
+    passwords: &[String],
+    cancel: &AtomicBool,
+    depth: usize,
+) -> LauncherResult<bool> {
+    if contains_koujou_script(dir) {
+        return Ok(true);
+    }
+    if depth >= 2 {
+        return Ok(false);
+    }
+    let mut archives = Vec::new();
+    collect_nested_archives(dir, &mut archives);
+    let mut found = false;
+    for (index, archive) in archives.into_iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        let dest = dir.join(format!("__nested_{depth}_{index}"));
+        let _ = std::fs::remove_dir_all(&dest);
+        match crate::engine::install::extract_into_with_passwords(
+            &archive,
+            &dest,
+            passwords,
+            Some(cancel),
+        ) {
+            Ok(()) => {
+                if contains_koujou_script(&dest) {
+                    found = true;
+                } else if expand_nested_archives(&dest, passwords, cancel, depth + 1)? {
+                    found = true;
+                }
+            }
+            Err(err) if err.code == ErrorCode::TaskCancelled.as_str() => return Err(err),
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&dest);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/* --------------------------- 补丁展开 / 手动安装 --------------------------- */
+
+fn collect_patch_archives(dir: &Path, out: &mut Vec<PathBuf>, cap: usize) {
+    if out.len() >= cap {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.flatten().collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        if out.len() >= cap {
+            break;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_junk_entry(&name) || name.starts_with(".baka") {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect_patch_archives(&path, out, cap);
+        } else if file_type.is_file() {
+            let lower = name.to_lowercase();
+            if [".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz", ".zst"]
+                .iter()
+                .any(|ext| lower.ends_with(ext))
+            {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// 展开补丁里嵌套的压缩包（网盘补丁常把真正内容再套一层）。
+///
+/// 返回 `Ok(Some(reason))` 表示需要转手动安装：例如加密无法用已知密码解开、嵌套层级过深。
+fn expand_patch_nested_archives(
+    dir: &Path,
+    passwords: &[String],
+    cancel: &AtomicBool,
+    depth: usize,
+) -> LauncherResult<Option<String>> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
+    let mut archives = Vec::new();
+    collect_patch_archives(dir, &mut archives, 17);
+    if archives.is_empty() {
+        return Ok(None);
+    }
+    if archives.len() > 16 {
+        return Ok(Some("压缩包内嵌套压缩包过多，无法自动处理".to_string()));
+    }
+    if depth >= 3 {
+        return Ok(Some("压缩包嵌套层级过深，无法自动处理".to_string()));
+    }
+    for (index, archive) in archives.into_iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        let parent = archive.parent().unwrap_or(dir).to_path_buf();
+        let stem = archive
+            .file_stem()
+            .map(|value| value.to_string_lossy().to_string())
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| format!("archive-{depth}-{index}"));
+        let mut dest = parent.join(&stem);
+        if dest.exists() {
+            dest = parent.join(format!("{stem}-unpacked-{depth}-{index}"));
+        }
+        let _ = std::fs::remove_dir_all(&dest);
+        match crate::engine::install::extract_into_with_passwords(
+            &archive,
+            &dest,
+            passwords,
+            Some(cancel),
+        ) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&archive);
+                if let Some(reason) =
+                    expand_patch_nested_archives(&dest, passwords, cancel, depth + 1)?
+                {
+                    return Ok(Some(reason));
+                }
+            }
+            Err(err) if err.code == ErrorCode::TaskCancelled.as_str() => return Err(err),
+            Err(_) => {
+                let _ = std::fs::remove_dir_all(&dest);
+                let name = archive
+                    .file_name()
+                    .map(|value| value.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "压缩包".to_string());
+                return Ok(Some(format!("压缩包内的「{name}」无法用已知密码解压")));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> LauncherResult<()> {
+    std::fs::create_dir_all(dst)
+        .map_err(|err| crate::core::error::io_failure("创建手动安装目录", dst, &err))?;
+    let entries = std::fs::read_dir(src)
+        .map_err(|err| crate::core::error::io_failure("读取解包目录", src, &err))?;
+    for entry in entries {
+        let entry = entry
+            .map_err(|err| crate::core::error::io_failure("读取解包目录", src, &err))?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with(".baka_koujou_cleanup") {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        let file_type = entry
+            .file_type()
+            .map_err(|err| crate::core::error::io_failure("读取解包条目", &from, &err))?;
+        if file_type.is_dir() {
+            copy_dir_all(&from, &to)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&from, &to)
+                .map_err(|err| crate::core::error::io_failure("复制手动安装文件", &to, &err))?;
+        }
+    }
+    Ok(())
+}
+
+fn archive_extension(path: &Path) -> &'static str {
+    let mut head = [0u8; 8];
+    let read = std::fs::File::open(path)
+        .and_then(|mut file| file.read(&mut head))
+        .unwrap_or(0);
+    let bytes = &head[..read.min(8)];
+    if bytes.starts_with(b"PK") {
+        "zip"
+    } else if bytes.starts_with(b"Rar!") {
+        "rar"
+    } else if bytes.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        "7z"
+    } else {
+        "bin"
+    }
+}
+
+/// 把原始压缩包与已解压目录保留到实例的 `manual-install/{packId}/`，供玩家自己复制到游戏目录。
+fn prepare_manual_install(
+    layout: &LauncherLayout,
+    instance_id: &str,
+    pack_id: &str,
+    archive: Option<&Path>,
+    unpacked: Option<&Path>,
+) -> LauncherResult<PathBuf> {
+    let final_dir = layout.manual_install_dir(instance_id, pack_id)?;
+    let parent = final_dir
+        .parent()
+        .ok_or_else(|| crate::core::error::internal("手动安装目录无效"))?
+        .to_path_buf();
+    std::fs::create_dir_all(&parent)
+        .map_err(|err| crate::core::error::io_failure("创建手动安装目录", &parent, &err))?;
+    let tmp = parent.join(format!(".{pack_id}.tmp"));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp)
+        .map_err(|err| crate::core::error::io_failure("创建手动安装暂存", &tmp, &err))?;
+    let copied = (|| -> LauncherResult<()> {
+        if let Some(archive) = archive {
+            if archive.is_file() {
+                let ext = archive_extension(archive);
+                let target = tmp.join(format!("原始压缩包.{ext}"));
+                std::fs::copy(archive, &target).map_err(|err| {
+                    crate::core::error::io_failure("保存原始压缩包", &target, &err)
+                })?;
+            }
+        }
+        if let Some(unpacked) = unpacked {
+            if unpacked.is_dir() {
+                copy_dir_all(unpacked, &tmp.join("unpacked"))?;
+            }
+        }
+        Ok(())
+    })();
+    if let Err(err) = copied {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(err);
+    }
+    if final_dir.exists() {
+        std::fs::remove_dir_all(&final_dir).map_err(|err| {
+            crate::core::error::io_failure("清理旧手动安装目录", &final_dir, &err)
+        })?;
+    }
+    std::fs::rename(&tmp, &final_dir).map_err(|err| {
+        let _ = std::fs::remove_dir_all(&tmp);
+        crate::core::error::io_failure("保存手动安装目录", &final_dir, &err)
+    })?;
+    Ok(final_dir)
+}
+
+fn manual_result(instance_id: &str, resource_id: &str, manual_dir: &Path) -> Value {
+    json!({
+        "instanceId": instance_id,
+        "resourceId": resource_id,
+        "manual": true,
+        "manualDir": manual_dir.to_string_lossy(),
+    })
+}
+
+fn manual_fallback(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    resource_id: &str,
+    archive: Option<&Path>,
+    unpacked: Option<&Path>,
+    reason: String,
+) -> LauncherResult<Value> {
+    let pack_id = pack_id_for(resource_id);
+    let manual_dir = prepare_manual_install(
+        &host.layout,
+        instance_id,
+        &pack_id,
+        archive,
+        unpacked,
+    )?;
+    Err(
+        LauncherErrorDto::new(ErrorCode::PatchManualRequired, "此补丁无法安全自动安装，请手动安装")
+            .detail(format!("{reason}；文件已保存到 {}", manual_dir.display())),
+    )
+}
+
+/// 旧实例只带 `erb` / `csv` 两个内容根；安装补丁前把游戏定义新增的受控根幂等补进实例。
+fn sync_patch_roots(host: &Arc<LauncherHost>, instance: &mut StoredInstance) -> LauncherResult<()> {
+    let Ok(definition) = host.games.definition(&instance.game_id) else {
+        return Ok(());
+    };
+    let existing: BTreeSet<String> = instance
+        .content_roots
+        .iter()
+        .filter_map(|root| {
+            root.get("id")
+                .and_then(Value::as_str)
+                .map(|id| id.trim().to_ascii_lowercase())
+        })
+        .collect();
+    let mut changed = false;
+    for root in &definition.content_roots {
+        let Some(id) = root.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let id = id.trim().to_ascii_lowercase();
+        if id.is_empty() || existing.contains(&id) {
+            continue;
+        }
+        instance.content_roots.push(root.clone());
+        changed = true;
+    }
+    if changed {
+        instance.updated_at = iso_now();
+        crate::engine::store::save_instance(&host.layout, instance)?;
+    }
+    Ok(())
 }
 
 /* ------------------------------ 任务执行 ------------------------------ */
@@ -661,8 +1360,9 @@ fn execute_koujou_install(
     cancel: &AtomicBool,
     dto: &mut TaskDto,
     progress_state: &mut (TaskDto, std::time::Instant),
+    manual: bool,
 ) -> LauncherResult<Value> {
-    let instance = crate::engine::store::load_instance(&host.layout, instance_id)?;
+    let mut instance = crate::engine::store::load_instance(&host.layout, instance_id)?;
     if !koujou::instance_supports_koujou(&instance.game_id) {
         return Err(LauncherErrorDto::new(
             ErrorCode::NetdiskUnsupported,
@@ -677,6 +1377,9 @@ fn execute_koujou_install(
         ));
     }
     let resource_id = resource.id.as_str();
+    if resource.category == "patch" && !manual {
+        sync_patch_roots(host, &mut instance)?;
+    }
 
     std::fs::create_dir_all(staging)
         .map_err(|err| crate::core::error::io_failure("创建安装暂存目录", staging, &err))?;
@@ -753,29 +1456,35 @@ fn execute_koujou_install(
 
     let unpacked = staging.join("unpacked");
     let _ = std::fs::remove_dir_all(&unpacked);
+    // 新版目录单独标注解压密码；旧包/未标注时再把分享提取码兼作压缩包密码试一次。
+    let explicit = resource
+        .unpack_password
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let fallback = chosen_passcode
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && Some(*value) != explicit);
+    let mut passwords: Vec<String> = Vec::new();
+    for password in [explicit, fallback].into_iter().flatten() {
+        if !passwords.iter().any(|existing| existing == password) {
+            passwords.push(password.to_string());
+        }
+    }
     let first_try =
         crate::engine::install::extract_into_with_password(&archive, &unpacked, None, Some(cancel));
     if let Err(mut err) = first_try {
         if err.code == ErrorCode::TaskCancelled.as_str() {
             return Err(err);
         }
-        // 新版目录单独标注解压密码；旧包/未标注时再把分享提取码兼作压缩包密码试一次。
-        let explicit = resource
-            .unpack_password
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty());
-        let fallback = chosen_passcode
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && Some(*value) != explicit);
         let mut unlocked = false;
-        for password in [explicit, fallback].into_iter().flatten() {
+        for password in passwords.clone() {
             let _ = std::fs::remove_dir_all(&unpacked);
             match crate::engine::install::extract_into_with_password(
                 &archive,
                 &unpacked,
-                Some(password),
+                Some(&password),
                 Some(cancel),
             ) {
                 Ok(()) => {
@@ -791,18 +1500,147 @@ fn execute_koujou_install(
             }
         }
         if !unlocked {
+            if manual {
+                let manual_dir = prepare_manual_install(
+                    &host.layout,
+                    instance_id,
+                    &pack_id_for(resource_id),
+                    Some(&archive),
+                    None,
+                )?;
+                return Ok(manual_result(instance_id, resource_id, &manual_dir));
+            }
+            if resource.category == "patch" {
+                // 补丁压缩包格式不常见或需要玩家自己的密码时，不把唯一的包困在任务失败里：
+                // 保留原始压缩包到手动目录，玩家可以自行用熟悉解压工具处理。
+                return manual_fallback(
+                    host,
+                    instance_id,
+                    resource_id,
+                    Some(&archive),
+                    None,
+                    "压缩包无法解压（可能缺少解压密码或格式不受支持）".to_string(),
+                );
+            }
             return Err(err);
         }
     }
     if cancel.load(Ordering::SeqCst) {
         return Err(cancelled());
     }
+    if manual {
+        let manual_dir = prepare_manual_install(
+            &host.layout,
+            instance_id,
+            &pack_id_for(resource_id),
+            Some(&archive),
+            Some(&unpacked),
+        )?;
+        return Ok(manual_result(instance_id, resource_id, &manual_dir));
+    }
+    let mut patch_manual_reason: Option<String> = None;
+    if resource.category != "patch" {
+        // 网盘常见「外层压缩包只有说明文档，真正口上在里面再套一层压缩包」。
+        // 只在当前树里没有任何脚本时展开，避免把附带的其他版本/未完成包误装出来。
+        expand_nested_archives(&unpacked, &passwords, cancel, 0)?;
+    } else if let Some(reason) = expand_patch_nested_archives(&unpacked, &passwords, cancel, 0)? {
+        patch_manual_reason = Some(reason);
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
+    if let Some(reason) = patch_manual_reason {
+        return manual_fallback(
+            host,
+            instance_id,
+            resource_id,
+            Some(&archive),
+            Some(&unpacked),
+            reason,
+        );
+    }
 
     let pack_zip = staging.join("pack.zip");
     if pack_zip.exists() {
         let _ = std::fs::remove_file(&pack_zip);
     }
-    let summary = build_content_pack(&instance, resource, &unpacked, &pack_zip, cancel)?;
+    let summary = if resource.category == "patch" {
+        let mut patch_files = Vec::new();
+        collect_files(&unpacked, "", &mut patch_files)?;
+        patch_files.retain(|(rel, _)| !is_junk_entry(rel));
+        if patch_files.is_empty() {
+            return manual_fallback(
+                host,
+                instance_id,
+                resource_id,
+                Some(&archive),
+                Some(&unpacked),
+                "安装包为空".to_string(),
+            );
+        }
+        let roots = instance_roots(&instance);
+        let patch_roots: Vec<crate::engine::patch_layout::PatchRoot> = roots
+            .iter()
+            .map(|root| crate::engine::patch_layout::PatchRoot {
+                id: root.id.clone(),
+                relative_path: root.relative_path.clone(),
+            })
+            .collect();
+        let effective_root = instance.game_root(&host.layout)?;
+        let request = crate::engine::patch_layout::PatchRequest {
+            game_root: &effective_root,
+            roots: &patch_roots,
+            resource_name: &resource.name,
+            resource_summary: &resource.summary,
+            game_type: &resource.game_type,
+            game_version: &resource.game_version,
+        };
+        match crate::engine::patch_layout::plan_patch_layout(&patch_files, &request)? {
+            crate::engine::patch_layout::PatchPlan::Manual { reason } => {
+                return manual_fallback(
+                    host,
+                    instance_id,
+                    resource_id,
+                    Some(&archive),
+                    Some(&unpacked),
+                    reason,
+                );
+            }
+            crate::engine::patch_layout::PatchPlan::Ready { files, skipped } => {
+                let mapped: Vec<MappedFile> = files
+                    .into_iter()
+                    .map(|file| MappedFile {
+                        root_id: file.root_id,
+                        relative: file.relative,
+                        source_path: file.source_path,
+                        size: file.size,
+                    })
+                    .collect();
+                write_pack_from_mapped(
+                    &pack_id_for(resource_id),
+                    resource,
+                    &instance,
+                    mapped,
+                    skipped,
+                    "patch",
+                    &pack_zip,
+                    cancel,
+                )?
+            }
+        }
+    } else {
+        let layout_ctx = LayoutBuildCtx {
+            layout: &host.layout,
+        };
+        build_content_pack_inner(
+            &instance,
+            resource,
+            &unpacked,
+            &pack_zip,
+            cancel,
+            Some(&layout_ctx),
+        )?
+    };
     if cancel.load(Ordering::SeqCst) {
         return Err(cancelled());
     }
@@ -889,6 +1727,7 @@ fn run_koujou_install(
     resource: KoujouResourceDto,
     selected: Vec<SelectedLink>,
     cancel: Arc<AtomicBool>,
+    manual: bool,
 ) {
     let _lease = crate::engine::lease::shared(&host.layout);
     let mut dto = {
@@ -935,6 +1774,7 @@ fn run_koujou_install(
         &cancel,
         &mut dto,
         &mut progress_state,
+        manual,
     );
     match result {
         Ok(value) => {
@@ -945,8 +1785,16 @@ fn run_koujou_install(
                 done: 0,
                 total: 0,
                 unit: "files".to_string(),
-                message: "口上资源已安装".to_string(),
-                message_key: "koujouDone".to_string(),
+                message: if manual {
+                    "手动安装文件已就绪".to_string()
+                } else {
+                    "口上资源已安装".to_string()
+                },
+                message_key: if manual {
+                    "koujouManualDone".to_string()
+                } else {
+                    "koujouDone".to_string()
+                },
             });
             dto.result = Some(value);
             store_task(&host, dto);
@@ -961,6 +1809,26 @@ pub fn enqueue_koujou_install(
     instance_id: &str,
     resource_id: &str,
     link_indices: &[usize],
+) -> LauncherResult<TaskDto> {
+    enqueue_koujou_install_with_mode(host, instance_id, resource_id, link_indices, false)
+}
+
+/// 手动安装模式：只下载并把原始压缩包/解压内容保留到实例手动安装目录，不改游戏文件。
+pub fn enqueue_koujou_manual(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    resource_id: &str,
+    link_indices: &[usize],
+) -> LauncherResult<TaskDto> {
+    enqueue_koujou_install_with_mode(host, instance_id, resource_id, link_indices, true)
+}
+
+fn enqueue_koujou_install_with_mode(
+    host: &Arc<LauncherHost>,
+    instance_id: &str,
+    resource_id: &str,
+    link_indices: &[usize],
+    manual: bool,
 ) -> LauncherResult<TaskDto> {
     let instance = crate::engine::store::load_instance(&host.layout, instance_id)?;
     if !koujou::instance_supports_koujou(&instance.game_id) {
@@ -995,6 +1863,7 @@ pub fn enqueue_koujou_install(
         resource_id: resource_id.to_string(),
         link_indices: indices.clone(),
         label: resource.name.clone(),
+        manual,
     };
     let task = TaskDto {
         id: tasks::new_task_id(host),
@@ -1022,7 +1891,9 @@ pub fn enqueue_koujou_install(
                     .dto
                     .koujou_intent
                     .as_ref()
-                    .is_some_and(|intent| intent.resource_id == resource_id)
+                    .is_some_and(|intent| {
+                        intent.resource_id == resource_id && intent.manual == manual
+                    })
                 && matches!(slot.dto.state.as_str(), "queued" | "running" | "cancelling")
         }) {
             return Ok(slot.dto.clone());
@@ -1053,6 +1924,7 @@ pub fn enqueue_koujou_install(
                 resource_worker,
                 selected,
                 cancel,
+                manual,
             )
         },
     ) {
@@ -1331,6 +2203,191 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(payload, b"@KOJOU\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：已损坏的旧安装把口上放在 ERB 根；重装修复后旧副本残留仍会重复定义，且附件/CSV 不能被乱送根目录。
+    #[test]
+    fn layout_install_maps_character_dir_cleans_stale_root_and_keeps_assets() {
+        let app_data = std::env::temp_dir().join(format!(
+            "baka-kojo-layout-install-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&app_data);
+        let layout = LauncherLayout::new(&app_data);
+        let instance_id = "11111111-1111-1111-1111-111111111111";
+        let overlay = layout.overlay_dir(instance_id).unwrap();
+        let overlay_erb = overlay.join("ERB");
+        let variant_dir = overlay_erb.join("口上・メッセージ関連/個人口上/024 Chen [橙]/摩卡橙");
+        std::fs::create_dir_all(&variant_dir).unwrap();
+        std::fs::create_dir_all(overlay.join("CSV")).unwrap();
+        std::fs::write(
+            variant_dir.join("M_KOJO_K24_2_FOO.ERB"),
+            b"@FOO_K24\n@BAR_K24\n@OLD_K24\n",
+        )
+        .unwrap();
+        std::fs::write(overlay.join("CSV/_Rename.csv"), "24 , 橙\n").unwrap();
+        let stale_bytes = b"@FOO_K24\n@BAR_K24\n";
+        std::fs::write(overlay_erb.join("M_KOJO_K24_2_FOO.ERB"), stale_bytes).unwrap();
+        std::fs::write(overlay_erb.join("M_KOJO_K24_2_EDITED.ERB"), b"user edited").unwrap();
+        let pack_id = "koujou-kojo-123456";
+        let pack_dir = layout.pack_dir(instance_id, pack_id).unwrap();
+        std::fs::create_dir_all(&pack_dir).unwrap();
+        let ownership = json!({
+            "schemaVersion": 1,
+            "packId": pack_id,
+            "writtenAt": "2026-01-01T00:00:00Z",
+            "files": [
+                {
+                    "rootId": "erb",
+                    "path": "M_KOJO_K24_2_FOO.ERB",
+                    "sha256": crate::engine::trust::sha256_bytes(stale_bytes),
+                    "bytes": stale_bytes.len(),
+                    "writtenAt": "2026-01-01T00:00:00Z"
+                },
+                {
+                    "rootId": "erb",
+                    "path": "M_KOJO_K24_2_EDITED.ERB",
+                    "sha256": crate::engine::trust::sha256_bytes(b"original"),
+                    "bytes": 8,
+                    "writtenAt": "2026-01-01T00:00:00Z"
+                }
+            ]
+        });
+        std::fs::write(
+            pack_dir.join(crate::engine::paths::OWNERSHIP_FILE),
+            serde_json::to_vec(&ownership).unwrap(),
+        )
+        .unwrap();
+
+        let unpacked = app_data.join("unpacked");
+        let root = unpacked.join("口上更新 摩卡橙ver0.05");
+        std::fs::create_dir_all(root.join("摩卡橙/附图")).unwrap();
+        std::fs::create_dir_all(root.join("CSV")).unwrap();
+        std::fs::write(
+            root.join("摩卡橙/M_KOJO_K24_2_FOO.ERB"),
+            b"@FOO_K24\n@BAR_K24\n@NEW_K24\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("摩卡橙/附图/a.csv"), b"id\n1\n").unwrap();
+        std::fs::write(root.join("CSV/chara.csv"), b"a,b\n").unwrap();
+        std::fs::write(root.join("README.txt"), b"readme").unwrap();
+
+        let instance = StoredInstance {
+            schema_version: crate::engine::store::INSTANCE_SCHEMA_VERSION,
+            id: instance_id.to_string(),
+            name: "inst".to_string(),
+            adapter_id: "eratw".to_string(),
+            game_id: "eratw".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            source_root: None,
+            isolation: "overlay".to_string(),
+            state: "ready".to_string(),
+            base_id: None,
+            overlay_mode: "hardlink".to_string(),
+            save_policy: "legacy".to_string(),
+            executable: Default::default(),
+            runtime: None,
+            content: Default::default(),
+            locale: None,
+            encoding: None,
+            save_roots: Vec::new(),
+            content_roots: vec![
+                json!({"id":"erb","relativePath":"ERB"}),
+                json!({"id":"csv","relativePath":"CSV","mergeMode":"csv-rows"}),
+            ],
+            executable_trust: None,
+            launch_count: 0,
+            last_launched_at: None,
+            last_exit: None,
+            notes: None,
+            tags: None,
+        };
+        let mut resource = sample_resource();
+        resource.name = "口上更新 摩卡橙ver0.05".to_string();
+        resource.character = "橙".to_string();
+        resource.author = "摩卡魔卡么么卡".to_string();
+        let ctx = LayoutBuildCtx { layout: &layout };
+        let cancel = AtomicBool::new(false);
+        let (mapped, skipped) = map_archive_files_with_layout(
+            &instance,
+            &resource,
+            &unpacked,
+            &ctx,
+            pack_id,
+            &cancel,
+        )
+        .unwrap();
+        let keys: Vec<String> = mapped
+            .iter()
+            .map(|file| format!("{}/{}", file.root_id, file.relative))
+            .collect();
+        assert!(
+            keys.contains(
+                &"erb/口上・メッセージ関連/個人口上/024 Chen [橙]/摩卡橙/M_KOJO_K24_2_FOO.ERB"
+                    .to_string()
+            ),
+            "{keys:?}"
+        );
+        assert!(keys.contains(
+            &"erb/口上・メッセージ関連/個人口上/024 Chen [橙]/摩卡橙/附图/a.csv".to_string()
+        ));
+        assert!(keys.contains(&"csv/chara.csv".to_string()), "{keys:?}");
+        let cleanup = mapped
+            .iter()
+            .find(|file| file.root_id == "erb" && file.relative == "M_KOJO_K24_2_FOO.ERB")
+            .expect("旧根副本应写入占位清理");
+        assert!(std::fs::read_to_string(&cleanup.source_path)
+            .unwrap()
+            .contains("superseded"));
+        assert!(!mapped
+            .iter()
+            .any(|file| file.relative == "M_KOJO_K24_2_EDITED.ERB"));
+        assert!(skipped >= 1);
+        let _ = std::fs::remove_dir_all(&app_data);
+    }
+
+    // 风险：补丁套娃压缩包没展开导致整包被拒；手动兜底时压缩包/解压内容丢失，玩家无处可取。
+    #[test]
+    fn patch_nested_archive_expands_and_manual_dir_keeps_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-patch-nested-manual-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let unpacked = dir.join("unpacked");
+        std::fs::create_dir_all(&unpacked).unwrap();
+        let nested = unpacked.join("内容.zip");
+        {
+            let file = std::fs::File::create(&nested).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            zip.start_file("ERB/patch.ERB", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"@PATCH\n").unwrap();
+            zip.finish().unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let reason = expand_patch_nested_archives(&unpacked, &[], &cancel, 0).unwrap();
+        assert!(reason.is_none(), "{reason:?}");
+        assert!(!nested.exists());
+        assert!(unpacked.join("内容/ERB/patch.ERB").is_file());
+
+        let archive = dir.join("archive.bin");
+        std::fs::write(&archive, b"PK\x03\x04dummy-archive").unwrap();
+        let layout = LauncherLayout::new(&dir.join("app-data"));
+        let instance_id = "11111111-1111-1111-1111-111111111111";
+        let pack_id = pack_id_for("patch:1");
+        let manual = prepare_manual_install(
+            &layout,
+            instance_id,
+            &pack_id,
+            Some(&archive),
+            Some(&unpacked),
+        )
+        .unwrap();
+        assert!(manual.join("原始压缩包.zip").is_file());
+        assert!(manual.join("unpacked/内容/ERB/patch.ERB").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

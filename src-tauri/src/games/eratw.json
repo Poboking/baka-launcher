@@ -52,6 +52,34 @@
         "accepts": ["script", "mod", "patch", "data", "resource", "plugin"],
         "writableInShared": false,
         "mergeMode": "csv-rows"
+      },
+      {
+        "id": "resources",
+        "label": "resources",
+        "relativePath": "resources",
+        "accepts": ["resource", "mod", "patch"],
+        "writableInShared": false
+      },
+      {
+        "id": "plugins",
+        "label": "plugins",
+        "relativePath": "plugins",
+        "accepts": ["plugin", "mod", "patch", "data", "resource"],
+        "writableInShared": false
+      },
+      {
+        "id": "sound",
+        "label": "sound",
+        "relativePath": "sound",
+        "accepts": ["resource", "mod", "patch", "data"],
+        "writableInShared": false
+      },
+      {
+        "id": "font",
+        "label": "font",
+        "relativePath": "font",
+        "accepts": ["resource", "mod", "patch"],
+        "writableInShared": false
       }
     ]
   },

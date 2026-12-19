@@ -614,6 +614,20 @@ impl LauncherLayout {
         Ok(self.instance_root(id)?.join(STAGING_SUBDIR))
     }
 
+    /// 手动安装暂存区：`instances/{id}/manual-install/{packId}/`。
+    ///
+    /// 无法安全自动安装的补丁把原始压缩包与解压结果留在这里，玩家自己复制到游戏目录；
+    /// 它不是内容包，不写 `ownership.json`，也不会被游戏启动路径扫描。
+    pub fn manual_install_dir(&self, id: &str, pack_id: &str) -> LauncherResult<PathBuf> {
+        if !valid_component(pack_id) {
+            return Err(escape(
+                "手动安装目录包 id 形状非法",
+                format!("packId={pack_id}"),
+            ));
+        }
+        Ok(self.instance_root(id)?.join("manual-install").join(pack_id))
+    }
+
     /// `instances/{id}/transactions/`：事务快照与 journal 的唯一根。
     pub fn transactions_dir(&self, id: &str) -> LauncherResult<PathBuf> {
         Ok(self.instance_root(id)?.join(TRANSACTIONS_SUBDIR))

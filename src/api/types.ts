@@ -135,6 +135,8 @@ export interface KoujouInstallIntent {
   linkIndices: number[];
   /** 资源名，任务行标题靠它。 */
   label: string;
+  /** 手动安装模式：只准备压缩包/解压目录，不改游戏文件。旧任务缺省按 false 处理。 */
+  manual?: boolean;
 }
 
 export interface TaskDto {

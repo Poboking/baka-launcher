@@ -53,3 +53,44 @@ pub async fn launcher_koujou_install(
     })
     .await
 }
+
+/// `launcher_koujou_manual`：只下载并把压缩包/解压目录保留到实例手动安装目录，不改游戏文件。
+#[tauri::command]
+pub async fn launcher_koujou_manual(
+    state: HostState<'_>,
+    instance_id: String,
+    resource_id: String,
+    link_indices: Vec<usize>,
+) -> LauncherResult<TaskDto> {
+    let host = state.inner().clone();
+    block("launcher_koujou_manual", move || {
+        koujou_install::enqueue_koujou_manual(&host, &instance_id, &resource_id, &link_indices)
+    })
+    .await
+}
+
+/// `launcher_koujou_open_manual`：打开该资源对应的手动安装目录（没有则创建）。
+#[tauri::command]
+pub async fn launcher_koujou_open_manual(
+    app: tauri::AppHandle,
+    state: HostState<'_>,
+    instance_id: String,
+    resource_id: String,
+) -> LauncherResult<()> {
+    let host = state.inner().clone();
+    block("launcher_koujou_open_manual", move || {
+        let _instance = store::load_instance(&host.layout, &instance_id)?;
+        let pack_id = koujou_install::pack_id_for(&resource_id);
+        let dir = host.layout.manual_install_dir(&instance_id, &pack_id)?;
+        std::fs::create_dir_all(&dir)
+            .map_err(|err| crate::core::error::io_failure("创建手动安装目录", &dir, &err))?;
+        let shown = dir.display().to_string();
+        if let Some(problem) = crate::platform::shell::unc_path_problem(&shown) {
+            return Err(internal(problem));
+        }
+        app.opener()
+            .reveal_item_in_dir(&dir)
+            .map_err(|err| internal("无法打开系统资源管理器").detail(err.to_string()))
+    })
+    .await
+}

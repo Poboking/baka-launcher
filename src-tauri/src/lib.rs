@@ -161,6 +161,8 @@ pub fn run() {
             host::commands::launcher_log_game,
             host::commands::launcher_koujou_list,
             host::commands::launcher_koujou_install,
+            host::commands::launcher_koujou_manual,
+            host::commands::launcher_koujou_open_manual,
             host::commands::launcher_koujou_feedback_load,
             host::commands::launcher_koujou_feedback_set_tags,
             host::commands::launcher_koujou_feedback_add_custom_tag,

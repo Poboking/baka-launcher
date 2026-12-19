@@ -229,12 +229,21 @@ pub async fn launcher_task_retry(state: HostState<'_>, task_id: String) -> Launc
     if let Some((instance_id, intent)) = tasks::retry_koujou_intent(&host, &task_id)? {
         let host_worker = host.clone();
         return block("launcher_task_retry", move || {
-            crate::engine::koujou_install::enqueue_koujou_install(
-                &host_worker,
-                &instance_id,
-                &intent.resource_id,
-                &intent.link_indices,
-            )
+            if intent.manual {
+                crate::engine::koujou_install::enqueue_koujou_manual(
+                    &host_worker,
+                    &instance_id,
+                    &intent.resource_id,
+                    &intent.link_indices,
+                )
+            } else {
+                crate::engine::koujou_install::enqueue_koujou_install(
+                    &host_worker,
+                    &instance_id,
+                    &intent.resource_id,
+                    &intent.link_indices,
+                )
+            }
         })
         .await;
     }
