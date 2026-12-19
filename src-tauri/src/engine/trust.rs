@@ -40,6 +40,30 @@ pub fn sha256_file(path: &Path) -> LauncherResult<FileDigest> {
     sha256_file_labeled(path, "可执行文件")
 }
 
+/// 详情页/状态刷新反复读同一个 exe 时按 路径 + 大小 + mtime 复用摘要。
+///
+/// 文件未变就不重复整包哈希；任何一项变化或元数据读不到时回落到完整哈希，
+/// 不会把旧摘要当成新内容。（后台信任重算仍走 [`sha256_file`] 强制重读。）
+pub fn sha256_file_cached(host: &LauncherHost, path: &Path) -> LauncherResult<FileDigest> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return sha256_file(path);
+    };
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    if let Ok(guard) = host.exe_digest_cache.lock() {
+        if let Some((cached_len, cached_modified, digest)) = guard.get(path) {
+            if *cached_len == len && *cached_modified == modified {
+                return Ok(digest.clone());
+            }
+        }
+    }
+    let digest = sha256_file(path)?;
+    if let Ok(mut guard) = host.exe_digest_cache.lock() {
+        guard.insert(path.to_path_buf(), (len, modified, digest.clone()));
+    }
+    Ok(digest)
+}
+
 /// 与 [`sha256_file`] 同一条实现，只是失败文案里的对象名由调用方给
 /// （插件项目摘要读的是作者源码，不该在错误条里写「可执行文件」）。
 pub fn sha256_file_labeled(path: &Path, what: &str) -> LauncherResult<FileDigest> {

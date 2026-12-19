@@ -52,7 +52,7 @@ pub async fn launcher_instance_get(
                 Ok(target) => {
                     let exists = target.is_file();
                     let digest = if exists {
-                        trust::sha256_file(&target).ok()
+                        trust::sha256_file_cached(&host, &target).ok()
                     } else {
                         None
                     };
