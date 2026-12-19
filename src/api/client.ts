@@ -21,6 +21,7 @@ import type {
   KoujouFeedbackLoadDto,
   KoujouFeedbackLocalReview,
   KoujouFeedbackTargetState,
+  EraGamesCatalog,
   LaunchProfile,
   LauncherSnapshot,
   GameLog,
@@ -150,6 +151,9 @@ export const sources = {
   /** 确保助手就位：不传 helperId = 全部（设置页用）；指定时只处理该助手。进度走 baka:helper-download 事件。 */
   downloadHelpers: (helperId?: string) =>
     call<HelperDownload[]>('launcher_source_helpers_download', { helperId }),
+  /** 取消一个正在下载的助手；终态 `cancelled` 经命令返回与事件同步。 */
+  cancelHelpers: (helperId: string) =>
+    call<HelperDownload[]>('launcher_source_helpers_cancel', { helperId }),
   /**
    * 安装前助手门控：在线安装条目传 `{ entryId }`；口上资源传 `{ resourceId, linkIndices }`。
    * 直链 / 蓝奏来源恒返回 `needsInstall=false`，调用方绝不能仅因本机助手缺失而弹窗。
@@ -159,6 +163,8 @@ export const sources = {
     entryId?: string;
     resourceId?: string;
     linkIndices?: number[];
+    /** 运行期回退门控：预检必须为 false/缺省，只有免助手候选已失败后才传 true。 */
+    includeFallbackCandidates?: boolean;
   }) => call<HelperRequirements>('launcher_source_helper_requirements', { request: req }),
 };
 
@@ -328,6 +334,12 @@ export const koujou = {
       reviewId,
       reason,
     }),
+};
+
+/* ------------------------------ Era 网盘游戏 ------------------------------ */
+
+export const eraGames = {
+  list: (force = false) => call<EraGamesCatalog>('launcher_era_games_list', { force }),
 };
 
 /* --------------------------------- 目录 --------------------------------- */

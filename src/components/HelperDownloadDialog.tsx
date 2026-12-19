@@ -42,6 +42,8 @@ function HelperRow({ item }: { item: HelperDownload }) {
     status = percent === null
       ? copy.helperDownload.connecting
       : f(copy.helperDownload.downloading, { percent });
+  } else if (item.state === 'cancelled') {
+    status = copy.helperDownload.cancelled;
   } else {
     status = copy.helperDownload.waiting;
   }
@@ -81,7 +83,7 @@ export default function HelperDownloadDialog() {
   if (!open) return null;
 
   const downloading = items.some((item) => item.state === 'downloading');
-  const failed = items.some((item) => item.state === 'failed');
+  const needsRetry = items.some((item) => item.state === 'failed' || item.state === 'cancelled');
   const allDone = items.length > 0 && items.every((item) => item.state === 'done');
 
   const footer = () => {
@@ -92,7 +94,7 @@ export default function HelperDownloadDialog() {
         </button>
       );
     }
-    if (failed && !downloading) {
+    if (needsRetry && !downloading) {
       return (
         <>
           <button type="button" className="button primary" onClick={() => void ensureHelpers()}>

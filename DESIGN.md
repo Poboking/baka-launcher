@@ -746,7 +746,7 @@ pub struct ResolvedLink { pub url: String, pub headers: Vec<(String, String)>, p
 
 - 上游：`tidain/YunX-Desktop`（官方 Windows 桌面端，Kotlin Compose + CEF，AGPL-3.0；2026-12-13 仍在提交；`v1.3.4` 安装包 215 MB / 便携包 220 MB；**当前没有 CLI / headless / IPC**）。
 - 形态：在**独立仓库**维护 fork（例如 `baka-yunx-bridge`），只新增 `--baka-rpc` 入口：不显示主界面，只保留登录窗口与解析/下载链路；解析、登录、凭据加密复用上游；fork 以 AGPL-3.0 公开源码。
-- 分发：不随主包分发；签名助手包发布在 `Poboking/baka-yunx-bridge` 的 Release（固定地址 `https://github.com/Poboking/baka-yunx-bridge/releases/download/helper-yunx-1.3.4/yunx-1.3.4.zip`），用到时由启动器内置地址下载、按运行时同套验签后装到 `launcher/helpers/yunx/1.3.4/`；玩家不选文件、不选目录。下载走分段并发（助手包显式开到 12 段 + 断点续传，大包单连接限速时更稳）。
+- 分发：不随主包分发；签名助手包发布在 `Poboking/baka-yunx-bridge` 的 Release（固定地址 `https://github.com/Poboking/baka-yunx-bridge/releases/download/helper-yunx-1.3.4/yunx-1.3.4.zip`，`yunx-1.3.4.zip` 220,979,058 字节 / 解压约 256 MB（238 个条目，其中 236 个清单文件），**自带 jlink JRE 17 与启动器，不依赖系统 JDK/JRE**），用到时由启动器内置地址下载、按运行时同套验签后装到 `launcher/helpers/yunx/1.3.4/`；玩家不选文件、不选目录。下载走分段并发（助手包显式开到 12 段 + 断点续传，大包单连接限速时更稳）。
 - IPC：**stdio JSON Lines，不监听端口**；由启动器用 Job Object 管进程树；协议 `v1`，首行握手：
 
 ```jsonc
@@ -764,6 +764,15 @@ pub struct ResolvedLink { pub url: String, pub headers: Vec<(String, String)>, p
 - 版本协商：`v` 不匹配、握手超时、进程退出 → 一律确定不可用（`NETDISK_SIDECAR_*`），给一句指引，不猜、不重试到卡死。
 - 日志脱敏：`Authorization` / cookie / token 不进入启动器日志与诊断包。
 - 分发：**不随主安装包**；首次需要登录型网盘时检测或引导安装（展示 AGPL 许可证与源码链接，固定哈希）；仅在用户动作后按需拉起，空闲退出，不增加冷启动时间。
+
+### 20.4.1 无 JDK 运行与助手完整性（2026-12-19 加固）
+
+- **真实运行时依赖**：`yunx-1.3.4.zip` 内含 `YunX-Desktop.exe`（x64 .NET Framework 4 小启动器，Windows 10/11 自带）、`runtime/`（jlink 裁剪 JRE 17.0.21.1：`bin/server/jvm.dll`、`bin/java.dll`、`modules` 与 `msvcp140/vcruntime140/vcruntime140_1/ucrtbase` 等 VC++ 运行库）、`app/desktop.jar` 等；启动器进程内按自带路径 `LoadLibrary(runtime\bin\server\jvm.dll)`，**不查询 PATH、不调用系统 java.exe、不需要 JAVA_HOME 或系统 JDK/JRE**。MEGA 助手是纯 Go 标准库静态 exe（约 7 MB），随主包内置且不碰 Java。只有安装 YunX 时才下载 221 MB 包，MEGA 开箱即用不被连累。
+- **安装校验**：`helpers.rs::install_helper` 先 `verify_archive` 验签，再在同一份 ZIP 解压时按已验签清单逐条核大小与 SHA-256（防验签后换包），把 `runtime.json` + `runtime.sig` 一并落盘；提交前跑 `valid_yunx_install`（入口与 `jvm.dll` 的 PE 架构一致且可在本机运行、10 个必需运行时文件非空、`runtime/release` 含 `JAVA_VERSION` 与 `java.base`、`app/YunX-Desktop.cfg` 有 `app.mainclass=`、`desktop.jar` 为 ZIP）。进程级安装闸串行提交；清理崩溃残留 `.staging-*` / `.old-*`；换入前备份旧目录、失败还原；成功写入 `installed.json` 后才清旧版本目录。下载失败保留分段以便续传；下载完成但安装失败会保留已验签 ZIP，重试不重下。
+- **状态自检与自愈**：`helper_program` 不再只看入口非空/`MZ`。带签名清单的安装：重验 `runtime.json` 签名 → 全量文件存在且大小一致 → 关键载荷（入口、`jvm.dll`、`java.dll`、CRT DLL、`modules`、`release`、cfg、`desktop.jar`，约 48 MB）重算 SHA-256 → 运行时结构自检；清单在场但签名/内容损坏时 fail-closed 判 `missing`，门控直接重新下载安装，不误报 ready。早期无清单的 1.3.4 安装按结构自检兼容，JRE 被删/截断/换错架构同样掉 `missing` 触发重装修复；更旧版本仍报 `outdated` 给更新入口。
+- **启动防劫持**：`SidecarClient::spawn_with_proxy` 只接受绝对路径（相对名会被 `CreateProcess` 按 PATH 搜索），`Command::new(program).env_clear().envs(白名单 + 代理)` 不传 `PATH` / `JAVA_HOME` / `JAVA_TOOL_OPTIONS` / `_JAVA_OPTIONS` / `JDK_JAVA_OPTIONS`；YunX 的 `--baka-rpc` 进程始终加载包内 JVM。Windows 空格/中文路径由 Rust `Command` 与 .NET 启动器自行处理。
+- **门控与文案**：无 JDK 机器上点击需 YunX 的来源仍按「缺失/过旧 → 安装 → 自动续跑」流程；界面只写「约 221 MB，内置运行环境，一键下载并安装。」，不出现请安装 JDK/Java 的甩锅提示；直链与蓝奏不触发助手窗。
+- **验证**：真实包远端与本地 SHA-256 一致并已被现有官方信任锚验签；单元测试覆盖损坏 JRE/错架构/坏清单 fail-closed、旧版 `outdated`、伴随进程环境白名单、磁盘满错误映射；真实 release 壳在 PATH 无 java、无效 `JAVA_HOME`、污染 `JAVA_TOOL_OPTIONS` 的环境下走通首次下载安装、双入口并发触发、清单损坏 fail-closed、复用本地签名包重装、崩溃残留清理与重启恢复，并实测 YunX 进程加载包内 `runtime\bin\server\jvm.dll`、MEGA 助手仍可用。
 
 ### 20.5 清单与安装链路
 

@@ -21,6 +21,8 @@ export function errorText(code: string | undefined): string {
 /** 错误面主文案：先按错误码取本地文案；只有宿主没给码时才退回 message。
  *  Rust 的 message 是给排障看的原始串，一律进「技术详情」，不上主行。 */
 export function errorHeadline(error: { code?: string; message?: string }): string {
+  // 磁盘满在契约里没有独立错误码，宿主用 LAUNCHER_INTERNAL + 明确 message 表达。
+  if (error.message?.includes('磁盘空间不足')) return copy.errors.diskFull;
   return error.code ? errorText(error.code) : error.message || copy.errors.generic;
 }
 

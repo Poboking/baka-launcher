@@ -11,12 +11,14 @@ const PROVIDERS = [
 
 const CHARACTERS = ['琪露诺', '帕秋莉', '十六夜咲夜', '蕾米莉亚', '芙兰朵露', '魂魄妖梦', '八云紫', '博丽灵梦'];
 const AUTHORS = ['琪露诺', '红魔馆主', '夜雀', '八云紫', '博丽巫女', '天狗记者'];
-const NOTES = [
-  '带版本更新说明与安装方法。',
-  '帖子内含最新修复说明。',
-  '作者发布的口上整合包。',
-  '补充角色日常与祭典对话。',
+const SUMMARIES = [
+  '带版本更新说明与安装方法，覆盖新增角色口上与祭典对话。',
+  '帖子内含最新修复说明，可按楼层说明覆盖安装。',
+  '作者发布的口上整合包，收录多角色日常与特殊事件口上。',
+  '补充角色日常与祭典对话，附带兼容补丁与更新记录。',
 ];
+const STATUSES = ['发布', '更新', '测试版', '发布', 'WIP'];
+const GAME_TYPES = ['eratw-snake', 'eratw-original', 'both', ''];
 
 const pad = (value: number) => String(value).padStart(2, '0');
 
@@ -57,7 +59,17 @@ export function createKoujouFixtures(): KoujouResource[] {
       author: AUTHORS[index % AUTHORS.length],
       platform: '百度贴吧',
       sourceUrl: `https://tieba.baidu.com/p/${10000000 + n}`,
-      note: NOTES[index % NOTES.length],
+      summary: SUMMARIES[index % SUMMARIES.length],
+      characters: isPatch ? [] : [CHARACTERS[index % CHARACTERS.length]],
+      tags: isPatch
+        ? ['补丁', index % 2 === 0 ? '修复' : '兼容']
+        : ['口上', index % 3 === 0 ? '日常' : index % 3 === 1 ? '剧情' : '恋爱'],
+      status: STATUSES[index % STATUSES.length],
+      version: n % 3 === 0 ? `${4 + (n % 2)}.98${n % 10}` : '',
+      updatedAt: `2026-12-${pad(1 + ((index * 3) % 18))}`,
+      gameType: isPatch ? '' : GAME_TYPES[index % GAME_TYPES.length],
+      gameVersion: isPatch && n % 4 === 0 ? '4.980' : '',
+      unpackPassword: n % 7 === 0 ? 'eratw' : null,
       links,
     };
   });

@@ -68,7 +68,11 @@ export default function ThemeMenu({
       const height = box.offsetHeight;
       const below = rect.bottom + 6;
       const top = below + height > window.innerHeight - 8 ? Math.max(8, rect.top - height - 6) : below;
-      setPos({ left: Math.round(rect.left + rect.width + 10), top: Math.round(top) });
+      const left = Math.max(
+        8,
+        Math.min(rect.left + rect.width + 10, window.innerWidth - box.offsetWidth - 8),
+      );
+      setPos({ left: Math.round(left), top: Math.round(top) });
     };
     place();
     window.addEventListener('resize', place);

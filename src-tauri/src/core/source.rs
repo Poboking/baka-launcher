@@ -16,12 +16,58 @@ const MAX_URL_LEN: usize = 4096;
 const MAX_TOKEN_LEN: usize = 64;
 
 /// 来源类型：公开直链 / 网盘 / MEGA。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
     Http,
     Netdisk,
     Mega,
+}
+
+impl<'de> Deserialize<'de> for SourceKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        let lower = raw.trim().to_ascii_lowercase();
+        Ok(match lower.as_str() {
+            "http" | "direct" => SourceKind::Http,
+            "mega" => SourceKind::Mega,
+            // 网盘目录可能直接写 provider 作为 kind（baidu_pan / 139yun…）；
+            // 未知网盘保留为 Netdisk，由引擎按 provider 拒绝自动下载并引导打开来源。
+            _ => SourceKind::Netdisk,
+        })
+    }
+}
+
+/// 网盘 provider 别名收敛为稳定 id；与口上目录 `source_for_link` 的映射保持一致。
+/// `None` = 不认识的网盘（调用方应保留原值，最终由引擎给出 NetdiskUnsupported）。
+pub fn canonical_netdisk_provider(raw: &str) -> Option<&'static str> {
+    let value = raw.trim().to_ascii_lowercase();
+    match value.as_str() {
+        "" => return None,
+        "baidu" | "baidu_pan" | "baiduyun" => return Some("baidu"),
+        "quark" | "quark_pan" => return Some("quark"),
+        "uc" | "uc_pan" | "uc_drive" => return Some("uc"),
+        "pan123" | "123pan" | "123pan_pan" | "123" => return Some("pan123"),
+        "aliyun" | "aliyundrive" | "ali_pan" | "ali" => return Some("aliyun"),
+        "lanzou" | "lanzou_pan" | "lanzouyun" => return Some("lanzou"),
+        "mega" => return Some("mega"),
+        _ => {}
+    }
+    if value.contains("百度") {
+        Some("baidu")
+    } else if value.contains("夸克") {
+        Some("quark")
+    } else if value.contains("uc") {
+        Some("uc")
+    } else if value.contains("123") {
+        Some("pan123")
+    } else if value.contains("阿里") {
+        Some("aliyun")
+    } else if value.contains("蓝奏") {
+        Some("lanzou")
+    } else {
+        None
+    }
 }
 
 /// 获取模式（只由来源种类决定，不单独持久化）。
@@ -64,6 +110,19 @@ fn default_schema_version() -> u32 {
 }
 
 impl SourceRef {
+    /// 把目录里的网盘 provider 别名（baidu_pan 等）收敛为引擎认识的稳定 id。
+    pub fn normalize_provider(&mut self) {
+        match self.kind {
+            SourceKind::Http => self.provider = "http".to_string(),
+            SourceKind::Mega => self.provider = "mega".to_string(),
+            SourceKind::Netdisk => {
+                if let Some(provider) = canonical_netdisk_provider(&self.provider) {
+                    self.provider = provider.to_string();
+                }
+            }
+        }
+    }
+
     pub fn access(&self) -> SourceAccess {
         match self.kind {
             SourceKind::Http | SourceKind::Netdisk => SourceAccess::Resolve,
@@ -279,6 +338,42 @@ mod tests {
         assert_eq!(
             source.validate().unwrap_err().code,
             "LAUNCHER_SCHEMA_UNSUPPORTED"
+        );
+    }
+
+    // 风险：目录写 provider=baidu_pan 或把 kind 直接写成网盘名时被当成未知网盘，在线安装误失败。
+    #[test]
+    fn provider_alias_and_netdisk_kind_are_normalized() {
+        assert_eq!(canonical_netdisk_provider("baidu_pan"), Some("baidu"));
+        assert_eq!(canonical_netdisk_provider("123pan"), Some("pan123"));
+        assert_eq!(canonical_netdisk_provider("aliyundrive"), Some("aliyun"));
+        assert_eq!(canonical_netdisk_provider("139yun"), None);
+
+        let mut source: SourceRef = serde_json::from_value(serde_json::json!({
+            "id": "s1",
+            "kind": "baidu_pan",
+            "provider": "baidu_pan",
+            "url": "https://pan.baidu.com/s/1abc"
+        }))
+        .unwrap();
+        assert_eq!(source.kind, SourceKind::Netdisk);
+        source.normalize_provider();
+        assert_eq!(source.provider, "baidu");
+
+        let unknown: SourceRef = serde_json::from_value(serde_json::json!({
+            "id": "s2",
+            "kind": "139yun",
+            "provider": "139yun",
+            "url": "https://yun.139.com/share/abc"
+        }))
+        .unwrap();
+        assert_eq!(unknown.kind, SourceKind::Netdisk);
+        assert_eq!(unknown.provider, "139yun");
+        assert_eq!(
+            crate::engine::source::required_helper_for(&unknown)
+                .unwrap_err()
+                .code,
+            "LAUNCHER_NETDISK_UNSUPPORTED"
         );
     }
 }

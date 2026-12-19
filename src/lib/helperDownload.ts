@@ -52,6 +52,13 @@ export function useActiveHelperDownloadCount(): number {
   );
 }
 
+/** 只订阅某一个助手（进度 10 Hz 只重渲染这张小卡，不惊动整页）。 */
+export function useHelperDownloadItem(id: string): HelperDownload | null {
+  return useSyncExternalStore(subscribe, () =>
+    snapshot.items.find((item) => item.id === id) ?? null,
+  );
+}
+
 /**
  * 只看状态、不看进度：返回 `mega:downloading,yunx:done` 这样的稳定字符串。
  * 设置页订阅它——10 Hz 的进度事件不会重渲染整页，状态跳变才重渲染。
@@ -68,6 +75,7 @@ function supported(): boolean {
 
 let wired = false;
 let lastEventAt = 0;
+let refreshSeq = 0;
 
 /** 全局只挂一次 `baka:helper-download`；事件是下载状态的权威增量。 */
 function ensureWired() {
@@ -115,9 +123,12 @@ function mergeHostSnapshot(
  */
 export async function refreshHelperDownloads(): Promise<HelperDownload[]> {
   ensureWired();
+  const seq = ++refreshSeq;
   const startedAt = Date.now();
   const items = normalize(await sources.helpersState());
-  if (lastEventAt > startedAt) return snapshot.items;
+  // 更晚发起的刷新已经发出时，先发后至的旧快照不能回头覆盖它。
+  if (seq !== refreshSeq) return snapshot.items;
+  if (lastEventAt >= startedAt) return snapshot.items;
   if (items.length > 0) {
     setSnapshot({ items: mergeHostSnapshot(snapshot.items, items) });
   }
@@ -125,6 +136,25 @@ export async function refreshHelperDownloads(): Promise<HelperDownload[]> {
 }
 
 async function startDownloads(helperId?: string): Promise<void> {
+  // 定向下载先乐观进入 downloading：旧 failed 快照不能让弹窗在宿主线程启动前又打回失败面。
+  if (helperId) {
+    const exists = snapshot.items.some((item) => item.id === helperId);
+    const optimistic: HelperDownload = {
+      id: helperId,
+      state: 'downloading',
+      done: 0,
+      total: 0,
+      error: null,
+    };
+    setSnapshot({
+      items: exists
+        ? snapshot.items.map((item) =>
+            item.id === helperId ? { ...optimistic, done: item.state === 'downloading' ? item.done : 0, total: item.state === 'downloading' ? item.total : 0 } : item,
+          )
+        : [...snapshot.items, optimistic],
+    });
+    lastEventAt = Date.now();
+  }
   const startedAt = Date.now();
   try {
     const items = normalize(await sources.downloadHelpers(helperId));
@@ -133,20 +163,53 @@ async function startDownloads(helperId?: string): Promise<void> {
     }
   } catch {
     // 启动失败：未完成的标成 failed，让对话框给出重试面，而不是永远停在等待下载。
-    // 定向下载只把目标助手标失败，别误伤其它助手的 idle/done 状态。
-    const items = snapshot.items.map((item) => {
+    // 定向下载只把目标助手标失败，别误伤其它助手的 idle/done 状态；快照里还没有目标时也要补一条。
+    const hasTarget = helperId ? snapshot.items.some((item) => item.id === helperId) : true;
+    let items = snapshot.items.map((item) => {
       if (item.state === 'done') return item;
       if (helperId && item.id !== helperId) return item;
       return { ...item, state: 'failed' as const, error: item.error ?? null };
     });
+    if (!hasTarget && helperId) {
+      items = [
+        ...items,
+        {
+          id: helperId,
+          state: 'failed' as const,
+          done: 0,
+          total: 0,
+          error: { code: 'LAUNCHER_SOURCE_HELPER_UNAVAILABLE' },
+        },
+      ];
+    }
+    if (items.length === 0) {
+      // 宿主没给过任何快照且启动命令直接失败：补出两张失败面，别让弹窗空白卡在等待态。
+      items = ['mega', 'yunx'].map((id) => ({
+        id,
+        state: 'failed' as const,
+        done: 0,
+        total: 0,
+        error: null,
+      }));
+    }
     setSnapshot({ items });
   }
 }
 
-/** 只下载指定助手（门控弹窗用）；进度仍走全局 `baka:helper-download` 事件。 */
+/** 只下载指定助手（门控弹窗 / 设置页单张卡片用）；进度仍走全局 `baka:helper-download` 事件。 */
 export function downloadHelper(helperId: string): Promise<void> {
   ensureWired();
   return startDownloads(helperId);
+}
+
+/** 取消指定助手下载；宿主返回/事件的 `cancelled` 终态合并进快照。 */
+export async function cancelHelperDownload(helperId: string): Promise<void> {
+  ensureWired();
+  const startedAt = Date.now();
+  const items = normalize(await sources.cancelHelpers(helperId));
+  if (lastEventAt <= startedAt && items.length > 0) {
+    setSnapshot({ items });
+  }
 }
 
 /**

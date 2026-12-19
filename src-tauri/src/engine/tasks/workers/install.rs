@@ -32,14 +32,27 @@ pub fn enqueue_install(
         koujou_intent: None,
     };
     let cancel = Arc::new(AtomicBool::new(false));
-    host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
-        task.id.clone(),
-        TaskSlot {
-            dto: task.clone(),
-            cancel: cancel.clone(),
-            last_emit: Instant::now(),
-        },
-    );
+    {
+        let mut table = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        // 同一目录条目已有在途安装任务（重复点击/多入口并发）：合并返回已有任务，不并行下载两份。
+        if let Some(slot) = table.values().find(|slot| {
+            slot.dto.kind == "install"
+                && matches!(slot.dto.state.as_str(), "queued" | "running" | "cancelling")
+                && slot.dto.intent.as_ref().is_some_and(|intent| {
+                    intent.kind == "catalogInstall" && intent.entry_id == entry.id
+                })
+        }) {
+            return slot.dto.clone();
+        }
+        table.insert(
+            task.id.clone(),
+            TaskSlot {
+                dto: task.clone(),
+                cancel: cancel.clone(),
+                last_emit: Instant::now(),
+            },
+        );
+    }
     emit_task(host, &task);
 
     let host_worker = host.clone();
@@ -168,9 +181,23 @@ fn combine_source_failures(
     }
     let gone =
         |err: &crate::core::error::LauncherErrorDto| err.code == ErrorCode::SourceGone.as_str();
+    // 只要有一条候选是「助手缺失/版本不符」失败，就优先把它作为任务错误上报：
+    // 免助手候选失败后的回退点需要前端据此弹门控、装完助手再重放任务，不能被前一条网络错误盖掉。
+    let helper_blocked = |err: &crate::core::error::LauncherErrorDto| {
+        matches!(
+            err.code.as_str(),
+            "LAUNCHER_SOURCE_HELPER_UNAVAILABLE"
+                | "LAUNCHER_SOURCE_HELPER_VERSION"
+                | "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE"
+                | "LAUNCHER_NETDISK_SIDECAR_VERSION"
+        )
+    };
     let all_gone = failures.iter().all(|(_, err)| gone(err));
     let chosen = if all_gone {
         &failures[0].1
+    } else if let Some(helper_err) = failures.iter().map(|(_, err)| err).find(|err| helper_blocked(err))
+    {
+        helper_err
     } else {
         failures
             .iter()
@@ -858,6 +885,7 @@ fn run_install(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::error::ErrorCode;
 
     // 风险：多部件 `into` 未校验就把 `../` 拼到游戏根，zip slip 之外再多一条清单驱动的路径逃逸。
     #[test]
@@ -904,6 +932,29 @@ mod tests {
         assert!(archive_reusable(&archive, None, "https://a/1.zip"));
         assert!(!archive_reusable(&archive, None, "https://a/2.zip"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：直链先超时、回退网盘又缺助手时，合并错误只留下超时，前端无法在回退点弹门控续跑。
+    #[test]
+    fn helper_failure_wins_over_earlier_network_failure() {
+        let timeout = crate::core::error::LauncherErrorDto::new(
+            ErrorCode::SourceNetwork,
+            "网络连接失败",
+        );
+        let helper = crate::core::error::LauncherErrorDto::new(
+            ErrorCode::SourceHelperUnavailable,
+            "下载助手不可用",
+        );
+        let combined = combine_source_failures(
+            &[
+                ("http".to_string(), timeout),
+                ("baidu".to_string(), helper),
+            ],
+            None,
+        );
+        assert_eq!(combined.code, "LAUNCHER_SOURCE_HELPER_UNAVAILABLE");
+        let detail = combined.detail.unwrap_or_default();
+        assert!(detail.contains("http") && detail.contains("baidu"));
     }
 
     // 风险：展示体积换算错单位，进度分母大 1000 倍，百分比永远停在 1%。

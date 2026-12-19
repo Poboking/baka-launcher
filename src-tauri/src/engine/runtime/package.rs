@@ -363,6 +363,45 @@ fn signature_problem(candidate: &Candidate, keys: &[signed::TrustedKey]) -> Laun
     signed::verify(keys, &candidate.bytes, signature, "运行时包")
 }
 
+/// 校验一份独立保存的清单（`runtime.json` 字节 + `runtime.sig` 文本）：形状 → 签名。
+///
+/// 给已安装助手/运行时的读盘自检复用：不重读 200 MB 的包，也能确认盘上的清单确实由
+/// 官方（或已登记）公钥签过，且随后可按其中的哈希核对关键载荷。
+pub fn verify_manifest_bytes(
+    layout: &paths::LauncherLayout,
+    manifest: &[u8],
+    signature_text: &str,
+) -> LauncherResult<(RuntimePackage, String)> {
+    let package: RuntimePackage = serde_json::from_slice(manifest).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "runtime.json 不是合法清单")
+            .detail(err.to_string())
+    })?;
+    if let Some(problem) = manifest_problem(&package) {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "运行时清单不可用").detail(problem),
+        );
+    }
+    let total = package
+        .files
+        .iter()
+        .try_fold(0u64, |sum, file| sum.checked_add(file.size));
+    if total.is_none_or(|bytes| bytes > MAX_UNPACKED) {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "运行时包解压后过大")
+                .detail(format!("bytes={total:?} limit={MAX_UNPACKED}")),
+        );
+    }
+    let signature = hex::decode(signature_text.trim())
+        .map_err(|_| LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "签名不是十六进制串"))?;
+    let keys = verify_keys(layout)?;
+    let candidate = Candidate {
+        bytes: manifest.to_vec(),
+        signature,
+    };
+    let signer = signature_problem(&candidate, &keys)?;
+    Ok((package, signer))
+}
+
 /// 完整校验（不落盘）：签名 → 清单自检 → 包内每个文件的大小与哈希 → 不许有多余条目。
 ///
 /// 返回清单与签名者 id；调用方（安装）再用同一份 ZIP 写盘。

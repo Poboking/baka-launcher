@@ -3,8 +3,8 @@
  *
  * 数据来自任务 store（事件驱动，10 Hz 合并）；取消走 `launcher_task_cancel`。
  */
-import { useEffect, useState } from 'react';
-import { tasks as taskApi } from '../api/client';
+import { useEffect, useRef, useState } from 'react';
+import { sources as sourceApi, tasks as taskApi } from '../api/client';
 import { useAsk } from '../components/Ask';
 import { copy, errorDetail, errorHeadline, f, kindText, taskLine, taskStateText } from '../copy';
 import { useProgressChase } from '../effects/chase';
@@ -15,6 +15,7 @@ import {
   refreshHelperDownloads,
   useHelperDownloads,
 } from '../lib/helperDownload';
+import { isHelperError, openHelperGate } from '../lib/helperGate';
 import { refreshTasks, reportFrom, useLibrary, useTasks } from '../store/launcher';
 import type { HelperDownload, TaskDto } from '../api/types';
 
@@ -137,6 +138,7 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
   const [busy, setBusy] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const ask = useAsk();
+  const retryInflightRef = useRef<Set<string>>(new Set());
 
   // 进入任务页时对一次宿主快照：下载在弹窗关闭前就开始、事件监听未必赶得上。
   useEffect(() => {
@@ -173,14 +175,49 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
    * 停在「已结束」筛选时必须跟着切到「进行中」，否则刚按下的重试看不见任何变化。
    */
   const retry = async (taskId: string) => {
+    if (retryInflightRef.current.has(taskId)) return;
+    retryInflightRef.current.add(taskId);
     setBusy(taskId);
     try {
+      // 任务中心重试同样过助手门控：助手缺失时先安装再重放，不让玩家撞同一堵墙两次。
+      const task = all.find((item) => item.id === taskId);
+      if (task && isHelperError(task.error?.code)) {
+        const requirement = task.koujouIntent
+          ? await sourceApi.helperRequirements({
+              resourceId: task.koujouIntent.resourceId,
+              linkIndices: task.koujouIntent.linkIndices,
+              includeFallbackCandidates: true,
+            })
+          : task.intent?.entryId
+            ? await sourceApi.helperRequirements({
+                entryId: task.intent.entryId,
+                includeFallbackCandidates: true,
+              })
+            : null;
+        if (requirement?.needsInstall === true && requirement.requiresHelper === true) {
+          openHelperGate(requirement.requirements, async () => {
+            if (retryInflightRef.current.has(taskId)) return;
+            retryInflightRef.current.add(taskId);
+            try {
+              await taskApi.retry(taskId);
+              await refreshTasks();
+              if (filter === 'finished') setFilter('active');
+            } catch (raw) {
+              reportFrom(raw);
+            } finally {
+              retryInflightRef.current.delete(taskId);
+            }
+          });
+          return;
+        }
+      }
       await taskApi.retry(taskId);
       await refreshTasks();
       if (filter === 'finished') setFilter('active');
     } catch (raw) {
       reportFrom(raw);
     } finally {
+      retryInflightRef.current.delete(taskId);
       setBusy(null);
     }
   };

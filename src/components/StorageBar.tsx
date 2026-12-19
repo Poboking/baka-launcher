@@ -5,7 +5,7 @@
  * 时就该看见它在哪、能搬走。迁移用原生目录对话框，搬盘走后台任务，完成后宿主重启。
  * 全树占用扫描不进首屏：挂载只取 O(1) 元数据，玩家点「查看占用」才拉盘点。
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { storage as storageApi } from '../api/client';
 import type { StorageClean, StorageMeta, StorageState } from '../api/types';
@@ -59,14 +59,24 @@ export default function StorageBar() {
     };
   }, []);
 
+  const usageRef = useRef<StorageState | null>(null);
+  usageRef.current = usage;
+  const scanningRef = useRef(false);
+  const usageSeq = useRef(0);
   const loadUsage = useCallback(async () => {
+    const seq = ++usageSeq.current;
+    scanningRef.current = true;
     setScanning(true);
     try {
-      setUsage(await storageApi.state());
+      const next = await storageApi.state();
+      if (seq === usageSeq.current) setUsage(next);
     } catch (raw) {
-      reportFrom(raw);
+      if (seq === usageSeq.current) reportFrom(raw);
     } finally {
-      setScanning(false);
+      if (seq === usageSeq.current) {
+        scanningRef.current = false;
+        setScanning(false);
+      }
     }
   }, []);
 
@@ -89,7 +99,7 @@ export default function StorageBar() {
           : copy.storage.cleanNone,
       );
       // 清理是显式动作，完成后刷新一次占用；玩家没点开过占用时也不强制展示。
-      await loadUsage();
+      if (usageRef.current !== null || scanningRef.current) await loadUsage();
     } catch (raw) {
       reportFrom(raw);
     } finally {
@@ -188,6 +198,7 @@ export default function StorageBar() {
           <span className="storage-recovery-actions">
             <button
               className="button primary"
+              disabled={busy !== null || migrating || running}
               onClick={() => {
                 void migrate().then((started) => {
                   if (started) setRecoveryDismissed(true);

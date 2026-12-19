@@ -27,6 +27,19 @@ pub const PROTOCOL_VERSION: u32 = 1;
 const KILL_EXIT_CODE: u32 = 0x4C41_554E;
 const STDERR_TAIL_LIMIT: usize = 20;
 
+/// 伴随进程的最小环境：宿主白名单 + 选定代理。`PATH`、`JAVA_HOME`、`JAVA_TOOL_OPTIONS`、
+/// `_JAVA_OPTIONS`、`JDK_JAVA_OPTIONS` 一律不传：YunX 用包内 `runtime\bin\server\jvm.dll`，
+/// 不查 PATH、不认系统 JDK，也不允许宿主环境变量往 JVM 里塞参数。
+fn sidecar_child_env(
+    proxy: &crate::platform::proxy::ProxyEnv,
+) -> LauncherResult<std::collections::BTreeMap<String, String>> {
+    let mut env = crate::engine::process::build_env(&Default::default())?;
+    for (key, value) in proxy.to_child_env() {
+        env.insert(key, value);
+    }
+    Ok(env)
+}
+
 /// 当前可用的伴随进程网络出口，按尝试顺序排列：环境代理 → 系统手动代理 → PAC/WPAD → 直连。
 ///
 /// 每一跳都是合法形态，失败时由调用方换下一跳（见 `mega::materialize`）。
@@ -118,6 +131,14 @@ impl SidecarClient {
         timeout: Duration,
         proxy: &crate::platform::proxy::ProxyEnv,
     ) -> LauncherResult<Self> {
+        // 只接受绝对路径：相对程序名会被 CreateProcess 按 PATH / 系统目录搜索，等于留了一条劫持缝。
+        // 助手入口由 helper_program 从 launcher 根目录拼出，永远是绝对路径。
+        if !program.is_absolute() {
+            return Err(
+                LauncherErrorDto::new(unavailable_code, format!("{label}不可用"))
+                    .detail(format!("helper={}（必须是绝对路径）", program.display())),
+            );
+        }
         if !program.is_file() {
             return Err(
                 LauncherErrorDto::new(unavailable_code, format!("{label}不可用"))
@@ -126,10 +147,7 @@ impl SidecarClient {
         }
         // 伴随进程不继承宿主全部环境（避免令牌/私有变量外泄），只留最低需要 + 本次选定的代理变量：
         // 助手自己发 HTTPS 请求，用户经 Clash 等代理访问 MEGA/YunX 时需要把出口带进去。
-        let mut env = crate::engine::process::build_env(&Default::default())?;
-        for (key, value) in proxy.to_child_env() {
-            env.insert(key, value);
-        }
+        let env = sidecar_child_env(proxy)?;
         let mut command = Command::new(program);
         command
             .args(args)
@@ -459,6 +477,25 @@ mod tests {
         let cut = truncate(&text, 10);
         assert!(cut.chars().count() <= 11);
         assert!(cut.ends_with('…'));
+    }
+
+    // 风险：宿主里的 PATH / JAVA_HOME / JAVA_TOOL_OPTIONS 被带进伴随进程，导致系统 Java 被误用
+    // 或 JVM 被外部参数劫持；伴随进程只能拿到白名单 + 代理。
+    #[test]
+    fn sidecar_env_never_inherits_java_or_path() {
+        let env = sidecar_child_env(&crate::platform::proxy::ProxyEnv::default()).unwrap();
+        for forbidden in [
+            "PATH",
+            "JAVA_HOME",
+            "JAVA_TOOL_OPTIONS",
+            "_JAVA_OPTIONS",
+            "JDK_JAVA_OPTIONS",
+        ] {
+            assert!(!env.contains_key(forbidden), "不应注入 {forbidden}");
+        }
+        assert!(env
+            .keys()
+            .all(|key| crate::engine::process::ENV_WHITELIST.contains(&key.as_str())));
     }
 
     // 风险：伴随进程出口列表漏掉直连或重复注入同一条出口，代理失效时无处回退。

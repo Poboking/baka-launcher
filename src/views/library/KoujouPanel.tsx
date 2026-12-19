@@ -25,8 +25,15 @@ import { copy as appCopy, errorDetail, errorHeadline, f, taskLine } from '../../
 import { libraryCopy } from '../../copy/library';
 import { IconChevron } from '../../components/icons';
 import { formatBytes } from '../../lib/format';
-import { openHelperGate } from '../../lib/helperGate';
+import { isHelperError, openHelperGate } from '../../lib/helperGate';
 import { refreshTasks, reportFrom, useTasks } from '../../store/launcher';
+import {
+  copyText,
+  formatTime,
+  linkSupport,
+  openExternal,
+  providerClass,
+} from './resourceHelpers';
 
 const BATCH_SIZE = 8;
 const KOUJOU_EVENT = 'baka:koujou';
@@ -36,19 +43,8 @@ const FEEDBACK_MAX_BYTES = 1800;
 const SUSPECT_MIN_SAMPLE = 3;
 const SUSPECT_DEAD_RATIO = 0.7;
 type FilterKey = 'all' | 'kojo' | 'patch';
-type SortKey = 'default' | 'name' | 'links';
+type SortKey = 'default' | 'name' | 'links' | 'updated';
 type LayoutKey = 'list' | 'grid';
-
-/** 链接自动下载形态：direct=免助手（直链/蓝奏）；helper=需助手（含内置 MEGA）；unsupported=后端不支持。 */
-type LinkSupport = 'direct' | 'helper' | 'unsupported';
-function linkSupport(link: KoujouLink): LinkSupport {
-  const key = `${link.kind ?? ''} ${link.provider ?? ''}`.toLowerCase();
-  if (/139yun|other_repo/.test(key)) return 'unsupported';
-  if (/lanzou|http|direct/.test(key)) return 'direct';
-  if (/mega|baidu|quark|uc|pan123|123pan|aliyun|aliyundrive/.test(key)) return 'helper';
-  // 未知来源交给后端门控判定，前端先按可尝试处理，不提前封死。
-  return 'helper';
-}
 
 /** 资源第一条可自动下载的链接序号；全部不支持时返回 null。 */
 function firstAutoIndex(resource: KoujouResource): number | null {
@@ -94,68 +90,29 @@ function GridViewIcon() {
   );
 }
 
-const pad = (value: number) => String(value).padStart(2, '0');
-
-function formatTime(iso: string | number): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return String(iso);
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-function isTauriHost(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
-async function openExternal(url: string): Promise<void> {
-  if (!url) return;
-  if (!isTauriHost()) {
-    window.open(url, '_blank', 'noopener,noreferrer');
-    return;
-  }
-  try {
-    const { openUrl } = await import('@tauri-apps/plugin-opener');
-    await openUrl(url);
-  } catch {
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
-}
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // 浏览器权限被拒时走下面的兼容路径。
-  }
-  try {
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand('copy');
-    area.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
-function providerClass(provider: string, kind?: string): string {
-  const key = `${kind ?? ''} ${provider}`;
-  if (key.includes('baidu') || provider.includes('百度')) return 'is-baidu';
-  if (key.includes('quark') || provider.includes('夸克')) return 'is-quark';
-  if (key.includes('lanzou') || provider.includes('蓝奏')) return 'is-lanzou';
-  return '';
-}
-
 function categoryLabel(category: string): string {
   const copy = libraryCopy.koujou;
   return category === 'patch' ? copy.categoryPatch : copy.categoryKojo;
+}
+
+/** 新目录以 summary 为准；旧缓存/旧种子的 note 仍作兼容兜底。 */
+function resourceSummary(item: KoujouResource): string {
+  const legacy = item as KoujouResource & { note?: string };
+  const summary = (item.summary || '').trim();
+  return summary || (legacy.note || '').trim();
+}
+
+function gameTypeLabel(value: string | undefined): string {
+  const copy = libraryCopy.koujou;
+  if (value === 'eratw-snake') return copy.gameTypeSnake;
+  if (value === 'eratw-original') return copy.gameTypeOriginal;
+  if (value === 'both') return copy.gameTypeBoth;
+  return value ?? '';
+}
+
+function resourceCharacters(item: KoujouResource): string[] {
+  if (item.characters && item.characters.length > 0) return item.characters;
+  return item.character && item.character !== '综合' ? [item.character] : [];
 }
 
 /* ------------------------------ 反馈纯函数 ------------------------------ */
@@ -367,6 +324,8 @@ const ResourceCard = memo(function ResourceCard({
   const extraLinks = Math.max(0, item.links.length - 2);
   const autoIndex = firstAutoIndex(item);
   const active = task !== null && (task.state === 'queued' || task.state === 'running');
+  const summary = resourceSummary(item);
+  const gameType = gameTypeLabel(item.gameType);
   return (
     <article className="lib-res-card is-clickable" onClick={() => onOpen(item)}>
       <div className="lib-res-main">
@@ -385,11 +344,27 @@ const ResourceCard = memo(function ResourceCard({
           <span className={`lib-flag${item.category === 'patch' ? ' is-down' : ''}`}>
             {categoryLabel(item.category)}
           </span>
+          {item.status && <span className="lib-flag is-meta">{item.status}</span>}
           <AuthorTag item={item} />
         </div>
-        <p className="lib-res-intro">{item.note || copy.introEmpty}</p>
+        <p className="lib-res-intro">{summary || copy.introEmpty}</p>
         <div className="lib-res-tags">
-          <span className="lib-chip">{f(copy.detailMeta, { character: item.character })}</span>
+          {item.version && <span className="lib-chip">{f(copy.metaVersion, { version: item.version })}</span>}
+          {gameType && <span className="lib-chip">{f(copy.metaGameType, { type: gameType })}</span>}
+          {item.gameVersion && (
+            <span className="lib-chip">{f(copy.metaGameVersion, { version: item.gameVersion })}</span>
+          )}
+          {!item.version && !gameType && !item.gameVersion && (
+            <span className="lib-chip">{f(copy.detailMeta, { character: item.character })}</span>
+          )}
+          {item.updatedAt && (
+            <span className="lib-chip">{f(copy.metaUpdated, { date: formatTime(item.updatedAt) })}</span>
+          )}
+          {item.tags.slice(0, 3).map((tag) => (
+            <span key={tag} className="lib-chip is-tag">
+              {tag}
+            </span>
+          ))}
           {item.links.slice(0, 2).map((link, index) => (
             <ProviderPill
               key={`${link.provider}-${index}-${link.url}`}
@@ -1269,7 +1244,7 @@ function ReviewSection({
 /* ------------------------------ 资源详情（只读阅读页） ------------------------------ */
 
 /** 口上安装任务的内联状态：进度 / 取消 / 失败重试 / 完成态。卡片与详情共用。 */
-function KoujouTaskStatus({
+export function KoujouTaskStatus({
   task,
   onCancel,
   onRetry,
@@ -1412,9 +1387,13 @@ function ResourceDetail({
 
   // 多链接回退选择：按列表顺序发送，最多 8 条；切换资源时父组件以 key 重挂载，这里再兜底清空。
   const [selected, setSelected] = useState<number[]>([]);
+  const linksKey = item.links
+    .map((link) => `${link.kind}|${link.provider}|${link.url}|${link.fileId ?? ''}`)
+    .join('\u0000');
+  // 切换资源，或同一资源的目录刷新重排了链接，都清空旧序号选择，避免选到另一条链接。
   useEffect(() => {
     setSelected([]);
-  }, [item.id]);
+  }, [item.id, linksKey]);
   const activeTask = task !== null && (task.state === 'queued' || task.state === 'running');
   const selectedSorted = useMemo(() => [...selected].sort((a, b) => a - b), [selected]);
   const toggleSelect = (index: number) => {
@@ -1443,6 +1422,13 @@ function ResourceDetail({
       .sort((left, right) => right.n - left.n || left.order - right.order);
   }, [resourceCategory, resourceTarget]);
 
+  const summary = resourceSummary(item);
+  const gameType = gameTypeLabel(item.gameType);
+  const characters = resourceCharacters(item);
+  const passwordKey = `pwd:${item.id}`;
+  const hasInfo =
+    Boolean(item.version || gameType || item.gameVersion || item.updatedAt || item.unpackPassword) ||
+    characters.length > 0;
   return (
     <Modal className="lib-detail-dialog" label={item.name} onClose={onClose}>
       <div className="install-head">
@@ -1455,14 +1441,82 @@ function ResourceDetail({
         <span className={`lib-flag${item.category === 'patch' ? ' is-down' : ''}`}>
           {categoryLabel(item.category)}
         </span>
+        {item.status && <span className="lib-flag is-meta">{item.status}</span>}
         <AuthorTag item={item} />
         <span>{f(copy.detailMeta, { character: item.character })}</span>
       </div>
 
       <div className="lib-detail-block">
         <span className="lib-detail-label">{copy.introLabel}</span>
-        <p>{item.note || copy.introEmpty}</p>
+        <p>{summary || copy.introEmpty}</p>
       </div>
+
+      {hasInfo && (
+        <div className="lib-detail-block">
+          <span className="lib-detail-label">{copy.detailInfo}</span>
+          <div className="lib-info-grid">
+            {item.version && (
+              <div className="lib-info-item">
+                <span>{copy.infoVersion}</span>
+                <b>{item.version}</b>
+              </div>
+            )}
+            {gameType && (
+              <div className="lib-info-item">
+                <span>{copy.infoGameId}</span>
+                <b>{gameType}</b>
+              </div>
+            )}
+            {item.gameVersion && (
+              <div className="lib-info-item">
+                <span>{copy.infoGameVersion}</span>
+                <b>{item.gameVersion}</b>
+              </div>
+            )}
+            {item.updatedAt && (
+              <div className="lib-info-item">
+                <span>{copy.infoUpdatedAt}</span>
+                <b>{formatTime(item.updatedAt)}</b>
+              </div>
+            )}
+            {characters.length > 0 && (
+              <div className="lib-info-item">
+                <span>{copy.infoCharacters}</span>
+                <b>{characters.join('、')}</b>
+              </div>
+            )}
+            {item.unpackPassword && (
+              <div className="lib-info-item">
+                <span>{copy.unpackLabel}</span>
+                <b>
+                  <button
+                    type="button"
+                    className="lib-code-btn"
+                    data-tip={copy.copyPassword}
+                    onClick={() => onCopy(passwordKey, item.unpackPassword as string)}
+                  >
+                    {item.unpackPassword}
+                    <small>{copiedKey === passwordKey ? copy.copied : copy.copyPassword}</small>
+                  </button>
+                </b>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {item.tags.length > 0 && (
+        <div className="lib-detail-block">
+          <span className="lib-detail-label">{copy.detailTags}</span>
+          <div className="lib-detail-tags">
+            {item.tags.map((tag) => (
+              <span key={tag} className="lib-chip is-tag">
+                {tag}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       {feedback?.supported && (
         <div className="lib-detail-block">
@@ -1673,6 +1727,24 @@ function KoujouPanel({
   const editSeqRef = useRef(new Map<string, number>());
   const deleteSeqRef = useRef(new Map<string, number>());
   const feedbackEventTimer = useRef<number | null>(null);
+  /** 同一资源的安装入口在途闸门：快速双击/卡片与详情同时点，只发一次预检与入队。 */
+  const installInflightRef = useRef<Set<string>>(new Set());
+  /** 已为哪个失败任务自动弹过助手门控，避免任务事件重放重复弹窗。 */
+  const gatedTaskRef = useRef<Set<string>>(new Set());
+  /** 回调里读取最新任务表/开关/实例，避免这些值进依赖后让卡片回调每次任务进度都换新。 */
+  const tasksRef = useRef(tasks);
+  tasksRef.current = tasks;
+  const panelOpenRef = useRef(open);
+  panelOpenRef.current = open;
+  const panelInstanceRef = useRef(instanceId);
+  panelInstanceRef.current = instanceId;
+  const panelMountedRef = useRef(true);
+  useEffect(() => {
+    panelMountedRef.current = true;
+    return () => {
+      panelMountedRef.current = false;
+    };
+  }, []);
 
   const resBodyId = useId();
   const resScrollRef = useRef<HTMLDivElement>(null);
@@ -1841,8 +1913,17 @@ function KoujouPanel({
           item.character,
           item.author,
           item.platform,
-          item.note,
+          resourceSummary(item),
           categoryLabel(item.category),
+          item.status ?? '',
+          item.version ?? '',
+          item.gameVersion ?? '',
+          item.unpackPassword ?? '',
+          item.updatedAt ?? '',
+          item.gameType ?? '',
+          gameTypeLabel(item.gameType),
+          ...(item.characters ?? []),
+          ...(item.tags ?? []),
           ...item.links.map((link) => `${link.provider} ${link.kind}`),
         ]
           .join(' ')
@@ -1852,6 +1933,7 @@ function KoujouPanel({
       .sort((left, right) => {
         if (sort === 'name') return left.name.localeCompare(right.name, 'zh-Hans-CN');
         if (sort === 'links') return right.links.length - left.links.length;
+        if (sort === 'updated') return (right.updatedAt ?? '').localeCompare(left.updatedAt ?? '');
         return 0;
       });
   }, [resources, deferredQuery, filter, sort]);
@@ -1943,11 +2025,14 @@ function KoujouPanel({
     async (resource: KoujouResource, indices: number[]) => {
       const valid = [...new Set(indices)]
         .filter((i) => Number.isInteger(i) && i >= 0 && i < resource.links.length)
-        .slice(0, BATCH_SIZE);
+        .slice(0, BATCH_SIZE)
+        .sort((a, b) => a - b);
       if (valid.length === 0) return;
+      if (installInflightRef.current.has(resource.id)) return;
       // 同一资源已有进行中任务：禁用入口，避免并发重复入队。
-      const current = pickKoujouTask(tasks, instanceId, resource.id);
+      const current = pickKoujouTask(tasksRef.current, instanceId, resource.id);
       if (current && (current.state === 'queued' || current.state === 'running')) return;
+      installInflightRef.current.add(resource.id);
       try {
         const requirement = await sourcesApi.helperRequirements({
           resourceId: resource.id,
@@ -1961,9 +2046,11 @@ function KoujouPanel({
       } catch (raw) {
         // LAUNCHER_NETDISK_UNSUPPORTED 等：走既有玩家错误面，详情保持打开可改选/重试。
         reportFrom(raw);
+      } finally {
+        installInflightRef.current.delete(resource.id);
       }
     },
-    [tasks, instanceId, doKoujouInstall],
+    [instanceId, doKoujouInstall],
   );
 
   /** 卡片主按钮：默认第一条可自动下载链接；全部不支持时按钮已禁用。 */
@@ -1985,14 +2072,93 @@ function KoujouPanel({
     }
   }, []);
 
-  const retryKoujouTask = useCallback(async (taskId: string) => {
+  /** 直接重放一个口上任务（门控通过后的续跑动作）；错误自己上报，不能静默丢在门控回调里。 */
+  const replayKoujouTask = useCallback(async (taskId: string) => {
+    const key = `replay:${taskId}`;
+    if (installInflightRef.current.has(key)) return;
+    installInflightRef.current.add(key);
     try {
       await taskApi.retry(taskId);
       await refreshTasks();
     } catch (raw) {
       reportFrom(raw);
+    } finally {
+      installInflightRef.current.delete(key);
     }
   }, []);
+
+  const retryKoujouTask = useCallback(
+    async (taskId: string) => {
+      const key = `retry:${taskId}`;
+      if (installInflightRef.current.has(key)) return;
+      installInflightRef.current.add(key);
+      try {
+        // 运行中因助手失效/版本不符失败的任务：重试前先过同一助手门控，避免原样再失败一次。
+        const task = tasksRef.current.find((item) => item.id === taskId);
+        if (task && isHelperError(task.error?.code) && task.koujouIntent) {
+          const requirement = await sourcesApi.helperRequirements({
+            resourceId: task.koujouIntent.resourceId,
+            linkIndices: task.koujouIntent.linkIndices,
+            includeFallbackCandidates: true,
+          });
+          if (requirement.needsInstall === true && requirement.requiresHelper === true) {
+            gatedTaskRef.current.add(taskId);
+            openHelperGate(requirement.requirements, () => replayKoujouTask(taskId));
+            return;
+          }
+        }
+        await taskApi.retry(taskId);
+        await refreshTasks();
+      } catch (raw) {
+        reportFrom(raw);
+      } finally {
+        installInflightRef.current.delete(key);
+      }
+    },
+    [replayKoujouTask],
+  );
+
+  // 运行中因助手失效/版本不符失败：自动弹一次门控，助手就绪后自动重放该任务。
+  // 不用 effect cleanup 取消在途预检：任务进度事件会让依赖里的 tasks 每秒变十次，
+  // 按 cleanup 取消会把请求反复掐掉、或让失败任务永远停在"已标记门控但没弹窗"。
+  useEffect(() => {
+    if (!open) return;
+    const failed = tasks.find((task) =>
+      task.kind === 'koujou-install' &&
+      task.instanceId === instanceId &&
+      task.state === 'failed' &&
+      isHelperError(task.error?.code) &&
+      task.koujouIntent !== null &&
+      task.koujouIntent !== undefined &&
+      !gatedTaskRef.current.has(task.id),
+    );
+    if (!failed || !failed.koujouIntent) return;
+    const taskId = failed.id;
+    const intent = failed.koujouIntent;
+    gatedTaskRef.current.add(taskId);
+    void sourcesApi
+      .helperRequirements({
+        resourceId: intent.resourceId,
+        linkIndices: intent.linkIndices,
+        includeFallbackCandidates: true,
+      })
+      .then((requirement) => {
+        if (
+          !panelMountedRef.current ||
+          !panelOpenRef.current ||
+          panelInstanceRef.current !== instanceId
+        ) {
+          gatedTaskRef.current.delete(taskId);
+          return;
+        }
+        if (requirement.needsInstall === true && requirement.requiresHelper === true) {
+          openHelperGate(requirement.requirements, () => replayKoujouTask(taskId));
+        }
+      })
+      .catch(() => {
+        gatedTaskRef.current.delete(taskId);
+      });
+  }, [open, tasks, instanceId, replayKoujouTask]);
 
   /* ------------------------------ 反馈状态与写操作 ------------------------------ */
 
@@ -2382,10 +2548,13 @@ function KoujouPanel({
                 value={sort}
                 onChange={(event) => {
                   const next = event.target.value;
-                  setSort(next === 'name' || next === 'links' ? next : 'default');
+                  setSort(
+                    next === 'name' || next === 'links' || next === 'updated' ? next : 'default',
+                  );
                 }}
               >
                 <option value="default">{copy.sortDefault}</option>
+                <option value="updated">{copy.sortUpdated}</option>
                 <option value="name">{copy.sortName}</option>
                 <option value="links">{copy.sortLinks}</option>
               </select>

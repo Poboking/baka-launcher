@@ -85,6 +85,15 @@ pub fn start_helper_downloads(
     helpers::start_downloads(layout, emit, only)
 }
 
+/// 取消一个正在下载的助手，返回最新快照（终态 `cancelled`）。
+pub fn cancel_helper_download(
+    layout: &LauncherLayout,
+    emit: crate::engine::EmitFn,
+    id: &str,
+) -> LauncherResult<Vec<HelperDownloadDto>> {
+    helpers::cancel_download(layout, emit, id)
+}
+
 /* --------------------------- 助手门控（按来源能力） --------------------------- */
 
 /// 这个来源是否依赖外部助手；直链与蓝奏云原生解析不需要任何助手。
@@ -173,9 +182,20 @@ fn requirements_for_ids<'a>(
 
 /// 候选来源组（同一 `into` 是替代顺序）：只要有一条不需要助手，整组不弹助手门；
 /// 只有组内所有候选都依赖助手时，才把这些助手列为需要。
+#[allow(dead_code)]
 pub fn helper_requirements_for_sources(
     layout: &LauncherLayout,
     sources: &[SourceRef],
+) -> LauncherResult<HelperRequirementsDto> {
+    helper_requirements_for_sources_with_mode(layout, sources, false)
+}
+
+/// `include_fallback_candidates = true` 用于「免助手候选已经失败、任务回退到需助手候选」的
+/// 运行期门控：预检阶段会被免助手候选短路（不能弹窗），但真正回退点需要把该装哪些助手问清。
+pub fn helper_requirements_for_sources_with_mode(
+    layout: &LauncherLayout,
+    sources: &[SourceRef],
+    include_fallback_candidates: bool,
 ) -> LauncherResult<HelperRequirementsDto> {
     if sources.is_empty() {
         return Ok(HelperRequirementsDto::none());
@@ -185,7 +205,11 @@ pub fn helper_requirements_for_sources(
     let mut first_error: Option<LauncherErrorDto> = None;
     for source in sources {
         match required_helper_for(source) {
-            Ok(None) => direct_capable = true,
+            Ok(None) => {
+                if !include_fallback_candidates {
+                    direct_capable = true;
+                }
+            }
             Ok(Some(id)) => required.push(id),
             Err(err) => {
                 if first_error.is_none() {
@@ -208,9 +232,19 @@ pub fn helper_requirements_for_sources(
 
 /// 在线安装条目的助手门控：按 `into` 分组，逐组判断是否存在免助手候选
 /// （直链兜底的 `parts` / `downloadUrl` 也算候选）。直链条目恒返回空需求。
+#[allow(dead_code)]
 pub fn helper_requirements_for_entry(
     layout: &LauncherLayout,
     entry: &crate::engine::catalog::CatalogEntryDto,
+) -> LauncherResult<HelperRequirementsDto> {
+    helper_requirements_for_entry_with_mode(layout, entry, false)
+}
+
+/// `include_fallback_candidates = true`：免助手候选已失败后的运行期门控，按组收集需助手候选。
+pub fn helper_requirements_for_entry_with_mode(
+    layout: &LauncherLayout,
+    entry: &crate::engine::catalog::CatalogEntryDto,
+    include_fallback_candidates: bool,
 ) -> LauncherResult<HelperRequirementsDto> {
     use crate::core::source::{SourceKind, SourceRef, SOURCE_SCHEMA_VERSION};
     if entry.sources.is_empty() {
@@ -252,7 +286,8 @@ pub fn helper_requirements_for_entry(
     }
     let mut required = Vec::<&'static str>::new();
     for (_, candidates) in &groups {
-        let group = helper_requirements_for_sources(layout, candidates)?;
+        let group =
+            helper_requirements_for_sources_with_mode(layout, candidates, include_fallback_candidates)?;
         for req in group.requirements {
             // 重新从静态表取 id 的生命周期：只收集已知助手。
             if req.id == helpers::MEGA_HELPER {
@@ -274,6 +309,9 @@ pub struct HelperRequirementRequest {
     pub resource_id: Option<String>,
     #[serde(default)]
     pub link_indices: Option<Vec<usize>>,
+    /// 预检为 false（有免助手候选即不弹窗）；运行期回退到网盘候选时为 true。
+    #[serde(default)]
+    pub include_fallback_candidates: bool,
 }
 
 /// 把一个来源取到 `dest`（暂存文件）。
@@ -444,6 +482,24 @@ mod helper_gate_tests {
             .unwrap();
         let req = helper_requirements_for_entry(&layout, &entry).unwrap();
         assert!(!req.requires_helper && !req.needs_install && req.requirements.is_empty());
+
+        // 免助手候选真失败、任务回退到网盘候选时：运行期门控必须能问到 yunx，并据此续跑。
+        let fallback = helper_requirements_for_entry_with_mode(&layout, &entry, true).unwrap();
+        assert!(fallback.requires_helper && fallback.needs_install);
+        assert_eq!(fallback.requirements[0].id, helpers::YUNX_HELPER);
+
+        // 纯直链条目即使走回退模式也不能冒出任何助手需求。
+        let pure_direct: crate::engine::catalog::CatalogEntryDto =
+            serde_json::from_value(serde_json::json!({
+                "id": "manual",
+                "name": "manual",
+                "description": "",
+                "downloadUrl": "https://example.com/game.zip"
+            }))
+            .unwrap();
+        let direct_fallback =
+            helper_requirements_for_entry_with_mode(&layout, &pure_direct, true).unwrap();
+        assert!(!direct_fallback.requires_helper && !direct_fallback.needs_install);
 
         let only_netdisk: crate::engine::catalog::CatalogEntryDto =
             serde_json::from_value(serde_json::json!({

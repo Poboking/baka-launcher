@@ -48,8 +48,12 @@ pub fn choose_entry(
                 .detail("分享里没有可下载的文件"),
         ),
         many => Err(
-            LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "来源链接无效").detail(format!(
-                "分享里有 {} 个文件，来源必须指定 fileId",
+            LauncherErrorDto::new(
+                ErrorCode::SourceLinkInvalid,
+                "分享里有多个文件，需要指定要下载的文件",
+            )
+            .detail(format!(
+                "分享里有 {} 个文件；来源未携带 fileId。请在来源记录中补 fileId，或改用单文件分享链接",
                 many.len()
             )),
         ),

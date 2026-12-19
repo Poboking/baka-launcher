@@ -20,6 +20,7 @@ pub mod changelog;
 pub mod content;
 pub mod display;
 pub mod download;
+pub mod era_games;
 pub mod execprobe;
 pub mod font_fallback;
 pub mod gc;
@@ -85,6 +86,8 @@ pub const EVENT_CATALOG: &str = "baka:catalog";
 /// 口上目录后台刷新完成/失败通知。payload 带 `ok` / `stale` / `generatedAt` / `count`；
 /// 前端据此重新读取目录，不做轮询。
 pub const EVENT_KOUJOU: &str = "baka:koujou";
+/// Era 网盘游戏目录后台刷新完成/失败通知（与口上目录独立，payload 同形）。
+pub const EVENT_ERA_GAMES: &str = "baka:era-games";
 /// 口上反馈（标签/评价）同步成功通知。失败只更新本地状态，不发事件，避免 UI 重读循环。
 pub const EVENT_KOUJOU_FEEDBACK: &str = "baka:koujou-feedback";
 /// 工坊包更新检查完成/失败通知。payload 带 `count`（可更新包数）/`checkedAt`/`stale`；
@@ -201,6 +204,8 @@ pub struct LauncherHost {
     pub(crate) catalog_refresh: Arc<AtomicBool>,
     /// 口上目录后台刷新并发闸（与主清单互不阻塞）。
     pub(crate) koujou_refresh: Arc<AtomicBool>,
+    /// Era 网盘游戏目录后台刷新并发闸（与口上目录互不阻塞）。
+    pub(crate) era_games_refresh: Arc<AtomicBool>,
     /// 口上反馈：快照刷新闸 + outbox 补发闸 + 本机文件读改写锁。
     pub(crate) koujou_feedback: Arc<koujou_feedback::FeedbackRuntime>,
     /// 启动时排出的 exe 哈希后台重算：每实例至多一个在途（去重），结束经 Condvar 通知。
@@ -247,6 +252,7 @@ impl LauncherHost {
             manifest_io: Mutex::new(()),
             catalog_refresh: Arc::new(AtomicBool::new(false)),
             koujou_refresh: Arc::new(AtomicBool::new(false)),
+            era_games_refresh: Arc::new(AtomicBool::new(false)),
             koujou_feedback: Arc::new(koujou_feedback::FeedbackRuntime::new()),
             exe_recheck: Mutex::new(HashSet::new()),
             exe_recheck_cv: Condvar::new(),

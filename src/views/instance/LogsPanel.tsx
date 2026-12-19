@@ -50,10 +50,15 @@ export default function LogsPanel({
    * 滚动条拖回底部（或按「回到最新」）才重新粘住。
    */
   const [stick, setStick] = useState(true);
+  const sessionsSeq = useRef(0);
+  const gameLogSeq = useRef(0);
+  const activePage = page && page.session.id === selected ? page : null;
 
   const loadSessions = useCallback(async () => {
+    const seq = ++sessionsSeq.current;
     try {
       const list = await logApi.sessions(instanceId);
+      if (seq !== sessionsSeq.current) return;
       setSessions(list);
       setSessionsFailed(false);
       // 选中的那次被清理了就换最近一次；选中的还在就别动——玩家可能正读到一半。
@@ -61,6 +66,7 @@ export default function LogsPanel({
         current && list.some((session) => session.id === current) ? current : (list[0]?.id ?? null),
       );
     } catch {
+      if (seq !== sessionsSeq.current) return;
       // 读失败保持 null（显示重试），不要伪装成「没有日志」。
       // 也不再弹失败卡：重试就在原处，同一件事报两遍只是噪声。
       setSessions(null);
@@ -69,9 +75,12 @@ export default function LogsPanel({
   }, [instanceId]);
 
   const loadGameLog = useCallback(async () => {
+    const seq = ++gameLogSeq.current;
     try {
-      setGameLog(await logApi.game(instanceId));
+      const next = await logApi.game(instanceId);
+      if (seq === gameLogSeq.current) setGameLog(next);
     } catch (raw) {
+      if (seq !== gameLogSeq.current) return;
       reportFrom(raw);
       setGameLog(null);
     }
@@ -127,15 +136,16 @@ export default function LogsPanel({
 
   const retryPage = () => setPageRetry((n) => n + 1);
 
-  const chunk = page?.chunks.find((item) => item.stream === stream) ?? null;
+  const chunk = activePage?.chunks.find((item) => item.stream === stream) ?? null;
   const snapshot = chunk?.text ?? '';
   // 零会话且没有游戏日志时不渲染空的两栏盒子：空态由上方「还没有运行记录」承担。
   const showLayout = (sessions?.length ?? 0) > 0 || gameLog !== null;
 
-  // 选中流的变化以快照为基线：先看历史，再往上叠实时块。
+  // 选中会话 / 流的变化以快照为基线：先看历史，再往上叠实时块。
+  // 必须把 selected/stream 也作为依赖：两份快照内容可能恰好相同，只比 snapshot 会残留上一条流的实时尾巴。
   useEffect(() => {
     setLive(snapshot);
-  }, [snapshot]);
+  }, [snapshot, selected, stream]);
 
   // 实时日志：只认当前实例 / 当前会话 / 当前流，超出 192 KB 丢头部。
   useEffect(() => {
@@ -168,19 +178,19 @@ export default function LogsPanel({
   const hasStream = (name: 'stdout' | 'stderr') =>
     name === stream
       ? live.length > 0
-      : (page?.chunks.find((item) => item.stream === name)?.text.length ?? 0) > 0;
+      : (activePage?.chunks.find((item) => item.stream === name)?.text.length ?? 0) > 0;
 
   // 当前流是空的、另一条有内容（Emuera 的 GUI 运行时几乎只写 stderr 或只写战报文件）：
   // 自动切到有字的那条，别让玩家先看一屏「这次运行没有输出」再自己去点。
   useEffect(() => {
-    if (!page) return;
+    if (!activePage) return;
     if (live.length > 0) return;
-    if (page.chunks.some((item) => item.stream === stream && item.text.length > 0)) return;
-    const other = page.chunks.find((item) => item.text.length > 0);
+    if (activePage.chunks.some((item) => item.stream === stream && item.text.length > 0)) return;
+    const other = activePage.chunks.find((item) => item.text.length > 0);
     if (other && other.stream !== stream) {
       setStream(other.stream === 'stderr' ? 'stderr' : 'stdout');
     }
-  }, [page, stream, live.length]);
+  }, [activePage, stream, live.length]);
 
   // 跟着新内容走到底——只在玩家本来就在底部时。
   useEffect(() => {
@@ -194,7 +204,7 @@ export default function LogsPanel({
         <button className="button ghost" onClick={() => void exportLog()} disabled={!selected}>
           {copy.logs.export}
         </button>
-        {page && (hasStream('stdout') || hasStream('stderr')) && (
+        {activePage && (hasStream('stdout') || hasStream('stderr')) && (
           <div className="segmented" role="group">
             <button
               className={stream === 'stdout' ? 'seg is-active' : 'seg'}
@@ -277,7 +287,7 @@ export default function LogsPanel({
               </button>
             </div>
           )}
-          {!pageError && page?.truncated && <div className="log-hint">{copy.logs.truncated}</div>}
+          {!pageError && activePage?.truncated && <div className="log-hint">{copy.logs.truncated}</div>}
           {/* Emuera 这类 GUI 运行时 stdout 恒空：别摆一个空盒子，直接把游戏自己的日志铺在这里。 */}
           {!pageError && !text && gameLog && (
             <>
@@ -290,7 +300,7 @@ export default function LogsPanel({
             </>
           )}
           {!pageError && !text && !gameLog && selected && (
-            page ? (
+            activePage ? (
               <div className="empty-inline">{copy.logs.sessionEmpty}</div>
             ) : (
               // 还没读到这一份：别先宣布「这次运行没有输出」，那是在猜。
@@ -316,10 +326,10 @@ export default function LogsPanel({
               {copy.logs.jumpLatest}
             </button>
           )}
-          {!pageError && page && (
+          {!pageError && activePage && (
             <div className="log-foot muted">
-              {f(copy.logs.pages, { count: page.chunks.length })} ·{' '}
-              {formatDate(page.session.startedAt)}
+              {f(copy.logs.pages, { count: activePage.chunks.length })} ·{' '}
+              {formatDate(activePage.session.startedAt)}
             </div>
           )}
         </div>

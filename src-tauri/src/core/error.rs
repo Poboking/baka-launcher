@@ -240,7 +240,15 @@ pub fn internal(message: impl Into<String>) -> LauncherErrorDto {
 
 /// 写盘 / 读盘失败的统一包装：人话在前面，OS 串进 `detail`。
 pub fn io_failure(what: &str, path: &std::path::Path, err: &std::io::Error) -> LauncherErrorDto {
-    LauncherErrorDto::new(ErrorCode::Internal, format!("{what}失败"))
+    // 磁盘满在契约里没有独立错误码；把 OS 错误号识别成明确人话，前端据此给出可执行提示。
+    // Windows: 112 ERROR_DISK_FULL / 39 ERROR_HANDLE_DISK_FULL；Linux: 28 ENOSPC。
+    let disk_full = matches!(err.raw_os_error(), Some(28 | 39 | 112));
+    let message = if disk_full {
+        "磁盘空间不足，写入失败".to_string()
+    } else {
+        format!("{what}失败")
+    };
+    LauncherErrorDto::new(ErrorCode::Internal, message)
         .detail(format!("{}：{err}", path.display()))
 }
 
@@ -251,4 +259,29 @@ pub fn platform_unsupported(what: &str) -> LauncherErrorDto {
         format!("{what}当前平台不支持"),
     )
     .detail("启动进程只做 Windows 实现（Job Object 杀树）；其它平台明确不提供，不做 shell 兜底。")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // 风险：下载/解压助手时磁盘写满只显示「写入失败」，玩家不知道清空间；前端靠 message 关键字映射。
+    #[test]
+    fn io_failure_maps_disk_full_to_actionable_message() {
+        for code in [28, 39, 112] {
+            let err = io_failure(
+                "写入助手",
+                std::path::Path::new("X:\\baka"),
+                &std::io::Error::from_raw_os_error(code),
+            );
+            assert_eq!(err.code, ErrorCode::Internal.as_str());
+            assert!(err.message.contains("磁盘空间不足"), "{err:?}");
+        }
+        let other = io_failure(
+            "写入助手",
+            std::path::Path::new("X:\\baka"),
+            &std::io::Error::from_raw_os_error(5),
+        );
+        assert!(!other.message.contains("磁盘空间不足"));
+    }
 }

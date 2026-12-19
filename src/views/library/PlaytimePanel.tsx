@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { logs as logsApi } from '../../api/client';
 import type { InstanceSummary, LogSession, ProcessStatus } from '../../api/types';
 import { copy as appCopy, f } from '../../copy';
@@ -27,33 +27,37 @@ function PlaytimePanel({
   // 展开时必须持续拿到真实当前时间（不只在运行中）：否则启动前的会话会被旧
   // `now` 夹掉或算成负数。`open` 一变为 true 就先同步一次真实时间。
   const now = useNow(open);
+  const loadSeq = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setFailed(false);
     try {
       const list = await logsApi.sessions(item.id);
+      if (seq !== loadSeq.current) return;
       setSessions(list);
       setFailed(false);
     } catch {
-      setFailed(true);
+      if (seq === loadSeq.current) setFailed(true);
     }
   }, [item.id]);
 
   useEffect(() => {
     if (!open) return;
-    let alive = true;
+    const seq = ++loadSeq.current;
     void logsApi
       .sessions(item.id)
       .then((list) => {
-        if (!alive) return;
+        if (seq !== loadSeq.current) return;
         setSessions(list);
         setFailed(false);
       })
       .catch(() => {
-        if (alive) setFailed(true);
+        if (seq === loadSeq.current) setFailed(true);
       });
     return () => {
-      alive = false;
+      // 展开状态/实例变化后，旧回包（包括重试发出的请求）都作废。
+      loadSeq.current += 1;
     };
   }, [open, item.id, revision]);
 

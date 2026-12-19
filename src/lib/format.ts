@@ -32,6 +32,7 @@ export function formatMtime(ms: number | null | undefined): string {
 
 /** 毫秒 → `1:23` / `1:02:03`。 */
 export function formatElapsed(ms: number): string {
+  if (!Number.isFinite(ms)) return "0:00";
   const total = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(total / 3600);
   const minutes = Math.floor((total % 3600) / 60);

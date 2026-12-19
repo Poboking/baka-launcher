@@ -38,36 +38,47 @@ export default function HelperRequiredDialog() {
     }
   }, [gate.open]);
 
-  // 下载事件驱动：done → 复核可用 → 自动关窗续跑；failed → 失败面。
+  // 下载事件驱动：downloading → 工作态；done → 复核可用 → 自动关窗续跑；failed → 失败面。
+  // 仅处理当前门控 version 的结果，旧弹窗的异步回调不能关掉后来打开的新门控。
   useEffect(() => {
-    if (!gate.open || gate.phase !== 'working' || !target) return;
-    if (target.state === 'done') {
+    if (!gate.open || !target) return;
+    if (target.state === 'downloading') {
+      if (gate.phase === 'confirm' || gate.phase === 'failed') setHelperGatePhase('working');
+      return;
+    }
+    if (target.state === 'done' && gate.phase !== 'failed') {
       if (finishingRef.current) return;
       finishingRef.current = true;
+      const version = gate.version;
+      const helperId = gate.helperId;
       void (async () => {
         try {
           const status = await sources.status();
-          const ready = status.helpers.find((item) => item.id === gate.helperId)?.available;
-          // 宿主快照若明确仍不可用，不续跑，等下一次事件；否则信任 done 事件。
+          const ready = status.helpers.find((item) => item.id === helperId)?.available;
+          // 宿主快照若明确仍不可用，不续跑，落到失败面并刷新状态，别永远卡在 working。
           if (ready === false) {
             finishingRef.current = false;
+            setHelperGatePhase('failed', { code: 'LAUNCHER_SOURCE_HELPER_UNAVAILABLE' });
+            void refreshHelperDownloads();
             return;
           }
         } catch {
           // 复核命令不可用时信任下载 done 事件，避免卡死。
         }
-        await completeHelperGate();
+        finishingRef.current = false;
+        await completeHelperGate(version);
       })();
-    } else if (target.state === 'failed') {
-      setHelperGatePhase('failed', target.error ?? null);
+    } else if ((target.state === 'failed' || target.state === 'cancelled') && gate.phase === 'working') {
+      setHelperGatePhase('failed', target.state === 'cancelled' ? null : (target.error ?? null));
     }
-  }, [gate.open, gate.phase, gate.helperId, target]);
+  }, [gate.open, gate.phase, gate.version, gate.helperId, target]);
 
   if (!gate.open || !gate.helperId) return null;
 
   const name = helperName(gate.helperId);
   const working = gate.phase === 'working';
   const failed = gate.phase === 'failed';
+  const cancelled = failed && target?.state === 'cancelled';
   const percent =
     target && target.total > 0 ? Math.min(100, Math.round((target.done / target.total) * 100)) : null;
 
@@ -86,6 +97,11 @@ export default function HelperRequiredDialog() {
         : null;
 
   const start = () => {
+    if (gate.phase === 'working') return;
+    if (target?.state === 'downloading') {
+      setHelperGatePhase('working');
+      return;
+    }
     setHelperGatePhase('working');
     void downloadHelper(gate.helperId as string);
   };
@@ -109,7 +125,9 @@ export default function HelperRequiredDialog() {
                 ? f(copy.helperGate.downloading, { percent })
                 : copy.helperGate.connecting
               : failed
-                ? copy.helperGate.failed
+                ? cancelled
+                  ? copy.helperDownload.cancelled
+                  : copy.helperGate.failed
                 : requirement?.state === 'outdated'
                   ? copy.helperGate.update
                   : copy.helperGate.install}

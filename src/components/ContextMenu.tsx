@@ -69,6 +69,14 @@ export default function ContextMenuLayer() {
       if (target?.closest?.('.ctx')) return;
       setMenu(null);
     };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        // 菜单只吃自己的 Esc：不截住的话，壳那条「Esc 返回上一级」会顺手把页面退掉。
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      setMenu(null);
+    };
     const hide = () => setMenu(null);
     // 焦点离开输入框（Tab 走、对话框被关、输入框被卸载）也要收起：
     // 菜单留着而它作用的那个框已经没了，是很典型的"点了没反应"。
@@ -78,13 +86,14 @@ export default function ContextMenuLayer() {
       setMenu(null);
     };
     document.addEventListener('mousedown', close, true);
-    document.addEventListener('keydown', close, true);
+    // 挂 window 捕获阶段：比 Modal 的 document 捕获监听更早拿到 Esc，菜单开着时只关菜单。
+    window.addEventListener('keydown', onKey, true);
     document.addEventListener('focusin', onFocus, true);
     window.addEventListener('blur', hide);
     window.addEventListener('scroll', hide, true);
     return () => {
       document.removeEventListener('mousedown', close, true);
-      document.removeEventListener('keydown', close, true);
+      window.removeEventListener('keydown', onKey, true);
       document.removeEventListener('focusin', onFocus, true);
       window.removeEventListener('blur', hide);
       window.removeEventListener('scroll', hide, true);
@@ -97,8 +106,8 @@ export default function ContextMenuLayer() {
     if (!el || !menu) return;
     const box = el.getBoundingClientRect();
     setPos({
-      x: Math.min(menu.x, window.innerWidth - box.width - 8),
-      y: Math.min(menu.y, window.innerHeight - box.height - 8),
+      x: Math.max(8, Math.min(menu.x, window.innerWidth - box.width - 8)),
+      y: Math.max(8, Math.min(menu.y, window.innerHeight - box.height - 8)),
     });
   }, [menu]);
 

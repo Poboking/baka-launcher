@@ -282,7 +282,7 @@ export interface HelperRequirements {
 /** `launcher_source_helpers_state` / `baka:helper-download`：单个来源助手的下载状态。 */
 export interface HelperDownload {
   id: string;
-  state: 'idle' | 'downloading' | 'done' | 'failed';
+  state: 'idle' | 'downloading' | 'done' | 'failed' | 'cancelled';
   done: number;
   total: number;
   error?: LauncherError | null;
@@ -614,9 +614,11 @@ export interface KoujouLink {
   floor?: number | null;
   /** 稳定链接标识（`l` + 12 位 hex），由目录导出写入；旧目录缺省，缺省时隐藏链接反馈入口。 */
   linkId?: string;
+  /** 多文件分享里要下载的那个文件 id；缺省时由后端按单文件分享解析。 */
+  fileId?: string | null;
 }
 
-/** 库页展开面板里的口上资源条目：一帖一条，只含目录元数据。 */
+/** 库页展开面板里的口上/补丁资源条目：一帖一条，只含目录元数据。 */
 export interface KoujouResource {
   id: string;
   name: string;
@@ -625,7 +627,16 @@ export interface KoujouResource {
   author: string;
   platform: string;
   sourceUrl: string;
-  note: string;
+  /** 新目录的统一摘要字段（旧 `note` 已弃用，后端向旧缓存兼容回退）。 */
+  summary: string;
+  characters: string[];
+  tags: string[];
+  status: string;
+  version: string;
+  updatedAt: string;
+  gameType: string;
+  gameVersion: string;
+  unpackPassword?: string | null;
   links: KoujouLink[];
 }
 
@@ -635,6 +646,78 @@ export interface KoujouCatalog {
   generatedAt: string;
   source: 'bundled' | 'cache' | 'remote' | string;
   stale: boolean;
+}
+
+/* ------------------------------ Era 网盘游戏 ------------------------------ */
+
+export interface EraGamesCounts {
+  reviewedThreads: number;
+  includedThreads: number;
+  excludedThreads: number;
+  games: number;
+  links: number;
+  uniqueLinks: number;
+}
+
+export interface EraTaxonomyOption {
+  value: string;
+  label: string;
+  description: string;
+}
+
+export interface EraTaxonomyTag {
+  id: string;
+  label: string;
+  group: string;
+  categories: string[];
+  description: string;
+}
+
+export interface EraExcludeReason {
+  value: string;
+  label: string;
+  desc: string;
+}
+
+export interface EraGamesTaxonomy {
+  tags: EraTaxonomyTag[];
+  gameIds: EraTaxonomyOption[];
+  series: EraTaxonomyOption[];
+  langs: EraTaxonomyOption[];
+  statuses: EraTaxonomyOption[];
+  linkKinds: string[];
+  excludeReasons: EraExcludeReason[];
+}
+
+/** 爬虫收录的网盘游戏条目（47 款 / 106 条链接）；与口上目录独立读取与缓存。 */
+export interface EraGame {
+  id: string;
+  tid: number;
+  forum: string;
+  name: string;
+  version: string;
+  author: string;
+  summary: string;
+  description: string;
+  tags: string[];
+  gameId: string;
+  series: string;
+  lang: string;
+  status: string;
+  updatedAt: string;
+  sourceUrl: string;
+  unpackPassword?: string | null;
+  links: KoujouLink[];
+}
+
+export interface EraGamesCatalog {
+  supported: boolean;
+  games: EraGame[];
+  generatedAt: string;
+  source: 'bundled' | 'cache' | 'remote' | string;
+  stale: boolean;
+  counts: EraGamesCounts;
+  taxonomy: EraGamesTaxonomy;
 }
 
 /* ------------------------------ 口上反馈（P9-4） ------------------------------ */

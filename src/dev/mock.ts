@@ -14,6 +14,7 @@ import {
   feedbackSchemaFixture,
   feedbackSnapshotFixture,
 } from './koujouMock';
+import { createEraGamesFixtures, eraGamesCatalogFixture } from './eraGamesMock';
 import type {
   KoujouFeedbackLoadDto,
   KoujouFeedbackLocalReview,
@@ -92,7 +93,9 @@ const failing = new Set<string>(
         // 反馈读取失败但口上目录仍成功：验证两条读链路解耦，目录照常展示。
         'launcher_koujou_feedback_load',
       ]
-    : scene === 'fail-feedback-write'
+    : scene === 'era-games-fail'
+      ? ['launcher_era_games_list']
+      : scene === 'fail-feedback-write'
       ? feedbackWriteCommands
       : [],
 );
@@ -237,6 +240,7 @@ function mockSessions() {
 }
 
 let koujouResources = createKoujouFixtures();
+const eraGamesFixtures = createEraGamesFixtures();
 
 /* --------------------------- 口上反馈内存态（P9-4） --------------------------- */
 
@@ -319,7 +323,7 @@ const mockHelpers: Record<
   string,
   {
     id: string;
-    state: 'idle' | 'downloading' | 'done' | 'failed';
+    state: 'idle' | 'downloading' | 'done' | 'failed' | 'cancelled';
     available: boolean;
     version: string | null;
     requiredVersion: string;
@@ -329,7 +333,11 @@ const mockHelpers: Record<
   }
 > = {
   mega: { id: 'mega', state: 'done', available: true, version: '0.1.0', requiredVersion: '0.1.0', done: 0, total: 0, error: null },
-  yunx: { id: 'yunx', state: 'idle', available: false, version: null, requiredVersion: '1.3.4', done: 0, total: 230_000_000, error: null },
+  // koujou-helper-fail：助手起初就绪，任务运行中突然失效，用来验失败后的自动门控与续跑。
+  yunx:
+    scene === 'koujou-helper-fail'
+      ? { id: 'yunx', state: 'done', available: true, version: '1.3.4', requiredVersion: '1.3.4', done: 0, total: 0, error: null }
+      : { id: 'yunx', state: 'idle', available: false, version: null, requiredVersion: '1.3.4', done: 0, total: 220_979_058, error: null },
 };
 
 function helperDownloadDtos() {
@@ -379,15 +387,57 @@ function startHelperDownload(id: string) {
   });
 }
 
+function mockProviders() {
+  const base = [
+    { id: 'lanzou', status: 'anon' },
+    { id: 'quark', status: 'connected' },
+    { id: 'uc', status: 'disconnected' },
+    { id: 'pan123', status: 'expired' },
+    { id: 'baidu', status: 'disconnected' },
+    { id: 'aliyun', status: 'unavailable' },
+  ];
+  // 与真实后端一致：YunX 未就绪时登录网盘统一不可用，而不是一边缺助手一边显示已连接。
+  if (!mockHelpers.yunx.available) {
+    return base.map((item) => (item.id === 'lanzou' ? item : { ...item, status: 'unavailable' }));
+  }
+  return base;
+}
+
+function mockSourceStatus() {
+  return {
+    providers: mockProviders(),
+    helpers: Object.values(mockHelpers).map((h) => ({
+      id: h.id,
+      available: h.available,
+      version: h.version,
+      requiredVersion: h.requiredVersion,
+      state: h.state === 'done' ? 'ready' : h.version ? 'outdated' : 'missing',
+    })),
+  };
+}
+
 /** 链接/来源分类，口径对齐 Rust 映射：直链/蓝奏免助手，mega 内置，其余网盘走 yunx。 */
 type MockLinkKind = 'direct' | 'yunx' | 'mega' | 'unsupported';
+const MOCK_DIRECT_KINDS = new Set(['http', 'direct', 'lanzou', 'lanzou_pan']);
+const MOCK_HELPER_KINDS = new Set([
+  'baidu', 'baidu_pan', 'quark', 'quark_pan', 'uc', 'uc_pan',
+  'pan123', '123pan', '123pan_pan', 'aliyun', 'aliyundrive', 'ali_pan', 'mega',
+]);
 function classifyMockLink(link: { kind?: unknown; provider?: unknown }): MockLinkKind {
-  const key = `${String(link.kind ?? '')} ${String(link.provider ?? '')}`.toLowerCase();
-  if (/139yun|other_repo/.test(key)) return 'unsupported';
-  if (/lanzou|http|direct/.test(key)) return 'direct';
-  if (/mega/.test(key)) return 'mega';
-  if (/baidu|quark|uc|pan123|123pan|aliyun|aliyundrive/.test(key)) return 'yunx';
-  return 'yunx';
+  const kind = String(link.kind ?? '').trim().toLowerCase();
+  if (kind) {
+    if (MOCK_DIRECT_KINDS.has(kind)) return 'direct';
+    if (kind === 'mega') return 'mega';
+    if (MOCK_HELPER_KINDS.has(kind)) return 'yunx';
+    return 'unsupported';
+  }
+  const provider = String(link.provider ?? '').trim().toLowerCase();
+  if (provider.includes('百度') || provider.includes('夸克') || provider.includes('uc') ||
+      provider.includes('123') || provider.includes('阿里')) return 'yunx';
+  if (provider.includes('mega')) return 'mega';
+  if (provider.includes('蓝奏') || provider.includes('直链') ||
+      provider.includes('http') || provider.includes('direct')) return 'direct';
+  return 'unsupported';
 }
 
 function buildHelperRequirements(needed: Set<MockLinkKind>): Record<string, unknown> {
@@ -516,42 +566,79 @@ function mockCatalogEntries(): Record<string, any>[] {
   return entries;
 }
 
-function requirementsForEntry(entryId: string): Record<string, unknown> {
+const NONE_REQUIREMENTS = { requiresHelper: false, needsInstall: false, requirements: [] };
+
+function requirementsForEntry(entryId: string, includeFallback: boolean): Record<string, unknown> {
   const entry = mockCatalogEntries().find((item) => item.id === entryId);
   if (!entry) throw { code: 'LAUNCHER_NOT_FOUND', message: `mock: 条目不存在 ${entryId}` };
-  // 有直链下载地址：后端按直链兜底，恒免助手。
-  if (entry.downloadUrl) return { requiresHelper: false, needsInstall: false, requirements: [] };
+  // 预检：有直链兜底（downloadUrl/parts）时后端按免助手候选短路，绝不弹窗。
+  if (!includeFallback && (entry.downloadUrl || (entry.parts ?? []).length > 0)) return NONE_REQUIREMENTS;
   const needed = new Set<MockLinkKind>();
+  let directCapable = false;
+  let firstUnsupported: unknown = null;
   for (const source of entry.sources ?? []) {
     const kind = classifyMockLink(source);
-    if (kind === 'unsupported') throw { code: 'LAUNCHER_NETDISK_UNSUPPORTED', message: 'mock: 不支持的网盘来源' };
+    if (kind === 'unsupported') {
+      firstUnsupported ??= { code: 'LAUNCHER_NETDISK_UNSUPPORTED', message: 'mock: 不支持的网盘来源' };
+      continue;
+    }
+    if (kind === 'direct') {
+      if (!includeFallback) directCapable = true;
+      continue;
+    }
     if (kind === 'yunx' || kind === 'mega') needed.add(kind);
   }
+  if (directCapable) return NONE_REQUIREMENTS;
+  if (needed.size === 0 && firstUnsupported) throw firstUnsupported;
   return buildHelperRequirements(needed);
 }
 
-function requirementsForKoujou(resourceId: string, indices: number[]): Record<string, unknown> {
+function requirementsForKoujou(
+  resourceId: string,
+  indices: number[],
+  includeFallback: boolean,
+): Record<string, unknown> {
   const resource = koujouResources.find((item) => item.id === resourceId);
   if (!resource) throw { code: 'LAUNCHER_NOT_FOUND', message: `mock: 口上资源不存在 ${resourceId}` };
   const needed = new Set<MockLinkKind>();
+  let directCapable = false;
+  let firstUnsupported: unknown = null;
   for (const index of indices) {
     const link = resource.links[index];
     if (!link) continue;
     const kind = classifyMockLink(link);
-    if (kind === 'unsupported') throw { code: 'LAUNCHER_NETDISK_UNSUPPORTED', message: 'mock: 该网盘暂不支持自动下载' };
+    if (kind === 'unsupported') {
+      firstUnsupported ??= { code: 'LAUNCHER_NETDISK_UNSUPPORTED', message: 'mock: 该网盘暂不支持自动下载' };
+      continue;
+    }
+    if (kind === 'direct') {
+      if (!includeFallback) directCapable = true;
+      continue;
+    }
     if (kind === 'yunx' || kind === 'mega') needed.add(kind);
   }
+  if (directCapable) return NONE_REQUIREMENTS;
+  if (needed.size === 0 && firstUnsupported) throw firstUnsupported;
   return buildHelperRequirements(needed);
 }
 
+/** 与真宿主一致：事件跨越 IPC 序列化，订阅方拿到的是新对象快照（否则原地 mutate 会让 memo 跳过渲染）。 */
 function emitTask(task: MockTask) {
-  emitMockEvent('baka:launcher-task', { task });
+  emitMockEvent('baka:launcher-task', { task: JSON.parse(JSON.stringify(task)) as MockTask });
 }
 
 /** 口上安装任务状态机：queued → running（下载/校验/安装阶段）→ succeeded；koujou-fail 场景首次失败。 */
 function startKoujouInstall(resourceId: string, indices: number[]): MockTask {
   const resource = koujouResources.find((item) => item.id === resourceId);
   if (!resource) throw { code: 'LAUNCHER_NOT_FOUND', message: 'mock: 口上资源不存在' };
+  // 与宿主一致：同一资源已有在途口上安装任务时合并返回，不重复开任务。
+  const active = dynamicTasks.find(
+    (item) =>
+      item.kind === 'koujou-install' &&
+      item.koujouIntent?.resourceId === resourceId &&
+      (item.state === 'queued' || item.state === 'running'),
+  );
+  if (active) return active;
   const task: MockTask = {
     id: `task-koujou-${++taskSeq}`,
     kind: 'koujou-install',
@@ -586,6 +673,27 @@ function startKoujouInstall(resourceId: string, indices: number[]): MockTask {
       task.endedAt = ISO;
       task.cancellable = false;
       task.error = { code: 'LAUNCHER_SOURCE_NETWORK', message: 'mock: 下载失败', detail: 'mock 首次失败，重试可成功' };
+      task.progress = { done: 6_000_000, total, unit: 'bytes', message: 'koujouDownloading', messageKey: 'koujouDownloading' };
+      emitTask(task);
+      return;
+    }
+    if (scene === 'koujou-helper-fail' && !koujouFailedOnce.has(resource.id)) {
+      koujouFailedOnce.add(resource.id);
+      mockHelpers.yunx = {
+        id: 'yunx',
+        state: 'idle',
+        available: false,
+        version: null,
+        requiredVersion: '1.3.4',
+        done: 0,
+        total: 230_000_000,
+        error: null,
+      };
+      emitHelper('yunx');
+      task.state = 'failed';
+      task.endedAt = ISO;
+      task.cancellable = false;
+      task.error = { code: 'LAUNCHER_SOURCE_HELPER_VERSION', message: 'mock: 运行中助手失效', detail: 'mock 首次失败，助手装好后重试可成功' };
       task.progress = { done: 6_000_000, total, unit: 'bytes', message: 'koujouDownloading', messageKey: 'koujouDownloading' };
       emitTask(task);
       return;
@@ -896,6 +1004,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
           stale: !args.force,
         }
       : { supported: false, resources: [], generatedAt: '', source: 'bundled', stale: false },
+  launcher_era_games_list: (args) =>
+    eraGamesCatalogFixture(
+      eraGamesFixtures.map((game) => ({ ...game, links: game.links.map((link) => ({ ...link })) })),
+      args.force ? 'remote' : 'bundled',
+      !args.force,
+    ),
   launcher_koujou_feedback_load: async (args) => {
     if (feedbackDelayMs) await wait(feedbackDelayMs);
     return feedbackLoadDto(String(args.instanceId ?? ''));
@@ -977,40 +1091,16 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     executableFromRuntime: false,
     runtimeVersion: null,
   }),
-  launcher_source_status: () => ({
-    providers: [
-      { id: 'lanzou', status: 'anon' },
-      { id: 'quark', status: 'connected' },
-      { id: 'uc', status: 'disconnected' },
-      { id: 'pan123', status: 'expired' },
-      { id: 'baidu', status: 'disconnected' },
-      { id: 'aliyun', status: 'unavailable' },
-    ],
-    helpers: Object.values(mockHelpers).map((h) => ({
-      id: h.id,
-      available: h.available,
-      version: h.version,
-      requiredVersion: h.requiredVersion,
-      state: h.state === 'done' ? 'ready' : h.version ? 'outdated' : 'missing',
-    })),
-  }),
-  launcher_source_connect: () => ({
-    providers: [
-      { id: 'lanzou', status: 'anon' },
-      { id: 'quark', status: 'connected' },
-      { id: 'uc', status: 'connected' },
-      { id: 'pan123', status: 'connected' },
-      { id: 'baidu', status: 'connected' },
-      { id: 'aliyun', status: 'unavailable' },
-    ],
-    helpers: Object.values(mockHelpers).map((h) => ({
-      id: h.id,
-      available: h.available,
-      version: h.version,
-      requiredVersion: h.requiredVersion,
-      state: h.state === 'done' ? 'ready' : h.version ? 'outdated' : 'missing',
-    })),
-  }),
+  launcher_source_status: () => mockSourceStatus(),
+  launcher_source_connect: () => {
+    if (!mockHelpers.yunx.available) return mockSourceStatus();
+    return {
+      providers: mockProviders().map((item) =>
+        item.id === 'lanzou' || item.status === 'unavailable' ? item : { ...item, status: 'connected' },
+      ),
+      helpers: mockSourceStatus().helpers,
+    };
+  },
   launcher_source_helpers_state: () => helperDownloadDtos(),
   launcher_source_helpers_download: (args) => {
     // 客户端把 helperId 平铺在参数里；兼容包在 request 里的写法。
@@ -1023,18 +1113,30 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     }
     return helperDownloadDtos();
   },
+  launcher_source_helpers_cancel: (args) => {
+    const helperId = String(args.helperId ?? (args.request as Record<string, unknown> | undefined)?.helperId ?? '');
+    const h = mockHelpers[helperId];
+    if (h && h.state === 'downloading') {
+      h.state = 'cancelled';
+      h.done = 0;
+      h.error = null;
+      emitHelper(helperId);
+    }
+    return helperDownloadDtos();
+  },
   launcher_source_helper_requirements: (args) => {
     const request = (args.request ?? args) as Record<string, unknown>;
+    const includeFallback = request.includeFallbackCandidates === true;
     if (typeof request.entryId === 'string' && request.entryId) {
-      return requirementsForEntry(request.entryId);
+      return requirementsForEntry(request.entryId, includeFallback);
     }
     if (typeof request.resourceId === 'string' && request.resourceId) {
       const indices = Array.isArray(request.linkIndices)
         ? request.linkIndices.map((value) => Number(value)).filter((value) => Number.isInteger(value))
         : [];
-      return requirementsForKoujou(request.resourceId, indices);
+      return requirementsForKoujou(request.resourceId, indices, includeFallback);
     }
-    return { requiresHelper: false, needsInstall: false, requirements: [] };
+    return NONE_REQUIREMENTS;
   },
   launcher_app_info: () => ({ version: pkg.version, platform: 'win32' }),
   /** 清单夹具：故意让 eraThe World 有两个条目，在线安装的「选版本」分支才有东西可点。 */
@@ -1245,6 +1347,14 @@ export function installMock() {
     list: () => [...failing],
     /** 模拟服务端事件（如 baka:koujou-feedback）；返回是否有监听者。 */
     emit: (event: string, payload: unknown) => emitMockEvent(event, payload),
+    /** 调整助手状态/下载进度并广播（设置页各状态视觉验收用）。 */
+    helper: (id: 'mega' | 'yunx', patch: Partial<(typeof mockHelpers)['mega']>) => {
+      const h = mockHelpers[id];
+      if (!h) return null;
+      Object.assign(h, patch);
+      emitHelper(id);
+      return { ...h };
+    },
   };
   console.info(`[mock] 假宿主已装：scene=${scene || 'default'}，数据全部来自夹具`);
 }

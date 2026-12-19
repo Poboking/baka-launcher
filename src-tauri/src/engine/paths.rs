@@ -502,6 +502,14 @@ impl LauncherLayout {
             .join("catalog.json")
     }
 
+    /// Era 游戏（网盘游戏）目录缓存：`cache/koujou/era-games.json`，与口上目录同级但独立失效。
+    pub fn era_games_cache_file(&self) -> PathBuf {
+        self.root
+            .join(CACHE_DIR)
+            .join("koujou")
+            .join("era-games.json")
+    }
+
     /// 口上反馈数据根：`koujou/`（身份与本机反馈状态，非缓存）。
     pub fn koujou_data_dir(&self) -> PathBuf {
         self.root.join(KOUJOU_DIR)

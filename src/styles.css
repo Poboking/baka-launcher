@@ -1491,6 +1491,7 @@ body {
 .task-bar {
   position: relative;
   display: block;
+  width: 0;
   height: 100%;
   overflow: hidden;
   background: var(--color-accent);
@@ -3378,6 +3379,7 @@ body {
 .update-bar {
   position: relative;
   display: block;
+  width: 0;
   height: 100%;
   overflow: hidden;
   background: var(--color-accent);
@@ -4095,91 +4097,686 @@ body {
   color: var(--color-text-secondary);
 }
 
-/* 网盘卡：免登录 / 登录网盘 / 待安装助手分组。缺助手时收成一条引导条，
-   不把覆盖的网盘逐行刷成同一种状态；状态用既有药丸语义，扫描比小字变色快。 */
-.netdisk-group {
+/* --------------------------- 网盘与下载助手 ---------------------------
+   三组信息从上到下：免登录、登录网盘、下载助手。层级靠墨线/纸面差与唯一主操作，
+   不叠模糊阴影；状态色只用既有 success / warning / danger / accent 语义。 */
+.netdisk-panel .panel-head {
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5) var(--space-4) var(--space-6);
+}
+
+.netdisk-head-text {
   display: flex;
+  flex: 1 1 260px;
   flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.netdisk-head-note {
+  flex-basis: auto;
+  line-height: var(--leading-snug);
+}
+
+.netdisk-head .panel-actions {
+  flex: none;
+  align-items: center;
+}
+
+.netdisk-refresh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   gap: var(--space-2);
 }
 
-.netdisk-group + .netdisk-group {
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--color-border-subtle);
+.is-spinning {
+  animation: netdisk-spin var(--anim-spin) linear infinite;
 }
 
-.netdisk-row {
-  flex-wrap: wrap;
-}
-
-.netdisk-pill {
+.spinner {
+  display: inline-block;
   flex: none;
+  width: 12px;
+  height: 12px;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: netdisk-spin var(--anim-spin) linear infinite;
 }
 
-.netdisk-callout {
-  display: flex;
-  align-items: center;
-  gap: var(--space-4);
-  flex-wrap: wrap;
-  padding: var(--space-3) var(--space-4);
-  border: var(--stroke) solid var(--color-border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--color-surface-raised);
+@keyframes netdisk-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
-.netdisk-callout .runtime-main {
-  flex: 1 1 220px;
+@keyframes netdisk-indeterminate {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+.netdisk-body {
+  gap: var(--space-7);
+  padding-top: var(--space-2);
 }
 
 .netdisk-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
   margin: 0;
-  color: var(--color-success);
+  padding: var(--space-3) var(--space-5);
+  border: var(--stroke) solid color-mix(in srgb, var(--color-success) 42%, var(--color-border-strong));
+  border-radius: var(--radius-md);
+  background: var(--color-success-soft);
+  color: var(--color-text-primary);
   font-size: var(--text-sm);
+  line-height: var(--leading-snug);
 }
 
-.netdisk-row .runtime-title {
-  flex-wrap: wrap;
+.netdisk-notice svg {
+  flex: none;
+  color: var(--color-success);
 }
 
 .netdisk-error {
   display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
+  align-items: flex-start;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5);
+  border: var(--stroke) solid color-mix(in srgb, var(--color-danger) 45%, var(--color-border-strong));
+  border-radius: var(--radius-md);
+  background: var(--color-danger-soft);
   scroll-margin-top: var(--space-4);
 }
 
-.netdisk-error .update-line {
-  margin: 0;
+.netdisk-error-icon {
+  display: grid;
+  flex: none;
+  padding-top: 1px;
+  color: var(--color-danger);
 }
 
-.netdisk-error-actions {
+.netdisk-error-main {
   display: flex;
-  flex-wrap: wrap;
+  flex: 1 1 180px;
+  flex-direction: column;
   gap: var(--space-2);
+  min-width: 0;
 }
 
-.netdisk-ready {
+.netdisk-error-line {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-snug);
+}
+
+.netdisk-error-detail {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.netdisk-error-detail pre,
+.helper-card-detail pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.netdisk-error-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  align-self: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+.netdisk-loading {
   display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-4) 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.netdisk-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.netdisk-section + .netdisk-section {
+  padding-top: var(--space-7);
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.netdisk-section-head {
+  display: flex;
+  align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-2) var(--space-5);
-  padding-top: var(--space-3);
-  font-size: var(--text-xs);
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.netdisk-section-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
   color: var(--color-text-secondary);
 }
 
-.netdisk-ready-item {
+.netdisk-section-icon.is-free {
+  border-color: color-mix(in srgb, var(--color-success) 40%, var(--color-border-strong));
+  background: var(--color-success-soft);
+  color: color-mix(in srgb, var(--color-success) 75%, var(--color-text-primary));
+}
+
+.netdisk-section-title {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-wide);
+}
+
+.netdisk-section-meta {
+  margin-left: auto;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.netdisk-list {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: var(--stroke) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  list-style: none;
+}
+
+.netdisk-provider {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-3) var(--space-5);
+}
+
+.netdisk-provider + .netdisk-provider {
+  border-top: 1px solid var(--color-border-subtle);
+}
+
+.netdisk-provider.is-anon {
+  background: var(--color-surface-raised);
+}
+
+.netdisk-provider.is-expired {
+  background: color-mix(in srgb, var(--color-warning-soft) 55%, transparent);
+  box-shadow: inset 3px 0 0 var(--color-warning);
+}
+
+.netdisk-mark {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border: var(--stroke) solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -0.02em;
+  user-select: none;
+}
+
+.netdisk-provider.is-anon .netdisk-mark,
+.netdisk-provider.is-connected .netdisk-mark {
+  border-color: color-mix(in srgb, var(--color-success) 40%, var(--color-border-strong));
+  background: var(--color-success-soft);
+  color: color-mix(in srgb, var(--color-success) 75%, var(--color-text-primary));
+}
+
+.netdisk-provider.is-expired .netdisk-mark {
+  border-color: color-mix(in srgb, var(--color-warning) 45%, var(--color-border-strong));
+  background: var(--color-warning-soft);
+  color: color-mix(in srgb, var(--color-warning) 75%, var(--color-text-primary));
+}
+
+.netdisk-provider.is-awaiting .netdisk-mark,
+.netdisk-provider.is-unavailable .netdisk-mark {
+  opacity: 0.55;
+}
+
+.netdisk-provider-main {
+  display: flex;
+  flex: 1 1 120px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.netdisk-provider-name {
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-size: var(--text-md);
+  font-weight: var(--weight-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.netdisk-provider.is-awaiting .netdisk-provider-name,
+.netdisk-provider.is-unavailable .netdisk-provider-name {
+  color: var(--color-text-secondary);
+}
+
+.netdisk-provider-desc {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+.netdisk-status {
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  flex: none;
+  padding: 1px var(--space-4);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  line-height: 1.5;
 }
 
-/* 已就绪的助手用一颗健康点收束整张卡：比再刷一行小字更快被扫到。 */
-.netdisk-ready-item::before {
+.netdisk-status::before {
   content: '';
+  flex: none;
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--color-success);
+  background: currentColor;
+}
+
+.netdisk-status:not(.state-succeeded):not(.state-warning):not(.state-failed):not(.state-preparing),
+.netdisk-status.is-muted {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-raised);
+  color: var(--color-text-tertiary);
+}
+
+.netdisk-provider-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  margin-left: var(--space-1);
+}
+
+.helper-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  align-items: start;
+}
+
+.helper-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-4) var(--space-5);
+  border: var(--stroke) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  transition:
+    border-color var(--dur-1) var(--ease-ui),
+    background var(--dur-1) var(--ease-ui);
+}
+
+.helper-card.is-ready {
+  gap: var(--space-2);
+  border-color: var(--color-border-subtle);
+  background: var(--color-surface-raised);
+}
+
+.helper-card.is-missing,
+.helper-card.is-downloading,
+.helper-card.is-starting {
+  box-shadow: inset 3px 0 0 var(--color-accent);
+}
+
+.helper-card.is-outdated {
+  box-shadow: inset 3px 0 0 var(--color-warning);
+}
+
+.helper-card.is-failed {
+  box-shadow: inset 3px 0 0 var(--color-danger);
+}
+
+.helper-card.is-cancelled {
+  box-shadow: inset 3px 0 0 var(--color-border-strong);
+}
+
+.helper-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.helper-card-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: var(--stroke) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+}
+
+.helper-card.is-ready .helper-card-icon {
+  border-color: color-mix(in srgb, var(--color-success) 40%, var(--color-border-strong));
+  background: var(--color-success-soft);
+  color: color-mix(in srgb, var(--color-success) 75%, var(--color-text-primary));
+}
+
+.helper-card.is-missing .helper-card-icon,
+.helper-card.is-downloading .helper-card-icon,
+.helper-card.is-starting .helper-card-icon {
+  border-color: color-mix(in srgb, var(--color-accent) 42%, var(--color-border-strong));
+  background: var(--color-accent-soft);
+  color: color-mix(in srgb, var(--color-accent) 72%, var(--color-text-primary));
+}
+
+.helper-card.is-outdated .helper-card-icon {
+  border-color: color-mix(in srgb, var(--color-warning) 45%, var(--color-border-strong));
+  background: var(--color-warning-soft);
+  color: color-mix(in srgb, var(--color-warning) 75%, var(--color-text-primary));
+}
+
+.helper-card.is-failed .helper-card-icon {
+  border-color: color-mix(in srgb, var(--color-danger) 42%, var(--color-border-strong));
+  background: var(--color-danger-soft);
+  color: color-mix(in srgb, var(--color-danger) 75%, var(--color-text-primary));
+}
+
+.helper-card-heading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.helper-card-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.helper-card-title {
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  line-height: 1.35;
+}
+
+.helper-card-purpose {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+.helper-card-note {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+.helper-card.is-outdated .helper-card-note {
+  color: color-mix(in srgb, var(--color-warning) 72%, var(--color-text-primary));
+}
+
+.helper-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+}
+
+.helper-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-3);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.helper-progress-value {
+  flex: none;
+  min-width: 4.5ch;
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.update-track.helper-progress-track {
+  height: 8px;
+  margin: 0;
+  border-color: var(--color-border-strong);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-sunken);
+}
+
+.helper-progress-track.is-indeterminate {
+  position: relative;
+  display: block;
+  height: 8px;
+  overflow: hidden;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-sunken);
+}
+
+.helper-progress-sweep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 38%;
+  border-radius: var(--radius-full);
+  background: var(--color-accent);
+  animation: netdisk-indeterminate 1.15s var(--ease-in-out) infinite;
+}
+
+.helper-progress-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.helper-progress-bytes {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.helper-starting {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+.helper-card-failure {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.helper-card-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+}
+
+.helper-card-error svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--color-danger);
+}
+
+.helper-card-detail {
+  margin: 0;
+  font-size: var(--text-sm);
+}
+
+.helper-card-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3) var(--space-4);
+  margin-top: auto;
+  padding-top: var(--space-1);
+}
+
+.helper-card-meta {
+  display: flex;
+  flex: 1 1 140px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  min-width: 0;
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+}
+
+.helper-version {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+}
+
+.helper-card-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin-left: auto;
+}
+
+@media (max-width: 760px) {
+  .helper-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 560px) {
+  .netdisk-head .panel-actions,
+  .netdisk-refresh {
+    width: 100%;
+  }
+
+  .netdisk-provider {
+    flex-wrap: wrap;
+    row-gap: var(--space-3);
+  }
+
+  .netdisk-provider-action {
+    margin-left: auto;
+  }
+
+  .netdisk-error {
+    flex-wrap: wrap;
+  }
+
+  .netdisk-error-main {
+    flex-basis: calc(100% - 28px);
+  }
+
+  .netdisk-error-action {
+    margin-left: auto;
+  }
+
+  .helper-card-action {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 420px) {
+  .netdisk-provider {
+    gap: var(--space-3);
+    padding: var(--space-3);
+  }
+
+  .netdisk-provider-main {
+    flex-basis: 80px;
+  }
+
+  .helper-card {
+    padding: var(--space-4);
+  }
+
+  .netdisk-error {
+    padding: var(--space-4);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner,
+  .is-spinning,
+  .helper-progress-sweep {
+    animation: none;
+  }
 }
 
 /* --------------------------- 动效（可折叠） ---------------------------

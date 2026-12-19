@@ -58,6 +58,17 @@ pub async fn launcher_source_helpers_download(
     source::start_helper_downloads(&host.layout, emit, helper_id.as_deref())
 }
 
+/// 取消正在下载的助手；`helperId` 仍是白名单，只接受 mega/yunx。
+#[tauri::command]
+pub async fn launcher_source_helpers_cancel(
+    state: HostState<'_>,
+    helper_id: String,
+) -> LauncherResult<Vec<HelperDownloadDto>> {
+    let host = state.inner().clone();
+    let emit = host.emit_handle();
+    source::cancel_helper_download(&host.layout, emit, &helper_id)
+}
+
 /// 安装前的助手门控：只按来源能力判断是否需要助手（直链恒不弹），并给出待下载/待更新清单。
 ///
 /// 只接受 `entryId` 或口上 `resourceId + linkIndices`，不接收任意 URL。
@@ -72,13 +83,15 @@ pub async fn launcher_source_helper_requirements(
         let page = crate::engine::catalog::page(&host.layout, false).await?;
         let entry = crate::engine::catalog::entry_of(&page, &entry_id)?;
         let layout = host.layout.clone();
+        let include_fallback = request.include_fallback_candidates;
         return block("launcher_source_helper_requirements", move || {
-            source::helper_requirements_for_entry(&layout, &entry)
+            source::helper_requirements_for_entry_with_mode(&layout, &entry, include_fallback)
         })
         .await;
     }
     if let Some(resource_id) = request.resource_id.clone() {
         let link_indices = request.link_indices.clone();
+        let include_fallback = request.include_fallback_candidates;
         let layout = host.layout.clone();
         return block("launcher_source_helper_requirements", move || {
             let catalog = crate::engine::koujou_install::catalog_for_install(&layout)?;
@@ -122,7 +135,7 @@ pub async fn launcher_source_helper_requirements(
                     requirements: Vec::new(),
                 });
             }
-            source::helper_requirements_for_sources(&layout, &sources)
+            source::helper_requirements_for_sources_with_mode(&layout, &sources, include_fallback)
         })
         .await;
     }

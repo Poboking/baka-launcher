@@ -121,6 +121,8 @@ pub fn source_for_link(
                 (SourceKind::Netdisk, "lanzou")
             } else if provider_has("mega") {
                 (SourceKind::Mega, "mega")
+            } else if provider_has("直链") || provider_has("http") || provider_has("direct") {
+                (SourceKind::Http, "http")
             } else {
                 return Err(LauncherErrorDto::new(
                     ErrorCode::NetdiskUnsupported,
@@ -150,6 +152,12 @@ pub fn source_for_link(
         .find(|code| !code.is_empty())
         .map(str::to_string)
         .or_else(|| passcode_from_url(&link.url));
+    let file_id = link
+        .file_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     let source = SourceRef {
         schema_version: SOURCE_SCHEMA_VERSION,
         id: format!("link{link_index}"),
@@ -157,7 +165,7 @@ pub fn source_for_link(
         provider: provider.to_string(),
         url: link.url.trim().to_string(),
         passcode,
-        file_id: None,
+        file_id,
         sha1: None,
         into: None,
         label: None,
@@ -405,7 +413,9 @@ fn map_archive_files(
                     .detail(format!("{root_id}/{normalized}")),
             );
         }
-        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let size = std::fs::metadata(&path)
+            .map_err(|err| crate::core::error::io_failure("读取安装包文件信息", &path, &err))?
+            .len();
         mapped.push(MappedFile {
             root_id,
             relative: normalized,
@@ -516,7 +526,7 @@ fn build_content_pack(
         author: (!resource.author.trim().is_empty()).then(|| resource.author.clone()),
         license: None,
         homepage: None,
-        description: (!resource.note.trim().is_empty()).then(|| resource.note.clone()),
+        description: (!resource.summary.trim().is_empty()).then(|| resource.summary.clone()),
         capabilities: None,
         game_version: None,
         api_version: None,
@@ -595,11 +605,24 @@ fn combine_failures(failures: &[(String, LauncherErrorDto)]) -> LauncherErrorDto
     if failures.is_empty() {
         return crate::core::error::internal("所选链接没有可用来源");
     }
+    let helper_blocked = |err: &LauncherErrorDto| {
+        matches!(
+            err.code.as_str(),
+            "LAUNCHER_SOURCE_HELPER_UNAVAILABLE"
+                | "LAUNCHER_SOURCE_HELPER_VERSION"
+                | "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE"
+                | "LAUNCHER_NETDISK_SIDECAR_VERSION"
+        )
+    };
     let all_gone = failures
         .iter()
         .all(|(_, err)| err.code == ErrorCode::SourceGone.as_str());
     let chosen = if all_gone {
         &failures[0].1
+    } else if let Some(helper_err) = failures.iter().map(|(_, err)| err).find(|err| helper_blocked(err))
+    {
+        // 免助手链接先失败、回退到网盘链接又缺助手时，错误面必须让前端看见「该装助手」。
+        helper_err
     } else {
         failures
             .iter()
@@ -620,12 +643,20 @@ fn combine_failures(failures: &[(String, LauncherErrorDto)]) -> LauncherErrorDto
     out
 }
 
+/// 入队瞬间固化的链接快照：排队期间目录缓存刷新/重排也不能把任务指向另一条链接。
+#[derive(Debug, Clone)]
+struct SelectedLink {
+    index: usize,
+    provider: String,
+    source: SourceRef,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_koujou_install(
     host: &Arc<LauncherHost>,
     instance_id: &str,
-    resource_id: &str,
-    link_indices: &[usize],
+    resource: &KoujouResourceDto,
+    selected: &[SelectedLink],
     staging: &Path,
     cancel: &AtomicBool,
     dto: &mut TaskDto,
@@ -639,9 +670,13 @@ fn execute_koujou_install(
         )
         .detail(format!("gameId={}", instance.game_id)));
     }
-    let catalog = catalog_for_install(&host.layout)?;
-    let resource = find_resource(&catalog, resource_id)?;
-    let indices = normalize_link_indices(resource, link_indices)?;
+    if selected.is_empty() {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::SourceLinkInvalid,
+            "请选择要下载的链接",
+        ));
+    }
+    let resource_id = resource.id.as_str();
 
     std::fs::create_dir_all(staging)
         .map_err(|err| crate::core::error::io_failure("创建安装暂存目录", staging, &err))?;
@@ -654,12 +689,10 @@ fn execute_koujou_install(
     let mut failures: Vec<(String, LauncherErrorDto)> = Vec::new();
     let mut chosen_link: Option<usize> = None;
     let mut chosen_passcode: Option<String> = None;
-    for index in &indices {
+    for item in selected {
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
-        let link = &resource.links[*index];
-        let source = source_for_link(&resource.id, *index, link)?;
         let progress_task = Arc::new(std::sync::Mutex::new(progress_state.0.clone()));
         let progress_last = std::sync::Mutex::new(std::time::Instant::now());
         let progress_host = host.clone();
@@ -676,14 +709,14 @@ fn execute_koujou_install(
         };
         match crate::engine::source::fetch_source(
             &host.layout,
-            &source,
+            &item.source,
             &archive,
             cancel,
             &progress,
         ) {
             Ok(()) => {
-                chosen_link = Some(*index);
-                chosen_passcode = source.passcode.clone();
+                chosen_link = Some(item.index);
+                chosen_passcode = item.source.passcode.clone();
                 break;
             }
             Err(err) => {
@@ -694,7 +727,10 @@ fn execute_koujou_install(
                 if archive.exists() {
                     let _ = std::fs::remove_file(&archive);
                 }
-                failures.push((format!("link{index}({})", link.provider), err));
+                failures.push((
+                    format!("link{}({})", item.index, item.provider),
+                    err,
+                ));
             }
         }
     }
@@ -719,17 +755,42 @@ fn execute_koujou_install(
     let _ = std::fs::remove_dir_all(&unpacked);
     let first_try =
         crate::engine::install::extract_into_with_password(&archive, &unpacked, None, Some(cancel));
-    if let Err(err) = first_try {
-        // 有些分享把提取码兼作压缩包密码：首次失败且存在提取码时再试一次。
-        if let Some(code) = chosen_passcode.as_deref().filter(|code| !code.is_empty()) {
+    if let Err(mut err) = first_try {
+        if err.code == ErrorCode::TaskCancelled.as_str() {
+            return Err(err);
+        }
+        // 新版目录单独标注解压密码；旧包/未标注时再把分享提取码兼作压缩包密码试一次。
+        let explicit = resource
+            .unpack_password
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        let fallback = chosen_passcode
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty() && Some(*value) != explicit);
+        let mut unlocked = false;
+        for password in [explicit, fallback].into_iter().flatten() {
             let _ = std::fs::remove_dir_all(&unpacked);
-            crate::engine::install::extract_into_with_password(
+            match crate::engine::install::extract_into_with_password(
                 &archive,
                 &unpacked,
-                Some(code),
+                Some(password),
                 Some(cancel),
-            )?;
-        } else {
+            ) {
+                Ok(()) => {
+                    unlocked = true;
+                    break;
+                }
+                Err(retry_err) => {
+                    if retry_err.code == ErrorCode::TaskCancelled.as_str() {
+                        return Err(retry_err);
+                    }
+                    err = retry_err;
+                }
+            }
+        }
+        if !unlocked {
             return Err(err);
         }
     }
@@ -801,6 +862,8 @@ fn execute_koujou_install(
         }
     };
     if applied.state != "succeeded" {
+        // 失败/取消的内容任务自己未必清计划暂存，这里兜底，避免 staging_plan 泄漏。
+        cleanup_plan_staging();
         let err = applied.error.unwrap_or_else(|| {
             crate::core::error::internal("口上资源安装未完成")
                 .detail(format!("task={}", applied.id))
@@ -809,7 +872,7 @@ fn execute_koujou_install(
     }
     Ok(json!({
         "instanceId": instance_id,
-        "resourceId": resource.id,
+        "resourceId": resource_id,
         "packId": summary.pack_id,
         "linkIndex": chosen_link,
         "files": summary.files,
@@ -823,8 +886,8 @@ fn run_koujou_install(
     host: Arc<LauncherHost>,
     task_id: String,
     instance_id: String,
-    resource_id: String,
-    link_indices: Vec<usize>,
+    resource: KoujouResourceDto,
+    selected: Vec<SelectedLink>,
     cancel: Arc<AtomicBool>,
 ) {
     let _lease = crate::engine::lease::shared(&host.layout);
@@ -835,7 +898,12 @@ fn run_koujou_install(
             None => return,
         }
     };
-    if dto.state == "cancelled" || cancel.load(Ordering::SeqCst) {
+    if dto.state == "cancelled" {
+        return;
+    }
+    if cancel.load(Ordering::SeqCst) {
+        // 排队期间已被取消但任务态还没落盘：补终态，不能把 queued 留成僵尸任务。
+        finish_install_error(&host, dto, cancelled(), &cancel, None);
         return;
     }
     dto.state = "running".to_string();
@@ -849,7 +917,7 @@ fn run_koujou_install(
     });
     store_task(&host, dto.clone());
 
-    let staging_id = pack_id_for(&resource_id);
+    let staging_id = pack_id_for(&resource.id);
     let staging = match host.layout.install_task_dir(&staging_id) {
         Ok(path) => path,
         Err(err) => {
@@ -861,8 +929,8 @@ fn run_koujou_install(
     let result = execute_koujou_install(
         &host,
         &instance_id,
-        &resource_id,
-        &link_indices,
+        &resource,
+        &selected,
         &staging,
         &cancel,
         &mut dto,
@@ -905,10 +973,23 @@ pub fn enqueue_koujou_install(
     let catalog = catalog_for_install(&host.layout)?;
     let resource = find_resource(&catalog, resource_id)?;
     let indices = normalize_link_indices(resource, link_indices)?;
-    // 立即把每条所选链接映射一次：未知网盘在这里就报稳定错，不落一条必失败的任务。
+    // 立即把每条所选链接映射一次：未知网盘在这里就报稳定错，不落一条必失败的任务；
+    // 同时固化链接快照，排队/执行期间目录刷新不能把任务换成另一批链接。
     let sources = sources_for_selection(resource, &indices)?;
-    // 需要助手的来源若助手未就绪，任务仍会失败；但预检通常已拦住，这里只防御不拦直链。
-    let _ = sources;
+    let selected: Vec<SelectedLink> = indices
+        .iter()
+        .copied()
+        .zip(sources.into_iter())
+        .map(|(index, source)| SelectedLink {
+            index,
+            provider: resource
+                .links
+                .get(index)
+                .map(|link| link.provider.clone())
+                .unwrap_or_default(),
+            source,
+        })
+        .collect();
 
     let intent = KoujouInstallIntentDto {
         resource_id: resource_id.to_string(),
@@ -931,20 +1012,36 @@ pub fn enqueue_koujou_install(
         koujou_intent: Some(intent),
     };
     let cancel = Arc::new(AtomicBool::new(false));
-    host.tasks.lock().unwrap_or_else(|e| e.into_inner()).insert(
-        task.id.clone(),
-        TaskSlot {
-            dto: task.clone(),
-            cancel: cancel.clone(),
-            last_emit: std::time::Instant::now(),
-        },
-    );
+    {
+        let mut table = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        // 同实例同资源的重复点击/并发入口合并到已在途的那条任务，不叠两个 staging、两次提交。
+        if let Some(slot) = table.values().find(|slot| {
+            slot.dto.kind == "koujou-install"
+                && slot.dto.instance_id.as_deref() == Some(instance_id)
+                && slot
+                    .dto
+                    .koujou_intent
+                    .as_ref()
+                    .is_some_and(|intent| intent.resource_id == resource_id)
+                && matches!(slot.dto.state.as_str(), "queued" | "running" | "cancelling")
+        }) {
+            return Ok(slot.dto.clone());
+        }
+        table.insert(
+            task.id.clone(),
+            TaskSlot {
+                dto: task.clone(),
+                cancel: cancel.clone(),
+                last_emit: std::time::Instant::now(),
+            },
+        );
+    }
     tasks::emit_task(host, &task);
 
     let host_worker = host.clone();
     let task_id = task.id.clone();
     let instance_worker = instance_id.to_string();
-    let resource_worker = resource_id.to_string();
+    let resource_worker = resource.clone();
     match sched::submit(
         sched::Lane::Install,
         sched::Priority::UserVisible,
@@ -954,7 +1051,7 @@ pub fn enqueue_koujou_install(
                 task_id,
                 instance_worker,
                 resource_worker,
-                indices,
+                selected,
                 cancel,
             )
         },
@@ -977,7 +1074,16 @@ mod tests {
             author: "作者".to_string(),
             platform: "百度贴吧".to_string(),
             source_url: String::new(),
-            note: String::new(),
+            summary: String::new(),
+            legacy_note: String::new(),
+            characters: Vec::new(),
+            tags: Vec::new(),
+            status: String::new(),
+            version: String::new(),
+            updated_at: String::new(),
+            game_type: String::new(),
+            game_version: String::new(),
+            unpack_password: None,
             links: vec![
                 KoujouLinkDto {
                     provider: "百度网盘".to_string(),
@@ -986,6 +1092,7 @@ mod tests {
                     codes: vec!["0010".to_string()],
                     floor: None,
                     link_id: None,
+                    file_id: None,
                 },
                 KoujouLinkDto {
                     provider: "蓝奏云".to_string(),
@@ -994,6 +1101,7 @@ mod tests {
                     codes: vec!["7710".to_string()],
                     floor: None,
                     link_id: None,
+                    file_id: None,
                 },
                 KoujouLinkDto {
                     provider: "139云盘".to_string(),
@@ -1002,6 +1110,7 @@ mod tests {
                     codes: vec![],
                     floor: None,
                     link_id: None,
+                    file_id: None,
                 },
                 KoujouLinkDto {
                     provider: "外部链接".to_string(),
@@ -1010,6 +1119,7 @@ mod tests {
                     codes: vec![],
                     floor: None,
                     link_id: None,
+                    file_id: None,
                 },
             ],
         }
@@ -1040,6 +1150,44 @@ mod tests {
             let err = source_for_link(&resource.id, index, &resource.links[index]).unwrap_err();
             assert_eq!(err.code, "LAUNCHER_NETDISK_UNSUPPORTED");
         }
+
+        // 多文件分享的 fileId 必须从目录一路带到 SourceRef；旧字段 file_id 也要兼容。
+        let with_file: KoujouLinkDto = serde_json::from_value(json!({
+            "provider": "百度网盘",
+            "kind": "baidu_pan",
+            "url": "https://pan.baidu.com/s/1share",
+            "fileId": "1234567890"
+        }))
+        .unwrap();
+        let mapped = source_for_link(&resource.id, 0, &with_file).unwrap();
+        assert_eq!(mapped.file_id.as_deref(), Some("1234567890"));
+        let legacy_file: KoujouLinkDto = serde_json::from_value(json!({
+            "provider": "百度网盘",
+            "kind": "baidu_pan",
+            "url": "https://pan.baidu.com/s/1share",
+            "file_id": "legacy-id"
+        }))
+        .unwrap();
+        assert_eq!(
+            source_for_link(&resource.id, 0, &legacy_file)
+                .unwrap()
+                .file_id
+                .as_deref(),
+            Some("legacy-id")
+        );
+        // 旧目录没写 kind、provider 写“直链”时也要按免助手 HTTP 处理，不能误判成未知网盘。
+        let kindless_direct: KoujouLinkDto = serde_json::from_value(json!({
+            "provider": "直链",
+            "kind": "",
+            "url": "https://example.com/patch.zip"
+        }))
+        .unwrap();
+        let mapped_direct = source_for_link(&resource.id, 0, &kindless_direct).unwrap();
+        assert_eq!(mapped_direct.kind, SourceKind::Http);
+        assert_eq!(
+            crate::engine::source::required_helper_for(&mapped_direct).unwrap(),
+            None
+        );
     }
 
     // 风险：选择序号越界/重复/为空时把错链接交给下载器，或在同一任务里重复尝试同一条。

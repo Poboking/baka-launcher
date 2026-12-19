@@ -19,7 +19,7 @@
  *      不许震整页（见 LibraryView 头注释），用 state 会每帧重渲染一整行。
  *   ② 首次挂载直接落在真值上，不演一遍 0→40%：条是"中途切进来看见的"，从零爬上来是假戏。
  */
-import { useEffect, useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 import { onFrame } from './sakuga';
 import { motionOn } from '../lib/motion';
@@ -44,7 +44,9 @@ export function useProgressChase(percent: number | null) {
   /** `painted` 记的是**哪一根**条上的值：条被条件渲染摘掉再挂回来时是一个新节点。 */
   const paintedOn = useRef<HTMLSpanElement | null>(null);
 
-  useEffect(() => {
+  // 用 layout effect 在首次绘制前落宽度：`.task-bar` / `.update-bar` 是块级元素，
+  // 等普通 effect（首帧之后）再写宽度，会先闪一帧 100% 再跳回真实进度。
+  useLayoutEffect(() => {
     const bar = barRef.current;
     if (!bar) return;
     if (paintedOn.current !== bar) {
@@ -54,14 +56,19 @@ export function useProgressChase(percent: number | null) {
       painted.current = -1;
     }
 
-    const next = percent === null ? null : clamp01(percent / 100);
-    if (next === null) return;
-
     const paint = (v: number) => {
       if (Math.abs(v - painted.current) < 0.0004) return;
       painted.current = v;
       bar.style.width = `${(v * 100).toFixed(2)}%`;
     };
+
+    const next = percent === null ? null : clamp01(percent / 100);
+    if (next === null) {
+      // 未知进度 / 连接中：空轨道，不能沿用上一次宽度或 CSS 的 auto（=100%）。
+      // 保留 goal/value，进度恢复已知时还能从上次位置接上。
+      paint(0);
+      return;
+    }
 
     if (next < goal.current) {
       // 往回走（任务重来、换了一个更大的分母）：直接落，别倒放动画。
@@ -77,6 +84,8 @@ export function useProgressChase(percent: number | null) {
       return;
     }
 
+    // 新挂载的节点先落当前值，别在等第一帧 RAF 时停在 0%。
+    paint(value.current);
     let stop = () => {};
     stop = onFrame((dt) => {
       const gap = goal.current - value.current;

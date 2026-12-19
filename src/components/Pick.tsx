@@ -78,11 +78,41 @@ export default function Pick({
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-label={label}
-        onClick={() => setOpen((was) => !was)}
+        onClick={() => {
+          if (open) {
+            setOpen(false);
+            return;
+          }
+          // 鼠标点开也要把焦点送进列表：否则方向键/Esc 还留在触发键上，
+          // Esc 会冒泡到壳里把页面退回上一级。
+          openList(false);
+        }}
         onKeyDown={(event) => {
+          if (open) {
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              setOpen(false);
+              return;
+            }
+            if (
+              event.key === 'ArrowDown' ||
+              event.key === 'ArrowUp' ||
+              event.key === 'Home' ||
+              event.key === 'End'
+            ) {
+              event.preventDefault();
+              const list = items();
+              if (list.length === 0) return;
+              if (event.key === 'Home') focusAt(0);
+              else if (event.key === 'End') focusAt(list.length - 1);
+              else focusAt(event.key === 'ArrowUp' ? list.length - 1 : 0);
+            }
+            return;
+          }
           if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
             event.preventDefault();
-            if (!open) openList(event.key === 'ArrowUp');
+            openList(event.key === 'ArrowUp');
           }
         }}
       >

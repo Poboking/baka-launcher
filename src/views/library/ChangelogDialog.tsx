@@ -15,7 +15,7 @@
  * - **每条都能点开**：玩家不信摘要时，一步就能到上游提交页自己看。
  * - **失败可重试**：错误行旁边就是重试键，不用关掉面板再点进来。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { changelog as changelogApi } from '../../api/client';
 import type { Changelog, ChangelogItem } from '../../api/types';
@@ -103,25 +103,36 @@ export default function ChangelogDialog({
   const [failure, setFailure] = useState<string | null>(null);
   /** `only` = 只看已装版本之后的新提交（默认）；`all` = 全部。 */
   const [range, setRange] = useState<'only' | 'all'>('only');
+  const loadSeq = useRef(0);
 
   const load = useCallback(
     async (force: boolean) => {
+      const seq = ++loadSeq.current;
       setLoading(true);
       setFailure(null);
       try {
-        setReport(await changelogApi.entry(entryId, instanceId, force));
+        const next = await changelogApi.entry(entryId, instanceId, force);
+        if (seq !== loadSeq.current) return;
+        setReport(next);
       } catch (raw) {
+        if (seq !== loadSeq.current) return;
         // 面板里自己报一句就够：这是可选入口，不该把全局错误面也拉出来。
         setFailure(errorHeadline(raw as { code?: string; message?: string }));
       } finally {
-        setLoading(false);
+        if (seq === loadSeq.current) setLoading(false);
       }
     },
     [entryId, instanceId],
   );
 
   useEffect(() => {
+    // 切换条目/实例时不能把上一条的汇报留在屏幕上；旧请求回包也按序号丢弃。
+    setReport(null);
+    setRange('only');
     void load(false);
+    return () => {
+      loadSeq.current += 1;
+    };
   }, [load]);
 
   const name = entryName ?? report?.entryName ?? entryId;

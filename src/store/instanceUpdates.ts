@@ -95,7 +95,10 @@ export function initInstanceUpdates() {
   wired = true;
   void (async () => {
     const { listen } = await import('@tauri-apps/api/event').catch(() => ({ listen: null }));
-    if (!listen) return;
+    if (!listen) {
+      wired = false;
+      return;
+    }
     try {
       await listen<InstanceUpdatesEvent>('baka:launcher-instance-updates', (event) => {
         const payload = event.payload;
@@ -109,7 +112,8 @@ export function initInstanceUpdates() {
         // cancelled：保留已到达的逐条结论，不清空。
       });
     } catch {
-      // 事件桥挂不上不是致命错：命令返回的任务与详情页单查仍可用。
+      // 事件桥挂不上不是致命错：命令返回的任务与详情页单查仍可用；允许下次挂载重试。
+      wired = false;
     }
   })();
 }

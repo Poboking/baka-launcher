@@ -44,6 +44,7 @@ mod genie;
 mod instance;
 mod koujou;
 mod koujou_feedback;
+mod era_games;
 mod platform;
 mod process;
 mod runtime;
@@ -65,6 +66,7 @@ pub use genie::*;
 pub use instance::*;
 pub use koujou::*;
 pub use koujou_feedback::*;
+pub use era_games::*;
 pub use platform::*;
 pub use process::*;
 pub use runtime::*;
@@ -267,7 +269,7 @@ fn now() -> String {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 120] = [
+pub const COMMAND_NAMES: [&str; 122] = [
     "launcher_platform_caps",
     "launcher_game_probe",
     "launcher_game_define",
@@ -299,6 +301,7 @@ pub const COMMAND_NAMES: [&str; 120] = [
     "launcher_source_connect",
     "launcher_source_helpers_state",
     "launcher_source_helpers_download",
+    "launcher_source_helpers_cancel",
     "launcher_source_helper_requirements",
     "launcher_changelog_sources",
     "launcher_changelog_entry",
@@ -353,6 +356,7 @@ pub const COMMAND_NAMES: [&str; 120] = [
     "launcher_koujou_feedback_edit_review",
     "launcher_koujou_feedback_delete_review",
     "launcher_koujou_feedback_report_review",
+    "launcher_era_games_list",
     "launcher_task_list",
     "launcher_task_cancel",
     "launcher_task_clear_finished",

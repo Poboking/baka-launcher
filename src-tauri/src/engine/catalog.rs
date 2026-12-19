@@ -477,10 +477,18 @@ enum CacheFile {
     Legacy(CatalogPageDto),
 }
 
+fn normalize_page_sources(page: &mut CatalogPageDto) {
+    for entry in &mut page.entries {
+        for source in &mut entry.sources {
+            source.normalize_provider();
+        }
+    }
+}
+
 fn read_cache_entry(layout: &LauncherLayout) -> Option<CachedEntry> {
     let raw = std::fs::read(cache_path(layout)).ok()?;
     let file: CacheFile = serde_json::from_slice(&raw).ok()?;
-    let entry = match file {
+    let mut entry = match file {
         CacheFile::Current(envelope) => CachedEntry {
             cached: CachedCatalog {
                 page: envelope.page,
@@ -494,6 +502,8 @@ fn read_cache_entry(layout: &LauncherLayout) -> Option<CachedEntry> {
             snapshot_sha256: None,
         },
     };
+    // 旧缓存里的 provider 别名也收敛一次，避免升级后旧缓存条目仍无法自动安装。
+    normalize_page_sources(&mut entry.cached.page);
     // 清单内容来源 revision 太旧（加了新来源）仍按无缓存处理，强制当场更新一次；
     // 这与持久化信封版本是两回事，不影响旧缓存正文的迁移保留。
     (entry.cached.page.revision >= CATALOG_REVISION).then_some(entry)
@@ -649,8 +659,10 @@ fn parse_snapshot_bytes(bytes: &[u8]) -> LauncherResult<CatalogPageDto> {
             file.schema_version
         )));
     }
-    validate_snapshot_page(&file.page)?;
-    Ok(file.page)
+    let mut page = file.page;
+    normalize_page_sources(&mut page);
+    validate_snapshot_page(&page)?;
+    Ok(page)
 }
 
 /// 内置种子只解析一次；坏种子不能把界面打成错误，调用方会降级到前台刷新。
@@ -687,6 +699,7 @@ pub fn content_hash(page: &CatalogPageDto) -> String {
 /// 生成器：把抓取结果规范成稳定快照字节和 `latest.json` 指针。
 pub fn build_snapshot(mut page: CatalogPageDto, stamp: &str) -> LauncherResult<BuiltSnapshot> {
     page.entries.sort_by(|left, right| left.id.cmp(&right.id));
+    normalize_page_sources(&mut page);
     validate_snapshot_page(&page)?;
     let safe_stamp: String = stamp
         .chars()

@@ -1718,3 +1718,308 @@
     width: 100%;
   }
 }
+/* ---------------- 口上语义字段 / 网盘游戏目录 ---------------- */
+
+.lib-flag.is-meta {
+  background: color-mix(in srgb, var(--color-text-primary) 8%, transparent);
+  color: var(--color-text-secondary);
+}
+
+.lib-flag.is-warn {
+  background: color-mix(in srgb, var(--color-warning) 24%, transparent);
+  color: var(--color-text-primary);
+}
+
+.lib-chip.is-tag {
+  background: transparent;
+  border: 1px solid var(--color-border);
+  color: var(--color-text-secondary);
+}
+
+.lib-provider.is-mega {
+  background: color-mix(in srgb, var(--color-danger) 16%, transparent);
+  color: var(--color-text-primary);
+}
+
+.lib-provider.is-aliyun {
+  background: color-mix(in srgb, var(--color-accent) 14%, transparent);
+  color: var(--color-text-primary);
+}
+
+.lib-provider.is-uc {
+  background: color-mix(in srgb, var(--color-success) 14%, transparent);
+  color: var(--color-text-primary);
+}
+
+.lib-provider.is-pan123 {
+  background: color-mix(in srgb, var(--color-warning) 18%, transparent);
+  color: var(--color-text-primary);
+}
+
+.lib-info-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3) var(--space-5);
+}
+
+.lib-info-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--text-sm);
+}
+
+.lib-info-item > span {
+  color: var(--color-text-tertiary);
+  font-size: var(--text-xs);
+}
+
+.lib-info-item > b {
+  min-width: 0;
+  color: var(--color-text-primary);
+  font-weight: var(--weight-medium);
+  overflow-wrap: anywhere;
+}
+
+.lib-era-section {
+  border-top: 1px solid var(--color-border);
+  padding-top: var(--space-5);
+}
+
+.lib-era-section .lib-res-section-head {
+  margin-bottom: var(--space-4);
+}
+
+.lib-era-tagbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-5);
+}
+
+.lib-era-tag {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    background var(--dur-1) var(--ease-ui),
+    border-color var(--dur-1) var(--ease-ui),
+    color var(--dur-1) var(--ease-ui);
+}
+
+.lib-era-tag:hover {
+  border-color: var(--color-ink);
+  color: var(--color-text-primary);
+}
+
+.lib-era-tag.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-text-primary);
+  font-weight: var(--weight-semibold);
+}
+
+.lib-era-tag:focus-visible,
+.lib-link-kind:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 1px;
+}
+
+.lib-era-scroll {
+  height: 460px;
+}
+
+.lib-era-card .lib-res-intro {
+  -webkit-line-clamp: 3;
+}
+
+.lib-res-grid .lib-era-card {
+  height: 222px;
+}
+
+.lib-era-link .lib-link-info {
+  min-width: 0;
+}
+
+.lib-link-kind {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--color-text-primary) 7%, transparent);
+  color: var(--color-text-secondary);
+}
+
+.lib-link-kind.is-direct {
+  background: color-mix(in srgb, var(--color-success) 18%, transparent);
+  color: var(--color-text-primary);
+}
+
+.lib-link-kind.is-helper {
+  background: color-mix(in srgb, var(--color-accent) 16%, transparent);
+  color: var(--color-text-primary);
+}
+
+.lib-link-kind.is-unsupported {
+  background: color-mix(in srgb, var(--color-warning) 20%, transparent);
+  color: var(--color-text-primary);
+}
+
+.lib-res-card .lib-flag,
+.lib-era-card .lib-chip {
+  align-self: center;
+}
+
+@media (max-width: 720px) {
+  .lib-era-scroll {
+    height: 420px;
+  }
+}
+
+@media (max-width: 480px) {
+  .lib-info-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .lib-res-tools {
+    gap: var(--space-3);
+  }
+
+  .lib-res-search {
+    flex-basis: 100%;
+    max-width: none;
+  }
+
+  .lib-sort-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .lib-sort {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .lib-era-scroll {
+    height: 380px;
+    padding-right: 0;
+  }
+
+  .lib-era-section .lib-res-section-head {
+    flex-wrap: wrap;
+    row-gap: var(--space-2);
+  }
+
+  .lib-era-section .lib-res-collapse {
+    margin-left: 0;
+  }
+}
+
+/* 窄屏：标题/来源/计数换行不挤压，工具条逐行铺满，下拉框不溢出。 */
+@media (max-width: 640px) {
+  .lib-res-section-head {
+    flex-wrap: wrap;
+    row-gap: var(--space-1);
+  }
+
+  .lib-res-section-head > .muted {
+    order: 3;
+    flex-basis: 100%;
+    min-width: 0;
+    font-size: var(--text-xs);
+    overflow-wrap: anywhere;
+  }
+
+  .lib-res-section-head > .lib-res-count {
+    order: 1;
+    font-size: var(--text-xs);
+  }
+
+  .lib-res-section-head > .lib-res-collapse {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .lib-res-tools {
+    gap: var(--space-2);
+    align-items: stretch;
+  }
+
+  .lib-res-search {
+    flex: 1 1 100%;
+    max-width: none;
+    min-width: 0;
+  }
+
+  .lib-sort-wrap {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    min-width: 0;
+  }
+
+  .lib-sort {
+    flex: 1;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .lib-res-refresh {
+    flex: 1 1 auto;
+  }
+
+  .lib-view-switch {
+    margin-left: auto;
+  }
+
+  .lib-res-card {
+    padding: var(--space-4) var(--space-5);
+  }
+
+  .lib-res-list .lib-res-card {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .lib-res-list .lib-res-side {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    text-align: left;
+  }
+
+  .lib-res-list .lib-res-act {
+    flex-basis: 100%;
+  }
+
+  .lib-res-title {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 640px) {
+  /* 窄屏只剩单列：方块卡片不再固定高度/裁切标签。 */
+  .lib-res-grid .lib-era-card {
+    height: auto;
+    min-height: 0;
+    overflow: visible;
+  }
+
+  .lib-res-grid .lib-era-card .lib-res-main {
+    overflow: visible;
+  }
+
+  .lib-res-grid .lib-era-card .lib-res-tags {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+}

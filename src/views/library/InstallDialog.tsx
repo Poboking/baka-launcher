@@ -17,7 +17,7 @@ import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
 import { ERA_GAME_ID, eraDefinition, eraProfile, eraRequest } from '../../lib/era';
 import { formatBytes } from '../../lib/format';
-import { openHelperGate } from '../../lib/helperGate';
+import { HELPER_ERROR_CODES, openHelperGate } from '../../lib/helperGate';
 import {
   refreshCatalog,
   refreshLibrary,
@@ -44,13 +44,6 @@ const RANGE_DAYS: Record<Exclude<DateRange, 'all'>, number> = {
 };
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** 任务运行中因网盘助手缺失/版本不符失败的错误码：命中后弹门控，就绪自动 retry。 */
-const HELPER_ERROR_CODES = new Set([
-  'LAUNCHER_SOURCE_HELPER_UNAVAILABLE',
-  'LAUNCHER_SOURCE_HELPER_VERSION',
-  'LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE',
-  'LAUNCHER_NETDISK_SIDECAR_VERSION',
-]);
 
 /** 把清单里的各种日期写法（`YYYY-MM-DD`、带时间的 ISO、`YYYY-MM-DD HH:MM:SS`）归一到 UTC 日界。
  *  认不出来就是 null：缺日期不能当「很新」，也不能当「很旧」。 */
@@ -406,10 +399,23 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  /** 真正入队在线安装；门控就绪后由弹窗续跑也走这里。 */
+  /** 同步在途闸门：同一帧连点两次时 busy 状态还没重渲染，ref 先挡住第二次入队。 */
+  const busyRef = useRef(false);
+  const withBusy = async (run: () => Promise<void>) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      await run();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+
+  /** 真正入队在线安装；门控就绪后由弹窗续跑也走这里（外层已持 busyRef）。 */
   const runInstall = async () => {
     if (!entry) return;
-    setBusy(true);
     try {
       const gameId = entry.gameId || ERA_GAME_ID;
       const def = await eraDefinition(gameId);
@@ -427,42 +433,32 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     } catch (raw) {
       // 清单还在，留在这一页：换个条目/重试比把玩家踢回一张空白清单更有用。
       reportFrom(raw);
-    } finally {
-      setBusy(false);
     }
   };
 
-  const start = async () => {
-    if (!entry || busy) return;
-    setBusy(true);
-    try {
+  const start = () =>
+    withBusy(async () => {
+      if (!entry) return;
       // 安装前助手门控：直链 / 蓝奏来源恒 needsInstall=false，绝不能因本机助手缺失弹窗。
       const requirement = await sources.helperRequirements({ entryId: entry.id });
       if (requirement.needsInstall === true && requirement.requiresHelper === true) {
         // 续跑动作登记在全局控制器里，弹窗重渲染 / 本组件卸载都不丢。
-        openHelperGate(requirement.requirements, () => void runInstall());
+        openHelperGate(requirement.requirements, () => void withBusy(runInstall));
         return;
       }
       await runInstall();
-    } catch (raw) {
-      reportFrom(raw);
-    } finally {
-      setBusy(false);
-    }
-  };
+    }).catch((raw) => reportFrom(raw));
 
-  const cancelTask = async () => {
-    if (!taskId) return;
-    setBusy(true);
-    try {
-      await taskApi.cancel(taskId);
-      await refreshTasks();
-    } catch (raw) {
-      reportFrom(raw);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const cancelTask = () =>
+    withBusy(async () => {
+      if (!taskId) return;
+      try {
+        await taskApi.cancel(taskId);
+        await refreshTasks();
+      } catch (raw) {
+        reportFrom(raw);
+      }
+    });
 
   /**
    * 失败原地重来：宿主按当时存下的意图重新排一条，不用玩家回去重挑一遍条目。
@@ -472,7 +468,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
    */
   /** 直接重放失败任务（后端按原 intent 重排）。 */
   const doRetry = async (id: string) => {
-    setBusy(true);
     try {
       const next = await taskApi.retry(id);
       setTaskId(next.id);
@@ -481,29 +476,31 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
       setTaskId(null);
       void refreshCatalog(false);
       reportFrom(raw);
-    } finally {
-      setBusy(false);
     }
   };
 
   /** 失败原地重试：先过助手门控（网盘助手错误码），就绪后自动 retry。 */
-  const retryTask = async () => {
-    if (!taskId || busy) return;
-    if (entry && task?.error && HELPER_ERROR_CODES.has(task.error.code ?? '')) {
-      try {
-        const requirement = await sources.helperRequirements({ entryId: entry.id });
-        if (requirement.needsInstall === true && requirement.requiresHelper === true) {
-          gatedTaskRef.current.add(taskId);
-          openHelperGate(requirement.requirements, () => void doRetry(taskId));
+  const retryTask = () =>
+    withBusy(async () => {
+      if (!taskId) return;
+      if (entry && task?.error && HELPER_ERROR_CODES.has(task.error.code ?? '')) {
+        try {
+          const requirement = await sources.helperRequirements({
+            entryId: entry.id,
+            includeFallbackCandidates: true,
+          });
+          if (requirement.needsInstall === true && requirement.requiresHelper === true) {
+            gatedTaskRef.current.add(taskId);
+            openHelperGate(requirement.requirements, () => void withBusy(() => doRetry(taskId)));
+            return;
+          }
+        } catch (raw) {
+          reportFrom(raw);
           return;
         }
-      } catch (raw) {
-        reportFrom(raw);
-        return;
       }
-    }
-    await doRetry(taskId);
-  };
+      await doRetry(taskId);
+    });
 
   // 任务运行中才因助手错误失败：自动弹门控，助手就绪后自动 retry（每任务只弹一次）。
   useEffect(() => {
@@ -512,12 +509,13 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     if (gatedTaskRef.current.has(task.id)) return;
     let alive = true;
     void sources
-      .helperRequirements({ entryId: entry.id })
+      .helperRequirements({ entryId: entry.id, includeFallbackCandidates: true })
       .then((requirement) => {
         if (!alive) return;
         if (requirement.needsInstall === true && requirement.requiresHelper === true) {
-          gatedTaskRef.current.add(task.id);
-          openHelperGate(requirement.requirements, () => void doRetry(task.id));
+          const id = task.id;
+          gatedTaskRef.current.add(id);
+          openHelperGate(requirement.requirements, () => void withBusy(() => doRetry(id)));
         }
       })
       .catch(() => {});

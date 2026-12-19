@@ -42,7 +42,7 @@ type DialogView =
   | { kind: 'failed'; error: UpdateError | null; resume: boolean }
   | { kind: 'blocked'; error: UpdateError | null };
 
-type RetryKind = 'download' | 'install' | 'rollback' | 'check';
+type RetryKind = 'download' | 'install' | 'rollback' | 'skip' | 'check';
 
 export default function UpdateDialog({ onClose }: Props) {
   const { runtime, check, installing } = useUpdateStore();
@@ -133,6 +133,7 @@ export default function UpdateDialog({ onClose }: Props) {
   const skip = async () => {
     if (!candidate) return;
     setBusy(true);
+    setRetryKind('skip');
     try {
       await skipUpdate(candidate);
       onClose();
@@ -145,10 +146,14 @@ export default function UpdateDialog({ onClose }: Props) {
   const retry = () => {
     if (view.kind === 'failed' && view.resume) {
       void startDownload();
+    } else if (retryKind === 'download') {
+      void startDownload();
     } else if (retryKind === 'install') {
       void install();
     } else if (retryKind === 'rollback') {
       void rollback();
+    } else if (retryKind === 'skip' && candidate) {
+      void skip();
     } else {
       void runCheck();
     }
@@ -289,10 +294,8 @@ export default function UpdateDialog({ onClose }: Props) {
     <Modal variant="ask" className="update" label={copy.update.title} onClose={onClose}>
       <p className="update-title">{copy.update.title}</p>
       {body()}
-      {/* 跳过 / 回滚在 available、current、checking 视图里就地失败时，
-          这几个视图的 body 不含错误面，补同一套错误行，避免点击后无反馈。 */}
-      {actionError &&
-        (view.kind === 'available' || view.kind === 'current' || view.kind === 'checking') && (
+      {/* 下载 / 校验中点了取消、面板被宿主的实时阶段盖住时，就地补一行错误，别让失败静默。 */}
+      {actionError && view.kind !== 'failed' && view.kind !== 'blocked' && (
           <>
             <p className="update-line bad">{headline(actionError)}</p>
             <details className="detail update-detail">

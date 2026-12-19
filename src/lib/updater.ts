@@ -168,7 +168,7 @@ export async function refreshUpdateState(): Promise<UpdateState | null> {
   const startedAt = Date.now();
   try {
     const state = await invoke<UpdateState>('launcher_update_state');
-    if (lastEventAt > startedAt) return snapshot.runtime;
+    if (lastEventAt >= startedAt) return snapshot.runtime;
     setSnapshot({ runtime: state });
     return state;
   } catch {

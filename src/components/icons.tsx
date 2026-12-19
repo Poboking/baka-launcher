@@ -176,6 +176,77 @@ export function IconChevron(props: Props) {
   );
 }
 
+/** 云朵：网盘与登录型来源。 */
+export function IconCloud(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M7.4 18.5h9.3a4 4 0 0 0 .7-7.95A5.6 5.6 0 0 0 6.7 10.2a4.2 4.2 0 0 0 .7 8.3Z" />
+    </Svg>
+  );
+}
+
+/** 钥匙：需要登录的网盘。 */
+export function IconKey(props: Props) {
+  return (
+    <Svg {...props}>
+      <circle cx="7.5" cy="15.5" r="3.4" />
+      <path d="m10 13 8.3-8.3" />
+      <path d="m15 8 2.2 2.2M12.5 10.5l1.8 1.8" />
+    </Svg>
+  );
+}
+
+/** 链接：免登录直链/蓝奏解析。 */
+export function IconLink(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M10.2 13.8a4 4 0 0 0 5.7 0l2.5-2.5a4 4 0 0 0-5.7-5.7l-1.4 1.4" />
+      <path d="M13.8 10.2a4 4 0 0 0-5.7 0l-2.5 2.5a4 4 0 0 0 5.7 5.7l1.4-1.4" />
+    </Svg>
+  );
+}
+
+/** 下载：箭头落向底轨。 */
+export function IconDownload(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 4v10.5" />
+      <path d="m8.2 10.8 3.8 3.8 3.8-3.8" />
+      <path d="M5 19.5h14" />
+    </Svg>
+  );
+}
+
+/** 提醒：三角形感叹号，用于版本过旧与失败提示。 */
+export function IconAlert(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M12 4.2 3.6 19h16.8L12 4.2Z" />
+      <path d="M12 9.6v4.6" />
+      <circle cx="12" cy="16.5" r="0.9" fill="currentColor" stroke="none" />
+    </Svg>
+  );
+}
+
+/** 刷新：单圈回转箭头。 */
+export function IconRefresh(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />
+      <path d="M19.5 4.8v4h-4" />
+    </Svg>
+  );
+}
+
+/** 关闭/取消：叉。 */
+export function IconClose(props: Props) {
+  return (
+    <Svg {...props}>
+      <path d="m6.5 6.5 11 11M17.5 6.5l-11 11" />
+    </Svg>
+  );
+}
+
 /* --------------------------- 项目与联系 --------------------------- */
 
 /**

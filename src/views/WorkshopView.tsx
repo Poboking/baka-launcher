@@ -359,6 +359,9 @@ export default function WorkshopView({
   const [packages, setPackages] = useState<WorkshopPackage[] | null>(
     paint.packages.get(paint.activeId) ?? null,
   );
+  /** `packages` 这一份列表属于哪个源：切源时必须换掉，不能把旧源的包挂在新源下面。 */
+  const packagesSourceRef = useRef<string>(paint.activeId);
+  const installedSeq = useRef(0);
   const [query, setQuery] = useState('');
   const [instanceId, setInstanceId] = useState('');
   const [installed, setInstalled] = useState<InstalledContent[]>([]);
@@ -431,6 +434,7 @@ export default function WorkshopView({
         await shopApi.sync(sourceId);
         const fresh = await shopApi.search(sourceId, '');
         rememberPackages(sourceId, fresh);
+        packagesSourceRef.current = sourceId;
         setPackages(fresh);
         await loadSources();
       } catch (raw) {
@@ -466,20 +470,33 @@ export default function WorkshopView({
     }
   }, [instances, instanceId]);
 
+  const activeSourceId = active?.id ?? '';
   const reloadInstalled = useCallback(async () => {
+    const seq = ++installedSeq.current;
     if (!instanceId) {
       setInstalled([]);
       setUpdates([]);
       return;
     }
     try {
-      setInstalled(await contentApi.list(instanceId));
-      if (active) setUpdates(await shopApi.updates(instanceId, active.id));
-      else setUpdates([]);
+      const list = await contentApi.list(instanceId);
+      if (seq !== installedSeq.current) return;
+      setInstalled(list);
+      if (!activeSourceId) {
+        if (seq === installedSeq.current) setUpdates([]);
+        return;
+      }
+      const nextUpdates = await shopApi.updates(instanceId, activeSourceId);
+      if (seq !== installedSeq.current) return;
+      setUpdates(nextUpdates);
     } catch (raw) {
+      if (seq !== installedSeq.current) return;
+      // 实例/源切换后旧结论不能继续挂在新的目标上。
+      setInstalled([]);
+      setUpdates([]);
       reportFrom(raw);
     }
-  }, [instanceId, active]);
+  }, [instanceId, activeSourceId]);
 
   useEffect(() => {
     void reloadInstalled();
@@ -502,11 +519,14 @@ export default function WorkshopView({
         // 已经被更新的一次覆盖：这条结果属于上一个关键词，落到屏幕上就是错的结果。
         if (seq !== searchSeq.current) return;
         rememberPackages(sourceId, found);
+        packagesSourceRef.current = sourceId;
         setPackages(found);
       } catch (raw) {
         if (seq === searchSeq.current) reportFrom(raw);
       } finally {
-        setBusy((current) => (current === 'search' ? null : current));
+        if (seq === searchSeq.current) {
+          setBusy((current) => (current === 'search' ? null : current));
+        }
       }
     },
     [],
@@ -523,29 +543,40 @@ export default function WorkshopView({
   useEffect(() => {
     if (!active) {
       lastSource.current = '';
+      packagesSourceRef.current = '';
       setPackages(null);
+      setBusy((current) => (current === 'search' ? null : current));
       return;
     }
     const delay = lastSource.current === active.id ? SEARCH_DEBOUNCE_MS : 0;
     lastSource.current = active.id;
-    // 切回一个看过的源：先画上次的结果，再等这次查询覆盖它。
-    setPackages((current) => current ?? paint.packages.get(active.id) ?? null);
+    // 切源先把列表换成新源的缓存/空态；不能沿用上一个源的包，否则搜索失败时会一直挂错源。
+    if (packagesSourceRef.current !== active.id) {
+      packagesSourceRef.current = active.id;
+      setPackages(paint.packages.get(active.id) ?? null);
+    }
     window.clearTimeout(searchTimer.current);
     searchTimer.current = window.setTimeout(
       () => void runSearch(active.id, query),
       delay,
     );
-    return () => window.clearTimeout(searchTimer.current);
+    return () => {
+      window.clearTimeout(searchTimer.current);
+      // 防抖窗口或卸载时立刻作废在途查询：旧关键词的回包不能盖住当前界面。
+      searchSeq.current += 1;
+    };
   }, [active, query, runSearch]);
 
   const sync = async () => {
-    if (!active) return;
+    if (!active || busy !== null) return;
     setBusy('sync');
     try {
       const index = await shopApi.sync(active.id);
+      rememberPackages(active.id, index.packages);
+      packagesSourceRef.current = active.id;
       setPackages(index.packages);
-      setSources((list) =>
-        list.map((source) =>
+      setSources((list) => {
+        const next = list.map((source) =>
           source.id === active.id
             ? {
                 ...source,
@@ -554,13 +585,15 @@ export default function WorkshopView({
                 lastSyncAt: new Date().toISOString(),
               }
             : source,
-        ),
-      );
+        );
+        remember('sources', next);
+        return next;
+      });
       await reloadInstalled();
     } catch (raw) {
       reportFrom(raw);
     } finally {
-      setBusy(null);
+      setBusy((current) => (current === 'sync' ? null : current));
     }
   };
 
@@ -590,7 +623,7 @@ export default function WorkshopView({
   }, [recheckNonce]);
 
   const removeSource = async () => {
-    if (!active) return;
+    if (!active || busy !== null) return;
     if (
       !(await ask.confirm(f(copy.workshop.removeSourceConfirm, { name: active.name }), {
         danger: true,
@@ -598,13 +631,18 @@ export default function WorkshopView({
     )
       return;
     try {
-      await shopApi.removeSource(active.id);
+      const removingId = active.id;
+      await shopApi.removeSource(removingId);
       const list = await shopApi.sources();
+      paint.packages.delete(removingId);
+      packagesSourceRef.current = '';
+      searchSeq.current += 1;
       setSources(list);
       remember('sources', list);
       setActiveId(list[0]?.id ?? '');
       remember('activeId', list[0]?.id ?? '');
       setPackages(null);
+      setUpdates([]);
     } catch (raw) {
       reportFrom(raw);
     }
@@ -615,6 +653,7 @@ export default function WorkshopView({
       reportError({ message: copy.workshop.noInstance });
       return;
     }
+    if (!active || targetLive || busy !== null) return;
     setBusy('install');
     try {
       await shopApi.install(instanceId, active.id, [item.id]);
@@ -637,7 +676,7 @@ export default function WorkshopView({
   );
 
   const updateAll = async () => {
-    if (!active || !instanceId || updatableIds.length === 0) return;
+    if (!active || !instanceId || updatableIds.length === 0 || targetLive || busy !== null) return;
     setBusy('install');
     try {
       await shopApi.install(instanceId, active.id, updatableIds);
@@ -651,7 +690,7 @@ export default function WorkshopView({
   };
 
   const uninstall = async (item: WorkshopPackage) => {
-    if (!instanceId) return;
+    if (!instanceId || targetLive || busy !== null) return;
     // 卸载会还原它覆盖过的文件：和详情页的卸载同一个门槛，别让工坊这条捷径绕过确认。
     if (
       !(await ask.confirm(f(copy.workshop.uninstallConfirm, { name: item.name || item.id }), {
@@ -734,7 +773,11 @@ export default function WorkshopView({
             </button>
           )}
           {active && (
-            <button className="button ghost tiny" onClick={() => void removeSource()}>
+            <button
+              className="button ghost tiny"
+              onClick={() => void removeSource()}
+              disabled={busy !== null}
+            >
               {copy.workshop.removeSource}
             </button>
           )}

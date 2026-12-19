@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
 use super::paths::LauncherLayout;
@@ -48,6 +48,9 @@ pub struct KoujouLinkDto {
     /// 旧种子/旧缓存缺字段时为 `None`，反馈侧跳过链接目标，不自行计算。
     #[serde(default)]
     pub link_id: Option<String>,
+    /// 多文件分享里要下载的那个文件/条目 id（目录导出可选写入；兼容 `file_id`）。
+    #[serde(default, alias = "file_id")]
+    pub file_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -65,8 +68,28 @@ pub struct KoujouResourceDto {
     pub platform: String,
     #[serde(default)]
     pub source_url: String,
+    /// 新版目录的摘要字段。旧目录/旧缓存只有 `note`，在 `validate_catalog` 中单向归一到这里；
+    /// 序列化时不再输出已弃用的 `note`。
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub summary: String,
+    #[serde(default, rename = "note", skip_serializing, deserialize_with = "null_as_empty")]
+    pub legacy_note: String,
     #[serde(default)]
-    pub note: String,
+    pub characters: Vec<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub updated_at: String,
+    #[serde(default)]
+    pub game_type: String,
+    #[serde(default)]
+    pub game_version: String,
+    #[serde(default)]
+    pub unpack_password: Option<String>,
     #[serde(default)]
     pub links: Vec<KoujouLinkDto>,
 }
@@ -182,6 +205,21 @@ fn valid_snapshot_path(path: &str) -> bool {
     })
 }
 
+fn null_as_empty<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn normalize_string_list(list: &mut Vec<String>) {
+    let mut seen = HashSet::new();
+    list.retain_mut(|item| {
+        *item = item.trim().to_string();
+        !item.is_empty() && seen.insert(item.clone())
+    });
+}
+
 /// 校验并裁剪远端/缓存数据：坏条目跳过，不让一条脏数据把整张目录打成错误。
 fn validate_catalog(data: KoujouCatalogData) -> LauncherResult<KoujouCatalogData> {
     if data.schema_version != SCHEMA_VERSION {
@@ -215,15 +253,47 @@ fn validate_catalog(data: KoujouCatalogData) -> LauncherResult<KoujouCatalogData
         } else {
             resource.source_url = resource.source_url.trim().to_string();
         }
-        resource.note = resource.note.trim().to_string();
+        resource.summary = resource.summary.trim().to_string();
+        let legacy_note = std::mem::take(&mut resource.legacy_note);
+        if resource.summary.is_empty() {
+            resource.summary = legacy_note.trim().to_string();
+        }
+        resource.character = resource.character.trim().to_string();
+        resource.author = resource.author.trim().to_string();
+        resource.version = resource.version.trim().to_string();
+        resource.status = resource.status.trim().to_string();
+        resource.updated_at = resource.updated_at.trim().to_string();
+        resource.game_type = resource.game_type.trim().to_string();
+        resource.game_version = resource.game_version.trim().to_string();
+        resource.unpack_password = resource
+            .unpack_password
+            .take()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty());
+        normalize_string_list(&mut resource.characters);
+        if resource.character.is_empty() && !resource.characters.is_empty() {
+            resource.character = resource.characters.join("、");
+        }
+        if resource.characters.is_empty() && !resource.character.is_empty() {
+            resource.characters = resource
+                .character
+                .split(['、', ',', '，', '/'])
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect();
+        }
+        normalize_string_list(&mut resource.tags);
         resource.links.retain_mut(|link| {
             link.url = link.url.trim().to_string();
             if !is_http_url(&link.url) {
                 return false;
             }
-            if link.provider.trim().is_empty() {
+            link.provider = link.provider.trim().to_string();
+            if link.provider.is_empty() {
                 link.provider = "外部链接".to_string();
             }
+            link.kind = link.kind.trim().to_ascii_lowercase();
             link.codes.retain(|code| !code.trim().is_empty());
             true
         });
@@ -483,7 +553,16 @@ mod tests {
                 author: "tester".to_string(),
                 platform: "百度贴吧".to_string(),
                 source_url: "https://tieba.baidu.com/p/1".to_string(),
-                note: "说明".to_string(),
+                summary: "说明".to_string(),
+                legacy_note: String::new(),
+                characters: vec!["琪露诺".to_string()],
+                tags: vec!["日常".to_string()],
+                status: "发布".to_string(),
+                version: String::new(),
+                updated_at: "2026-12-18".to_string(),
+                game_type: String::new(),
+                game_version: String::new(),
+                unpack_password: None,
                 links: vec![KoujouLinkDto {
                     provider: "百度网盘".to_string(),
                     kind: "baidu_pan".to_string(),
@@ -491,6 +570,7 @@ mod tests {
                     codes: vec!["abcd".to_string()],
                     floor: Some(2),
                     link_id: None,
+                    file_id: None,
                 }],
             }],
         }
@@ -508,6 +588,57 @@ mod tests {
         with_bad_link.resources[0].links[0].url = "javascript:alert(1)".to_string();
         let err = validate_catalog(with_bad_link).unwrap_err();
         assert_eq!(err.code, "LAUNCHER_INTERNAL");
+    }
+
+    // 风险：线上目录同时带 `note`（旧，已空）和 `summary`（新），旧缓存只有 `note`；
+    // 两者并存不能触发 serde 重名错误，旧缓存要继续能读，输出只暴露 `summary`。
+    #[test]
+    fn summary_replaces_legacy_note_and_old_cache_still_loads() {
+        let base = serde_json::json!({
+            "schemaVersion": 1,
+            "generatedAt": "2026-12-19T01:46:40+08:00",
+            "resources": [{
+                "id": "kojo:1",
+                "name": "测试口上",
+                "note": "旧摘要",
+                "summary": "新摘要",
+                "tags": ["日常", " 日常 ", ""],
+                "status": "发布",
+                "version": "v2",
+                "updatedAt": "2026-12-18",
+                "links": [{
+                    "provider": "蓝奏云",
+                    "kind": "LANZOU",
+                    "url": "https://example.lanzou.com/a",
+                    "codes": ["abcd"]
+                }]
+            }]
+        });
+        let parsed: KoujouCatalogData =
+            serde_json::from_value(base.clone()).expect("summary 与 note 可共存");
+        let clean = validate_catalog(parsed).unwrap();
+        let resource = &clean.resources[0];
+        assert_eq!(resource.summary, "新摘要");
+        assert_eq!(resource.tags, vec!["日常".to_string()]);
+        assert_eq!(resource.status, "发布");
+        assert_eq!(resource.version, "v2");
+        assert_eq!(resource.updated_at, "2026-12-18");
+        assert_eq!(resource.links[0].kind, "lanzou");
+        let serialized = serde_json::to_string(&clean).unwrap();
+        assert!(serialized.contains("\"summary\":\"新摘要\""));
+        assert!(!serialized.contains("\"note\""));
+
+        let mut old = base;
+        old["resources"][0]["note"] = serde_json::json!("旧摘要");
+        old["resources"][0]["summary"] = serde_json::json!(null);
+        let parsed: KoujouCatalogData =
+            serde_json::from_value(old).expect("旧缓存没有 summary 也能读");
+        let clean = validate_catalog(parsed).unwrap();
+        assert_eq!(clean.resources[0].summary, "旧摘要");
+
+        let bundled = bundled_catalog().unwrap();
+        assert!(!bundled.resources.is_empty());
+        assert!(bundled.resources.iter().any(|r| !r.summary.is_empty()));
     }
 
     // 风险：损坏/旧 schema 的缓存文件让口上目录整页读取失败；必须静默回退到内置种子。
