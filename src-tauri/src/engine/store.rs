@@ -437,8 +437,8 @@ pub fn reconcile_registry(layout: &LauncherLayout) -> LauncherResult<usize> {
     let mut present: Vec<String> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(layout.instances_dir()) {
         for entry in entries.flatten() {
-            let path = entry.path();
-            if !path.is_dir() {
+            // DirEntry 的文件类型来自目录枚举本身；`path().is_dir()` 会逐条再 stat。
+            if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
                 continue;
             }
             present.push(entry.file_name().to_string_lossy().to_string());
@@ -447,8 +447,9 @@ pub fn reconcile_registry(layout: &LauncherLayout) -> LauncherResult<usize> {
     let mut registry = load_registry(layout)?;
     let mut adopted = 0usize;
     let before = registry.instances.len();
+    let present_ids: std::collections::HashSet<&str> = present.iter().map(String::as_str).collect();
     registry.instances.retain(|entry| {
-        let alive = present.iter().any(|id| id == &entry.id);
+        let alive = present_ids.contains(entry.id.as_str());
         if !alive {
             eprintln!("[launcher] 实例目录已不在，摘掉索引条目：{}", entry.id);
         }
@@ -483,8 +484,12 @@ pub fn reconcile_registry(layout: &LauncherLayout) -> LauncherResult<usize> {
 
 pub fn load_all_instances(layout: &LauncherLayout) -> LauncherResult<Vec<StoredInstance>> {
     let registry = load_registry(layout)?;
-    let mut seen: Vec<String> = Vec::new();
-    let mut out = Vec::new();
+    let seen: std::collections::HashSet<&str> = registry
+        .instances
+        .iter()
+        .map(|entry| entry.id.as_str())
+        .collect();
+    let mut out = Vec::with_capacity(registry.instances.len());
     for entry in &registry.instances {
         let instance = load_instance(layout, &entry.id).map_err(|err| {
             let detail = match err.detail {
@@ -498,18 +503,17 @@ pub fn load_all_instances(layout: &LauncherLayout) -> LauncherResult<Vec<StoredI
                 retryable: err.retryable,
             }
         })?;
-        seen.push(entry.id.clone());
         out.push(instance);
     }
     // 目录里存在但注册表没记的实例：**不静默收养**（那是"删除失败后复活"的来源），
     // 但也不删——只在启动器日志里出声，由用户决定。
     if let Ok(entries) = std::fs::read_dir(layout.instances_dir()) {
         for entry in entries.flatten() {
-            if !entry.path().is_dir() {
+            if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
                 continue;
             }
             let id = entry.file_name().to_string_lossy().to_string();
-            if !seen.contains(&id) {
+            if !seen.contains(id.as_str()) {
                 eprintln!("[launcher] 发现未登记的实例目录：{id}（未收养）");
             }
         }
