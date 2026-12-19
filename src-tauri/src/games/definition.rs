@@ -131,6 +131,7 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("emuera", include_str!("emuera.json")),
     ("erauma", include_str!("erauma.json")),
     ("eraazurlane", include_str!("eraazurlane.json")),
+    ("eramaoured", include_str!("eramaoured.json")),
     ("mistera", include_str!("mistera.json")),
 ];
 

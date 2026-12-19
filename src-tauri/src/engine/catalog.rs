@@ -202,7 +202,8 @@ const EN_WIKI_BUILDS: &[(&str, &str)] = &[
 /// v12 = 追加 Era Games Wiki 英文构建（11 个中文目录缺的游戏）+ 七个 GitHub 整合仓。
 /// v13 = 追加 Rorona 三版本、EraAzurLane、MistERA、eraKanColle 社群改版、erablue_resort
 ///       中文版；通用 Emuera 条目改归 `emuera`，只有 eraTW 显示口上资源。
-const CATALOG_REVISION: u32 = 13;
+/// v14 = 重新上架魔王 Redux（改挂 v1.5.0 Win64 完整整合包并接入原生启动）。
+const CATALOG_REVISION: u32 = 14;
 /// 远端快照信封版本（与缓存信封 `CACHE_SCHEMA_VERSION`、清单内容 `CATALOG_REVISION` 正交）。
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 const REMOTE_SOURCES: [&str; 2] = [
@@ -963,6 +964,10 @@ fn parse_gitgud(body: &str) -> Result<Vec<CatalogEntryDto>, String> {
             entries.append(&mut rorona_entries(project));
             continue;
         }
+        // 源码仓只有文档，可玩整合包在 Release；由 curated_entries 挂载。
+        if project.path == "era-games-zh/original/era-maou-redux" {
+            continue;
+        }
         if let Some(entry) = project.into_entry("中文 era 宇宙") {
             entries.push(entry);
         }
@@ -1295,20 +1300,6 @@ async fn get_text(client: &reqwest::Client, url: &str) -> Option<String> {
         .await
         .ok()?;
     String::from_utf8(bytes).ok()
-}
-
-/* ------------------------------ 实测不可玩 ------------------------------ */
-
-/// 2026-12-14 全清单逐包下载实测后剔除的条目：装了也开不起来，比不给还糟。
-///
-/// - `gg-era-maou-redux`：Electron 壳，仓库里没有任何 ERB/CSV —— 没有引擎可以救。
-/// - 另外四条曾因自带 .NET 自编译启动器被剔除，现在由 `engine::runtime_pack`
-///   注入通用 Emuera 兜底（`eraidle` / `erar2r` / `era-dac` 已实测能进标题页），
-///   所以重新上架。
-const UNPLAYABLE_IDS: &[&str] = &["gg-era-maou-redux"];
-
-fn drop_unplayable(entries: &mut Vec<CatalogEntryDto>) {
-    entries.retain(|entry| !UNPLAYABLE_IDS.contains(&entry.id.as_str()));
 }
 
 /// 从清单里取一条**可安装**的条目：命令面只认 `entryId`，地址与 SHA-1 都从这份
@@ -1926,7 +1917,6 @@ pub async fn scrape_upstream() -> LauncherResult<CatalogPageDto> {
     assign_game_ids(&mut unique);
     unique.splice(0..0, snake);
     apply_lang(&mut unique);
-    drop_unplayable(&mut unique);
 
     Ok(CatalogPageDto {
         source: SOURCE.to_string(),
@@ -2564,7 +2554,23 @@ pub(super) fn curated_entries() -> Vec<CatalogEntryDto> {
     erablue.game_id = Some("emuera".to_string());
     erablue.lang = Some(LangTag::ZhSome);
 
-    vec![azurlane, mistera, kancolle, erablue]
+    let mut maou = base("gg-era-maou-redux", "魔王 Redux");
+    maou.version = Some("v1.5.0".to_string());
+    maou.author = Some("Lizabove".to_string());
+    maou.description = "基于 EraElectron 的成人文字经营与调教游戏，含九层迷宫、魔城经营与多周目继承。"
+        .to_string();
+    maou.size = Some("333 MB".to_string());
+    maou.updated_at = Some("2026-12-16".to_string());
+    maou.download_url = Some(
+        "https://github.com/Lizabove/era-maou-rebuild-public-release/releases/download/v1.5.0/maou-redux-1.5.0-win-x64.zip"
+            .to_string(),
+    );
+    maou.file_name = Some("maou-redux-1.5.0-win-x64.zip".to_string());
+    maou.commit_url = Some("https://gitgud.io/era-games-zh/original/era-maou-redux".to_string());
+    maou.game_id = Some("eramaoured".to_string());
+    maou.lang = Some(LangTag::ZhFull);
+
+    vec![azurlane, mistera, kancolle, erablue, maou]
 }
 
 /* ------------------------------ 语言标签 ------------------------------ */
@@ -2824,21 +2830,6 @@ mod tests {
         let head = atom_head(feed).expect("第一条 entry 要能解出来");
         assert_eq!(head.sha, "9f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293");
         assert_eq!(head.day, "2026-11-17");
-    }
-
-    // 风险：实测不可玩的条目（没有 ERB 的 Electron 壳）又漏回清单里，玩家下完只得到
-    // 一片空白；反过来把「自带 .NET 壳、但能靠内置运行时救活」的条目误剔，则白丢内容。
-    #[test]
-    fn unplayable_entries_are_dropped_from_catalog() {
-        let mut entries = vec![
-            test_entry("gg-era-maou-redux"),
-            test_entry("eratohot"),
-            test_entry("gg-eraidle"),
-            test_entry("eratw-snake-full"),
-        ];
-        drop_unplayable(&mut entries);
-        let ids: Vec<&str> = entries.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, vec!["eratohot", "gg-eraidle", "eratw-snake-full"]);
     }
 
     fn test_entry(id: &str) -> CatalogEntryDto {
