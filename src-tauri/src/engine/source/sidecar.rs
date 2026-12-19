@@ -276,6 +276,11 @@ impl SidecarClient {
         &self.kinds
     }
 
+    /// 常驻伴随进程仍活着才可复用；已退出/超时被终止的实例必须丢弃重拉。
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
     /// 发一条业务请求并等最终响应；`event: progress` 会回调并重置超时。
     pub fn call(
         &mut self,

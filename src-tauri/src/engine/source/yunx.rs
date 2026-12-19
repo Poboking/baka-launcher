@@ -6,6 +6,7 @@
 //! 前端据此提示安装助手，而不是把玩家丢去浏览器手动下。
 
 use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,17 @@ pub fn unavailable_statuses() -> Vec<ProviderStatusDto> {
         .collect()
 }
 
+/// 常驻的网盘登录助手：启动器初始化时预热一次，之后所有状态/解析/登录复用同一进程，
+/// 不再每次点击下载都重新冷启动 JVM。进程随宿主退出由 Job Object 一并收掉。
+fn warm_slot() -> &'static Mutex<Option<SidecarClient>> {
+    static WARM: OnceLock<Mutex<Option<SidecarClient>>> = OnceLock::new();
+    WARM.get_or_init(|| Mutex::new(None))
+}
+
+fn warm_lock() -> MutexGuard<'static, Option<SidecarClient>> {
+    warm_slot().lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>> {
     let status = status_of(layout, YUNX_HELPER);
     if !status.available {
@@ -119,10 +131,67 @@ fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>
     Ok(Some(client))
 }
 
+/// 在常驻助手进程上执行一次操作；进程不存在/已退出时重新拉起，业务错误不误杀进程。
+fn with_warm_client<T>(
+    layout: &LauncherLayout,
+    op: impl FnOnce(&mut SidecarClient) -> LauncherResult<T>,
+) -> LauncherResult<Option<T>> {
+    let mut slot = warm_lock();
+    if slot.as_mut().is_some_and(|client| !client.is_alive()) {
+        *slot = None;
+    }
+    if slot.is_none() {
+        let Some(client) = spawn_helper(layout)? else {
+            return Ok(None);
+        };
+        *slot = Some(client);
+    }
+    let Some(client) = slot.as_mut() else {
+        return Ok(None);
+    };
+    let outcome = op(client);
+    if !client.is_alive() {
+        // 超时/取消会 terminate 子进程；从槽里拿走并 drop，下一次调用重新冷启动。
+        *slot = None;
+    }
+    outcome.map(Some)
+}
+
+/// 启动器进入就绪后调用：后台预热已安装的网盘登录助手（只完成 hello 握手，不联网、不阻塞启动）。
+pub fn prewarm(layout: &LauncherLayout) {
+    if !status_of(layout, YUNX_HELPER).available {
+        return;
+    }
+    let layout = layout.clone();
+    let _ = std::thread::Builder::new()
+        .name("yunx-prewarm".to_string())
+        .spawn(move || {
+            let result = with_warm_client(&layout, |_| Ok(()));
+            if let Err(err) = result {
+                crate::blog!(
+                    "[source] 网盘登录助手预热失败：{} {}",
+                    err.code,
+                    err.message
+                );
+            }
+        });
+}
+
+/// 尽力关闭常驻助手（测试/退出用）；宿主退出时 Job Object 也会兜底收尸。
+#[allow(dead_code)]
+pub fn shutdown_warm() {
+    *warm_lock() = None;
+}
+
 pub fn statuses(layout: &LauncherLayout) -> LauncherResult<Vec<ProviderStatusDto>> {
     // 助手缺失/版本不符只代表「网盘不可用」，不能把整个设置页状态命令打挂。
-    let helper = match spawn_helper(layout) {
-        Ok(client) => client,
+    let helper = match with_warm_client(layout, |client| {
+        let response = client.call("status", json!({}), None, None, Some(STATUS_TIMEOUT))?;
+        cleanup_session(client);
+        Ok(response)
+    }) {
+        Ok(Some(response)) => response,
+        Ok(None) => return Ok(unavailable_statuses()),
         Err(err)
             if matches!(
                 err.code.as_str(),
@@ -131,20 +200,9 @@ pub fn statuses(layout: &LauncherLayout) -> LauncherResult<Vec<ProviderStatusDto
         {
             return Ok(unavailable_statuses());
         }
-        Err(err) => return Err(err),
+        Err(_) => return Ok(unavailable_statuses()),
     };
-    let Some(mut client) = helper else {
-        return Ok(unavailable_statuses());
-    };
-    let response = match client.call("status", json!({}), None, None, Some(STATUS_TIMEOUT)) {
-        Ok(response) => response,
-        Err(_) => {
-            cleanup_session(&mut client);
-            return Ok(unavailable_statuses());
-        }
-    };
-    cleanup_session(&mut client);
-    Ok(collect_statuses(&response))
+    Ok(collect_statuses(&helper))
 }
 
 /// 触发指定网盘的登录流程（助手内嵌登录窗/二维码）；等待登录完成并返回最新状态。
@@ -155,28 +213,27 @@ pub fn connect(layout: &LauncherLayout, provider: &str) -> LauncherResult<Vec<Pr
                 .detail(format!("provider={provider}")),
         );
     }
-    let Some(mut client) = spawn_helper(layout)? else {
+    let connected = with_warm_client(layout, |client| {
+        client.call(
+            "connect",
+            json!({ "provider": provider }),
+            None,
+            None,
+            Some(CONNECT_TIMEOUT),
+        )?;
+        // status 失败不能伪造 connected：否则玩家看到"已连接"，点下载却解析失败。
+        let response = client.call("status", json!({}), None, None, Some(STATUS_TIMEOUT))?;
+        cleanup_session(client);
+        Ok(response)
+    })?;
+    let Some(response) = connected else {
         return Err(LauncherErrorDto::new(
             ErrorCode::NetdiskSidecarUnavailable,
             "网盘登录组件不可用",
         )
         .detail("需要先安装云析助手"));
     };
-    let connected = client.call(
-        "connect",
-        json!({ "provider": provider }),
-        None,
-        None,
-        Some(CONNECT_TIMEOUT),
-    );
-    if let Err(err) = connected {
-        cleanup_session(&mut client);
-        return Err(err);
-    }
-    // status 失败不能伪造 connected：否则玩家看到"已连接"，点下载却解析失败。
-    let response = client.call("status", json!({}), None, None, Some(STATUS_TIMEOUT));
-    cleanup_session(&mut client);
-    Ok(collect_statuses(&response?))
+    Ok(collect_statuses(&response))
 }
 
 fn parse_headers(value: Option<&Value>) -> LauncherResult<Vec<(String, String)>> {
@@ -229,6 +286,40 @@ fn parse_entries(response: &Value) -> LauncherResult<Vec<RemoteEntry>> {
         })
 }
 
+fn is_archive_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    const ARCHIVE_SUFFIXES: &[&str] = &[
+        ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".001",
+    ];
+    ARCHIVE_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
+}
+
+/// 网盘分享常把资源放在多层文件夹里，文件夹中可能还混着说明/校验文件或同款多个版本：
+/// 唯一压缩包优先；多个压缩包取体积最大的一个；其它情况仍按「必须唯一文件」报错，不瞎猜。
+fn choose_yunx_entry(entries: &[RemoteEntry]) -> LauncherResult<RemoteEntry> {
+    let files: Vec<&RemoteEntry> = entries.iter().filter(|entry| !entry.is_dir).collect();
+    if files.len() <= 1 {
+        return choose_entry(entries, None);
+    }
+    let archives: Vec<&RemoteEntry> = files
+        .iter()
+        .copied()
+        .filter(|entry| is_archive_name(&entry.name))
+        .collect();
+    match archives.as_slice() {
+        [one] => Ok((*one).clone()),
+        many if many.len() > 1 => {
+            let picked = many
+                .iter()
+                .copied()
+                .max_by_key(|entry| (entry.size.unwrap_or(0), entry.name.clone()))
+                .expect("非空压缩包列表");
+            Ok(picked.clone())
+        }
+        _ => choose_entry(entries, None),
+    }
+}
+
 /// Resolve 模式：让伴随进程出直链 + 请求头，下载仍走 `engine/download.rs`。
 pub fn resolve_direct(
     layout: &LauncherLayout,
@@ -248,66 +339,69 @@ pub fn resolve_direct(
                 .detail(format!("provider={}", source.provider)),
         );
     }
-    let Some(mut client) = spawn_helper(layout)? else {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::NetdiskSidecarUnavailable,
-            "网盘登录组件不可用",
-        )
-        .detail("需要先安装云析助手"));
-    };
+    let result = with_warm_client(layout, |client| {
+        let outcome = (|| -> LauncherResult<ResolvedLink> {
+            let entry_id = if let Some(id) = source.file_id.as_deref() {
+                id.to_string()
+            } else {
+                let resolved = client.call(
+                    "resolve",
+                    json!({
+                        "provider": source.provider,
+                        "shareUrl": source.url,
+                        "passcode": source.passcode,
+                    }),
+                    Some(cancel),
+                    None,
+                    Some(RESOLVE_TIMEOUT),
+                )?;
+                let entries = parse_entries(&resolved)?;
+                choose_yunx_entry(&entries)?.entry_id
+            };
 
-    let result = (|| -> LauncherResult<ResolvedLink> {
-        let entry_id = if let Some(id) = source.file_id.as_deref() {
-            id.to_string()
-        } else {
-            let resolved = client.call(
-                "resolve",
+            let direct = client.call(
+                "direct",
                 json!({
                     "provider": source.provider,
+                    "entryId": entry_id,
                     "shareUrl": source.url,
-                    "passcode": source.passcode,
                 }),
                 Some(cancel),
                 None,
-                Some(RESOLVE_TIMEOUT),
+                Some(DIRECT_TIMEOUT),
             )?;
-            let entries = parse_entries(&resolved)?;
-            choose_entry(&entries, None)?.entry_id
-        };
 
-        let direct = client.call(
-            "direct",
-            json!({
-                "provider": source.provider,
-                "entryId": entry_id,
-                "shareUrl": source.url,
-            }),
-            Some(cancel),
-            None,
-            Some(DIRECT_TIMEOUT),
-        )?;
-
-        let url = direct
-            .get("url")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|text| text.starts_with("https://") || text.starts_with("http://"))
-            .ok_or_else(|| {
-                LauncherErrorDto::new(ErrorCode::NetdiskParseFailed, "网盘链接解析失败")
-                    .detail("direct 响应缺少合法的 url")
-            })?
-            .to_string();
-        let headers = parse_headers(direct.get("headers"))?;
-        let expires_at_ms = direct.get("expiresAtMs").and_then(Value::as_u64);
-        Ok(ResolvedLink {
-            url,
-            headers,
-            expires_at_ms,
-        })
-    })();
-    // resolve/direct 失败、响应非法、取消都会走这里：直链带有临时凭据，不能留在助手缓存里。
-    cleanup_session(&mut client);
-    result
+            let url = direct
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|text| text.starts_with("https://") || text.starts_with("http://"))
+                .ok_or_else(|| {
+                    LauncherErrorDto::new(ErrorCode::NetdiskParseFailed, "网盘链接解析失败")
+                        .detail("direct 响应缺少合法的 url")
+                })?
+                .to_string();
+            let headers = parse_headers(direct.get("headers"))?;
+            let expires_at_ms = direct.get("expiresAtMs").and_then(Value::as_u64);
+            Ok(ResolvedLink {
+                url,
+                headers,
+                expires_at_ms,
+            })
+        })();
+        // 直链带有临时凭据，不能留在助手缓存里；只清 cleanup 队列，不关闭常驻进程。
+        cleanup_session(client);
+        outcome
+    });
+    match result {
+        Ok(Some(link)) => Ok(link),
+        Ok(None) => Err(LauncherErrorDto::new(
+            ErrorCode::NetdiskSidecarUnavailable,
+            "网盘登录组件不可用",
+        )
+        .detail("需要先安装云析助手")),
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -355,5 +449,48 @@ mod tests {
             list.iter().find(|item| item.id == "aliyun").unwrap().status,
             "disconnected"
         );
+    }
+
+    fn remote(id: &str, name: &str, size: Option<u64>, is_dir: bool) -> RemoteEntry {
+        RemoteEntry {
+            entry_id: id.to_string(),
+            name: name.to_string(),
+            size,
+            is_dir,
+        }
+    }
+
+    // 风险：分享根是文件夹/夹着说明文件时直接报「没有可下载的文件」，口上资源整条失败。
+    #[test]
+    fn recursive_share_prefers_unique_archive() {
+        let entries = vec![
+            remote("/资源", "资源", None, true),
+            remote("readme", "使用说明.txt", Some(120), false),
+            remote("zip", "eraTW_口上.zip", Some(1024), false),
+        ];
+        let picked = choose_yunx_entry(&entries).unwrap();
+        assert_eq!(picked.entry_id, "zip");
+    }
+
+    // 风险：多个压缩包时不确定选择，导致每次安装落到不同版本/重复下载。
+    #[test]
+    fn multiple_archives_pick_largest_deterministically() {
+        let entries = vec![
+            remote("small", "patch.7z", Some(10), false),
+            remote("big", "full.7z", Some(999), false),
+            remote("mid", "old.zip", Some(500), false),
+        ];
+        let picked = choose_yunx_entry(&entries).unwrap();
+        assert_eq!(picked.entry_id, "big");
+    }
+
+    // 风险：多个非压缩包仍必须报错，不能把说明/素材当游戏包。
+    #[test]
+    fn multiple_non_archives_still_error() {
+        let entries = vec![
+            remote("a", "a.erb", Some(1), false),
+            remote("b", "b.erb", Some(2), false),
+        ];
+        assert!(choose_yunx_entry(&entries).is_err());
     }
 }

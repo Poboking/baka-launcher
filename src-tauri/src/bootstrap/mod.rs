@@ -68,6 +68,7 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     games::register_installed_drivers(&host.layout);
     // 前端资源热更：启动期解析生效版本；指针/目录/清单/签名任何异常都回落内嵌 dist。
     let active_assets = engine::assets::resolve_active(&host.layout.root());
+    let prewarm_layout = host.layout.clone();
     // 登记本次进程实际加载的版本：后台热更成功后，命令面据此判断「待重启生效」。
     host.set_boot_assets_version(active_assets.version.clone());
     if !app.manage(host) {
@@ -80,6 +81,8 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // 下一段就是 WebView2 原生初始化（窗口 build），实测独占墙钟大头。
     crate::perf::mark("bootstrap_done");
 
+    // 已安装的网盘登录助手随启动器后台预热，玩家第一次点下载时直接复用热进程。
+    engine::source::yunx::prewarm(&prewarm_layout);
     create_main_window(app, &webview_cache, &active_assets)?;
 
     // 窗口 `visible:false`：等前端握手再 show，避免"先看见一个空窗口"。
