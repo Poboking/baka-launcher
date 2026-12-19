@@ -6,17 +6,19 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use super::catalog::{CatalogEntryDto, CatalogPageDto, LangTag};
 use super::koujou::KoujouLinkDto;
 use super::paths::LauncherLayout;
 use super::EmitFn;
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::source::{SourceKind, SourceRef, SOURCE_SCHEMA_VERSION};
 use crate::engine::download::read_bounded_bytes;
 
 pub const SCHEMA_VERSION: u32 = 1;
@@ -296,7 +298,14 @@ fn parse_catalog_bytes(bytes: &[u8]) -> LauncherResult<EraGamesCatalogData> {
 }
 
 pub fn bundled_catalog() -> LauncherResult<EraGamesCatalogData> {
-    parse_catalog_bytes(BUNDLED_CATALOG.as_bytes())
+    static BUNDLED: OnceLock<Result<EraGamesCatalogData, String>> = OnceLock::new();
+    let parsed = BUNDLED.get_or_init(|| {
+        parse_catalog_bytes(BUNDLED_CATALOG.as_bytes())
+            .map_err(|err| format!("{}：{:?}", err.message, err.detail))
+    });
+    parsed
+        .clone()
+        .map_err(|detail| fail("内置网盘游戏目录无法解析").detail(detail))
 }
 
 fn cache_path(layout: &LauncherLayout) -> std::path::PathBuf {
@@ -314,6 +323,214 @@ fn read_cache(layout: &LauncherLayout) -> Option<CachedEraGames> {
         catalog,
         cached_at: file.cached_at,
     })
+}
+
+/// 本地可立即使用的目录：有效缓存优先，否则内置种子。不触发网络。
+pub fn local_catalog(layout: &LauncherLayout) -> Option<EraGamesCatalogData> {
+    read_cache(layout)
+        .map(|cached| cached.catalog)
+        .or_else(|| bundled_catalog().ok())
+}
+
+/// 网盘游戏目录条目在在线安装清单里的稳定 id（只用 ASCII 安全字符，可直接作暂存目录名）。
+pub fn catalog_entry_id(raw: &str) -> String {
+    let sanitized: String = raw
+        .trim()
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim_matches('-');
+    if trimmed.is_empty() {
+        "era-game-unknown".to_string()
+    } else if trimmed.starts_with("era-game") {
+        trimmed.to_string()
+    } else {
+        format!("era-game-{trimmed}")
+    }
+}
+
+fn map_lang(raw: &str) -> Option<LangTag> {
+    match raw.trim() {
+        "zhFull" => Some(LangTag::ZhFull),
+        "zhMost" => Some(LangTag::ZhMost),
+        "zhSome" => Some(LangTag::ZhSome),
+        "zh" => Some(LangTag::Zh),
+        "ja" => Some(LangTag::Ja),
+        "en" => Some(LangTag::En),
+        "ko" => Some(LangTag::Ko),
+        _ => None,
+    }
+}
+
+fn map_game_id(raw: &str) -> &'static str {
+    match raw.trim() {
+        "eratw" => "eratw",
+        "erauma" => "erauma",
+        "eraazurlane" => "eraazurlane",
+        _ => "emuera",
+    }
+}
+
+fn valid_token(raw: &str) -> bool {
+    let mut chars = raw.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && raw.len() <= 64
+        && raw
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.'))
+}
+
+fn netdisk_source_kind(kind: &str) -> Option<(&'static str, SourceKind)> {
+    match kind {
+        "http" => Some(("http", SourceKind::Http)),
+        "mega" => Some(("mega", SourceKind::Mega)),
+        "lanzou" => Some(("lanzou", SourceKind::Netdisk)),
+        "baidu" => Some(("baidu", SourceKind::Netdisk)),
+        "quark" => Some(("quark", SourceKind::Netdisk)),
+        "uc" => Some(("uc", SourceKind::Netdisk)),
+        "pan123" => Some(("pan123", SourceKind::Netdisk)),
+        "aliyun" => Some(("aliyun", SourceKind::Netdisk)),
+        _ => None,
+    }
+}
+
+fn catalog_source_from_link(index: usize, link: &KoujouLinkDto) -> Option<SourceRef> {
+    let kind = link.kind.trim().to_ascii_lowercase();
+    let (provider, source_kind) = netdisk_source_kind(kind.as_str())?;
+    if !link.url.starts_with("https://") && !link.url.starts_with("http://") {
+        return None;
+    }
+    let id = link
+        .link_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| valid_token(value))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("link-{index}"));
+    let passcode = link
+        .codes
+        .iter()
+        .map(|code| code.trim())
+        .find(|code| !code.is_empty() && code.len() <= 64 && !code.chars().any(char::is_control))
+        .map(str::to_string);
+    let file_id = link
+        .file_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty()
+                && value.len() <= 512
+                && !value.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        })
+        .map(str::to_string);
+    let label = if link.provider.trim().is_empty() {
+        None
+    } else {
+        Some(link.provider.trim().to_string())
+    };
+    Some(SourceRef {
+        schema_version: SOURCE_SCHEMA_VERSION,
+        id,
+        kind: source_kind,
+        provider: provider.to_string(),
+        url: link.url.trim().to_string(),
+        passcode,
+        file_id,
+        sha1: None,
+        into: None,
+        label,
+        size: None,
+    })
+}
+
+/// 把爬虫整理的网盘游戏转成在线安装清单条目；只保留本机有下载路径可走的来源。
+/// 只有外部网页链接的帖子没有自动安装路径，不塞进安装列表（避免死入口）。
+fn catalog_entry_from_game(game: &EraGameDto) -> Option<CatalogEntryDto> {
+    let mut sources = Vec::new();
+    let mut seen_ids = HashSet::new();
+    for (index, link) in game.links.iter().enumerate() {
+        let Some(source) = catalog_source_from_link(index, link) else {
+            continue;
+        };
+        if !seen_ids.insert(source.id.clone()) {
+            continue;
+        }
+        sources.push(source);
+    }
+    if sources.is_empty() {
+        return None;
+    }
+    let version = if !game.version.trim().is_empty() {
+        Some(game.version.trim().to_string())
+    } else if !game.status.trim().is_empty() {
+        Some(game.status.trim().to_string())
+    } else {
+        Some("社区版".to_string())
+    };
+    let description = if !game.summary.trim().is_empty() {
+        game.summary.trim().to_string()
+    } else {
+        game.description.trim().to_string()
+    };
+    Some(CatalogEntryDto {
+        id: catalog_entry_id(&game.id),
+        name: game.name.trim().to_string(),
+        version,
+        author: (!game.author.trim().is_empty()).then(|| game.author.trim().to_string()),
+        description,
+        file_name: None,
+        size: None,
+        updated_at: (!game.updated_at.trim().is_empty())
+            .then(|| game.updated_at.trim().to_string()),
+        download_url: None,
+        sha1: None,
+        commit_url: (!game.source_url.trim().is_empty())
+            .then(|| game.source_url.trim().to_string()),
+        parts: Vec::new(),
+        sources,
+        game_id: Some(map_game_id(&game.game_id).to_string()),
+        lang: map_lang(&game.lang),
+        dev: None,
+        flags: Vec::new(),
+        dead_reason: None,
+    })
+}
+
+/// 把网盘游戏条目并入在线安装清单（按 id 去重，不覆盖已有条目）。
+pub fn merge_into_catalog_page(layout: &LauncherLayout, page: &mut CatalogPageDto) {
+    let Some(catalog) = local_catalog(layout) else {
+        return;
+    };
+    let mut seen: HashSet<String> = page.entries.iter().map(|entry| entry.id.clone()).collect();
+    for game in &catalog.games {
+        let Some(entry) = catalog_entry_from_game(game) else {
+            continue;
+        };
+        if seen.insert(entry.id.clone()) {
+            page.entries.push(entry);
+        }
+    }
+}
+
+/// 供安装阶段读取网盘条目的解压密码（目录内）；未知条目返回 `None`。
+pub fn unpack_password_for_catalog_id(layout: &LauncherLayout, entry_id: &str) -> Option<String> {
+    let catalog = local_catalog(layout)?;
+    catalog
+        .games
+        .iter()
+        .find(|game| catalog_entry_id(&game.id) == entry_id)
+        .and_then(|game| game.unpack_password.clone())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 
@@ -514,6 +731,64 @@ mod tests {
         assert_eq!(clean.games[0].links.len(), 2);
         assert_eq!(clean.games[0].links[1].kind, "external");
         assert!(clean.games[0].links[1].codes.is_empty());
+    }
+
+    // 风险：网盘游戏并入在线安装清单时 id 带冒号、外部链接当下载源、或重复合并，
+    // 会让安装暂存目录非法、出现死入口或列表重复。
+    #[test]
+    fn bundled_games_merge_into_install_catalog_with_safe_ids_and_sources() {
+        let mut game = sample_game();
+        game.unpack_password = Some("fish".to_string());
+        let entry = catalog_entry_from_game(&game).expect("有百度来源的条目必须能并入");
+        assert_eq!(entry.id, "era-game-1-1");
+        assert!(entry.id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')));
+        assert_eq!(entry.game_id.as_deref(), Some("emuera"));
+        assert_eq!(entry.lang, Some(LangTag::Zh));
+        assert_eq!(entry.version.as_deref(), Some("v1"));
+        assert_eq!(entry.sources.len(), 1);
+        assert_eq!(entry.sources[0].provider, "baidu");
+        assert_eq!(entry.sources[0].passcode.as_deref(), Some("abcd"));
+        entry.sources[0].validate().expect("转换出的来源必须通过形状闸");
+
+        let mut external_only = game.clone();
+        external_only.links = vec![KoujouLinkDto {
+            provider: "139云盘".to_string(),
+            kind: "external".to_string(),
+            url: "https://yun.139.com/share/mock".to_string(),
+            codes: vec![],
+            floor: None,
+            link_id: None,
+            file_id: None,
+        }];
+        assert!(catalog_entry_from_game(&external_only).is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let layout = LauncherLayout::new(dir.path());
+        let mut page = CatalogPageDto {
+            source: "test".to_string(),
+            series: "zh".to_string(),
+            fetched_at: "2026-12-19T00:00:00Z".to_string(),
+            etag: None,
+            entries: Vec::new(),
+            warnings: Vec::new(),
+            revision: 15,
+        };
+        merge_into_catalog_page(&layout, &mut page);
+        assert!(page.entries.len() >= 40);
+        assert!(page.entries.iter().all(|item| !item.sources.is_empty()));
+        assert!(page.entries.iter().all(|item| item.sources.iter().all(|source| source.validate().is_ok())));
+        let merged_count = page.entries.len();
+        merge_into_catalog_page(&layout, &mut page);
+        assert_eq!(page.entries.len(), merged_count);
+        assert!(!page.entries.iter().any(|item| item.name == "反R安卓移植版"));
+
+        let mut cached = sample_catalog();
+        cached.games[0].unpack_password = Some("fish".to_string());
+        write_cache(&layout, &cached).unwrap();
+        assert_eq!(
+            unpack_password_for_catalog_id(&layout, "era-game-1-1").as_deref(),
+            Some("fish")
+        );
     }
 
     // 风险：损坏/旧 schema 的缓存让网盘游戏整页读取失败；必须回退到内置种子，且种子与线上同形。

@@ -65,6 +65,7 @@
     "helpersGroup": "下载助手",
     "helpersNote": "按需启用，互不影响。",
     "providers": {
+      "http": "直链",
       "lanzou": "蓝奏云",
       "quark": "夸克网盘",
       "uc": "UC 网盘",
@@ -442,6 +443,7 @@
     "zhFull": "已汉化",
     "zhMost": "大部分汉化",
     "zhSome": "少部分汉化",
+    "zh": "中文",
     "ja": "日语版",
     "en": "英语版",
     "ko": "韩语版"

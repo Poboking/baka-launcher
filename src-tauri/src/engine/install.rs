@@ -10,10 +10,6 @@ use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 
 #[cfg(test)]
 const ARCHIVE_NAME: &str = "package.zip";
-/// 游戏发行包比插件包大：eraTW 包内已有 5679 条目。仍设硬上限，避免解压炸弹。
-const MAX_GAME_ENTRIES: usize = 100_000;
-const MAX_GAME_DEPTH: usize = 64;
-const MAX_GAME_UNPACKED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 
 /// 下载/安装共用的 HTTP 客户端（rustls 进程内 provider 只安一次）。
 #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代；与 catalog 同源。
@@ -31,14 +27,9 @@ pub fn client() -> LauncherResult<reqwest::Client> {
         .map_err(|err| internal("创建 HTTP 客户端失败").detail(err.to_string()))
 }
 
-/// 把任意一个 zip 解到指定目录。多部件安装（代码 + 素材）每个部件各解一处。
+/// 解压游戏发行包（ZIP / 7z / RAR / tar / gz / bz2 / xz / zst，含嵌套包装与分卷）。
 ///
-/// 不复用 `archive_guard`：内容包契约明确拒绝目录条目，而游戏发行包普遍带
-/// `dir/` 条目。这里用 `zip::ZipArchive::enclosed_name` 做逃逸闸，再按契约表
-/// 收紧条目数、深度与解压字节；符号链接/设备条目一律跳过。
-///
-/// `cancel` 每 64 个条目查一次：eraTW 有 5679 条目，全量解压是秒级，取消若只在
-/// 解压前后各看一眼，玩家按下取消后要盯着"正在取消"等到整棵树落地。
+/// 具体格式嗅探与安全限额在 [`super::game_archive`]；这里保持安装层的旧入口。
 #[cfg(test)]
 pub fn extract_into(
     archive_path: &Path,
@@ -48,101 +39,36 @@ pub fn extract_into(
     extract_into_with_password(archive_path, target, None, cancel)
 }
 
-/// 同 [`extract_into`]，但允许给加密的 7z 提供解压密码（官方 EraUma 游戏包用公开密码 `era`）。
-///
-/// 格式按文件头识别（不信任扩展名：暂存文件一律叫 `part-N.zip`）。ZIP 与 7z 共用同一套
-/// 条目数、层级与解压字节上限；任何失败都清掉目标目录，不留下半棵树。
+/// 同 [`extract_into`]，但允许给加密包提供解压密码（官方 EraUma 游戏包用公开密码 `era`）。
 pub fn extract_into_with_password(
     archive_path: &Path,
     target: &Path,
     password: Option<&str>,
     cancel: Option<&AtomicBool>,
 ) -> LauncherResult<()> {
-    let result = match archive_kind(archive_path)? {
-        ArchiveKind::Zip => extract_archive(
-            archive_path,
-            target,
-            MAX_GAME_ENTRIES,
-            MAX_GAME_DEPTH,
-            MAX_GAME_UNPACKED_BYTES,
-            cancel,
-        ),
-        ArchiveKind::SevenZ => extract_sevenz(
-            archive_path,
-            target,
-            password,
-            MAX_GAME_ENTRIES,
-            MAX_GAME_DEPTH,
-            MAX_GAME_UNPACKED_BYTES,
-            cancel,
-        ),
-    };
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(target);
-    }
-    result
+    let passwords: Vec<String> = password
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| vec![value.to_string()])
+        .unwrap_or_default();
+    super::game_archive::extract_into(archive_path, target, &passwords, cancel)
 }
 
-enum ArchiveKind {
-    Zip,
-    SevenZ,
+/// 多候选密码入口：目录给出的解压密码 + 各网盘来源提取码，逐个尝试，失败后清目标目录。
+pub fn extract_into_with_passwords(
+    archive_path: &Path,
+    target: &Path,
+    passwords: &[String],
+    cancel: Option<&AtomicBool>,
+) -> LauncherResult<()> {
+    super::game_archive::extract_into(archive_path, target, passwords, cancel)
 }
 
-/// 7z 签名 `7z¼¯'\x1c`；其余按 ZIP 交给 zip 解析器报错（不猜）。
-fn archive_kind(archive_path: &Path) -> LauncherResult<ArchiveKind> {
-    use std::io::Read;
-    let mut head = [0u8; 6];
-    let mut file = std::fs::File::open(archive_path)
-        .map_err(|err| crate::core::error::io_failure("打开安装包", archive_path, &err))?;
-    let mut filled = 0;
-    while filled < head.len() {
-        let read = file
-            .read(&mut head[filled..])
-            .map_err(|err| crate::core::error::io_failure("读取安装包", archive_path, &err))?;
-        if read == 0 {
-            break;
-        }
-        filled += read;
-    }
-    if filled == head.len() && head == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] {
-        return Ok(ArchiveKind::SevenZ);
-    }
-    Ok(ArchiveKind::Zip)
-}
+#[cfg(test)]
+const MAX_GAME_DEPTH: usize = 64;
 
-fn cancelled_error() -> LauncherErrorDto {
-    LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消")
-}
-
-fn sevenz_failure(code: ErrorCode, message: &str, detail: impl Into<String>) -> LauncherErrorDto {
-    LauncherErrorDto::new(code, message.to_string()).detail(detail.into())
-}
-
-fn map_sevenz_error(err: sevenz_rust::Error) -> LauncherErrorDto {
-    match err {
-        sevenz_rust::Error::PasswordRequired => {
-            sevenz_failure(ErrorCode::ArchiveInvalid, "安装包需要解压密码", "缺少密码")
-        }
-        sevenz_rust::Error::ChecksumVerificationFailed
-        | sevenz_rust::Error::MaybeBadPassword(_) => sevenz_failure(
-            ErrorCode::ArchiveInvalid,
-            "安装包无法解压",
-            format!("{err:?}（密码错误或数据损坏）"),
-        ),
-        sevenz_rust::Error::UnsupportedCompressionMethod(method) => sevenz_failure(
-            ErrorCode::ArchiveInvalid,
-            "安装包无法解压",
-            format!("不支持的压缩方式：{method}"),
-        ),
-        other => sevenz_failure(
-            ErrorCode::ArchiveInvalid,
-            "安装包无法解压",
-            format!("{other:?}"),
-        ),
-    }
-}
-
-/// 7z 条目名先过同一套相对路径闸（禁 `..`、盘符、反斜杠、控制字符），再限层级。
+/// 条目相对路径闸（测试与旧调用方保留的薄封装）。
+#[cfg(test)]
 fn sevenz_relative(raw: &str, is_dir: bool, max_depth: usize) -> Result<PathBuf, LauncherErrorDto> {
     if raw.contains('\0') || raw.contains('\\') {
         return Err(LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包路径非法").detail(raw));
@@ -170,144 +96,6 @@ fn sevenz_relative(raw: &str, is_dir: bool, max_depth: usize) -> Result<PathBuf,
     }
     Ok(relative)
 }
-
-fn extract_sevenz(
-    archive_path: &Path,
-    target: &Path,
-    password: Option<&str>,
-    max_entries: usize,
-    max_depth: usize,
-    max_unpacked_bytes: u64,
-    cancel: Option<&AtomicBool>,
-) -> LauncherResult<()> {
-    use std::io::{Read, Write};
-    use std::sync::atomic::Ordering;
-
-    let file = std::fs::File::open(archive_path)
-        .map_err(|err| crate::core::error::io_failure("打开安装包", archive_path, &err))?;
-    let len = file
-        .metadata()
-        .map_err(|err| crate::core::error::io_failure("读取安装包信息", archive_path, &err))?
-        .len();
-    let password = sevenz_rust::Password::from(password.unwrap_or(""));
-    let mut reader =
-        sevenz_rust::SevenZReader::new(file, len, password).map_err(map_sevenz_error)?;
-    std::fs::create_dir_all(target)
-        .map_err(|err| crate::core::error::io_failure("创建解压目录", target, &err))?;
-
-    let mut failure: Option<LauncherErrorDto> = None;
-    let mut entries = 0usize;
-    let mut total = 0u64;
-    let outcome =
-        reader.for_each_entries(&mut |entry: &sevenz_rust::SevenZArchiveEntry,
-                                      input: &mut dyn Read| {
-            let is_cancelled = cancel
-                .map(|flag| flag.load(Ordering::SeqCst))
-                .unwrap_or(false);
-            if is_cancelled {
-                failure = Some(cancelled_error());
-                return Err(sevenz_rust::Error::other("cancelled"));
-            }
-            entries += 1;
-            if entries > max_entries {
-                failure = Some(
-                    LauncherErrorDto::new(ErrorCode::ArchiveLimit, "安装包文件数量超出限制")
-                        .detail(format!("more than {max_entries} entries")),
-                );
-                return Err(sevenz_rust::Error::other("too many entries"));
-            }
-            let raw = entry.name();
-            let relative = match sevenz_relative(raw, entry.is_directory(), max_depth) {
-                Ok(relative) => relative,
-                Err(err) => {
-                    failure = Some(err);
-                    return Err(sevenz_rust::Error::other("bad entry path"));
-                }
-            };
-            let out_path = target.join(&relative);
-            if entry.is_directory() {
-                if let Err(err) = std::fs::create_dir_all(&out_path) {
-                    failure = Some(crate::core::error::io_failure(
-                        "创建解压目录",
-                        &out_path,
-                        &err,
-                    ));
-                    return Err(sevenz_rust::Error::other("mkdir failed"));
-                }
-                return Ok(true);
-            }
-            if total.saturating_add(entry.size()) > max_unpacked_bytes {
-                failure = Some(LauncherErrorDto::new(
-                    ErrorCode::ArchiveLimit,
-                    "安装包解压后超出大小限制",
-                ));
-                return Err(sevenz_rust::Error::other("unpacked limit"));
-            }
-            if let Some(parent) = out_path.parent() {
-                if let Err(err) = std::fs::create_dir_all(parent) {
-                    failure = Some(crate::core::error::io_failure("创建解压目录", parent, &err));
-                    return Err(sevenz_rust::Error::other("mkdir failed"));
-                }
-            }
-            let mut output = match std::fs::File::create(&out_path) {
-                Ok(file) => file,
-                Err(err) => {
-                    failure = Some(crate::core::error::io_failure(
-                        "创建解压文件",
-                        &out_path,
-                        &err,
-                    ));
-                    return Err(sevenz_rust::Error::other("create failed"));
-                }
-            };
-            let mut buffer = vec![0u8; 64 * 1024];
-            loop {
-                if cancel
-                    .map(|flag| flag.load(Ordering::SeqCst))
-                    .unwrap_or(false)
-                {
-                    failure = Some(cancelled_error());
-                    return Err(sevenz_rust::Error::other("cancelled"));
-                }
-                let read = match input.read(&mut buffer) {
-                    Ok(read) => read,
-                    Err(err) => {
-                        failure = Some(sevenz_failure(
-                            ErrorCode::ArchiveInvalid,
-                            "安装包无法解压",
-                            err.to_string(),
-                        ));
-                        return Err(sevenz_rust::Error::other("read failed"));
-                    }
-                };
-                if read == 0 {
-                    break;
-                }
-                if total.saturating_add(read as u64) > max_unpacked_bytes {
-                    failure = Some(LauncherErrorDto::new(
-                        ErrorCode::ArchiveLimit,
-                        "安装包解压后超出大小限制",
-                    ));
-                    return Err(sevenz_rust::Error::other("unpacked limit"));
-                }
-                if let Err(err) = output.write_all(&buffer[..read]) {
-                    failure = Some(crate::core::error::io_failure(
-                        "写入解压文件",
-                        &out_path,
-                        &err,
-                    ));
-                    return Err(sevenz_rust::Error::other("write failed"));
-                }
-                total = total.saturating_add(read as u64);
-            }
-            Ok(true)
-        });
-    if let Some(err) = failure {
-        return Err(err);
-    }
-    outcome.map_err(map_sevenz_error)
-}
-
 /// 把 `from` 整棵树并进 `to`，返回落盘文件数。
 ///
 /// 多部件安装只在这里合并：代码包先铺出游戏根，素材包再并进 `resources/`。
@@ -372,121 +160,8 @@ fn merge_into(from: &Path, to: &Path, moved: &mut usize) -> LauncherResult<()> {
     Ok(())
 }
 
-fn extract_archive(
-    archive_path: &Path,
-    target: &Path,
-    max_entries: usize,
-    max_depth: usize,
-    max_unpacked_bytes: u64,
-    cancel: Option<&AtomicBool>,
-) -> LauncherResult<()> {
-    use std::io::{Read, Write};
-
-    let file = std::fs::File::open(archive_path)
-        .map_err(|err| crate::core::error::io_failure("打开安装包", archive_path, &err))?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|err| {
-        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包无法解压").detail(err.to_string())
-    })?;
-    if archive.len() > max_entries {
-        return Err(
-            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "安装包文件数量超出限制")
-                .detail(format!("{} > {max_entries}", archive.len())),
-        );
-    }
-    std::fs::create_dir_all(target)
-        .map_err(|err| crate::core::error::io_failure("创建解压目录", target, &err))?;
-
-    let mut total = 0u64;
-    for index in 0..archive.len() {
-        if index % 64 == 0
-            && cancel
-                .map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
-                .unwrap_or(false)
-        {
-            return Err(LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消"));
-        }
-        let entry = archive.by_index(index).map_err(|err| {
-            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包无法解压")
-                .detail(err.to_string())
-        })?;
-        let raw_name = entry.name().to_string();
-        if raw_name.contains('\\') || raw_name.contains('\0') {
-            return Err(
-                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包路径非法").detail(raw_name),
-            );
-        }
-        let Some(relative) = entry.enclosed_name() else {
-            return Err(
-                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包路径非法").detail(raw_name),
-            );
-        };
-        if relative.components().count() > max_depth {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ArchiveLimit,
-                "安装包目录层级超出限制",
-            ));
-        }
-        let is_dir = entry.is_dir();
-        if is_dir {
-            std::fs::create_dir_all(target.join(&relative))
-                .map_err(|err| crate::core::error::io_failure("创建解压目录", target, &err))?;
-            continue;
-        }
-        if let Some(mode) = entry.unix_mode() {
-            if mode & 0o170000 != 0o100000 {
-                // symlink / 设备 / FIFO 一律不落盘。
-                continue;
-            }
-        }
-        let size = entry.size();
-        if total.saturating_add(size) > max_unpacked_bytes {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ArchiveLimit,
-                "安装包解压后超出大小限制",
-            ));
-        }
-        let out_path = target.join(&relative);
-        if let Some(parent) = out_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| crate::core::error::io_failure("创建解压目录", parent, &err))?;
-        }
-        let mut out = std::fs::File::create(&out_path)
-            .map_err(|err| crate::core::error::io_failure("创建解压文件", &out_path, &err))?;
-        let allowed = max_unpacked_bytes - total;
-        // 分块解压并逐块看取消：单个大文件用 io::copy 时，7z 分支能取消、zip 分支却
-        // 要等整文件写完，玩家点了取消像卡死。
-        let mut input = entry.take(allowed + 1);
-        let mut buffer = [0u8; 64 * 1024];
-        let mut written = 0u64;
-        loop {
-            if cancel
-                .map(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
-                .unwrap_or(false)
-            {
-                return Err(cancelled_error());
-            }
-            let read = input
-                .read(&mut buffer)
-                .map_err(|err| crate::core::error::io_failure("解压安装包", &out_path, &err))?;
-            if read == 0 {
-                break;
-            }
-            written = written.saturating_add(read as u64);
-            if written > allowed {
-                return Err(LauncherErrorDto::new(
-                    ErrorCode::ArchiveLimit,
-                    "安装包解压后超出大小限制",
-                ));
-            }
-            out.write_all(&buffer[..read])
-                .map_err(|err| crate::core::error::io_failure("写入解压文件", &out_path, &err))?;
-        }
-        total = total.saturating_add(written);
-    }
-    Ok(())
-}
-
 /// 剥掉单层包装目录（zip 常见的 `eraTW/...`），返回真正的游戏根。
+#[cfg(test)]
 pub fn strip_single_wrapper(source: &Path) -> LauncherResult<PathBuf> {
     let mut dirs = Vec::new();
     let mut files = 0usize;
@@ -507,6 +182,309 @@ pub fn strip_single_wrapper(source: &Path) -> LauncherResult<PathBuf> {
         return Ok(dirs.remove(0));
     }
     Ok(source.to_path_buf())
+}
+
+fn is_junk_entry(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "__macosx"
+            | ".ds_store"
+            | "thumbs.db"
+            | "desktop.ini"
+            | ".git"
+            | ".svn"
+            | ".hg"
+    ) || lower.starts_with("._")
+}
+
+fn is_metadata_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("readme")
+        || lower.starts_with("说明")
+        || lower.starts_with("必看")
+        || lower.starts_with("解压")
+    {
+        return true;
+    }
+    const SUFFIXES: [&str; 18] = [
+        ".txt", ".md", ".url", ".lnk", ".htm", ".html", ".nfo", ".jpg", ".jpeg", ".png",
+        ".gif", ".webp", ".bmp", ".pdf", ".doc", ".docx", ".rtf", ".chm",
+    ];
+    SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
+}
+
+fn dir_children(dir: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (dirs, files);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_junk_entry(&name) {
+            continue;
+        }
+        match entry.file_type() {
+            Ok(kind) if kind.is_dir() => dirs.push(entry.path()),
+            Ok(kind) if kind.is_file() => files.push(entry.path()),
+            _ => {}
+        }
+    }
+    (dirs, files)
+}
+
+fn is_era_content_dir(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)
+            && matches!(name.as_str(), "erb" | "ere" | "csv")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// 目录本身像游戏根的程度（越大越像）。ERB / EraUma 前缀的权重高于单独一个 exe：
+/// 网盘包里常把「模拟器」和「游戏目录」并排放在一起，不能因为模拟器文件夹有 exe 就选错根。
+fn dir_game_score(dir: &Path) -> i64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut score = 0i64;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let lower = name.to_ascii_lowercase();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            match lower.as_str() {
+                "erb" => score += 1000,
+                "game" => {
+                    if is_era_content_dir(&entry.path()) {
+                        score += 1200;
+                    } else {
+                        score += 150;
+                    }
+                }
+                "ere" => score += 700,
+                "csv" => score += 250,
+                _ => {}
+            }
+            continue;
+        }
+        if !kind.is_file() {
+            continue;
+        }
+        if lower.ends_with(".exe")
+            && !lower.starts_with("unins")
+            && !lower.starts_with("setup")
+            && !lower.starts_with("install")
+            && !lower.starts_with("vcredist")
+            && !lower.starts_with("dxsetup")
+        {
+            if lower.starts_with("emuera") {
+                score += 500;
+            } else {
+                score += 300;
+            }
+        } else if lower.ends_with(".erb") {
+            score += 350;
+        } else if lower.ends_with(".pfs") || lower == "data.win" {
+            score += 200;
+        }
+    }
+    score
+}
+
+fn version_tokens(text: &str) -> Option<Vec<u64>> {
+    let mut out = Vec::new();
+    let mut current = 0u64;
+    let mut in_number = false;
+    for ch in text.chars() {
+        if let Some(digit) = ch.to_digit(10) {
+            current = current.saturating_mul(10).saturating_add(u64::from(digit));
+            in_number = true;
+        } else if in_number {
+            out.push(current);
+            current = 0;
+            in_number = false;
+            if out.len() >= 4 {
+                break;
+            }
+        }
+    }
+    if in_number && out.len() < 4 {
+        out.push(current);
+    }
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn normalize_hint(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
+}
+
+fn hint_matches(dir: &Path, hint: Option<&str>) -> bool {
+    let Some(hint) = hint.map(normalize_hint).filter(|text| text.len() >= 2) else {
+        return false;
+    };
+    let Some(name) = dir.file_name() else {
+        return false;
+    };
+    let name = normalize_hint(&name.to_string_lossy());
+    if name.len() < 2 {
+        return false;
+    }
+    if name.contains(&hint) || hint.contains(&name) {
+        return true;
+    }
+    // 条目名往往带空格/符号分隔：「eraTW 蛇版 4.981」与目录名 `eratw-v4.981` 只需关键词命中。
+    let mut token = String::new();
+    let mut tokens: Vec<String> = Vec::new();
+    for ch in hint.chars() {
+        if ch.is_ascii_alphanumeric() || !ch.is_ascii() {
+            token.push(ch);
+        } else if !token.is_empty() {
+            tokens.push(std::mem::take(&mut token));
+        }
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    tokens
+        .iter()
+        .filter(|part| part.chars().count() >= 3)
+        .any(|part| name.contains(part.as_str()))
+}
+
+fn keyword_bias(dir: &Path) -> i64 {
+    let lower = dir
+        .file_name()
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mut bias = 0i64;
+    for keyword in ["最新", "newest", "latest", "final", "最终", "修复", "fix", "汉化", "完整", "蛇版"] {
+        if lower.contains(keyword) {
+            bias += 1;
+        }
+    }
+    for keyword in ["备份", "backup", "旧", "old", "弃坑", "demo", "test", "beta", "debug", "损坏"] {
+        if lower.contains(keyword) {
+            bias -= 1;
+        }
+    }
+    bias
+}
+
+/// 找到解包树里的游戏根：
+/// 1. 连续剥掉「只有一层子目录 + 说明文档」的包装；
+/// 2. 在剩余树里找带游戏特征的目录（ERB / game/ere / 可执行文件等）；
+/// 3. 同一层出现多个版本时，按条目名匹配、可玩性、版本号与关键词选最优的一个。
+///
+/// 包里如果并排放着多个版本，只安装选中的那个版本；其余目录留在暂存区随清理删除。
+pub fn resolve_extracted_root(source: &Path, hint: Option<&str>) -> LauncherResult<PathBuf> {
+    if !source.is_dir() {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "解压目录不存在")
+                .detail(source.display().to_string()),
+        );
+    }
+    let mut current = source.to_path_buf();
+    loop {
+        if dir_game_score(&current) > 0 {
+            break;
+        }
+        let (dirs, files) = dir_children(&current);
+        let files_are_metadata = files.iter().all(|file| {
+            file.file_name()
+                .map(|name| is_metadata_file(&name.to_string_lossy()))
+                .unwrap_or(false)
+        });
+        if dirs.len() == 1 && files_are_metadata {
+            current = dirs.into_iter().next().unwrap_or(current);
+            continue;
+        }
+        break;
+    }
+
+    struct Candidate {
+        path: PathBuf,
+        depth: usize,
+        score: i64,
+        hint: bool,
+        bias: i64,
+        version: Option<Vec<u64>>,
+    }
+    fn collect(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<(PathBuf, usize, i64)>) {
+        if depth > max_depth {
+            return;
+        }
+        let score = dir_game_score(dir);
+        if score > 0 {
+            out.push((dir.to_path_buf(), depth, score));
+            return;
+        }
+        let (dirs, _) = dir_children(dir);
+        for child in dirs {
+            collect(&child, depth + 1, max_depth, out);
+        }
+    }
+    let mut found = Vec::new();
+    collect(&current, 0, 6, &mut found);
+    let mut candidates: Vec<Candidate> = found
+        .into_iter()
+        .filter(|(path, _, _)| {
+            // 已经有祖先目录像游戏根，就不把里面的子目录（例如 game/ 前缀）重复当候选。
+            !path
+                .ancestors()
+                .skip(1)
+                .any(|ancestor| ancestor.starts_with(&current) && dir_game_score(ancestor) > 0)
+        })
+        .map(|(path, depth, score)| Candidate {
+            hint: hint_matches(&path, hint),
+            bias: keyword_bias(&path),
+            version: version_tokens(
+                &path
+                    .file_name()
+                    .map(|value| value.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            ),
+            depth,
+            score,
+            path,
+        })
+        .collect();
+
+    if candidates.is_empty() {
+        return Ok(current);
+    }
+    candidates.sort_by(|left, right| {
+        right
+            .hint
+            .cmp(&left.hint)
+            .then_with(|| right.score.cmp(&left.score))
+            .then_with(|| right.version.cmp(&left.version))
+            .then_with(|| right.bias.cmp(&left.bias))
+            .then_with(|| left.depth.cmp(&right.depth))
+            .then_with(|| left.path.cmp(&right.path))
+    });
+    Ok(candidates
+        .into_iter()
+        .next()
+        .map(|candidate| candidate.path)
+        .unwrap_or(current))
 }
 
 /// 按游戏定义的 `install.basePrefix` 把解包树收进前缀目录（如 EraUma 的 `game/`）。
@@ -566,9 +544,9 @@ fn copy_tree(from: &Path, to: &Path) -> LauncherResult<()> {
 /// （`eraQueenA+.exe`、`EraSQN.exe` 这类改名引擎靠它）。判定是游戏知识，
 /// 这里只做装配，见 [`crate::engine::execprobe`]。
 pub fn probe_executable(root: &Path) -> Option<String> {
-    let mut candidates: Vec<(PathBuf, String)> = Vec::new();
+    let mut candidates: Vec<(PathBuf, String, usize)> = Vec::new();
     collect_executables(root, root, 0, &mut candidates);
-    candidates.sort_by_key(|(_, name)| {
+    candidates.sort_by_key(|(_, name, depth)| {
         let lower = name.to_ascii_lowercase();
         let arch = if lower.contains("x64") {
             0
@@ -578,25 +556,36 @@ pub fn probe_executable(root: &Path) -> Option<String> {
             1
         };
         let lazy = if lower.contains("lazyloading") { 0 } else { 1 };
-        (arch, lazy, name.clone())
+        (arch, lazy, *depth, name.clone())
     });
-    if let Some((_, relative)) = candidates.into_iter().next() {
+    if let Some((_, relative, _)) = candidates.into_iter().next() {
         return Some(relative.replace('\\', "/"));
     }
     crate::engine::execprobe::probe(root)
 }
 
-fn collect_executables(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(PathBuf, String)>) {
+/// 游戏根可能还有几层包装；最多往里探 4 层，优先浅层。
+fn collect_executables(
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<(PathBuf, String, usize)>,
+) {
+    const MAX_PROBE_DEPTH: usize = 4;
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if is_junk_entry(&name) {
+            continue;
+        }
         let Ok(kind) = entry.file_type() else {
             continue;
         };
         if kind.is_dir() {
-            if depth == 0 {
+            if depth < MAX_PROBE_DEPTH {
                 collect_executables(root, &path, depth + 1, out);
             }
             continue;
@@ -604,11 +593,10 @@ fn collect_executables(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(Pat
         if !kind.is_file() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().to_string();
         let lower = name.to_ascii_lowercase();
         if lower.starts_with("emuera") && lower.ends_with(".exe") {
             if let Ok(rel) = path.strip_prefix(root) {
-                out.push((path.clone(), rel.to_string_lossy().to_string()));
+                out.push((path.clone(), rel.to_string_lossy().to_string(), depth));
             }
         }
     }
@@ -655,6 +643,38 @@ mod tests {
         std::fs::write(root.join("readme.txt"), b"x").unwrap();
         assert_eq!(strip_single_wrapper(&root).unwrap(), root);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // 风险：网盘包多层包装 + 同目录并排多个版本，选错根会把旧版/空壳/模拟器目录当游戏装出去。
+    #[test]
+    fn resolves_wrapped_multi_version_root_best_candidate() {
+        let base = temp_dir("resolve-root");
+        let wrapper = base.join("下载资源");
+        let era = wrapper.join("eratw-4.980-旧版");
+        std::fs::create_dir_all(era.join("ERB")).unwrap();
+        std::fs::write(era.join("Emuera_x64.exe"), b"x").unwrap();
+        std::fs::write(era.join("ERB").join("a.erb"), b"x").unwrap();
+        let newer = wrapper.join("eratw v4.981 汉化");
+        std::fs::create_dir_all(newer.join("ERB")).unwrap();
+        std::fs::write(newer.join("Emuera_x64.exe"), b"x").unwrap();
+        std::fs::write(newer.join("ERB").join("a.erb"), b"x").unwrap();
+        // 模拟器目录单独存在，不能被选成根。
+        let emu = wrapper.join("Emuera模拟器");
+        std::fs::create_dir_all(&emu).unwrap();
+        std::fs::write(emu.join("Emuera_x64.exe"), b"x").unwrap();
+        std::fs::write(wrapper.join("readme.txt"), b"x").unwrap();
+        let picked = resolve_extracted_root(&base, Some("eraTW 蛇版 4.981")).unwrap();
+        assert_eq!(picked, newer);
+
+        // 只有一个候选且被多层空壳包着时，直接剥到候选。
+        let nested = base.join("only");
+        let deep = nested.join("a").join("b").join("era_game");
+        std::fs::create_dir_all(deep.join("game").join("csv")).unwrap();
+        std::fs::create_dir_all(deep.join("game").join("ere")).unwrap();
+        std::fs::write(deep.join("game").join("csv").join("a.csv"), b"x").unwrap();
+        let picked = resolve_extracted_root(&nested, None).unwrap();
+        assert_eq!(picked, deep);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

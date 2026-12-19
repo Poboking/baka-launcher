@@ -42,6 +42,8 @@ pub enum LangTag {
     ZhFull,
     ZhMost,
     ZhSome,
+    /// 中文但帖子未注明汉化完整度（网盘游戏目录常见）。不冒充「已汉化」。
+    Zh,
     Ja,
     En,
     Ko,
@@ -418,8 +420,10 @@ pub fn mark_dead(layout: &LauncherLayout, entry_id: &str, reason: &str) -> Launc
 ///
 /// 读台账失败（文件损坏）就当没有台账——标错一条"已失效"比不标更糟。
 fn decorate(layout: &LauncherLayout, page: CatalogPageDto) -> CatalogPageDto {
-    let ledger = read_dead(layout);
     let mut page = page;
+    // 爬虫目录里的网盘游戏直接并进在线安装清单：同一份列表、同一套搜索/分组/安装链路。
+    super::era_games::merge_into_catalog_page(layout, &mut page);
+    let ledger = read_dead(layout);
     apply_ledger(&mut page, &ledger);
     page
 }

@@ -306,9 +306,15 @@ fn run_install(
             .as_ref()
             .map(|def| def.executable_from_runtime)
             .unwrap_or(false);
-        let archive_password = game_def
-            .as_ref()
-            .and_then(|def| def.archive_password.clone());
+        let archive_password = super::super::super::era_games::unpack_password_for_catalog_id(
+            &host.layout,
+            &entry.id,
+        )
+        .or_else(|| {
+            game_def
+                .as_ref()
+                .and_then(|def| def.archive_password.clone())
+        });
         // 在下载第一个字节之前先把所有目标子目录与直链形状验完：坏条目不该先骗玩家下完一个包才报错。
         let source_intos: Vec<Option<String>> = entry
             .sources
@@ -631,21 +637,47 @@ fn run_install(
 
         // 先铺代码包拿到游戏根，再把每个素材包并进它指定的子目录。
         let mut root: Option<PathBuf> = None;
+        // 目录明确给了压缩包密码就优先用它；没给或不对时，再试各网盘来源的提取码
+        // （不少作者把分享提取码兼作压缩包密码）。
+        let mut passwords: Vec<String> = Vec::new();
+        let explicit = archive_password
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty());
+        if let Some(password) = explicit {
+            passwords.push(password.to_string());
+        }
+        // 不少作者把网盘分享提取码兼作压缩包密码；排在目录密码之后兜底。
+        for source in &entry.sources {
+            if let Some(code) = source
+                .passcode
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                if !passwords.iter().any(|item| item == code) {
+                    passwords.push(code.to_string());
+                }
+            }
+        }
         for (index, part) in parts.iter().enumerate() {
             let archive = staging.join(format!("part-{index}.zip"));
             let unpacked = staging.join(format!("part-{index}"));
             let _ = std::fs::remove_dir_all(&unpacked);
-            if let Err(err) = install::extract_into_with_password(
+            if let Err(err) = install::extract_into_with_passwords(
                 &part.archive,
                 &unpacked,
-                archive_password.as_deref(),
+                &passwords,
                 Some(&cancel),
             ) {
+                if err.code == crate::core::error::ErrorCode::TaskCancelled.as_str() {
+                    return Err(err);
+                }
                 // 无法解压的归档不再留到下一轮重试：否则无 SHA-1 的包会每次复用同一份坏 zip 死循环。
                 clear_archive(&part.archive);
                 return Err(err);
             }
-            let inner = install::strip_single_wrapper(&unpacked)?;
+            let inner = install::resolve_extracted_root(&unpacked, Some(&entry.name))?;
             if cancel.load(Ordering::SeqCst) {
                 return Err(cancelled());
             }

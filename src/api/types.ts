@@ -220,7 +220,7 @@ export interface DevChannel {
 }
 
 /** 汉化三档按「日文残留在多少行」分，其余是原语种。 */
-export type CatalogLang = 'zhFull' | 'zhMost' | 'zhSome' | 'ja' | 'en' | 'ko';
+export type CatalogLang = 'zhFull' | 'zhMost' | 'zhSome' | 'zh' | 'ja' | 'en' | 'ko';
 
 export interface CatalogPart {
   url: string;
@@ -648,77 +648,6 @@ export interface KoujouCatalog {
   stale: boolean;
 }
 
-/* ------------------------------ Era 网盘游戏 ------------------------------ */
-
-export interface EraGamesCounts {
-  reviewedThreads: number;
-  includedThreads: number;
-  excludedThreads: number;
-  games: number;
-  links: number;
-  uniqueLinks: number;
-}
-
-export interface EraTaxonomyOption {
-  value: string;
-  label: string;
-  description: string;
-}
-
-export interface EraTaxonomyTag {
-  id: string;
-  label: string;
-  group: string;
-  categories: string[];
-  description: string;
-}
-
-export interface EraExcludeReason {
-  value: string;
-  label: string;
-  desc: string;
-}
-
-export interface EraGamesTaxonomy {
-  tags: EraTaxonomyTag[];
-  gameIds: EraTaxonomyOption[];
-  series: EraTaxonomyOption[];
-  langs: EraTaxonomyOption[];
-  statuses: EraTaxonomyOption[];
-  linkKinds: string[];
-  excludeReasons: EraExcludeReason[];
-}
-
-/** 爬虫收录的网盘游戏条目（47 款 / 106 条链接）；与口上目录独立读取与缓存。 */
-export interface EraGame {
-  id: string;
-  tid: number;
-  forum: string;
-  name: string;
-  version: string;
-  author: string;
-  summary: string;
-  description: string;
-  tags: string[];
-  gameId: string;
-  series: string;
-  lang: string;
-  status: string;
-  updatedAt: string;
-  sourceUrl: string;
-  unpackPassword?: string | null;
-  links: KoujouLink[];
-}
-
-export interface EraGamesCatalog {
-  supported: boolean;
-  games: EraGame[];
-  generatedAt: string;
-  source: 'bundled' | 'cache' | 'remote' | string;
-  stale: boolean;
-  counts: EraGamesCounts;
-  taxonomy: EraGamesTaxonomy;
-}
 
 /* ------------------------------ 口上反馈（P9-4） ------------------------------ */
 

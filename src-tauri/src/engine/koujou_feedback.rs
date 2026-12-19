@@ -31,7 +31,11 @@ const CACHE_TTL_MS: u64 = 12 * 60 * 60 * 1000;
 const MAX_SNAPSHOT_BYTES: usize = 512 * 1024;
 const MAX_REVIEW_CHARS: usize = 300;
 const MAX_REVIEW_BYTES: usize = 1800;
-const MAX_TAGS_PER_TARGET: usize = 16;
+const MAX_TAGS_PER_TARGET: usize = 32;
+const MAX_SNAPSHOT_TAGS_PER_TARGET: usize = 256;
+const CUSTOM_TAG_PREFIX: &str = "custom:";
+const MAX_CUSTOM_TAGS: usize = 96;
+const MAX_CUSTOM_TAG_LABEL_CHARS: usize = 12;
 const MAX_OUTBOX_ATTEMPTS: u32 = 5;
 const MAX_BACKOFF_MS: u64 = 5 * 60 * 1000;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -213,6 +217,13 @@ struct OutboxEntry {
     created_at: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct CustomTagRecord {
+    id: String,
+    label: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 struct FeedbackLocalFile {
@@ -223,6 +234,9 @@ struct FeedbackLocalFile {
     reviews: BTreeMap<String, LocalReviewRecord>,
     #[serde(default)]
     outbox: Vec<OutboxEntry>,
+    /// 玩家自定义标签：只在本机词表里生效，不上传服务端。
+    #[serde(default)]
+    custom_tags: Vec<CustomTagRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -387,6 +401,107 @@ fn bundled_schema() -> Option<FeedbackSchema> {
     Some(schema)
 }
 
+fn is_custom_tag_id(id: &str) -> bool {
+    id.starts_with(CUSTOM_TAG_PREFIX)
+}
+
+fn normalize_custom_tag_label(raw: &str) -> LauncherResult<String> {
+    let label = raw.trim();
+    if label.is_empty() {
+        return Err(internal("标签名称不能为空"));
+    }
+    if label.chars().count() > MAX_CUSTOM_TAG_LABEL_CHARS {
+        return Err(internal("标签名称过长"));
+    }
+    if label
+        .chars()
+        .any(|ch| ch.is_control() || matches!(ch, '<' | '>' | '/' | '\\'))
+        || label.contains("://")
+    {
+        return Err(internal("标签名称含非法字符"));
+    }
+    Ok(label.to_string())
+}
+
+fn clean_custom_tags(records: Vec<CustomTagRecord>) -> Vec<CustomTagRecord> {
+    let mut seen_ids = HashSet::new();
+    let mut seen_labels = HashSet::new();
+    let mut out = Vec::new();
+    for record in records {
+        if out.len() >= MAX_CUSTOM_TAGS {
+            break;
+        }
+        if !is_custom_tag_id(&record.id) || !seen_ids.insert(record.id.clone()) {
+            continue;
+        }
+        let Ok(label) = normalize_custom_tag_label(&record.label) else {
+            continue;
+        };
+        let key = label.to_lowercase();
+        if !seen_labels.insert(key) {
+            continue;
+        }
+        out.push(CustomTagRecord {
+            id: record.id,
+            label,
+        });
+    }
+    out
+}
+
+/// 把本机自定义标签注入可写的口上/补丁类目；链接状态类目保持固定词表。
+fn schema_with_custom_tags(
+    mut schema: FeedbackSchema,
+    custom_tags: &[CustomTagRecord],
+) -> FeedbackSchema {
+    if custom_tags.is_empty() {
+        return schema;
+    }
+    let defs: Vec<FeedbackTagDef> = custom_tags
+        .iter()
+        .map(|record| FeedbackTagDef {
+            id: record.id.clone(),
+            label: record.label.clone(),
+            group: "自定义".to_string(),
+            mode: "multi".to_string(),
+            retired: None,
+        })
+        .collect();
+    for category in &mut schema.categories {
+        if matches!(category.id.as_str(), "kojo" | "patch") {
+            category.tags.extend(defs.iter().cloned());
+        }
+    }
+    schema
+}
+
+fn schema_with_local_custom(layout: &LauncherLayout) -> Option<FeedbackSchema> {
+    let base = bundled_schema()?;
+    let local = load_local_file(layout);
+    Some(schema_with_custom_tags(base, &local.custom_tags))
+}
+
+/// 自定义标签只在本机生效：发往服务端的标签集合必须剔除 `custom:*`。
+fn outbound_tag_ids(tag_ids: &[String]) -> Vec<String> {
+    tag_ids
+        .iter()
+        .filter(|id| !is_custom_tag_id(id))
+        .cloned()
+        .collect()
+}
+
+fn new_custom_tag_id() -> String {
+    let mut raw = [0u8; 8];
+    if getrandom::fill(&mut raw).is_err() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        raw.copy_from_slice(&nanos.to_le_bytes());
+    }
+    format!("{CUSTOM_TAG_PREFIX}{}", hex::encode(raw))
+}
+
 fn cache_is_fresh(cached_at: u64) -> bool {
     let now = unix_ms() as u128;
     let cached = u128::from(cached_at);
@@ -433,6 +548,7 @@ fn load_local_file(layout: &LauncherLayout) -> FeedbackLocalFile {
     };
     match serde_json::from_slice::<FeedbackLocalFile>(&bytes) {
         Ok(mut file) if file.schema_version == SCHEMA_VERSION => {
+            file.custom_tags = clean_custom_tags(file.custom_tags);
             // 空选择且未同步的标签状态没有保留价值，避免文件无限增长。
             file.tags
                 .retain(|_, state| !state.tag_ids.is_empty() || state.dirty);
@@ -593,7 +709,7 @@ fn validate_snapshot(snapshot: &FeedbackSnapshot) -> LauncherResult<()> {
         if key.is_empty() || key.len() > 200 {
             return Err(internal("反馈快照目标键异常"));
         }
-        if target.tags.len() > MAX_TAGS_PER_TARGET || target.reviews.len() > 50 {
+        if target.tags.len() > MAX_SNAPSHOT_TAGS_PER_TARGET || target.reviews.len() > 50 {
             return Err(internal("反馈快照条目过多"));
         }
         if target.review_total > 100_000_000 {
@@ -776,7 +892,7 @@ fn target_def_for<'a>(
         .find(|def| !def.prefix.is_empty() && target_key.starts_with(&def.prefix))
 }
 
-/// 标签校验：必须属于当前目标类目、未退役、数量 ≤16、single 组互斥；去重保序。
+/// 标签校验：必须属于当前目标类目、未退役、数量 ≤32、single 组互斥；去重保序。
 fn validate_tag_ids(
     schema: &FeedbackSchema,
     target_key: &str,
@@ -1041,7 +1157,6 @@ pub async fn load_for_ui(
     emit: Option<EmitFn>,
     runtime: Arc<FeedbackRuntime>,
 ) -> LauncherResult<KoujouFeedbackLoadDto> {
-    let schema = bundled_schema();
     // 身份生成失败不阻塞读侧（写操作会再次尝试并报错）。
     let _ = get_or_create_install_id(layout);
 
@@ -1085,6 +1200,7 @@ pub async fn load_for_ui(
         let _guard = runtime.io.lock().unwrap_or_else(|e| e.into_inner());
         load_local_file(layout)
     };
+    let schema = bundled_schema().map(|base| schema_with_custom_tags(base, &local.custom_tags));
     let stale = cache
         .as_ref()
         .map(|c| !cache_is_fresh(c.cached_at))
@@ -1114,12 +1230,13 @@ fn reenqueue_dirty_tags(layout: &LauncherLayout, runtime: &FeedbackRuntime) -> b
         if already_queued {
             continue;
         }
+        let payload_ids = outbound_tag_ids(&state.tag_ids);
         local.outbox.push(OutboxEntry {
             id: new_event_id(),
             kind: "tags".to_string(),
             target_key: target_key.clone(),
             review_id: None,
-            payload: json!({ "targetKey": target_key, "tagIds": state.tag_ids }),
+            payload: json!({ "targetKey": target_key, "tagIds": payload_ids }),
             attempts: 0,
             next_attempt_at: 0,
             created_at: now,
@@ -1205,8 +1322,59 @@ pub fn set_tags(
     target_key: &str,
     tag_ids: &[String],
 ) -> LauncherResult<FeedbackTargetState> {
-    let schema = bundled_schema().ok_or_else(|| internal("反馈词表暂不可用"))?;
+    let schema = schema_with_local_custom(layout).ok_or_else(|| internal("反馈词表暂不可用"))?;
     set_tags_with_schema(layout, runtime, emit, &schema, target_key, tag_ids)
+}
+
+/// 新增本机自定义标签；返回注入后的新词表，不触发网络请求。
+pub fn add_custom_tag(layout: &LauncherLayout, label: &str) -> LauncherResult<FeedbackSchema> {
+    let label = normalize_custom_tag_label(label)?;
+    let base = bundled_schema().ok_or_else(|| internal("反馈词表暂不可用"))?;
+    let mut local = load_local_file(layout);
+    if local.custom_tags.len() >= MAX_CUSTOM_TAGS {
+        return Err(internal("自定义标签数量已达上限"));
+    }
+    let key = label.to_lowercase();
+    let built_in_duplicate = base
+        .categories
+        .iter()
+        .flat_map(|category| category.tags.iter())
+        .any(|tag| tag.label.to_lowercase() == key);
+    let custom_duplicate = local
+        .custom_tags
+        .iter()
+        .any(|tag| tag.label.to_lowercase() == key);
+    if built_in_duplicate || custom_duplicate {
+        return Err(internal("标签已存在"));
+    }
+    local.custom_tags.push(CustomTagRecord {
+        id: new_custom_tag_id(),
+        label,
+    });
+    local.custom_tags = clean_custom_tags(local.custom_tags);
+    save_local_file(layout, &local)?;
+    Ok(schema_with_custom_tags(base, &local.custom_tags))
+}
+
+/// 删除本机自定义标签，并从本机已选标签里一并摘除；不改服务端已有票（自定义标签从未上传）。
+pub fn delete_custom_tag(layout: &LauncherLayout, tag_id: &str) -> LauncherResult<FeedbackSchema> {
+    let tag_id = tag_id.trim();
+    if !is_custom_tag_id(tag_id) {
+        return Err(internal("只能删除自定义标签"));
+    }
+    let base = bundled_schema().ok_or_else(|| internal("反馈词表暂不可用"))?;
+    let mut local = load_local_file(layout);
+    let before = local.custom_tags.len();
+    local.custom_tags.retain(|tag| tag.id != tag_id);
+    if local.custom_tags.len() == before {
+        return Err(internal("自定义标签不存在"));
+    }
+    for state in local.tags.values_mut() {
+        state.tag_ids.retain(|id| id != tag_id);
+    }
+    local.tags.retain(|_, state| !state.tag_ids.is_empty() || state.dirty);
+    save_local_file(layout, &local)?;
+    Ok(schema_with_custom_tags(base, &local.custom_tags))
 }
 
 pub(crate) fn set_tags_with_schema(
@@ -1220,6 +1388,7 @@ pub(crate) fn set_tags_with_schema(
     ensure_writes_enabled(layout)?;
     let target_key = validate_target_key(target_key)?;
     let valid_ids = validate_tag_ids(schema, &target_key, tag_ids)?;
+    let payload_ids = outbound_tag_ids(&valid_ids);
     let now = unix_ms() as u64;
 
     let local = {
@@ -1242,7 +1411,7 @@ pub(crate) fn set_tags_with_schema(
             kind: "tags".to_string(),
             target_key: target_key.clone(),
             review_id: None,
-            payload: json!({ "targetKey": target_key, "tagIds": valid_ids }),
+            payload: json!({ "targetKey": target_key, "tagIds": payload_ids }),
             attempts: 0,
             next_attempt_at: 0,
             created_at: now,
@@ -1795,7 +1964,7 @@ fn apply_success(local: &mut FeedbackLocalFile, entry: &OutboxEntry, now: u64) {
                             .collect()
                     })
                     .unwrap_or_default();
-                let matches_current = delivered == state.tag_ids;
+                let matches_current = delivered == outbound_tag_ids(&state.tag_ids);
                 // 旧 in-flight 条目成功时，若本地已被更快的连续点击改成新一组、或已有更新的
                 // tags 队列条目，不能清掉新状态的 dirty，否则新选择会被误判为已同步。
                 let newer_queued = local.outbox.iter().any(|e| {
@@ -1838,7 +2007,9 @@ fn apply_success(local: &mut FeedbackLocalFile, entry: &OutboxEntry, now: u64) {
 }
 
 /// 超过最大重试次数后的终态：评价标 failed 并保留草稿；标签保留 dirty 待下次重试。
-fn apply_terminal_failure(local: &mut FeedbackLocalFile, entry: &OutboxEntry) {
+/// 服务端明确拒绝（4xx，例如旧 Worker 词表还不认识新增标签 id）时标签改为仅本机保留：
+/// 选中态不回滚、不再无限重排队，等后续词表更新后下一次选择再同步。
+fn apply_terminal_failure(local: &mut FeedbackLocalFile, entry: &OutboxEntry, rejected: bool) {
     match entry.kind.as_str() {
         "tags" => {
             let state = local
@@ -1858,7 +2029,7 @@ fn apply_terminal_failure(local: &mut FeedbackLocalFile, entry: &OutboxEntry) {
                     updated_at: 0,
                     dirty: true,
                 });
-            state.dirty = true;
+            state.dirty = !rejected;
         }
         "review_create" | "review_edit" => {
             if let Some(review_id) = &entry.review_id {
@@ -1955,7 +2126,7 @@ impl FeedbackRuntime {
                         if terminal {
                             // 克隆条目以避开与 local 的可变借用冲突；终态处理只读条目字段。
                             let entry = local.outbox[index].clone();
-                            apply_terminal_failure(&mut local, &entry);
+                            apply_terminal_failure(&mut local, &entry, rejected);
                             local.outbox.remove(index);
                         } else {
                             let delay = retry_after
@@ -2154,7 +2325,7 @@ mod tests {
         assert!(
             validate_tag_ids(&schema, "link:kojo:1:l0123456789ab", &["pure_love".into()]).is_err()
         );
-        // 超 16 个。
+        // 超过 32 个上限。
         let too_many: Vec<String> = (0..17).map(|i| format!("pure_love{i}")).collect();
         assert!(validate_tag_ids(&schema, "kojo:1", &too_many).is_err());
         // 同组 single 互斥。
@@ -2975,6 +3146,73 @@ mod tests {
         let enabled = make_snapshot(None, Some(true), BTreeMap::new());
         write_cache_file(&layout, &enabled).unwrap();
         assert!(feedback_writes_enabled(&layout));
+    }
+
+    // 风险：自定义标签被当成服务端 id 发出导致旧 Worker 拒收，或成功回包后因本地多出
+    // 自定义 id 而永远 dirty；删除后还会残留在选中态里。
+    #[test]
+    fn custom_tag_is_local_only_and_survives_delete_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = LauncherLayout::new(dir.path());
+        let schema = add_custom_tag(&layout, "我的XP").unwrap();
+        let custom_id = load_local_file(&layout).custom_tags[0].id.clone();
+        assert!(custom_id.starts_with("custom:"));
+        for category in &schema.categories {
+            let present = category.tags.iter().any(|tag| tag.id == custom_id);
+            assert_eq!(present, matches!(category.id.as_str(), "kojo" | "patch"));
+        }
+        assert!(add_custom_tag(&layout, "我的xp").is_err(), "标签重复应被拒");
+        assert!(add_custom_tag(&layout, "   ").is_err());
+        assert!(add_custom_tag(&layout, "1234567890123").is_err());
+
+        assert_eq!(
+            outbound_tag_ids(&["pure_love".to_string(), custom_id.clone()]),
+            vec!["pure_love".to_string()]
+        );
+        let mut local = FeedbackLocalFile::default();
+        local.tags.insert(
+            "kojo:1".to_string(),
+            LocalTagState {
+                tag_ids: vec!["pure_love".to_string(), custom_id.clone()],
+                updated_at: 1,
+                dirty: true,
+            },
+        );
+        let entry = make_outbox_entry(
+            "tags",
+            "kojo:1",
+            None,
+            json!({ "tagIds": ["pure_love"] }),
+        );
+        apply_success(&mut local, &entry, 100);
+        assert!(!local.tags["kojo:1"].dirty, "自定义标签不应阻止同步收敛");
+
+        // 服务端 4xx 拒绝（旧词表不认新预置 id）：本地选择保留且不再无限重排队。
+        let mut rejected_local = FeedbackLocalFile::default();
+        rejected_local.tags.insert(
+            "kojo:1".to_string(),
+            LocalTagState {
+                tag_ids: vec!["k_yuri".to_string()],
+                updated_at: 1,
+                dirty: true,
+            },
+        );
+        apply_terminal_failure(
+            &mut rejected_local,
+            &make_outbox_entry("tags", "kojo:1", None, json!({ "tagIds": ["k_yuri"] })),
+            true,
+        );
+        assert_eq!(rejected_local.tags["kojo:1"].tag_ids, vec!["k_yuri"]);
+        assert!(!rejected_local.tags["kojo:1"].dirty);
+
+        let after_delete = delete_custom_tag(&layout, &custom_id).unwrap();
+        assert!(after_delete
+            .categories
+            .iter()
+            .all(|category| category.tags.iter().all(|tag| tag.id != custom_id)));
+        assert!(load_local_file(&layout).custom_tags.is_empty());
+        assert!(delete_custom_tag(&layout, &custom_id).is_err(), "重复删除应报错");
+        assert!(delete_custom_tag(&layout, "pure_love").is_err(), "预置标签不可删");
     }
 
     // 风险：快速连续 set_tags 时旧 in-flight 成功回包把新状态 dirty 误清；已有更新队列条目时也不能清。

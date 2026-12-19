@@ -14,10 +14,10 @@ import {
   feedbackSchemaFixture,
   feedbackSnapshotFixture,
 } from './koujouMock';
-import { createEraGamesFixtures, eraGamesCatalogFixture } from './eraGamesMock';
 import type {
   KoujouFeedbackLoadDto,
   KoujouFeedbackLocalReview,
+  KoujouFeedbackSchema,
   KoujouFeedbackTargetState,
 } from '../api/types';
 
@@ -42,6 +42,8 @@ const scene = new URLSearchParams(location.search).get('scene') ?? '';
 const feedbackDelayMs = Number(new URLSearchParams(location.search).get('feedbackDelay') ?? 0) || 0;
 const feedbackWriteCommands = [
   'launcher_koujou_feedback_set_tags',
+  'launcher_koujou_feedback_add_custom_tag',
+  'launcher_koujou_feedback_delete_custom_tag',
   'launcher_koujou_feedback_submit_review',
   'launcher_koujou_feedback_edit_review',
   'launcher_koujou_feedback_delete_review',
@@ -93,9 +95,7 @@ const failing = new Set<string>(
         // 反馈读取失败但口上目录仍成功：验证两条读链路解耦，目录照常展示。
         'launcher_koujou_feedback_load',
       ]
-    : scene === 'era-games-fail'
-      ? ['launcher_era_games_list']
-      : scene === 'fail-feedback-write'
+    : scene === 'fail-feedback-write'
       ? feedbackWriteCommands
       : [],
 );
@@ -240,7 +240,6 @@ function mockSessions() {
 }
 
 let koujouResources = createKoujouFixtures();
-const eraGamesFixtures = createEraGamesFixtures();
 
 /* --------------------------- 口上反馈内存态（P9-4） --------------------------- */
 
@@ -250,6 +249,23 @@ interface MockFeedbackLocal {
 }
 
 const feedbackLocal = new Map<string, MockFeedbackLocal>();
+const customFeedbackTags: { id: string; label: string }[] = [];
+
+function mockFeedbackSchema(): KoujouFeedbackSchema {
+  const custom = customFeedbackTags.map((tag) => ({
+    ...tag,
+    group: '自定义',
+    mode: 'multi' as const,
+  }));
+  return {
+    ...feedbackSchemaFixture,
+    categories: feedbackSchemaFixture.categories.map((category) =>
+      category.id === 'kojo' || category.id === 'patch'
+        ? { ...category, tags: [...category.tags, ...custom] }
+        : category,
+    ),
+  };
+}
 
 function feedbackTargetState(targetKey: string): KoujouFeedbackTargetState {
   const snap = feedbackSnapshotFixture.targets[targetKey];
@@ -289,7 +305,7 @@ function feedbackLoadDto(instanceId: string): KoujouFeedbackLoadDto {
   return {
     supported: true,
     enabled: scene !== 'feedback-disabled',
-    schema: feedbackSchemaFixture,
+    schema: mockFeedbackSchema(),
     generatedAt: feedbackSnapshotFixture.generatedAt,
     cachedAt: Date.now(),
     stale: false,
@@ -1004,12 +1020,6 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
           stale: !args.force,
         }
       : { supported: false, resources: [], generatedAt: '', source: 'bundled', stale: false },
-  launcher_era_games_list: (args) =>
-    eraGamesCatalogFixture(
-      eraGamesFixtures.map((game) => ({ ...game, links: game.links.map((link) => ({ ...link })) })),
-      args.force ? 'remote' : 'bundled',
-      !args.force,
-    ),
   launcher_koujou_feedback_load: async (args) => {
     if (feedbackDelayMs) await wait(feedbackDelayMs);
     return feedbackLoadDto(String(args.instanceId ?? ''));
@@ -1022,6 +1032,35 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     current.selectedTagIds = tagIds;
     feedbackLocal.set(targetKey, current);
     return feedbackTargetState(targetKey);
+  },
+  launcher_koujou_feedback_add_custom_tag: async (args) => {
+    if (feedbackDelayMs) await wait(feedbackDelayMs);
+    const label = String(args.label ?? '').trim();
+    if (!label) throw { code: 'LAUNCHER_INTERNAL', message: '标签名称不能为空' };
+    const schema = mockFeedbackSchema();
+    if (
+      schema.categories.some((category) =>
+        category.tags.some((tag) => tag.label.toLowerCase() === label.toLowerCase()),
+      )
+    ) {
+      throw { code: 'LAUNCHER_INTERNAL', message: '标签已存在' };
+    }
+    customFeedbackTags.push({
+      id: `custom:mock${Date.now().toString(16)}${customFeedbackTags.length}`,
+      label,
+    });
+    return mockFeedbackSchema();
+  },
+  launcher_koujou_feedback_delete_custom_tag: async (args) => {
+    if (feedbackDelayMs) await wait(feedbackDelayMs);
+    const tagId = String(args.tagId ?? '');
+    const index = customFeedbackTags.findIndex((tag) => tag.id === tagId);
+    if (index < 0) throw { code: 'LAUNCHER_INTERNAL', message: '自定义标签不存在' };
+    customFeedbackTags.splice(index, 1);
+    for (const local of feedbackLocal.values()) {
+      local.selectedTagIds = local.selectedTagIds.filter((id) => id !== tagId);
+    }
+    return mockFeedbackSchema();
   },
   launcher_koujou_feedback_submit_review: async (args) => {
     if (feedbackDelayMs) await wait(feedbackDelayMs);

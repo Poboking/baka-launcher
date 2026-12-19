@@ -35,9 +35,8 @@ import {
 import Loading from '../components/Loading';
 import { IconChevron, IconInfo } from '../components/icons';
 import PlaytimePanel from './library/PlaytimePanel';
-// 口上与网盘游戏目录分开懒加载：未展开实例时不拉 chunk、不联网。
+// 口上目录懒加载：未展开实例时不拉 chunk、不联网。
 const KoujouPanel = lazy(() => import('./library/KoujouPanel'));
-const EraGamesPanel = lazy(() => import('./library/EraGamesPanel'));
 import './library/library.css';
 
 // 数据目录条在首屏折叠线以下，且要扫一遍数据根：按需加载，不占主包预算。
@@ -430,9 +429,6 @@ function InstanceRow({
             />
             <Suspense fallback={<div className="lib-res-loading">{libraryCopy.koujou.loading}</div>}>
               <KoujouPanel open={open} instanceId={item.id} />
-            </Suspense>
-            <Suspense fallback={<div className="lib-res-loading">{libraryCopy.eraGames.loading}</div>}>
-              <EraGamesPanel open={open} />
             </Suspense>
           </div>
         </div>

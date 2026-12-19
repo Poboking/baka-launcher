@@ -3,6 +3,7 @@
 use super::*;
 use crate::blog;
 use crate::engine::catalog;
+use crate::engine::era_games;
 use crate::engine::origin;
 
 /* ------------------------------- 目录清单 ------------------------------- */
@@ -23,9 +24,19 @@ pub async fn launcher_catalog_touhou(
     let emit: crate::engine::EmitFn = std::sync::Arc::new(move |event, payload| {
         host_emit.emit_event(event, payload);
     });
+    let force = force.unwrap_or(false);
+    // 网盘游戏目录就是在线安装清单的一部分：先把它的缓存/刷新走完，再组清单页。
+    // 刷新失败不影响安装清单本体，仍回退内置种子。
+    let _ = era_games::load_for_ui(
+        &host.layout,
+        force,
+        Some(emit.clone()),
+        host.era_games_refresh.clone(),
+    )
+    .await;
     catalog::load_for_ui(
         &host.layout,
-        force.unwrap_or(false),
+        force,
         Some(emit),
         host.catalog_refresh.clone(),
     )

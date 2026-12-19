@@ -20,9 +20,9 @@ import type {
   KoujouCatalog,
   KoujouFeedbackLoadDto,
   KoujouFeedbackLocalReview,
+  KoujouFeedbackSchema,
   KoujouFeedbackTargetState,
-  EraGamesCatalog,
-  LaunchProfile,
+    LaunchProfile,
   LauncherSnapshot,
   GameLog,
   LogPage,
@@ -304,6 +304,18 @@ export const koujou = {
       targetKey,
       tagIds,
     }),
+  /** 新增本机自定义标签；返回注入自定义标签后的完整词表。 */
+  feedbackAddCustomTag: (instanceId: string, label: string) =>
+    call<KoujouFeedbackSchema>('launcher_koujou_feedback_add_custom_tag', {
+      instanceId,
+      label,
+    }),
+  /** 删除本机自定义标签；返回更新后的完整词表。 */
+  feedbackDeleteCustomTag: (instanceId: string, tagId: string) =>
+    call<KoujouFeedbackSchema>('launcher_koujou_feedback_delete_custom_tag', {
+      instanceId,
+      tagId,
+    }),
   /** 提交评价；clientReviewId 为客户端 UUID，重试同 id 幂等。 */
   feedbackSubmitReview: (
     instanceId: string,
@@ -336,11 +348,6 @@ export const koujou = {
     }),
 };
 
-/* ------------------------------ Era 网盘游戏 ------------------------------ */
-
-export const eraGames = {
-  list: (force = false) => call<EraGamesCatalog>('launcher_era_games_list', { force }),
-};
 
 /* --------------------------------- 目录 --------------------------------- */
 

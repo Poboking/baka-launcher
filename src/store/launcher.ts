@@ -472,6 +472,10 @@ export async function bootstrap() {
             catalogStore.set({ ...catalogStore.get(), refreshFailed: true });
           }
         }),
+        listen<{ stale?: boolean }>('baka:era-games', (event) => {
+          // 网盘游戏是安装清单的一部分：其后台刷新落缓存后重新拉一次清单。
+          if (event.payload?.stale === false) void refreshCatalog(false);
+        }),
       ]);
     } catch {
       // 事件桥挂不上（插件没注册、老宿主）不是致命错：快照仍在，聚焦对账也在。

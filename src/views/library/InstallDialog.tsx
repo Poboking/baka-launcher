@@ -140,8 +140,9 @@ function sourceProviders(entry: CatalogEntry): string[] {
   return [...seen];
 }
 
-/** 网盘来源：游戏本体走 `sources[]` 的条目才挂，直链条目不挂。 */
+/** 网盘来源：只有真正走网盘的条目才挂，纯直链条目不挂。 */
 function NetdiskPill({ entry }: { entry: CatalogEntry }) {
+  if (!(entry.sources ?? []).some((source) => source.kind !== 'http')) return null;
   const providers = sourceProviders(entry);
   if (providers.length === 0) return null;
   return (

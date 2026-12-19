@@ -23,6 +23,7 @@ pub mod download;
 pub mod era_games;
 pub mod execprobe;
 pub mod font_fallback;
+pub mod game_archive;
 pub mod gc;
 pub mod http;
 pub mod install;

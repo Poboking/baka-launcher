@@ -1092,27 +1092,77 @@
 
 .lib-res-feedback {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
   margin-top: 2px;
+  overflow: hidden;
+}
+
+.lib-res-feedback-chips {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-2);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .lib-feedback-chip {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--color-surface-sunken);
   color: var(--color-text-secondary);
   font-size: var(--text-xs);
   white-space: nowrap;
+  overflow: hidden;
+}
+
+.lib-feedback-chip-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .lib-feedback-chip b {
+  flex: none;
   color: var(--color-text-tertiary);
   font-weight: var(--weight-semibold);
   font-variant-numeric: tabular-nums;
+}
+
+.lib-feedback-more {
+  flex: none;
+  padding: 1px 7px;
+  border: var(--stroke) solid color-mix(in srgb, var(--color-accent) 38%, transparent);
+  background: var(--color-accent-soft);
+  color: var(--color-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+.lib-feedback-more.is-button {
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.lib-feedback-more.is-button:hover {
+  border-color: var(--color-accent);
+}
+
+.lib-feedback-more.is-button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
 }
 
 /* 我已选的标签：读态也要一眼分辨哪些票是自己投的。 */
@@ -1133,7 +1183,6 @@
 }
 
 .lib-res-grid .lib-res-feedback {
-  flex-wrap: nowrap;
   overflow: hidden;
 }
 
@@ -1232,6 +1281,17 @@
   margin-left: auto;
 }
 
+/* 标签组很多时保存键始终露在底部，不用一路滚到底。 */
+.lib-tag-dialog .lib-dialog-foot {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  margin-top: 0;
+  padding: var(--space-3) 0;
+  border-top: var(--stroke) solid var(--color-border);
+  background: var(--color-surface);
+}
+
 .lib-review-write {
   margin-left: auto;
 }
@@ -1243,13 +1303,52 @@
 .lib-feedback-tags {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+}
+
+.lib-feedback-tag-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.lib-feedback-tag-del {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lib-feedback-tag-del:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 16%, transparent);
+  color: var(--color-danger);
+}
+
+.lib-feedback-tag-del:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
 }
 
 .lib-feedback-tag {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   padding: 3px 12px;
   border: var(--stroke) solid var(--color-border-strong);
   border-radius: 999px;
@@ -1261,6 +1360,42 @@
     background var(--dur-1) var(--ease-ui),
     border-color var(--dur-1) var(--ease-ui),
     color var(--dur-1) var(--ease-ui);
+}
+
+.lib-feedback-tag-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lib-tag-custom {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.lib-tag-custom-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  padding: 0 10px;
+  border: var(--stroke) solid var(--color-border-strong);
+  border-radius: var(--radius-control, 8px);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+}
+
+.lib-tag-custom-input:focus {
+  outline: none;
+  border-color: var(--color-accent);
+}
+
+.lib-tag-custom-input:disabled {
+  opacity: 0.72;
 }
 
 .lib-feedback-tag:hover:not(:disabled) {

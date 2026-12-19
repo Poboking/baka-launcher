@@ -36,6 +36,9 @@ import {
 } from './resourceHelpers';
 
 const BATCH_SIZE = 8;
+const MAX_FEEDBACK_TAGS = 32;
+const CARD_VISIBLE_TAGS = 4;
+const DETAIL_VISIBLE_TAGS = 12;
 const KOUJOU_EVENT = 'baka:koujou';
 const FEEDBACK_EVENT = 'baka:koujou-feedback';
 const FEEDBACK_MAX_CODE_POINTS = 300;
@@ -365,6 +368,14 @@ const ResourceCard = memo(function ResourceCard({
               {tag}
             </span>
           ))}
+          {item.tags.length > 3 && (
+            <span
+              className="lib-chip"
+              data-tip={item.tags.slice(3).join('、')}
+            >
+              +{item.tags.length - 3}
+            </span>
+          )}
           {item.links.slice(0, 2).map((link, index) => (
             <ProviderPill
               key={`${link.provider}-${index}-${link.url}`}
@@ -377,13 +388,23 @@ const ResourceCard = memo(function ResourceCard({
           )}
         </div>
         {topTags.length > 0 && (
-          <div className="lib-res-feedback">
-            {topTags.map((tag) => (
-              <span key={tag.id} className="lib-feedback-chip">
-                {tag.label}
-                <b>{tag.n}</b>
+          <div className="lib-res-feedback" title={topTags.map((tag) => `${tag.label} ${tag.n}`).join('、')}>
+            <div className="lib-res-feedback-chips">
+              {topTags.slice(0, CARD_VISIBLE_TAGS).map((tag) => (
+                <span key={tag.id} className="lib-feedback-chip">
+                  <span className="lib-feedback-chip-label">{tag.label}</span>
+                  <b>{tag.n}</b>
+                </span>
+              ))}
+            </div>
+            {topTags.length > CARD_VISIBLE_TAGS && (
+              <span
+                className="lib-feedback-chip lib-feedback-more"
+                data-tip={topTags.map((tag) => `${tag.label} ${tag.n}`).join('、')}
+              >
+                +{topTags.length - CARD_VISIBLE_TAGS}
               </span>
-            ))}
+            )}
           </div>
         )}
       </div>
@@ -454,6 +475,8 @@ interface TagPickerDialogProps {
   enabled: boolean;
   onClose: () => void;
   onSave: (targetKey: string, tagIds: string[]) => Promise<void>;
+  onAddCustomTag: (label: string) => Promise<KoujouFeedbackLoadDto['schema']>;
+  onDeleteCustomTag: (tagId: string) => Promise<KoujouFeedbackLoadDto['schema']>;
 }
 
 /**
@@ -468,16 +491,22 @@ function TagPickerDialog({
   enabled,
   onClose,
   onSave,
+  onAddCustomTag,
+  onDeleteCustomTag,
 }: TagPickerDialogProps) {
   const copy = libraryCopy.koujou;
   const feedbackCopy = copy.feedback;
   const [selected, setSelected] = useState<string[]>(() => {
     const visible = new Set((category?.tags ?? []).filter((tag) => !tag.retired).map((tag) => tag.id));
-    return (target?.selectedTagIds ?? []).filter((id) => visible.has(id));
+    return (target?.selectedTagIds ?? []).filter((id) => visible.has(id)).slice(0, MAX_FEEDBACK_TAGS);
   });
   const initial = useRef(selected);
   const [saving, setSaving] = useState(false);
+  const [customInput, setCustomInput] = useState('');
+  const [addingCustom, setAddingCustom] = useState(false);
+  const [deletingCustomId, setDeletingCustomId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const busy = saving || addingCustom || deletingCustomId !== null;
 
   const groups = useMemo(() => {
     const visible = (category?.tags ?? []).filter((tag) => !tag.retired);
@@ -507,18 +536,57 @@ function TagPickerDialog({
   }, [selected]);
 
   const toggle = (tag: KoujouFeedbackTagDef, group: { single: boolean; tags: KoujouFeedbackTagDef[] }) => {
-    if (saving || !enabled) return;
+    if (busy || !enabled) return;
     setError(null);
     setSelected((prev) => {
+      if (prev.includes(tag.id)) return prev.filter((id) => id !== tag.id);
+      let next: string[];
       if (tag.mode === 'single' || group.single) {
-        if (prev.includes(tag.id)) return prev.filter((id) => id !== tag.id);
         const groupIds = new Set(group.tags.filter((item) => item.mode === 'single').map((item) => item.id));
-        return [...prev.filter((id) => !groupIds.has(id)), tag.id];
+        next = [...prev.filter((id) => !groupIds.has(id)), tag.id];
+      } else {
+        next = [...prev, tag.id];
       }
-      return prev.includes(tag.id)
-        ? prev.filter((id) => id !== tag.id)
-        : [...prev, tag.id];
+      if (next.length > MAX_FEEDBACK_TAGS) return prev;
+      return next;
     });
+  };
+
+  const submitCustomTag = async () => {
+    const label = customInput.trim();
+    if (!label || addingCustom || saving || !enabled || !category) return;
+    setAddingCustom(true);
+    setError(null);
+    try {
+      const known = new Set(category.tags.map((tag) => tag.id));
+      const schema = await onAddCustomTag(label);
+      const nextCategory = schema?.categories.find((item) => item.id === category.id);
+      const added = nextCategory?.tags.find((tag) => !known.has(tag.id) && !tag.retired);
+      if (added) {
+        setSelected((prev) =>
+          prev.includes(added.id) || prev.length >= MAX_FEEDBACK_TAGS ? prev : [...prev, added.id],
+        );
+      }
+      setCustomInput('');
+    } catch {
+      setError(feedbackCopy.customTagFailed);
+    } finally {
+      setAddingCustom(false);
+    }
+  };
+
+  const deleteCustomTag = async (tag: KoujouFeedbackTagDef) => {
+    if (deletingCustomId || saving || addingCustom || !enabled) return;
+    setDeletingCustomId(tag.id);
+    setError(null);
+    try {
+      await onDeleteCustomTag(tag.id);
+      setSelected((prev) => prev.filter((id) => id !== tag.id));
+    } catch {
+      setError(feedbackCopy.customTagDeleteFailed);
+    } finally {
+      setDeletingCustomId(null);
+    }
   };
 
   const save = async () => {
@@ -539,11 +607,11 @@ function TagPickerDialog({
     <Modal
       className="lib-tag-dialog"
       label={feedbackCopy.tagDialogTitle}
-      onClose={saving ? undefined : onClose}
+      onClose={busy ? undefined : onClose}
     >
       <div className="install-head">
         <h2>{feedbackCopy.tagDialogTitle}</h2>
-        <button className="button ghost tiny" type="button" onClick={onClose} disabled={saving}>
+        <button className="button ghost tiny" type="button" onClick={onClose} disabled={busy}>
           {copy.close}
         </button>
       </div>
@@ -554,6 +622,31 @@ function TagPickerDialog({
         <>
           <p className="lib-feedback-note">{feedbackCopy.tagDialogNote}</p>
           {!enabled && <p className="lib-feedback-note">{feedbackCopy.disabledNote}</p>}
+          <div className="lib-tag-custom">
+            <input
+              className="lib-tag-custom-input"
+              value={customInput}
+              maxLength={12}
+              placeholder={feedbackCopy.customTagPlaceholder}
+              aria-label={feedbackCopy.customTagPlaceholder}
+              disabled={!enabled || busy}
+              onChange={(event) => setCustomInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  void submitCustomTag();
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="button ghost tiny"
+              disabled={!enabled || busy || !customInput.trim()}
+              onClick={() => void submitCustomTag()}
+            >
+              {addingCustom ? feedbackCopy.customTagAdding : feedbackCopy.customTagAdd}
+            </button>
+          </div>
           <div className="lib-tag-groups">
             {groups.map((group) => {
               // 词表的 group 是机器分组键（如 tone / stability），只有可读的分组名才展示，
@@ -564,7 +657,7 @@ function TagPickerDialog({
                 <fieldset
                   key={group.name}
                   className="lib-tag-group"
-                  disabled={!enabled || saving}
+                  disabled={!enabled || busy}
                   aria-label={legend || undefined}
                 >
                   {legend && (
@@ -585,23 +678,45 @@ function TagPickerDialog({
                     {group.tags.map((tag) => {
                       const active = selected.includes(tag.id);
                       const count = countMap.get(tag.id) ?? 0;
+                      const custom = tag.id.startsWith('custom:');
+                      const disabled =
+                        !enabled ||
+                        busy ||
+                        (!active &&
+                          selected.length >= MAX_FEEDBACK_TAGS &&
+                          tag.mode !== 'single' &&
+                          !group.single);
                       return (
-                        <button
-                          key={tag.id}
-                          type="button"
-                          className={[
-                            'lib-feedback-tag',
-                            tag.mode === 'single' ? 'is-single' : 'is-multi',
-                            active ? 'is-active' : '',
-                          ].join(' ')}
-                          role={tag.mode === 'single' ? 'radio' : 'checkbox'}
-                          aria-checked={active}
-                          disabled={!enabled || saving}
-                          onClick={() => toggle(tag, group)}
-                        >
-                          <span className="lib-feedback-tag-label">{tag.label}</span>
-                          {count > 0 && <span className="lib-feedback-tag-n">{count}</span>}
-                        </button>
+                        <span key={tag.id} className="lib-feedback-tag-wrap">
+                          <button
+                            type="button"
+                            className={[
+                              'lib-feedback-tag',
+                              tag.mode === 'single' ? 'is-single' : 'is-multi',
+                              active ? 'is-active' : '',
+                            ].join(' ')}
+                            role={tag.mode === 'single' ? 'radio' : 'checkbox'}
+                            aria-checked={active}
+                            disabled={disabled}
+                            title={tag.label}
+                            onClick={() => toggle(tag, group)}
+                          >
+                            <span className="lib-feedback-tag-label">{tag.label}</span>
+                            {count > 0 && <span className="lib-feedback-tag-n">{count}</span>}
+                          </button>
+                          {custom && (
+                            <button
+                              type="button"
+                              className="lib-feedback-tag-del"
+                              aria-label={f(feedbackCopy.customTagDelete, { label: tag.label })}
+                              data-tip={f(feedbackCopy.customTagDelete, { label: tag.label })}
+                              disabled={!enabled || saving || addingCustom || deletingCustomId === tag.id}
+                              onClick={() => void deleteCustomTag(tag)}
+                            >
+                              ×
+                            </button>
+                          )}
+                        </span>
                       );
                     })}
                   </div>
@@ -609,6 +724,11 @@ function TagPickerDialog({
               );
             })}
           </div>
+          {selected.length >= MAX_FEEDBACK_TAGS && (
+            <p className="lib-feedback-note" role="status">
+              {f(feedbackCopy.tagLimit, { count: MAX_FEEDBACK_TAGS })}
+            </p>
+          )}
           {error && <p className="lib-feedback-error" role="alert">{error}</p>}
           <div className="lib-dialog-foot">
             <span className="lib-review-count">
@@ -617,13 +737,13 @@ function TagPickerDialog({
                 : feedbackCopy.noSelection}
             </span>
             <div className="lib-dialog-actions">
-              <button type="button" className="button ghost" onClick={onClose} disabled={saving}>
+              <button type="button" className="button ghost" onClick={onClose} disabled={busy}>
                 {feedbackCopy.cancel}
               </button>
               <button
                 type="button"
                 className="button primary"
-                disabled={!enabled || saving || !dirty}
+                disabled={!enabled || busy || !dirty}
                 onClick={() => void save()}
               >
                 {saving ? feedbackCopy.saving : feedbackCopy.save}
@@ -1387,6 +1507,7 @@ function ResourceDetail({
 
   // 多链接回退选择：按列表顺序发送，最多 8 条；切换资源时父组件以 key 重挂载，这里再兜底清空。
   const [selected, setSelected] = useState<number[]>([]);
+  const [tagsExpanded, setTagsExpanded] = useState(false);
   const linksKey = item.links
     .map((link) => `${link.kind}|${link.provider}|${link.url}|${link.fileId ?? ''}`)
     .join('\u0000');
@@ -1531,16 +1652,35 @@ function ResourceDetail({
           {!feedback.enabled && <p className="lib-feedback-note">{feedbackCopy.disabledNote}</p>}
           {tagRows.length > 0 ? (
             <div className="lib-feedback-tags">
-              {tagRows.map(({ tag, n, mine }) => (
+              {(tagsExpanded ? tagRows : tagRows.slice(0, DETAIL_VISIBLE_TAGS)).map(({ tag, n, mine }) => (
                 <span
                   key={tag.id}
                   className={`lib-feedback-chip${mine ? ' is-mine' : ''}`}
-                  data-tip={mine ? feedbackCopy.tagMine : undefined}
+                  data-tip={mine ? feedbackCopy.tagMine : tag.label}
                 >
-                  {tag.label}
+                  <span className="lib-feedback-chip-label">{tag.label}</span>
                   {n > 0 && <b>{n}</b>}
                 </span>
               ))}
+              {tagRows.length > DETAIL_VISIBLE_TAGS && (
+                <button
+                  type="button"
+                  className="lib-feedback-chip lib-feedback-more is-button"
+                  data-tip={
+                    tagsExpanded
+                      ? feedbackCopy.tagCollapse
+                      : tagRows
+                          .slice(DETAIL_VISIBLE_TAGS)
+                          .map(({ tag }) => tag.label)
+                          .join('、')
+                  }
+                  onClick={() => setTagsExpanded((value) => !value)}
+                >
+                  {tagsExpanded
+                    ? feedbackCopy.tagCollapse
+                    : `+${tagRows.length - DETAIL_VISIBLE_TAGS}`}
+                </button>
+              )}
             </div>
           ) : (
             <p className="lib-feedback-note">{feedbackCopy.tagsEmpty}</p>
@@ -2173,7 +2313,7 @@ function KoujouPanel({
     [feedback],
   );
 
-  // 卡片底部只读 Top 3 标签计数：按 n 降序、只取词表内有 label 的标签，无数据不占位。
+  // 卡片底部只读标签计数：按 n 降序、只取词表内有 label 的标签，无数据不占位；组件内再做溢出省略。
   const cardTopTags = useMemo(() => {
     const map = new Map<string, CardTopTag[]>();
     resources.forEach((resource) => {
@@ -2183,8 +2323,7 @@ function KoujouPanel({
         .filter((tag) => tag.n > 0)
         .map((tag) => ({ id: tag.id, label: feedbackLabelMap.get(tag.id) ?? '', n: tag.n }))
         .filter((tag) => tag.label)
-        .sort((left, right) => right.n - left.n)
-        .slice(0, 3);
+        .sort((left, right) => right.n - left.n);
       if (top.length > 0) map.set(resource.id, top);
     });
     return map;
@@ -2247,6 +2386,49 @@ function KoujouPanel({
       }
     },
     [instanceId, patchFeedbackTarget],
+  );
+
+  const addCustomTag = useCallback(
+    async (label: string) => {
+      const schema = await koujouApi.feedbackAddCustomTag(instanceId, label);
+      setFeedback((prev) => (prev ? { ...prev, schema } : prev));
+      return schema;
+    },
+    [instanceId],
+  );
+
+  const deleteCustomTag = useCallback(
+    async (tagId: string) => {
+      const schema = await koujouApi.feedbackDeleteCustomTag(instanceId, tagId);
+      setFeedback((prev) =>
+        prev
+          ? {
+              ...prev,
+              schema,
+              targets: prev.targets.map((target) => ({
+                ...target,
+                selectedTagIds: target.selectedTagIds.filter((id) => id !== tagId),
+              })),
+            }
+          : prev,
+      );
+      for (const key of [...tagSelectedRef.current.keys()]) {
+        const ids = tagSelectedRef.current.get(key) ?? [];
+        tagSelectedRef.current.set(
+          key,
+          ids.filter((id) => id !== tagId),
+        );
+      }
+      for (const key of [...tagOptimisticRef.current.keys()]) {
+        const ids = tagOptimisticRef.current.get(key) ?? [];
+        tagOptimisticRef.current.set(
+          key,
+          ids.filter((id) => id !== tagId),
+        );
+      }
+      return schema;
+    },
+    [instanceId],
   );
 
   // 标签点击基于 ref 中最新选择计算 next：同一 tick 内连点也能累加，不依赖闭包旧 state。
@@ -2689,6 +2871,8 @@ function KoujouPanel({
           enabled={canWrite}
           onClose={() => setTagItemId(null)}
           onSave={setFeedbackTags}
+          onAddCustomTag={addCustomTag}
+          onDeleteCustomTag={deleteCustomTag}
         />
       )}
 

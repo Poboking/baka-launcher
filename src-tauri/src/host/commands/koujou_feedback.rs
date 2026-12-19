@@ -6,7 +6,8 @@
 use super::*;
 use crate::engine::koujou;
 use crate::engine::koujou_feedback::{
-    self, FeedbackLocalReview, FeedbackTargetState, KoujouFeedbackLoadDto, KoujouFeedbackReportDto,
+    self, FeedbackLocalReview, FeedbackSchema, FeedbackTargetState, KoujouFeedbackLoadDto,
+    KoujouFeedbackReportDto,
 };
 
 /// eraTW 实例支持口上反馈（含本地导入）；其余实例写命令报错，读命令返回 `supported:false`。
@@ -72,6 +73,36 @@ pub async fn launcher_koujou_feedback_set_tags(
     let emit = host_emit(&host);
     block("launcher_koujou_feedback_set_tags", move || {
         koujou_feedback::set_tags(&layout, &runtime, Some(emit), &target_key, &tag_ids)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn launcher_koujou_feedback_add_custom_tag(
+    state: HostState<'_>,
+    instance_id: String,
+    label: String,
+) -> LauncherResult<FeedbackSchema> {
+    let host = state.inner().clone();
+    ensure_eratw(&host, &instance_id).await?;
+    let layout = host.layout.clone();
+    block("launcher_koujou_feedback_add_custom_tag", move || {
+        koujou_feedback::add_custom_tag(&layout, &label)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn launcher_koujou_feedback_delete_custom_tag(
+    state: HostState<'_>,
+    instance_id: String,
+    tag_id: String,
+) -> LauncherResult<FeedbackSchema> {
+    let host = state.inner().clone();
+    ensure_eratw(&host, &instance_id).await?;
+    let layout = host.layout.clone();
+    block("launcher_koujou_feedback_delete_custom_tag", move || {
+        koujou_feedback::delete_custom_tag(&layout, &tag_id)
     })
     .await
 }
