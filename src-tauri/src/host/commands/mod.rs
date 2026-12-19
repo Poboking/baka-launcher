@@ -39,6 +39,7 @@ mod about;
 mod assets;
 mod catalog;
 mod content;
+mod external;
 mod games;
 mod genie;
 mod instance;
@@ -60,6 +61,7 @@ pub use about::*;
 pub use assets::*;
 pub use catalog::*;
 pub use content::*;
+pub use external::*;
 pub use games::*;
 pub use genie::*;
 pub use instance::*;
@@ -267,8 +269,9 @@ fn now() -> String {
 
 /// 命令名的唯一清单（测试拿它钉 `lib.rs` 的注册表：双向断言，多一条少一条都红）。
 #[allow(dead_code)]
-pub const COMMAND_NAMES: [&str; 125] = [
+pub const COMMAND_NAMES: [&str; 126] = [
     "launcher_platform_caps",
+    "launcher_open_external",
     "launcher_game_probe",
     "launcher_game_define",
     "launcher_runtime_list",

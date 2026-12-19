@@ -1,3 +1,4 @@
+import { external } from '../../api/client';
 import type { KoujouLink } from '../../api/types';
 
 /** 链接自动下载形态：direct=免助手（直链/蓝奏）；helper=需助手（含内置 MEGA）；unsupported=只读打开。 */
@@ -93,8 +94,7 @@ export async function openExternal(url: string): Promise<void> {
     return;
   }
   try {
-    const { openUrl } = await import('@tauri-apps/plugin-opener');
-    await openUrl(url);
+    await external.open(url);
   } catch {
     window.open(url, '_blank', 'noopener,noreferrer');
   }

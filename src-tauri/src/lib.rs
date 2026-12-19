@@ -159,6 +159,7 @@ pub fn run() {
             host::commands::launcher_log_read,
             host::commands::launcher_log_export,
             host::commands::launcher_log_game,
+            host::commands::launcher_open_external,
             host::commands::launcher_koujou_list,
             host::commands::launcher_koujou_install,
             host::commands::launcher_koujou_manual,

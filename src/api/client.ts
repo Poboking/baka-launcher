@@ -365,6 +365,11 @@ export const pick = {
     call<string | null>('launcher_pick_write_root', { instanceId, rootId }),
 };
 
+export const external = {
+  /** 系统默认浏览器打开 http/https 外部链接（由宿主校验 scheme）。 */
+  open: (url: string) => call<void>('launcher_open_external', { url }),
+};
+
 export const games = {
   probe: (dir: string) => call<CandidateExecutable[]>('launcher_game_probe', { dir }),
   define: (gameId: string) => call<GameDefinition>('launcher_game_define', { gameId }),
