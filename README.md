@@ -4,6 +4,8 @@
 
 # Baka Launcher
 
+中文 · [English](README.en.md) · [日本語](README.ja.md)
+
 era 系游戏启动器：把公开的发布链接变成可启动、可校验、可回滚的本地实例。
 
 首发 eraTW + Emuera；架构按多游戏、创意工坊、外部运行时的最终形态设计。启动器不内建引擎，只负责实例、校验与回滚。
