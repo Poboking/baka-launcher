@@ -200,7 +200,9 @@ const EN_WIKI_BUILDS: &[(&str, &str)] = &[
 ///       老缓存没有 `sources`/`gameId` 由 `default` 兜住，版本变化只触发一次重拉。
 /// v11 = 内置在线 EraUma 3.304 条目（MEGA 游戏包 + 资源包，`gameId = erauma`）。
 /// v12 = 追加 Era Games Wiki 英文构建（11 个中文目录缺的游戏）+ 七个 GitHub 整合仓。
-const CATALOG_REVISION: u32 = 12;
+/// v13 = 追加 Rorona 三版本、EraAzurLane、MistERA、eraKanColle 社群改版、erablue_resort
+///       中文版；通用 Emuera 条目改归 `emuera`，只有 eraTW 显示口上资源。
+const CATALOG_REVISION: u32 = 13;
 /// 远端快照信封版本（与缓存信封 `CACHE_SCHEMA_VERSION`、清单内容 `CATALOG_REVISION` 正交）。
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 const REMOTE_SOURCES: [&str; 2] = [
@@ -892,20 +894,80 @@ impl GitgudProject {
     }
 }
 
+/// 主组里的 Rorona 仓库有 Reborn / master / Japanese 三条可直接取用的分支：
+/// 保持既有 `gg-rorona` 作为默认 Reborn，另外两条显式拆出，避免玩家只看到其中一版。
+fn rorona_entries(project: &GitgudProject) -> Vec<CatalogEntryDto> {
+    let variants: [(&str, &str, &str, &str, LangTag); 3] = [
+        (
+            "gg-rorona",
+            "Reborn",
+            "Reborn · 私家版",
+            "完全汉化基础上追加大量内容的私家版。",
+            LangTag::ZhFull,
+        ),
+        (
+            "gg-rorona-zh",
+            "master",
+            "master · 完全汉化",
+            "完全汉化版。",
+            LangTag::ZhFull,
+        ),
+        (
+            "gg-rorona-ja",
+            "Japanese",
+            "Japanese · 日文原版",
+            "日文原版。",
+            LangTag::Ja,
+        ),
+    ];
+    variants
+        .into_iter()
+        .filter_map(|(id, branch, version, description, lang)| {
+            let download_url = gitgud_archive(&project.path, branch)?;
+            Some(CatalogEntryDto {
+                id: id.to_string(),
+                name: project.name.trim().to_string(),
+                version: Some(version.to_string()),
+                author: Some("中文 era 宇宙".to_string()),
+                description: description.to_string(),
+                file_name: Some(format!("{}-{}.zip", project.leaf(), branch)),
+                size: None,
+                updated_at: project.activity.get(..10).map(str::to_string),
+                download_url: Some(download_url),
+                sha1: None,
+                commit_url: Some(project.web.clone()),
+                parts: Vec::new(),
+                sources: Vec::new(),
+                game_id: Some("emuera".to_string()),
+                lang: Some(lang),
+                dev: None,
+                flags: Vec::new(),
+                dead_reason: None,
+            })
+        })
+        .collect()
+}
+
 /// 解析 GitLab `groups/:id/projects` 的响应（主组：中文 era 宇宙）。
 ///
 /// 字体仓（`meta` 组）不是游戏；`eratw-sub-modding` 走内置的三变体（它要拼素材包），
 /// 这两类在这里跳过，不做半成品条目。
 fn parse_gitgud(body: &str) -> Result<Vec<CatalogEntryDto>, String> {
     let projects = gitgud_projects(body)?;
-    Ok(projects
-        .iter()
-        .filter(|project| {
-            !project.path.starts_with("era-games-zh/meta/")
-                && !project.path.ends_with("/eratw-sub-modding")
-        })
-        .filter_map(|project| project.into_entry("中文 era 宇宙"))
-        .collect())
+    let mut entries = Vec::new();
+    for project in projects.iter().filter(|project| {
+        !project.path.starts_with("era-games-zh/meta/")
+            && !project.path.ends_with("/eratw-sub-modding")
+    }) {
+        if project.path == "era-games-zh/doujin/Rorona" {
+            entries.append(&mut rorona_entries(project));
+            continue;
+        }
+        if let Some(entry) = project.into_entry("中文 era 宇宙") {
+            entries.push(entry);
+        }
+    }
+    Ok(entries)
 }
 
 /// 追加组里不是游戏的东西：元信息/字体仓、NAS 安装器、组 profile。
@@ -1099,7 +1161,7 @@ fn snake_variant(
             },
         ],
         sources: Vec::new(),
-        game_id: None,
+        game_id: Some("eratw".to_string()),
         lang: None,
         dev: heads.dev.as_ref().map(|head| DevChannelDto {
             provider: "gitlab".to_string(),
@@ -1849,6 +1911,7 @@ pub async fn scrape_upstream() -> LauncherResult<CatalogPageDto> {
     }
     entries.append(&mut github_entries());
     entries.append(&mut erauma_entries());
+    entries.append(&mut curated_entries());
 
     // 同一个游戏可能同时出现在 wiki 与群组里（名字不同、id 不同，允许）；
     // 真正重复的是同一 id：先到的（画蛇添足、wiki）赢。
@@ -1860,6 +1923,7 @@ pub async fn scrape_upstream() -> LauncherResult<CatalogPageDto> {
         }
     }
     let snake = snake_entries(&heads.await.unwrap_or_default());
+    assign_game_ids(&mut unique);
     unique.splice(0..0, snake);
     apply_lang(&mut unique);
     drop_unplayable(&mut unique);
@@ -2364,6 +2428,145 @@ pub(super) fn erauma_entries() -> Vec<CatalogEntryDto> {
     }]
 }
 
+/// 额外内置收录：截图 / 社群渠道确认、但上游自动抓取覆盖不到的版本。
+///
+/// Emuera 通用条目显式标 `emuera`；只有 eraTW 系列才使用 `eratw` 与口上资源入口。
+pub(super) fn curated_entries() -> Vec<CatalogEntryDto> {
+    use crate::core::source::{SourceKind, SourceRef, SOURCE_SCHEMA_VERSION};
+    let direct = |id: &str,
+                  kind: SourceKind,
+                  provider: &str,
+                  url: &str,
+                  passcode: Option<&str>,
+                  file_id: Option<&str>,
+                  sha1: Option<&str>,
+                  into: Option<&str>,
+                  label: &str,
+                  size: Option<u64>| SourceRef {
+        schema_version: SOURCE_SCHEMA_VERSION,
+        id: id.to_string(),
+        kind,
+        provider: provider.to_string(),
+        url: url.to_string(),
+        passcode: passcode.map(str::to_string),
+        file_id: file_id.map(str::to_string),
+        sha1: sha1.map(str::to_string),
+        into: into.map(str::to_string),
+        label: Some(label.to_string()),
+        size,
+    };
+    let mega_url = "https://mega.nz/folder/SEszAQ7D#TCg6tyTbrzU7N6Ah90KR4Q";
+    let base = |id: &str, name: &str| CatalogEntryDto {
+        id: id.to_string(),
+        name: name.to_string(),
+        version: None,
+        author: None,
+        description: String::new(),
+        file_name: None,
+        size: None,
+        updated_at: None,
+        download_url: None,
+        sha1: None,
+        commit_url: None,
+        parts: Vec::new(),
+        sources: Vec::new(),
+        game_id: Some("emuera".to_string()),
+        lang: None,
+        dev: None,
+        flags: Vec::new(),
+        dead_reason: None,
+    };
+
+    let mut azurlane = base("eraazurlane", "EraAzurLane");
+    azurlane.version = Some("0.8.5".to_string());
+    azurlane.author = Some("Werenor".to_string());
+    azurlane.description = "碧蓝航线同人 era 游戏，使用 EraElectron 引擎。".to_string();
+    azurlane.updated_at = Some("2026-12-18".to_string());
+    azurlane.download_url = Some(
+        "https://gitgud.io/ereal/game/-/archive/release/game-release.zip".to_string(),
+    );
+    azurlane.file_name = Some("game-release.zip".to_string());
+    azurlane.commit_url = Some("https://gitgud.io/ereal/game".to_string());
+    azurlane.game_id = Some("eraazurlane".to_string());
+
+    let mut mistera = base("mistera", "MistERA");
+    mistera.version = Some("261213v2".to_string());
+    mistera.author = Some("OSyukari".to_string());
+    mistera.description = "Unity 制作的文字模拟经营游戏，仿 era 玩法（测试版）。".to_string();
+    mistera.size = Some("247 MB".to_string());
+    mistera.updated_at = Some("2026-12-13".to_string());
+    mistera.download_url = Some(
+        "https://github.com/OSyukari/MistERA/releases/download/261213v2/MistEra-261213v2.7z"
+            .to_string(),
+    );
+    mistera.file_name = Some("MistEra-261213v2.7z".to_string());
+    mistera.commit_url = Some("https://github.com/OSyukari/MistERA".to_string());
+    mistera.game_id = Some("mistera".to_string());
+
+    let mut kancolle = base("erakancolle-sj-v090", "EraKanColle+SJ");
+    kancolle.version = Some("v0.90 社群改版".to_string());
+    kancolle.author = Some("Cotrail_".to_string());
+    kancolle.description = "eraKanColle+SJ 1.034 社群改版 v0.90：331 舰娘、943 件装备。".to_string();
+    kancolle.size = Some("38 MB".to_string());
+    kancolle.updated_at = Some("2026-11-27".to_string());
+    kancolle.download_url = Some(
+        "https://gitgud.io/api/v4/projects/53506/uploads/68dfb6bc509bd52d7ba34ef1f0a67083/eraKanColle_v0.90.zip"
+            .to_string(),
+    );
+    kancolle.sha1 = Some("7fbaf2b7adb5b9871b182677a96ea2469b1f1e7".to_string());
+    kancolle.file_name = Some("eraKanColle_v0.90.zip".to_string());
+    kancolle.commit_url = Some("https://gitgud.io/C0trail/erakancolle".to_string());
+
+    let mut erablue = base("erablue-resort-zh", "erablue_resort");
+    erablue.version = Some("v0.111 汉化测试1.611版".to_string());
+    erablue.description = "erablue_resort 中文版：游戏本体 + 截至 11 月 18 日的图像包，解压密码 era。"
+        .to_string();
+    erablue.size = Some("2.43 GB".to_string());
+    erablue.commit_url = Some(mega_url.to_string());
+    erablue.sources = vec![
+        direct(
+            "game-mega",
+            SourceKind::Mega,
+            "mega",
+            mega_url,
+            None,
+            Some("7McW2TYY"),
+            Some("5fe29e2608016ea652fce24292f9c5c6e5bfa2db"),
+            None,
+            "游戏本体",
+            Some(70_197_089),
+        ),
+        direct(
+            "game-baidu",
+            SourceKind::Netdisk,
+            "baidu",
+            "https://pan.baidu.com/s/1VYH8x9bOUL5JIB_01EZocA",
+            Some("s6ui"),
+            None,
+            None,
+            None,
+            "百度网盘",
+            None,
+        ),
+        direct(
+            "resources-mega",
+            SourceKind::Mega,
+            "mega",
+            mega_url,
+            None,
+            Some("qNsySLLQ"),
+            None,
+            Some("resources"),
+            "图像包",
+            Some(2_540_357_498),
+        ),
+    ];
+    erablue.game_id = Some("emuera".to_string());
+    erablue.lang = Some(LangTag::ZhSome);
+
+    vec![azurlane, mistera, kancolle, erablue]
+}
+
 /* ------------------------------ 语言标签 ------------------------------ */
 
 /// 由 `tools/lang-probe.py` 生成：条目 id → ERB 里 PRINT/MES 字符串的行计数。
@@ -2422,6 +2625,19 @@ fn classify_lang(counts: &ScriptCounts) -> Option<LangTag> {
     } else {
         LangTag::Ja
     })
+}
+
+/// 未显式声明 gameId 的条目：eraTW 系列继续走 `eratw`（只有它挂口上资源），
+/// 其余通用 Emuera 游戏归到 `emuera`，避免被误认成 eraTW 后显示不匹配的口上入口。
+fn assign_game_ids(entries: &mut [CatalogEntryDto]) {
+    for entry in entries {
+        if entry.game_id.is_some() {
+            continue;
+        }
+        let hay = format!("{} {}", entry.id, entry.name).to_ascii_lowercase();
+        let is_eratw = hay.contains("eratw") || hay.contains("eratheworld");
+        entry.game_id = Some(if is_eratw { "eratw" } else { "emuera" }.to_string());
+    }
 }
 
 fn apply_lang(entries: &mut [CatalogEntryDto]) {

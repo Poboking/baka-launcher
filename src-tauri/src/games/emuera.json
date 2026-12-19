@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "emuera",
+  "name": "Emuera",
+  "executable": {
+    "prefix": "emuera",
+    "suffix": ".exe",
+    "idPrefix": "emuera",
+    "known": [
+      {
+        "id": "emuera-lazyloading-x64",
+        "file": "Emuera_LazyLoadingV3.0_x64.exe",
+        "arch": "x64",
+        "recommended": true
+      },
+      {
+        "id": "emuera-lazyloading-x86",
+        "file": "Emuera_LazyLoadingV3.0_x86.exe",
+        "arch": "x86",
+        "recommended": false
+      },
+      {
+        "id": "emuera-skia-x64",
+        "file": "Emuera_skiaV18.0_x64.exe",
+        "arch": "x64",
+        "recommended": false
+      }
+    ]
+  },
+  "layout": {
+    "saveRoots": [
+      {
+        "id": "saves",
+        "label": "sav",
+        "relativePath": "sav",
+        "format": "emuera",
+        "writableInShared": false
+      }
+    ],
+    "contentRoots": [
+      {
+        "id": "erb",
+        "label": "ERB",
+        "relativePath": "ERB",
+        "accepts": ["script", "mod", "patch", "data", "resource", "plugin"],
+        "writableInShared": false
+      },
+      {
+        "id": "csv",
+        "label": "CSV",
+        "relativePath": "CSV",
+        "accepts": ["script", "mod", "patch", "data", "resource", "plugin"],
+        "writableInShared": false,
+        "mergeMode": "csv-rows"
+      }
+    ]
+  },
+  "runtime": {
+    "default": "emuera",
+    "drivers": ["emuera"]
+  }
+}

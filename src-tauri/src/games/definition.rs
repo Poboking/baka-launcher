@@ -128,7 +128,10 @@ pub struct CatalogRule {
 /// 内嵌定义表。新增游戏只加一行（`include_str!` 编译期校验文件存在）。
 const EMBEDDED: &[(&str, &str)] = &[
     ("eratw", include_str!("eratw.json")),
+    ("emuera", include_str!("emuera.json")),
     ("erauma", include_str!("erauma.json")),
+    ("eraazurlane", include_str!("eraazurlane.json")),
+    ("mistera", include_str!("mistera.json")),
 ];
 
 static REGISTRY: OnceLock<Result<BTreeMap<String, GameDefinition>, String>> = OnceLock::new();

@@ -195,6 +195,39 @@ fn combine_source_failures(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn declared_native_executable(
+    root: &std::path::Path,
+    game_def: Option<&crate::core::ports::games::GameDefinitionView>,
+) -> Option<String> {
+    let def = game_def?;
+    // Emuera 系仍走原有内容取证/探针，避免改变已经验证过的引擎识别口径。
+    if def.runtime_id == "emuera" {
+        return None;
+    }
+    let files: Vec<String> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.file_type().map(|kind| kind.is_file()).unwrap_or(false))
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .collect();
+    let ordered = def
+        .executables
+        .iter()
+        .filter(|known| known.recommended)
+        .chain(def.executables.iter().filter(|known| !known.recommended));
+    for known in ordered {
+        if let Some(name) = files
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(&known.file))
+        {
+            if root.join(name).is_file() {
+                return Some(name.clone());
+            }
+        }
+    }
+    None
+}
+
 fn run_install(
     host: Arc<LauncherHost>,
     task_id: String,
@@ -629,12 +662,17 @@ fn run_install(
                 // 作者自带 .NET 壳启动器、把引擎改了名（`eraQueenA+.exe`）、或自带引擎是
                 // CLR 2 而本机没启用 .NET Framework 3.5：先按内容取证认出来；认不出或
                 // 运行时不可用才注入内置的通用 Emuera（壳/旧引擎原样留着，只是不再当启动目标）。
-                let probed = install::probe_executable(&root).filter(|probed| {
-                    crate::engine::paths::resolve_relative(&root, probed)
-                        .map(|path| !crate::engine::runtime_pack::exe_needs_bundled_engine(&path))
-                        .unwrap_or(false)
-                });
-                let chosen = match probed {
+                let declared = declared_native_executable(&root, game_def.as_ref());
+                let probed = if declared.is_none() {
+                    install::probe_executable(&root).filter(|probed| {
+                        crate::engine::paths::resolve_relative(&root, probed)
+                            .map(|path| !crate::engine::runtime_pack::exe_needs_bundled_engine(&path))
+                            .unwrap_or(false)
+                    })
+                } else {
+                    None
+                };
+                let chosen = match declared.or(probed) {
                     Some(relative) => relative,
                     None => {
                         dto.progress = Some(TaskProgressDto {

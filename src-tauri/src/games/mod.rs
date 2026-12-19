@@ -19,6 +19,17 @@ use crate::core::ports::games::{GameCandidate, GameCatalog, GameDefinitionView, 
 /// 为什么注册而不是让引擎直接引用：`engine` 不许 import `games`，游戏知识只往这边沉。
 pub fn register_drivers() {
     era::register_drivers();
+    let wants_direct = definition::all()
+        .map(|all| {
+            all.values()
+                .any(|def| def.runtime.drivers.iter().any(|id| id == "direct"))
+        })
+        .unwrap_or(false);
+    if wants_direct {
+        crate::engine::runtime::register(Arc::new(
+            crate::engine::runtime::DirectExecutableDriver,
+        ));
+    }
 }
 
 /// 组合根在第三方运行时登记**之后**调用：把 EraElectron 专用驱动覆盖上去

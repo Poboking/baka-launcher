@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "id": "eraazurlane",
+  "name": "EraAzurLane",
+  "executable": {
+    "prefix": "era-electron",
+    "suffix": ".exe",
+    "idPrefix": "eraazurlane",
+    "known": []
+  },
+  "layout": {
+    "saveRoots": [
+      {
+        "id": "saves",
+        "label": "存档",
+        "relativePath": "game/sav",
+        "format": "erauma",
+        "writableInShared": false
+      }
+    ],
+    "contentRoots": [
+      {
+        "id": "csv",
+        "label": "CSV",
+        "relativePath": "game/csv",
+        "accepts": ["data", "patch"],
+        "writableInShared": false
+      },
+      {
+        "id": "ere",
+        "label": "ERE",
+        "relativePath": "game/ere",
+        "accepts": ["script", "mod", "patch", "data", "resource", "plugin"],
+        "writableInShared": false
+      },
+      {
+        "id": "res",
+        "label": "资源",
+        "relativePath": "game/res",
+        "accepts": ["resource", "data", "plugin"],
+        "writableInShared": false
+      }
+    ]
+  },
+  "runtime": {
+    "default": "era-electron",
+    "drivers": ["era-electron"],
+    "version": "5.1.0"
+  },
+  "install": {
+    "basePrefix": "game",
+    "executableFromRuntime": true
+  },
+  "catalog": {
+    "entryId": "eraazurlane"
+  }
+}

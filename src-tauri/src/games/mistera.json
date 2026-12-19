@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 1,
+  "id": "mistera",
+  "name": "MistERA",
+  "executable": {
+    "prefix": "Mist",
+    "suffix": ".exe",
+    "idPrefix": "mistera",
+    "known": [
+      {
+        "id": "mistera-win64",
+        "file": "Mist Era.exe",
+        "arch": "x64",
+        "recommended": true
+      }
+    ]
+  },
+  "layout": {
+    "saveRoots": [],
+    "contentRoots": []
+  },
+  "runtime": {
+    "default": "direct",
+    "drivers": ["direct"]
+  },
+  "install": {
+    "archivePassword": "era"
+  },
+  "catalog": {
+    "entryId": "mistera"
+  }
+}
