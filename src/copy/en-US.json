@@ -645,7 +645,7 @@
     "LAUNCHER_WORKSHOP_INDEX_STALE": "The workshop index has expired, please synchronize it first.",
     "LAUNCHER_CATALOG_MISSING": "The game is no longer found in the list.",
     "LAUNCHER_SOURCE_GONE": "The download address has expired.",
-    "LAUNCHER_SOURCE_RATE_LIMITED": "The download source is receiving too many requests. Try again later.",
+    "LAUNCHER_SOURCE_RATE_LIMITED": "The download source is busy. Try again later.",
     "LAUNCHER_NETDISK_UNSUPPORTED": "Automatic download is not supported for this cloud drive. Click “Open” to visit the source.",
     "LAUNCHER_NETDISK_AUTH_REQUIRED": "Sign in to this cloud drive in Settings first.",
     "LAUNCHER_NETDISK_SHARE_EXPIRED": "The cloud drive share link has expired.",

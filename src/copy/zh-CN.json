@@ -645,7 +645,7 @@
     "LAUNCHER_WORKSHOP_INDEX_STALE": "工坊索引已过期，请先同步。",
     "LAUNCHER_CATALOG_MISSING": "清单中已找不到该游戏。",
     "LAUNCHER_SOURCE_GONE": "下载地址已失效。",
-    "LAUNCHER_SOURCE_RATE_LIMITED": "下载来源请求过于频繁，请稍后重试。",
+    "LAUNCHER_SOURCE_RATE_LIMITED": "下载来源繁忙，请稍后重试。",
     "LAUNCHER_NETDISK_UNSUPPORTED": "暂不支持自动下载此网盘，请点击“打开”前往来源。",
     "LAUNCHER_NETDISK_AUTH_REQUIRED": "请先在设置中登录此网盘。",
     "LAUNCHER_NETDISK_SHARE_EXPIRED": "网盘分享链接已失效。",

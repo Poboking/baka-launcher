@@ -306,7 +306,7 @@ fn status_error(url: &str, status: reqwest::StatusCode) -> LauncherErrorDto {
     } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
         crate::core::error::LauncherErrorDto::new(
             crate::core::error::ErrorCode::SourceRateLimited,
-            "下载来源请求过于频繁",
+            "下载来源繁忙",
         )
         .with_retryable(true)
     } else {
@@ -450,17 +450,25 @@ enum FetchError {
 const MAX_ATTEMPTS: u32 = 6;
 const BACKOFF_BASE_MS: u64 = 300;
 const BACKOFF_CAP_MS: u64 = 8_000;
-/// 限流单独计次：服务端给了限流窗口，普通弱网的重试预算不够跨过一个 60 秒窗口。
-const MAX_RATE_LIMIT_ATTEMPTS: u32 = 3;
-const RATE_LIMIT_BACKOFF_BASE_MS: u64 = 20_000;
+/// 限流（429）不是「请求太密」：GitGud 等 GitLab 归档端点按**并发槽位**限流，热门仓库
+/// 全站只有一条归档槽，可能被别的用户占住几十分钟。限流期间**一个已落盘的字节都不许清**，
+/// 按服务端窗口等待后从断点接着下；只有总等待预算用完才把可重试的错误交给玩家
+/// （残留的分段仍在，玩家稍后重试可继续）。任务中心随时可取消，预算只限制「最多等多久」。
+#[cfg(not(test))]
+const RATE_LIMIT_WAIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+/// 测试口径缩小到 2 秒：同样走「预算用完即报限流错误」的路径，但不必让单测睡半小时。
+#[cfg(test)]
+const RATE_LIMIT_WAIT_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
+const RATE_LIMIT_BACKOFF_BASE_MS: u64 = 10_000;
 const RATE_LIMIT_BACKOFF_CAP_MS: u64 = 60_000;
+const RATE_LIMIT_MIN_WAIT_MS: u64 = 250;
 /// `Retry-After` 可能被写成数小时；转成无上限的睡眠会让任务看起来卡死，这里设硬上限。
 const MAX_RETRY_AFTER_SECS: u64 = 120;
-/// GitLab 项目归档限频为每分钟 5 次（认证口径）；未认证的 self-managed / 反代可能更严，
-/// 而且并发的每个 Range 请求都算一次归档下载。单个 GitLab 归档只拆 2 段：
-/// 首轮最多 2 个请求，给同分钟的弱网重试留出余量，保证玩家第一次下载不会自己把自己限流。
-/// 其他源（GitHub、普通 CDN）不受此限制，仍按调用方上限跑。
-const GITLAB_ARCHIVE_MAX_CONCURRENCY: usize = 2;
+/// GitLab 归档端点只允许**一条**连接：API 是一次独立归档打包，并发限流按进行中的
+/// 归档下载计（同 IP 约 2 条、热门仓全站 1 条），拆段=自己和自己抢槽位，第二段必 429。
+/// 从头到尾单请求跑；断线/429 后靠 Range + If-Range 续传。其他源（GitHub、静态 CDN）
+/// 不受此限制，仍按调用方上限跑。
+const GITLAB_ARCHIVE_MAX_CONCURRENCY: usize = 1;
 
 fn cancelled() -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消")
@@ -1339,9 +1347,18 @@ async fn download_inner(
     // 主地址 + 自动推导的等价镜像：归档 UI / API 限频口径可能不同，主地址彻底失败后换端点。
     let candidates = download_candidates(url);
     let mut last_error: Option<LauncherErrorDto> = None;
+    // 同一 host 共享一个并发限流器：主地址被 429 挡住后，换同 host 的 API 镜像只会再撞同一
+    // 个限流器，还会因为 URL 变了让下载器清掉断点。被限流的 host 记下来，后续同 host 候选直接跳过。
+    let mut rate_limited_hosts: Vec<String> = Vec::new();
     for (index, candidate) in candidates.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
+        }
+        if let Some(host) = host_key(candidate) {
+            if rate_limited_hosts.iter().any(|blocked| blocked == &host) {
+                eprintln!("[launcher] 下载候选与已限流地址同源（{host}），跳过：{candidate}");
+                continue;
+            }
         }
         match download_candidate(
             client,
@@ -1359,6 +1376,13 @@ async fn download_inner(
             Err(error) => {
                 if error.code == ErrorCode::TaskCancelled.as_str() {
                     return Err(error);
+                }
+                if error.code == ErrorCode::SourceRateLimited.as_str() {
+                    if let Some(host) = host_key(candidate) {
+                        if !rate_limited_hosts.iter().any(|blocked| blocked == &host) {
+                            rate_limited_hosts.push(host);
+                        }
+                    }
                 }
                 if index + 1 < candidates.len() {
                     eprintln!(
@@ -1382,8 +1406,18 @@ async fn download_inner(
     Err(last_error.unwrap_or_else(|| internal("没有可用的下载来源")))
 }
 
-/// 单个候选地址的重试循环。普通弱网 4 次；429 按限流窗口单独计次，
-/// 并逐级降并发，最后切单流整包，避免重试本身继续把请求打爆。
+/// 限流器按 host（含端口）共享；用来判断两个候选是否会被同一个 429 挡住。
+fn host_key(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    Some(match parsed.port_or_known_default() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
+/// 单个候选地址的重试循环。普通弱网 6 次；429 按限流窗口单独计时，
+/// 只降并发、绝不清盘，等待预算内一直从已落盘的断点续传。
 #[allow(clippy::too_many_arguments)]
 async fn download_candidate(
     client: &reqwest::Client,
@@ -1397,16 +1431,13 @@ async fn download_candidate(
 ) -> LauncherResult<DownloadReport> {
     let plan_segments = segment_limit_for_url(url, max_segments);
     let mut active_limit = plan_segments.max(1);
-    let mut reset_single_stream = false;
-    let mut attempt = 1u32;
+    let mut weak_attempts = 1u32;
     let mut rate_attempts = 0u32;
+    let mut rate_waited = std::time::Duration::ZERO;
     loop {
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
-        // 只在决定切换的那一轮清一次盘；之后继续单流续传，不能每次弱网重试都从头下。
-        let reset_now = reset_single_stream;
-        reset_single_stream = false;
         match attempt_download(
             client,
             url,
@@ -1417,79 +1448,78 @@ async fn download_candidate(
             progress,
             plan_segments,
             active_limit,
-            reset_now,
         )
         .await
         {
             Ok(report) => return Ok(report),
             Err(failure) => {
                 if failure.rate_limited {
-                    rate_attempts += 1;
-                }
-                let can_retry = failure.retry
-                    && if failure.rate_limited {
-                        rate_attempts < MAX_RATE_LIMIT_ATTEMPTS
-                    } else {
-                        attempt < MAX_ATTEMPTS
-                    };
-                if !can_retry {
-                    return Err(failure.error);
+                    rate_attempts = rate_attempts.saturating_add(1);
+                    // 429 是来源并发槽位被占：只把并发压到 1，保留已写好的每一段字节，
+                    // 等槽位空出来带着 Range/If-Range 接着下，绝不重下已下载的部分。
+                    if active_limit > 1 {
+                        active_limit = 1;
+                    }
                 }
                 let delay = if failure.rate_limited {
-                    // 第一次限流只降并发；若仍限流，改成单流整包（一个请求），保住可完成性。
-                    if rate_attempts == 1 && active_limit > 1 {
-                        active_limit = (active_limit / 2).max(1);
-                        rate_limit_delay(rate_attempts, failure.retry_after)
-                    } else {
-                        reset_single_stream = true;
-                        active_limit = 1;
-                        rate_limit_delay(rate_attempts, failure.retry_after)
-                    }
+                    rate_limit_delay(rate_attempts, failure.retry_after)
                 } else if let Some(after) = failure.retry_after {
                     after
                 } else {
-                    backoff_delay(attempt)
+                    backoff_delay(weak_attempts)
                 };
+                let can_retry = if !failure.retry {
+                    false
+                } else if failure.rate_limited {
+                    // 预算按「已等 + 这一次要等」算，单次等待也不会把总时长顶出预算。
+                    rate_waited.saturating_add(delay) <= RATE_LIMIT_WAIT_BUDGET
+                } else {
+                    weak_attempts < MAX_ATTEMPTS
+                };
+                if !can_retry {
+                    return Err(failure.error);
+                }
+                if failure.rate_limited {
+                    rate_waited = rate_waited.saturating_add(delay);
+                } else {
+                    weak_attempts = weak_attempts.saturating_add(1);
+                }
                 eprintln!(
-                    "[launcher] 下载第 {} 次失败，{:.1}s 后重试（限流={}）：{}",
-                    attempt,
+                    "[launcher] 下载第 {} 次失败，{:.1}s 后重试（限流={}，限流已等 {:.1}s）：{}",
+                    weak_attempts.saturating_add(rate_attempts),
                     delay.as_secs_f64(),
                     failure.rate_limited,
+                    rate_waited.as_secs_f64(),
                     failure.error.message
                 );
                 sleep_unless_cancelled(delay, cancel).await?;
-                attempt += 1;
             }
         }
     }
 }
 
-/// 限流退避：服务端给了 `Retry-After` 就照它等（加轻微抖动防多实例同秒再撞）；
-/// 没给就按限流窗口放大，20s → 40s → 60s，而不是 250ms 的弱网退避。
+/// 限流退避：以服务端 `Retry-After` 为下限（没给就 10s 起），此后每轮拉长 1.5 倍，
+/// 封顶 60s（但不低于服务端要求的窗口），再加 0–500ms 抖动防多实例同秒再撞。
+/// 服务端窗口通常只有 10s 左右；热门仓库的归档槽位被占住时，拉长间隔能少打很多空请求。
 fn rate_limit_delay(round: u32, retry_after: Option<std::time::Duration>) -> std::time::Duration {
-    const MIN_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
-    let jitter = {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| u64::from(elapsed.subsec_nanos()))
-            .unwrap_or(0);
-        std::time::Duration::from_millis(seed % 500)
-    };
-    match retry_after {
-        Some(after) => after.max(MIN_WAIT) + jitter,
-        None => {
-            let shift = round.saturating_sub(1).min(4);
-            let exp = RATE_LIMIT_BACKOFF_BASE_MS
-                .saturating_mul(1u64 << shift)
-                .min(RATE_LIMIT_BACKOFF_CAP_MS);
-            let span = (exp / 4).max(1);
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| u64::from(elapsed.subsec_nanos()))
-                .unwrap_or(0);
-            std::time::Duration::from_millis(exp + seed % span)
+    let floor_ms = retry_after
+        .map(|after| after.as_millis().min(u128::from(u64::MAX)) as u64)
+        .unwrap_or(RATE_LIMIT_BACKOFF_BASE_MS)
+        .max(RATE_LIMIT_MIN_WAIT_MS);
+    let mut wait_ms = floor_ms;
+    for _ in 1..round.max(1) {
+        wait_ms = wait_ms.saturating_mul(3) / 2;
+        if wait_ms >= RATE_LIMIT_BACKOFF_CAP_MS {
+            wait_ms = RATE_LIMIT_BACKOFF_CAP_MS;
+            break;
         }
     }
+    wait_ms = wait_ms.max(floor_ms);
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| u64::from(elapsed.subsec_nanos()))
+        .unwrap_or(0);
+    std::time::Duration::from_millis(wait_ms.saturating_add(seed % 500))
 }
 
 /// 按「主地址 → 等价镜像」的顺序列出候选。镜像只由地址形状推导，不接受外部输入；
@@ -1633,25 +1663,10 @@ async fn attempt_download(
     progress: &(dyn Fn(u64, u64) + Send + Sync),
     max_segments: usize,
     active_limit: usize,
-    reset_single_stream: bool,
 ) -> Result<DownloadReport, AttemptFailure> {
     let part = dest.with_extension("part");
     let meta_file = meta_path(&part);
     let origin_file = origin_path(&part);
-    if reset_single_stream {
-        // 限流反复出现：丢掉分段账本，改成单流整包（只发一个 GET），断线后仍可 Range 续传。
-        clear_download_artifacts(dest);
-        let fresh_meta = ResumeMeta {
-            schema: META_SCHEMA,
-            single_stream: true,
-            segments: vec![Segment {
-                start: 0,
-                end: None,
-            }],
-            ..ResumeMeta::default()
-        };
-        write_meta(&meta_file, &fresh_meta).map_err(AttemptFailure::fatal)?;
-    }
     if !origin_accepts(&origin_file, url, expected_sha1) {
         // 换了来源或期望哈希：上一来源的分段/整包残留一律作废，不能续拼。
         clear_download_artifacts(dest);
@@ -2039,7 +2054,6 @@ mod tests {
         (0..96 * 1024).map(|i| (i % 251) as u8).collect()
     }
 
-    /// 够被拆段的大包：16 MiB = 两段 × 8 MiB。
     fn big_body() -> Vec<u8> {
         (0..16 * 1024 * 1024).map(|i| (i % 251) as u8).collect()
     }
@@ -2463,13 +2477,10 @@ mod tests {
 
     #[test]
     fn plans_segments_by_size() {
-        // 段数跟着总长走：每 2 MiB 一条连接，最多 6 条。
         assert_eq!(plan_segments(1 << 20).len(), 1);
         assert_eq!(plan_segments(4 << 20).len(), 2);
         assert_eq!(plan_segments(12 << 20).len(), MAX_SEGMENTS);
-        // 91.7 MB 与 802 MB 都是 6 段——上限就是"对单个源最多开几条连接"。
         assert_eq!(plan_segments(91_781_309).len(), MAX_SEGMENTS);
-        // 段与段首尾相接不留缝，末段必须恰好收到最后一个字节。
         let large = plan_segments(802 << 20);
         assert_eq!(large.len(), MAX_SEGMENTS);
         assert_eq!(large[0].start, 0);
@@ -2567,6 +2578,43 @@ mod tests {
         seen_rx
     }
 
+    /// 持续回 429 的源：直到测试把 `stop` 置真才退出，用来验证「预算用完即报限流错误」
+    /// 而不必预先猜客户端到底会重试几次（预算是按等待时长算的）。
+    fn rate_limited_forever(
+        listener: TcpListener,
+    ) -> (
+        Arc<AtomicBool>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        mpsc::Receiver<String>,
+    ) {
+        let stop = Arc::new(AtomicBool::new(false));
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (seen_tx, seen_rx) = mpsc::channel();
+        listener.set_nonblocking(true).unwrap();
+        let stop_flag = stop.clone();
+        let counter = count.clone();
+        std::thread::spawn(move || {
+            while !stop_flag.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut socket, _)) => {
+                        let _ = socket.set_nonblocking(false);
+                        let request = read_request(&mut socket);
+                        let _ = seen_tx.send(request);
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        let _ = socket.write_all(
+                            b"HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        );
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (stop, count, seen_rx)
+    }
+
     /// 风险：源回 503 就整单失败——玩家看到"下载失败"却不知道再点一次就好。
     #[tokio::test]
     async fn retries_transient_status_then_succeeds() {
@@ -2635,24 +2683,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// 风险：429 一直不降级/不单流，同一轮里每 250ms 重发 6 条并发把来源越打越限；
-    /// 连续 429 必须最终返回稳定的限流错误，而不是内部错误或无限挂住。
+    /// 风险：连续 429 时在限流等待预算内应一直退避重试，预算用完必须返回稳定的限流错误
+    /// （可重试），而不是内部错误或无限挂住。
     #[tokio::test]
     async fn reports_rate_limit_error_after_retry_budget_exhausted() {
         let dir = temp_dir("retry-429-exhausted");
         let dest = dir.join("eraTW.zip");
-        let body = body();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let seen_rx = scripted(
-            listener,
-            body,
-            vec![
-                Reply::RateLimited(0),
-                Reply::RateLimited(0),
-                Reply::RateLimited(0),
-            ],
-        );
+        let (stop, count, _seen) = rate_limited_forever(listener);
 
         let err = download(
             &client(),
@@ -2664,10 +2703,139 @@ mod tests {
         )
         .await
         .unwrap_err();
+        stop.store(true, Ordering::SeqCst);
 
         assert_eq!(err.code, "LAUNCHER_SOURCE_RATE_LIMITED");
         assert!(err.retryable);
-        assert_eq!(seen_rx.try_iter().count(), MAX_RATE_LIMIT_ATTEMPTS as usize);
+        assert!(
+            count.load(Ordering::SeqCst) >= 2,
+            "预算内必须继续等待重试，而不是第一次 429 就放弃：{}",
+            count.load(Ordering::SeqCst)
+        );
+        assert!(!dest.exists(), "限流失败不能留下名为目标的半个文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：429 后清盘重下——用户已经下到 200+ MB，一次限流就被抹掉从零开始；
+    /// 必须保留已落盘的字节，下次带 Range + If-Range 从断点续传，最终字节完整。
+    #[tokio::test]
+    async fn rate_limit_preserves_partial_bytes_and_resumes_with_range() {
+        let dir = temp_dir("retry-429-resume");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let digest = sha1(&body);
+        let half = (body.len() / 2) as u64;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_rx = scripted(
+            listener,
+            body.clone(),
+            vec![Reply::Truncated, Reply::RateLimited(0), Reply::Full],
+        );
+
+        let report = download(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(
+            report.resumed_from, half,
+            "限流后必须从已下字节续传，不能从 0 重下"
+        );
+        let requests: Vec<String> = seen_rx.try_iter().collect();
+        assert_eq!(requests.len(), 3, "{requests:?}");
+        for request in &requests[1..] {
+            let lowered = request.to_ascii_lowercase();
+            assert!(
+                lowered.contains(&format!("range: bytes={half}-")),
+                "限流后的重试必须带着断点 Range：{request}"
+            );
+            assert!(
+                lowered.contains("if-range: \"v1\""),
+                "续传必须带 If-Range 防止新旧字节混拼：{request}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：同一 host 的 429 限流器共享；主地址被限流后去试同 host 的 API 镜像，
+    /// 只会再撞同一个限流器、还因 URL 变化清掉断点。同 host 镜像必须直接跳过。
+    #[tokio::test]
+    async fn rate_limited_primary_skips_same_host_mirror() {
+        let dir = temp_dir("retry-429-mirror-skip");
+        let dest = dir.join("eraTW.zip");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, _count, seen) = rate_limited_forever(listener);
+        let sha = "a".repeat(40);
+        let url = format!("http://{addr}/era-games-zh/touhou/eratw-sub-modding/-/archive/{sha}/eratw-sub-modding-{sha}.zip");
+
+        let err = download(
+            &client(),
+            &url,
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap_err();
+        stop.store(true, Ordering::SeqCst);
+
+        assert_eq!(err.code, "LAUNCHER_SOURCE_RATE_LIMITED");
+        let requests: Vec<String> = seen.try_iter().collect();
+        assert!(!requests.is_empty());
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.contains("/-/archive/")
+                    && !request.contains("/repository/archive")),
+            "被限流后不能换同 host 的 API 镜像再撞一次：{requests:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：GitLab 归档端点按并发归档下载限流，拆成多段=同时开多条归档打包，
+    /// 第二段必 429；即使源声明支持 Range，GitLab 归档也必须单连接从头跑到尾。
+    #[tokio::test]
+    async fn gitlab_archive_uses_single_connection() {
+        let dir = temp_dir("gitlab-single-conn");
+        let dest = dir.join("eratw-resources.zip");
+        let body = big_body();
+        let digest = sha1(&body);
+        let server = RangeServer::start(body.clone(), true, true);
+        let sha = "a5e29b504c8422a2b0e3724dfd6bb70db1c07089";
+        let url = format!(
+            "http://{}/dominare/eratw-resources/-/archive/{sha}/eratw-resources-{sha}.zip",
+            server.addr
+        );
+
+        let report = download(
+            &client(),
+            &url,
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.bytes, body.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let requests = server.requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "GitLab 归档只能开一条连接，不能拆段自撞并发限流：{requests:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2733,11 +2901,11 @@ mod tests {
         let generic = "https://cdn.example.com/game.zip";
         assert_eq!(download_candidates(generic), vec![generic.to_string()]);
 
-        // GitLab 归档（UI 与 API 两种形态）都必须压到 2 并发：5 次/分钟的限频下，
-        // 给首次下载的同分钟重试留余量，不能一上来就把自己打限流。
-        assert_eq!(segment_limit_for_url(gitlab, MAX_SEGMENTS), 2);
+        // GitLab 归档（UI 与 API 两种形态）都必须压到 1 连接：服务端按进行中的归档打包
+        // 并发限流（热门仓库全站仅一条槽位），拆段会自己把自己撞成 429。
+        assert_eq!(segment_limit_for_url(gitlab, MAX_SEGMENTS), 1);
         let mirror = gitlab_archive_mirror(gitlab).unwrap();
-        assert_eq!(segment_limit_for_url(&mirror, MAX_SEGMENTS), 2);
+        assert_eq!(segment_limit_for_url(&mirror, MAX_SEGMENTS), 1);
         assert_eq!(segment_limit_for_url(codeload, MAX_SEGMENTS), MAX_SEGMENTS);
         assert_eq!(segment_limit_for_url(generic, MAX_SEGMENTS), MAX_SEGMENTS);
         // 非法形状不猜镜像：拼不出等价地址就只保留原地址。
@@ -2915,8 +3083,6 @@ mod tests {
 
         server.join().unwrap();
     }
-
-    /* -------------------- 并发源的测试夹具 -------------------- */
 
     /// 能同时招待多条连接的源：分段下载天然是多连接，单线程 accept 的夹具会自锁。
     struct RangeServer {
