@@ -14,6 +14,7 @@ on:
       - src-tauri/src/engine/catalog.rs
       - src-tauri/src/bin/catalog-snapshot.rs
       - src-tauri/data/catalog-seed.v1.json
+      - src-tauri/data/recommendations.v1.json
   schedule:
     - cron: '17 */6 * * *'
   workflow_dispatch:

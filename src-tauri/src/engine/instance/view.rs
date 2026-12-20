@@ -25,25 +25,39 @@ pub struct InstanceDto {
     pub game_root: String,
 }
 
-/// 实例的真实游戏定义 id。旧安装曾把非 eraTW 条目错误写成 `eratw`，
-/// 这里用来源记录/来源目录/名称对照清单条目纠正；不写盘、不改基座路径。
-pub fn effective_game_id(layout: &LauncherLayout, instance: &StoredInstance) -> String {
-    if instance.game_id != "eratw" {
-        return instance.game_id.clone();
-    }
-    let entry_id = layout
+/// 实例来源记录里的清单条目 id；缺失 / 损坏 / 手动来源未命中时为空。
+/// 读取失败只当无来源，列表摘要不能因为一条旁注损坏而整体失败。
+fn origin_entry_id(layout: &LauncherLayout, instance: &StoredInstance) -> Option<String> {
+    layout
         .instance_root(&instance.id)
         .ok()
         .and_then(|dir| crate::engine::origin::read_checked(&dir).ok().flatten())
         .map(|origin| origin.entry_id)
-        .unwrap_or_default();
+        .filter(|entry_id| !entry_id.is_empty())
+}
+
+fn effective_game_id_from_origin(
+    layout: &LauncherLayout,
+    instance: &StoredInstance,
+    entry_id: Option<&str>,
+) -> String {
+    if instance.game_id != "eratw" {
+        return instance.game_id.clone();
+    }
     crate::engine::catalog::instance_catalog_game_id(
         layout,
-        &entry_id,
+        entry_id.unwrap_or_default(),
         instance.source_root.as_deref(),
         &instance.name,
     )
     .unwrap_or_else(|| instance.game_id.clone())
+}
+
+/// 实例的真实游戏定义 id。旧安装曾把非 eraTW 条目错误写成 `eratw`，
+/// 这里用来源记录/来源目录/名称对照清单条目纠正；不写盘、不改基座路径。
+pub fn effective_game_id(layout: &LauncherLayout, instance: &StoredInstance) -> String {
+    let entry_id = origin_entry_id(layout, instance);
+    effective_game_id_from_origin(layout, instance, entry_id.as_deref())
 }
 
 /// 口上资源只对 eraTW 游戏开放；非 eraTW（含被旧数据误标成 eratw 的实例）一律拒绝。
@@ -76,6 +90,8 @@ pub struct InstanceSummaryDto {
     pub name: String,
     pub adapter_id: String,
     pub game_id: String,
+    /// 来源条目 id：界面用它把实例对回在线安装清单里的同一条目。
+    pub catalog_entry_id: Option<String>,
     pub supports_koujou: bool,
     pub state: String,
     pub isolation: String,
@@ -96,12 +112,16 @@ pub fn instance_summary_dto(
     layout: &LauncherLayout,
     instance: &StoredInstance,
 ) -> LauncherResult<InstanceSummaryDto> {
+    let catalog_entry_id = origin_entry_id(layout, instance);
+    let effective_game_id =
+        effective_game_id_from_origin(layout, instance, catalog_entry_id.as_deref());
     Ok(InstanceSummaryDto {
         id: instance.id.clone(),
         name: instance.name.clone(),
         adapter_id: instance.adapter_id.clone(),
         game_id: instance.game_id.clone(),
-        supports_koujou: instance_supports_koujou(layout, instance),
+        catalog_entry_id,
+        supports_koujou: crate::engine::koujou::instance_supports_koujou(&effective_game_id),
         state: instance.state.clone(),
         isolation: instance.isolation.clone(),
         overlay_mode: instance.overlay_mode.clone(),

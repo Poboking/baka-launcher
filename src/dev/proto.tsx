@@ -300,34 +300,38 @@ function SchemeA() {
 
           <ul className="install-list">
             <li>
-              <button className="install-row is-group" type="button">
-                <span className="install-title">
-                  <span className="install-name">eraTW 画蛇添足</span>
-                  <span className="lang-pill is-zhMost"><i />简中 · 补丁</span>
-                </span>
-                <span className="install-badge">2 个版本</span>
-                <span className="install-meta">更新于 2026-12-15 · 1.2 GB</span>
-              </button>
-              <div className="install-variants">
-                <button className="install-variant" type="button">
-                  <span className="install-title">蛇版 · 全量素材</span>
-                  <span className="install-meta">1.2 GB · 蓝奏云</span>
+              <div className="install-card is-group">
+                <button className="install-pick" type="button">
+                  <span className="install-title">
+                    <span className="install-name">eraTW 画蛇添足</span>
+                    <span className="lang-pill is-zhMost"><i />简中 · 补丁</span>
+                  </span>
+                  <span className="install-badge">2 个版本</span>
+                  <span className="install-meta">更新于 2026-12-15 · 1.2 GB</span>
                 </button>
-                <button className="install-variant is-chosen" type="button">
-                  <span className="install-title">蛇版 · 轻量立绘</span>
-                  <span className="install-meta">320 MB · 蓝奏云</span>
-                </button>
+                <div className="install-variants">
+                  <button className="install-variant" type="button">
+                    <span className="install-title">蛇版 · 全量素材</span>
+                    <span className="install-meta">1.2 GB · 蓝奏云</span>
+                  </button>
+                  <button className="install-variant is-chosen" type="button">
+                    <span className="install-title">蛇版 · 轻量立绘</span>
+                    <span className="install-meta">320 MB · 蓝奏云</span>
+                  </button>
+                </div>
               </div>
             </li>
             <li>
-              <button className="install-row" type="button">
-                <span className="install-title">
-                  <span className="install-name">eraTohoK</span>
-                  <span className="lang-pill is-zhFull"><i />简中</span>
-                  <span className="proto-net-pill">网盘</span>
-                </span>
-                <span className="install-meta">更新于 2025-08-21 · 480 MB</span>
-              </button>
+              <div className="install-card">
+                <button className="install-pick" type="button">
+                  <span className="install-title">
+                    <span className="install-name">eraTohoK</span>
+                    <span className="lang-pill is-zhFull"><i />简中</span>
+                    <span className="proto-net-pill">网盘</span>
+                  </span>
+                  <span className="install-meta">更新于 2025-08-21 · 480 MB</span>
+                </button>
+              </div>
             </li>
           </ul>
 

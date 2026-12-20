@@ -217,6 +217,8 @@ const MAX_POINTER_BYTES: usize = 64 * 1024;
 pub const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const BUNDLED_CATALOG: &str = include_str!("../../data/catalog-seed.v1.json");
+/// 特别推荐台账：线上快照生成时并入清单；改这一份并重新发布快照即可增删客户端的推荐条目。
+const RECOMMENDATIONS_FILE: &str = include_str!("../../data/recommendations.v1.json");
 
 /// 条目的健康标签。目前只有一种：**已失效**——下载地址已经不存在（上游删包、仓库改名、
 /// 作者清空 Release）。它不进清单正文，由 `catalog/dead.json` 台账叠加（见 [`mark_dead`]），
@@ -308,6 +310,15 @@ pub struct CatalogPartDto {
     pub label: Option<String>,
 }
 
+/// 特别推荐：清单顶层的一条推荐，`entry_id` 指向某个条目（同名组即整张卡片）。
+/// 跟着线上快照一起下发，增删推荐只改快照不改客户端；玩家叉掉后本地记住不再出现。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogRecommendationDto {
+    pub entry_id: String,
+    pub note: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogPageDto {
@@ -321,6 +332,9 @@ pub struct CatalogPageDto {
     /// 否则老玩家的 `catalog/touhou.json` 里永远只有那 16 条。
     #[serde(default)]
     pub revision: u32,
+    /// 特别推荐条目（`entryId` + 推荐评语）。老缓存/老快照没有这个字段，`default` 兜住 = 无推荐。
+    #[serde(default)]
+    pub recommendations: Vec<CatalogRecommendationDto>,
 }
 
 /// 返回给前端的视图：在清单正文外带来源与新鲜度，避免和正文里的上游 `source` 冲突。
@@ -709,6 +723,16 @@ fn validate_snapshot_page(page: &CatalogPageDto) -> LauncherResult<()> {
             return Err(fail(format!("游戏清单存在重复 id：{}", entry.id)));
         }
     }
+    let mut recommended = std::collections::HashSet::with_capacity(page.recommendations.len());
+    for rec in &page.recommendations {
+        let entry_id = rec.entry_id.trim();
+        if entry_id.is_empty() || rec.note.trim().is_empty() {
+            return Err(fail("游戏清单的特别推荐缺少 entryId/note"));
+        }
+        if !recommended.insert(entry_id) {
+            return Err(fail(format!("游戏清单存在重复推荐：{entry_id}")));
+        }
+    }
     Ok(())
 }
 
@@ -743,6 +767,19 @@ pub fn bundled_catalog() -> LauncherResult<CatalogPageDto> {
         .map_err(|detail| fail("内置游戏清单无法解析").detail(detail))
 }
 
+/// 随包发布的特别推荐（就是快照生成器并入清单的那一份）。
+/// 坏配置直接报错而不是静默清空：推荐可以空，但不能「以为发了、实际没发」。
+pub fn bundled_recommendations() -> LauncherResult<Vec<CatalogRecommendationDto>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecommendationFile {
+        recommendations: Vec<CatalogRecommendationDto>,
+    }
+    serde_json::from_str::<RecommendationFile>(RECOMMENDATIONS_FILE)
+        .map(|file| file.recommendations)
+        .map_err(|err| fail("内置特别推荐无法解析").detail(err.to_string()))
+}
+
 /// 内容指纹：只覆盖 revision 与按 id 排序后的条目，不受抓取时间/条目顺序影响。
 pub fn content_hash(page: &CatalogPageDto) -> String {
     #[derive(Serialize)]
@@ -750,12 +787,15 @@ pub fn content_hash(page: &CatalogPageDto) -> String {
     struct HashDoc<'a> {
         revision: u32,
         entries: &'a [CatalogEntryDto],
+        #[serde(default)]
+        recommendations: &'a [CatalogRecommendationDto],
     }
     let mut entries = page.entries.clone();
     entries.sort_by(|left, right| left.id.cmp(&right.id));
     let doc = HashDoc {
         revision: page.revision,
         entries: &entries,
+        recommendations: &page.recommendations,
     };
     let bytes = serde_json::to_vec(&doc).unwrap_or_default();
     crate::engine::trust::sha256_bytes(&bytes)
@@ -1667,6 +1707,7 @@ fn parse_series(html: &str, series: &str) -> Result<CatalogPageDto, String> {
         entries,
         warnings,
         revision: CATALOG_REVISION,
+        recommendations: Vec::new(),
     })
 }
 
@@ -2012,6 +2053,7 @@ pub async fn scrape_upstream() -> LauncherResult<CatalogPageDto> {
         entries: unique,
         warnings,
         revision: CATALOG_REVISION,
+        recommendations: bundled_recommendations()?,
     })
 }
 
@@ -3451,6 +3493,7 @@ mod tests {
             entries: vec![entry],
             warnings: Vec::new(),
             revision: CATALOG_REVISION,
+            recommendations: Vec::new(),
         };
         let encoded = serde_json::to_string(&page).unwrap();
         let decoded: CatalogPageDto = serde_json::from_str(&encoded).unwrap();
@@ -3486,6 +3529,7 @@ mod tests {
                 entries: vec![dead],
                 warnings: Vec::new(),
                 revision: CATALOG_REVISION,
+                recommendations: Vec::new(),
             },
             "dead-entry",
         )
@@ -3513,6 +3557,7 @@ mod tests {
                 entries: vec![test_entry("gg-x")],
                 warnings: Vec::new(),
                 revision: CATALOG_REVISION,
+                recommendations: Vec::new(),
             },
             cached_at,
         }
@@ -3658,6 +3703,7 @@ mod tests {
             entries: vec![test_entry("gg-eraidle"), test_entry("eratohot")],
             warnings: Vec::new(),
             revision: CATALOG_REVISION,
+            recommendations: Vec::new(),
         };
         let page = decorate(&layout, page);
         let dead = &page.entries[0];
@@ -3813,6 +3859,32 @@ mod tests {
             built_a.pointer.sha256,
             crate::engine::trust::sha256_bytes(&built_a.snapshot_bytes)
         );
+    }
+
+    // 风险：推荐不进 content_hash，线上增删推荐时指纹不变，发布脚本整轮跳过 → 客户端永远收不到新推荐。
+    #[test]
+    fn recommendation_roundtrips_and_changes_content_hash() {
+        let plain = test_cached(0).page;
+        assert!(serde_json::from_str::<CatalogPageDto>(r#"{"source":"s","series":"zh","fetchedAt":"t","etag":null,"entries":[],"warnings":[],"revision":15}"#)
+            .is_ok_and(|page| page.recommendations.is_empty()));
+
+        let mut with_rec = plain.clone();
+        with_rec.recommendations = vec![CatalogRecommendationDto {
+            entry_id: "eratw-snake-full".to_string(),
+            note: "推荐评语".to_string(),
+        }];
+        assert_ne!(content_hash(&plain), content_hash(&with_rec));
+        assert!(bundled_recommendations().is_ok());
+
+        let encoded = serde_json::to_string(&with_rec).unwrap();
+        let decoded: CatalogPageDto = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.recommendations, with_rec.recommendations);
+
+        let mut duplicated = with_rec.clone();
+        duplicated
+            .recommendations
+            .push(decoded.recommendations[0].clone());
+        assert!(validate_snapshot_page(&duplicated).is_err());
     }
 
     // 风险：缓存信封新增 snapshotSha 后，旧缓存（没有该字段）若读不回来，升级后首次打开会丢列表。

@@ -85,6 +85,8 @@ export interface InstanceSummary {
   name: string;
   adapterId: string;
   gameId: string;
+  /** 来源清单条目 id；未登记来源的实例为 null。 */
+  catalogEntryId: string | null;
   supportsKoujou: boolean;
   state: string;
   isolation: string;
@@ -298,6 +300,12 @@ export interface SourceStatus {
   helpers: SourceHelperStatus[];
 }
 
+/** 清单顶层的特别推荐：`entryId` 指向一个条目（同名版本组即整张卡片），`note` 是推荐评语。 */
+export interface CatalogRecommendation {
+  entryId: string;
+  note: string;
+}
+
 export interface CatalogPage {
   source: string;
   series: string;
@@ -307,6 +315,8 @@ export interface CatalogPage {
   warnings: string[];
   /** 清单来源版本，用来让旧缓存失效。 */
   revision: number;
+  /** 特别推荐条目；老缓存/老快照缺省 = 无推荐。 */
+  recommendations?: CatalogRecommendation[];
   /** 本次读取来自内置种子 / 本地缓存 / 远端快照。 */
   origin?: 'bundled' | 'cache' | 'remote';
   /** 是否在后台继续刷新。 */

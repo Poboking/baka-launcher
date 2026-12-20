@@ -781,6 +781,7 @@ mod tests {
             entries: Vec::new(),
             warnings: Vec::new(),
             revision: 15,
+            recommendations: Vec::new(),
         };
         merge_into_catalog_page(&layout, &mut page);
         assert!(page.entries.len() >= 40);

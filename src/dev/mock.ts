@@ -118,11 +118,13 @@ const instance = (
   executable: string,
   launchCount: number,
   lastExit: { reason: string; endedAt: string; exitCode: number | null } | null,
+  catalogEntryId: string | null = null,
 ) => ({
   id,
   name,
   adapterId: 'eratw',
   gameId: 'eratw',
+  catalogEntryId,
   supportsKoujou: true,
   createdAt: ISO,
   updatedAt: ISO,
@@ -157,7 +159,7 @@ const instances = [
     endedAt: ISO,
     exitCode: -1,
   }),
-  instance('49dada27', 'eraThe World', 'Emuera1824+v15+EMv8c+EEv17.exe', 0, null),
+  instance('49dada27', 'eraThe World', 'Emuera1824+v15+EMv8c+EEv17.exe', 0, null, 'eraTheWorld-snake'),
   instance('7c31b0e4', 'eraTW 副本', 'Emuera_LazyLoadingV3.0_x64.exe', 1, {
     reason: 'exited',
     endedAt: ISO,
@@ -484,6 +486,34 @@ function buildHelperRequirements(needed: Set<MockLinkKind>): Record<string, unkn
 /** 在线安装条目夹具：默认三条直链；helper-required 场景追加直链/蓝奏/百度网盘三条。 */
 function mockCatalogEntries(): Record<string, any>[] {
   const entries: Record<string, any>[] = [
+    {
+      id: 'eratw-snake-full',
+      name: 'eraTW 画蛇添足',
+      version: '蛇版 · 全量素材',
+      author: '中文 era 宇宙',
+      description: '全量素材：立绘、差分、背景与音效一次装齐。',
+      fileName: null,
+      size: '938 MB',
+      updatedAt: '2024-12-01T00:00:00Z',
+      downloadUrl: 'https://cdn.erag.eu.org/eratw-snake-full.zip',
+      sha1: '2'.repeat(40),
+      commitUrl: 'https://gitgud.io/era-games-zh/touhou/eratw-sub-modding',
+      lang: 'zhFull',
+    },
+    {
+      id: 'eratw-snake-lite',
+      name: 'eraTW 画蛇添足',
+      version: '蛇版 · 轻量立绘',
+      author: '中文 era 宇宙',
+      description: '只带 BGI 立绘与通用背景，体积约为全量版的三分之一。',
+      fileName: null,
+      size: '319 MB',
+      updatedAt: '2024-12-01T00:00:00Z',
+      downloadUrl: 'https://cdn.erag.eu.org/eratw-snake-lite.zip',
+      sha1: '3'.repeat(40),
+      commitUrl: 'https://gitgud.io/era-games-zh/touhou/eratw-sub-modding',
+      lang: 'zhFull',
+    },
     {
       id: 'eraTheWorld',
       name: 'eraThe World',
@@ -1206,6 +1236,12 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     origin: 'bundled',
     stale: true,
     entries: mockCatalogEntries(),
+    recommendations: [
+      {
+        entryId: 'eratw-snake-full',
+        note: '游戏内容极为丰富，纯爱向，目前有 206 套可选角色口上。',
+      },
+    ],
   }),
   launcher_catalog_install: (args) => startCatalogInstall(String(args.entryId ?? 'mock-entry')),
   launcher_task_cancel: (args) => cancelDynamicTask(String(args.taskId ?? '')),

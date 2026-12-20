@@ -8,10 +8,10 @@
  *
  * 关掉对话框不等于取消：任务照跑，「任务」图标上的红点会一直亮到它结束。
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { catalog, changelog as changelogApi, sources, tasks as taskApi } from '../../api/client';
-import type { CatalogEntry, CatalogLang, CatalogSource, TaskDto } from '../../api/types';
+import type { CatalogEntry, CatalogLang, CatalogRecommendation, CatalogSource, TaskDto } from '../../api/types';
 import Modal from '../../components/Modal';
 import { copy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { useProgressChase } from '../../effects/chase';
@@ -24,6 +24,7 @@ import {
   refreshTasks,
   reportFrom,
   useCatalog,
+  useLibrary,
   useTasks,
 } from '../../store/launcher';
 import ChangelogDialog from './ChangelogDialog';
@@ -68,6 +69,21 @@ function latestDay(entries: CatalogEntry[]): number | null {
 /** 清单一次挂多少行。40 行 ≈ 一屏半，首帧开销与"一屏就该看到的东西"取平衡。 */
 const INSTALL_STEP = 40;
 
+/** 玩家叉掉过的特别推荐：本地记住，下一次打开不再出现。 */
+const DISMISSED_RECOMMENDATIONS_KEY = 'baka.install.dismissedRecommendations';
+
+function readDismissedRecommendations(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_RECOMMENDATIONS_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((value): value is string => typeof value === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
 /** 一条游戏 = 一个名字；它名下每个条目是一个可选版本。 */
 interface Group {
   name: string;
@@ -105,6 +121,11 @@ function LangPill({ lang }: { lang?: CatalogLang | null }) {
       {copy.lang[lang]}
     </span>
   );
+}
+
+/** 已安装：仅表示库里已有同一条目来源的实例，不阻止再次安装。 */
+function InstalledPill() {
+  return <span className="installed-pill">{copy.install.installedPill}</span>;
 }
 
 /** 组头只在所有版本语言一致时表态；不一致就留空，别替玩家下结论。 */
@@ -185,15 +206,179 @@ function variantMeta(entry: CatalogEntry): string {
   return [packs, entry.size].filter(Boolean).join(' · ');
 }
 
-/** 超过这个长度才收起：两行放得下的简介加个「展开」纯属噪声。
- *  按这个对话框的宽度折算（14px 字号、每行约 40 个汉字）≈ 两行。 */
-const BRIEF_CLAMP = 72;
+/** 简介两行封顶；是否被裁掉按布局实测，不按字符数猜（中英文宽度不同，宽度一变字符阈值就错）。 */
+function useClampedOverflow(text: string) {
+  const ref = useRef<HTMLSpanElement | null>(null);
+  const [clipped, setClipped] = useState(false);
+
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node || !text) {
+      setClipped(false);
+      return;
+    }
+    const measure = () => {
+      // 展开态没有 clamp，量不出「收起来会不会被裁」：临时按两行恢复再量，读完立刻撤掉。
+      node.classList.add('is-probing');
+      const overflow = node.scrollHeight > node.clientHeight + 1;
+      node.classList.remove('is-probing');
+      setClipped(overflow);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [text]);
+
+  return { ref, clipped };
+}
 
 /** 变体的名字：有 version 用 version；没有就把文件名退化成去掉 .zip 的样子。
  *  玩家在「选哪个」这一刻看的是人话，不是仓库里的打包名。 */
 function variantLabel(entry: CatalogEntry): string {
   if (entry.version) return entry.version;
   return (entry.fileName ?? entry.id).replace(/\.zip$/i, '');
+}
+
+/** 一张条目卡：选择按钮与展开按钮是卡片内并列的两个原生按钮，不嵌套也不出框。 */
+function InstallItem({
+  item,
+  picked,
+  expanded,
+  briefOpen,
+  recommended,
+  installedIds,
+  onChoose,
+  onToggleBrief,
+  onPick,
+  onDismissRecommendation,
+}: {
+  item: Group;
+  picked: string | null;
+  expanded: boolean;
+  briefOpen: boolean;
+  recommended?: CatalogRecommendation | null;
+  installedIds: ReadonlySet<string>;
+  onChoose: (item: Group) => void;
+  onToggleBrief: (id: string | null) => void;
+  onPick: (id: string) => void;
+  onDismissRecommendation?: (entryId: string) => void;
+}) {
+  const descId = useId();
+  const chosen = item.entries.some((candidate) => candidate.id === picked);
+  const installed = item.entries.some((candidate) => installedIds.has(candidate.id));
+  // 组行的简介跟着所选变体说话：没挑就是这个组里的第一个版本。
+  const lead = item.entries.find((candidate) => candidate.id === picked) ?? item.entries[0];
+  const text = lead.description?.trim() ?? '';
+  const { ref: descRef, clipped } = useClampedOverflow(text);
+
+  return (
+    <li>
+      <div
+        className={[
+          'install-card',
+          // 单选组：整张卡就是决定，涂黑。
+          // 多版组：涂黑留给真正被挑中的那一片，这张卡只染淡底。
+          chosen ? (item.entries.length === 1 ? 'is-chosen' : 'is-group') : '',
+          recommended ? 'is-recommended' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')}
+      >
+        <button type="button" className="install-pick" onClick={() => onChoose(item)}>
+          <span className="install-title">
+            <span className="install-name">{item.name}</span>
+            {installed && <InstalledPill />}
+            {recommended && (
+              <span className="rec-pill">
+                <i aria-hidden="true">★</i>
+                {copy.install.recommendPill}
+              </span>
+            )}
+            {/* 多版之间语言可能不同（蛇版只代码、别的仓带立绘），这时
+                组头不表态 —— 标签的意义是「这行能不能直接玩」，说错更坏。 */}
+            <LangPill lang={sharedLang(item.entries)} />
+            {item.entries.length === 1 && <NetdiskPill entry={lead} />}
+            {/* 组里每一档都失效了才在组头标一次；部分失效留给变体行说，
+                免得整组看起来像死了却还有一个能装。 */}
+            {item.entries.every((candidate) => candidate.flags?.includes('dead')) && (
+              <DeadPill reason={lead.deadReason} />
+            )}
+          </span>
+          {item.entries.length > 1 && (
+            <span className="install-badge">
+              {f(copy.install.variants, { count: item.entries.length })}
+            </span>
+          )}
+          <span className="install-meta">
+            {meta(
+              lead,
+              item.entries
+                .map((candidate) => candidate.size)
+                .filter(Boolean)
+                .join(' / '),
+            )}
+          </span>
+          {recommended && <span className="install-rec-note">{recommended.note}</span>}
+          {text && (
+            <span
+              id={descId}
+              ref={descRef}
+              className={briefOpen ? 'install-desc is-open' : 'install-desc'}
+            >
+              {text}
+            </span>
+          )}
+        </button>
+        {recommended && (
+          <button
+            type="button"
+            className="install-rec-dismiss"
+            aria-label={copy.install.recommendDismiss}
+            data-tip={copy.install.recommendDismiss}
+            onClick={() => onDismissRecommendation?.(recommended.entryId)}
+          >
+            ×
+          </button>
+        )}
+        {clipped && (
+          <button
+            type="button"
+            className="install-more"
+            aria-expanded={briefOpen}
+            aria-controls={descId}
+            onClick={() => onToggleBrief(briefOpen ? null : lead.id)}
+          >
+            {briefOpen ? copy.install.less : copy.install.more}
+          </button>
+        )}
+        {expanded && (
+          <div className="install-variants">
+            {item.entries.map((candidate) => (
+              <button
+                key={candidate.id}
+                type="button"
+                className={candidate.id === picked ? 'install-variant is-chosen' : 'install-variant'}
+                onClick={() => onPick(candidate.id)}
+              >
+                <span className="install-title">
+                  {variantLabel(candidate)}
+                  {installedIds.has(candidate.id) && <InstalledPill />}
+                  <LangPill lang={candidate.lang} />
+                  <NetdiskPill entry={candidate} />
+                  {candidate.flags?.includes('dead') && (
+                    <DeadPill reason={candidate.deadReason} />
+                  )}
+                </span>
+                <span className="install-meta">{variantMeta(candidate)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </li>
+  );
 }
 
 export default function InstallDialog({ onClose }: { onClose: () => void }) {
@@ -211,6 +396,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [sort, setSort] = useState<SortKey>('updated');
   const [picked, setPicked] = useState<string | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [dismissedRecs, setDismissedRecs] = useState<Set<string>>(readDismissedRecommendations);
   const [taskId, setTaskId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   /** 已自动弹过助手门控的失败任务，避免事件重放重复弹窗。 */
@@ -235,9 +421,22 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     [all, taskId],
   );
 
+  const { items: instances } = useLibrary();
+  const installedEntryIds = useMemo(
+    () =>
+      new Set(
+        instances
+          .map((item) => item.catalogEntryId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0),
+      ),
+    [instances],
+  );
+
   // 打开对话框就读一次共享 store：宿主侧有内置种子/缓存会立即返回，Stale/Seed 由宿主自动排后台刷新。
+  // 实例摘要一并刷新，保证「已安装」标签按当前库状态显示。
   useEffect(() => {
     void refreshCatalog(false);
+    void refreshLibrary();
   }, []);
 
   useEffect(() => {
@@ -336,6 +535,49 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const narrowed = query.trim() !== '' || range !== 'all';
 
   /**
+   * 特别推荐：按清单里的顺序置顶，不吃排序（仍跟着搜索/时间筛选走，筛掉了就不硬塞）。
+   * 一条推荐指向某个条目 id，落在同名版本组上就是整张卡片；叉掉过的本机不再出现。
+   */
+  const recommended = useMemo(() => {
+    const byEntry = new Map<string, Group>();
+    for (const item of shown) {
+      for (const candidate of item.entries) byEntry.set(candidate.id, item);
+    }
+    const seen = new Set<string>();
+    const out: { item: Group; rec: CatalogRecommendation }[] = [];
+    for (const rec of page?.recommendations ?? []) {
+      if (dismissedRecs.has(rec.entryId)) continue;
+      const item = byEntry.get(rec.entryId);
+      if (!item || seen.has(item.name)) continue;
+      seen.add(item.name);
+      out.push({ item, rec });
+    }
+    return out;
+  }, [shown, page, dismissedRecs]);
+  const recommendedNames = useMemo(
+    () => new Set(recommended.map(({ item }) => item.name)),
+    [recommended],
+  );
+  const rest = useMemo(
+    () => shown.filter((item) => !recommendedNames.has(item.name)),
+    [shown, recommendedNames],
+  );
+
+  const dismissRecommendation = (entryId: string) => {
+    setDismissedRecs((current) => {
+      if (current.has(entryId)) return current;
+      const next = new Set(current);
+      next.add(entryId);
+      try {
+        window.localStorage.setItem(DISMISSED_RECOMMENDATIONS_KEY, JSON.stringify([...next]));
+      } catch {
+        // 本地存储不可用（隐私模式等）：本次会话内仍隐藏，下次重新出现。
+      }
+      return next;
+    });
+  };
+
+  /**
    * 清单条目已经上百：一次全挂进 DOM 会让打开面板那一帧明显发顿。
    *
    * 这里做**增量挂载**而不是固定行高虚拟化：行高不固定（简介可展开、变体行数不定），
@@ -346,8 +588,8 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     setLimit(INSTALL_STEP);
   }, [query, range, page?.fetchedAt]);
-  const windowed = useMemo(() => shown.slice(0, limit), [shown, limit]);
-  const more = shown.length > windowed.length;
+  const windowed = useMemo(() => rest.slice(0, limit), [rest, limit]);
+  const more = rest.length > windowed.length;
   const sentinel = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!more) return;
@@ -691,94 +933,43 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
           )}
 
           <ul className="install-list">
-            {windowed.map((item) => {
-              const chosen = item.entries.some((candidate) => candidate.id === picked);
-              const expanded = openGroup === item.name;
-              // 组行的简介跟着所选变体说话：没挑就是这个组里的第一个版本。
+            {recommended.map(({ item, rec }) => {
               const lead =
                 item.entries.find((candidate) => candidate.id === picked) ?? item.entries[0];
-              const text = lead.description?.trim() ?? '';
-              const open = brief === lead.id;
               return (
-                <li key={item.name}>
-                  <button
-                    className={[
-                      'install-row',
-                      // 单选组：这一行本身就是决定，涂黑。
-                      // 多版组：涂黑留给真正被挑中的那一片，这行只染淡底。
-                      chosen ? (item.entries.length === 1 ? 'is-chosen' : 'is-group') : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                    onClick={() => choose(item)}
-                  >
-                    <span className="install-title">
-                      <span className="install-name">{item.name}</span>
-                      {/* 多版之间语言可能不同（蛇版只代码、别的仓带立绘），这时
-                          组头不表态 —— 标签的意义是「这行能不能直接玩」，说错更坏。 */}
-                      <LangPill lang={sharedLang(item.entries)} />
-                      {item.entries.length === 1 && <NetdiskPill entry={lead} />}
-                      {/* 组里每一档都失效了才在组头标一次；部分失效留给变体行说，
-                          免得整组看起来像死了却还有一个能装。 */}
-                      {item.entries.every((candidate) => candidate.flags?.includes('dead')) && (
-                        <DeadPill reason={lead.deadReason} />
-                      )}
-                    </span>
-                    {item.entries.length > 1 && (
-                      <span className="install-badge">
-                        {f(copy.install.variants, { count: item.entries.length })}
-                      </span>
-                    )}
-                    <span className="install-meta">
-                      {meta(
-                        lead,
-                        item.entries
-                          .map((candidate) => candidate.size)
-                          .filter(Boolean)
-                          .join(' / '),
-                      )}
-                    </span>
-                    {text && (
-                      <span className={open ? 'install-desc is-open' : 'install-desc'}>{text}</span>
-                    )}
-                  </button>
-                  {/* 展开开关放在行外：行本身是选择器，套一层按钮在里面既不是合法 HTML，
-                      也会让「点开简介」和「选中这条」糊成同一个动作。 */}
-                  {text.length > BRIEF_CLAMP && (
-                    <button
-                      type="button"
-                      className="install-more"
-                      onClick={() => setBrief(open ? null : lead.id)}
-                    >
-                      {open ? copy.install.less : copy.install.more}
-                    </button>
-                  )}
-                  {expanded && (
-                    <div className="install-variants">
-                      {item.entries.map((candidate) => (
-                        <button
-                          key={candidate.id}
-                          className={
-                            candidate.id === picked
-                              ? 'install-variant is-chosen'
-                              : 'install-variant'
-                          }
-                          onClick={() => setPicked(candidate.id)}
-                        >
-                          <span className="install-title">
-                            {variantLabel(candidate)}
-                            <LangPill lang={candidate.lang} />
-                            <NetdiskPill entry={candidate} />
-                            {candidate.flags?.includes('dead') && (
-                              <DeadPill reason={candidate.deadReason} />
-                            )}
-                          </span>
-                          <span className="install-meta">{variantMeta(candidate)}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </li>
+                <InstallItem
+                  key={`rec-${item.name}`}
+                  item={item}
+                  picked={picked}
+                  expanded={openGroup === item.name}
+                  briefOpen={brief === lead.id}
+                  recommended={rec}
+                  installedIds={installedEntryIds}
+                  onChoose={choose}
+                  onToggleBrief={setBrief}
+                  onPick={setPicked}
+                  onDismissRecommendation={dismissRecommendation}
+                />
+              );
+            })}
+            {recommended.length > 0 && rest.length > 0 && (
+              <li className="install-rec-sep" aria-hidden="true" />
+            )}
+            {windowed.map((item) => {
+              const lead =
+                item.entries.find((candidate) => candidate.id === picked) ?? item.entries[0];
+              return (
+                <InstallItem
+                  key={item.name}
+                  item={item}
+                  picked={picked}
+                  expanded={openGroup === item.name}
+                  briefOpen={brief === lead.id}
+                  installedIds={installedEntryIds}
+                  onChoose={choose}
+                  onToggleBrief={setBrief}
+                  onPick={setPicked}
+                />
               );
             })}
           </ul>

@@ -1168,6 +1168,7 @@ mod tests {
             entries,
             warnings: Vec::new(),
             revision: 7,
+            recommendations: Vec::new(),
         }
     }
 
