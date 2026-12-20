@@ -75,8 +75,12 @@ jobs:
           $branch = "chore/catalog-seed-${{ github.run_id }}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b $branch
           git add src-tauri/data/catalog-seed.v1.json
+          if (git diff --cached --quiet) {
+            Write-Output "内置种子内容未变化，跳过 PR。"
+            exit 0
+          }
+          git checkout -b $branch
           git commit -m "chore(catalog): 刷新内置种子"
           git push origin $branch
           gh pr create --title "chore(catalog): 刷新内置种子" --body "定时任务自动同步在线安装清单内置种子。" --head $branch --base main
