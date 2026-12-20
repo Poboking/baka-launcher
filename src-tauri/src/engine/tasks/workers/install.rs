@@ -588,12 +588,32 @@ fn run_install(
             for (index, (part, into)) in raw_parts.iter().enumerate() {
                 let archive = staging.join(format!("part-{index}.zip"));
                 // 部件候选：主地址优先，失败后按 mirrors 顺序兜底（同一份字节、同一个 sha1）。
+                // 有跨地址兜底时先给每个候选「首次 429 立刻返回」的零等待预算：
+                // GitGud 限流时秒切静态兜底包，而不是让玩家在主地址干等半小时；
+                // 兜底也走不通，再把主地址排回默认长预算队列按 Retry-After 等槽位。
                 let candidates: Vec<String> = std::iter::once(part.url.clone())
                     .chain(part.mirrors.iter().cloned())
                     .collect();
+                let has_fallback = candidates.len() > 1;
+                let mut attempts: Vec<(String, String, Option<std::time::Duration>)> = candidates
+                    .iter()
+                    .enumerate()
+                    .map(|(candidate_index, url)| {
+                        let label = if candidate_index == 0 {
+                            "主地址".to_string()
+                        } else {
+                            format!("备用地址 {candidate_index}")
+                        };
+                        let budget = has_fallback.then_some(std::time::Duration::ZERO);
+                        (label, url.clone(), budget)
+                    })
+                    .collect();
                 let mut failures: Vec<(String, crate::core::error::LauncherErrorDto)> = Vec::new();
                 let mut fetched = false;
-                for (candidate_index, candidate_url) in candidates.iter().enumerate() {
+                let mut attempt_index = 0usize;
+                while attempt_index < attempts.len() {
+                    let (label, candidate_url, budget) = attempts[attempt_index].clone();
+                    attempt_index += 1;
                     if cancel.load(Ordering::SeqCst) {
                         return Err(cancelled());
                     }
@@ -632,14 +652,28 @@ fn run_install(
                             "正在下载安装包",
                         );
                     };
-                    match tauri::async_runtime::block_on(download::download(
-                        &client,
-                        candidate_url,
-                        &archive,
-                        part.sha1.as_deref(),
-                        &cancel,
-                        &progress,
-                    )) {
+                    let result = match budget {
+                        Some(budget) => tauri::async_runtime::block_on(
+                            download::download_with_rate_limit_budget(
+                                &client,
+                                &candidate_url,
+                                &archive,
+                                part.sha1.as_deref(),
+                                &cancel,
+                                &progress,
+                                budget,
+                            ),
+                        ),
+                        None => tauri::async_runtime::block_on(download::download(
+                            &client,
+                            &candidate_url,
+                            &archive,
+                            part.sha1.as_deref(),
+                            &cancel,
+                            &progress,
+                        )),
+                    };
+                    match result {
                         Ok(_) => {
                             mark_archive_source(&archive, identity);
                             fetched = true;
@@ -652,12 +686,18 @@ fn run_install(
                             if archive.exists() {
                                 clear_archive(&archive);
                             }
-                            let label = if candidate_index == 0 {
-                                "主地址".to_string()
-                            } else {
-                                format!("备用地址 {candidate_index}")
-                            };
+                            let primary_rate_limited = has_fallback
+                                && label == "主地址"
+                                && err.code
+                                    == crate::core::error::ErrorCode::SourceRateLimited.as_str();
                             failures.push((label, err));
+                            if primary_rate_limited && attempts.len() == candidates.len() {
+                                attempts.push((
+                                    "主地址（排队）".to_string(),
+                                    candidates[0].clone(),
+                                    None,
+                                ));
+                            }
                         }
                     }
                 }

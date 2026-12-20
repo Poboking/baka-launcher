@@ -1263,6 +1263,35 @@ pub async fn download(
         cancel,
         progress,
         MAX_SEGMENTS,
+        RATE_LIMIT_WAIT_BUDGET,
+    )
+    .await
+}
+
+/// 与 [`download`] 相同，但可指定遇到 429 时的总等待预算。
+///
+/// 安装器在「主地址 + 跨 host 兜底镜像」时会先给主地址 `Duration::ZERO`：
+/// 主地址一旦被限流立刻失败并改试静态兜底包，不让玩家先干等半小时；
+/// 兜底也走不通时再按默认长预算回到主地址排队。断点语义与 [`download`] 完全一致。
+pub async fn download_with_rate_limit_budget(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+    rate_limit_budget: std::time::Duration,
+) -> LauncherResult<DownloadReport> {
+    download_inner(
+        client,
+        url,
+        &[],
+        dest,
+        expected_sha1,
+        cancel,
+        progress,
+        MAX_SEGMENTS,
+        rate_limit_budget,
     )
     .await
 }
@@ -1289,6 +1318,7 @@ pub async fn download_with_segments(
         cancel,
         progress,
         max_segments.clamp(1, MAX_TUNED_SEGMENTS),
+        RATE_LIMIT_WAIT_BUDGET,
     )
     .await
 }
@@ -1314,6 +1344,7 @@ pub async fn download_with_headers(
         cancel,
         progress,
         MAX_SEGMENTS,
+        RATE_LIMIT_WAIT_BUDGET,
     )
     .await
 }
@@ -1328,6 +1359,7 @@ async fn download_inner(
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
     max_segments: usize,
+    rate_limit_budget: std::time::Duration,
 ) -> LauncherResult<DownloadReport> {
     if dest.exists() {
         return Err(internal("目标文件已存在").detail(dest.display().to_string()));
@@ -1369,6 +1401,7 @@ async fn download_inner(
             cancel,
             progress,
             max_segments,
+            rate_limit_budget,
         )
         .await
         {
@@ -1428,6 +1461,7 @@ async fn download_candidate(
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
     max_segments: usize,
+    rate_limit_budget: std::time::Duration,
 ) -> LauncherResult<DownloadReport> {
     let plan_segments = segment_limit_for_url(url, max_segments);
     let mut active_limit = plan_segments.max(1);
@@ -1472,7 +1506,7 @@ async fn download_candidate(
                     false
                 } else if failure.rate_limited {
                     // 预算按「已等 + 这一次要等」算，单次等待也不会把总时长顶出预算。
-                    rate_waited.saturating_add(delay) <= RATE_LIMIT_WAIT_BUDGET
+                    rate_waited.saturating_add(delay) <= rate_limit_budget
                 } else {
                     weak_attempts < MAX_ATTEMPTS
                 };
@@ -2713,6 +2747,41 @@ mod tests {
             count.load(Ordering::SeqCst)
         );
         assert!(!dest.exists(), "限流失败不能留下名为目标的半个文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：有跨 host 兜底镜像时主地址 429 若仍按 30 分钟预算干等，静态兜底形同虚设；
+    /// 零预算必须首次 429 就立刻返回可重试的限流错误，把决定权交回安装器。
+    #[tokio::test]
+    async fn zero_rate_limit_budget_fails_over_immediately() {
+        let dir = temp_dir("retry-429-zero");
+        let dest = dir.join("eraTW.zip");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (stop, count, _seen) = rate_limited_forever(listener);
+        let started = std::time::Instant::now();
+
+        let err = download_with_rate_limit_budget(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+            std::time::Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        stop.store(true, Ordering::SeqCst);
+
+        assert_eq!(err.code, "LAUNCHER_SOURCE_RATE_LIMITED");
+        assert_eq!(count.load(Ordering::SeqCst), 1, "零预算不能二次请求");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(500),
+            "零预算应立即返回：{:?}",
+            started.elapsed()
+        );
+        assert!(!dest.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

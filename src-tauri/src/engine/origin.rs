@@ -1653,19 +1653,20 @@ mod tests {
         assert_eq!(verdict(&origin, &entry), OUTDATED);
     }
 
-    // 风险：全量素材主地址从 GitGud 迁到静态镜像并补上 sha1 后，旧指纹（GitGud 地址、
-    // 无 sha1）被判成「可更新」，所有老实例被弹假更新提示重新下载 839 MB。
+    // 风险：全量素材补上 sha1 并把静态包挂进 mirrors 后，旧指纹（GitGud 地址、无 sha1）
+    // 被判成「可更新」，所有老实例被弹假更新提示重新下载 800+ MB。
     #[test]
-    fn moved_part_mirror_and_added_sha1_keep_old_install_latest() {
-        let mut static_part = part(
-            "https://eratw-android.asia/updates/packages/eratw-resources-aaaa.zip",
+    fn mirror_and_added_sha1_keep_old_install_latest() {
+        let mut gitgud_part = part(
+            "https://gitgud.io/dominare/eratw-resources/-/archive/aaaa/x.zip",
             Some("7e144632342acb989f2f3a8a1bea16dd0c1ad39f"),
             Some("resources"),
         );
-        static_part.mirrors =
-            vec!["https://gitgud.io/dominare/eratw-resources/-/archive/aaaa/x.zip".to_string()];
+        gitgud_part.mirrors = vec![
+            "https://eratw-android.asia/updates/packages/eratw-resources-aaaa.zip".to_string(),
+        ];
         let entry = entry(
-            vec![part("https://x/code.zip", Some("333"), None), static_part],
+            vec![part("https://x/code.zip", Some("333"), None), gitgud_part],
             None,
             None,
         );

@@ -4,7 +4,8 @@
 // 为什么需要它：GitGud 的 `dominare/eratw-resources` 归档全站只有一条并发槽位，热门时段
 // 被别的用户占住时启动器只能 429 排队。这里把锁定 commit 的归档原样（同一份 zip 字节）
 // 上传到 Cloudflare R2 静态镜像，清单（src-tauri/src/engine/catalog.rs 的
-// SNAKE_STATIC_FULL_ASSETS）改成静态地址优先、GitGud 归档留作 mirrors 兜底。
+// SNAKE_STATIC_FULL_ASSETS）把它放进 mirrors 当兜底：主地址仍是上游 GitGud 归档。
+// 蛇版更新频繁，静态包不追新，只在 GitGud 限流/不可用时顶上。
 //
 // 用法（本机需要 Clash 代理：下载阶段调用 curl 并读取 HTTPS_PROXY/ALL_PROXY/HTTP_PROXY；
 // 若要让上传的 Node fetch 也走代理，再额外设 NODE_USE_ENV_PROXY=1；直连 Cloudflare 上传通常更快）：

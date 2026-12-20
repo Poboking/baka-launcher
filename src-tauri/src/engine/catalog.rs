@@ -1261,10 +1261,11 @@ const SNAKE_LOCK_FILE: &str = "resources.lock";
 /// 静态分发包镜像前缀（Cloudflare R2 `baka-content` 的 `packages/`，经内容 Worker 提供 Range）。
 /// 文件名必须带锁定 commit：同 commit 内容不可变，可永久缓存。
 const SNAKE_STATIC_PACKAGES_BASE: &str = "https://eratw-android.asia/updates/packages/";
-/// 已发布到静态镜像的全量素材归档：`(resources.lock commit, zip SHA-1)`。
+/// 已发布到静态镜像的全量素材归档：`(resources.lock commit, zip SHA-1)`，只做兜底。
 /// 静态包与 GitGud 归档是**同一份 zip 字节**，所以 sha1 对两个候选地址都成立。
 /// 上游更新 `resources.lock` 后，新 commit 不在表里 → 清单退回纯 GitGud 地址（下载器已单连接+
-/// 长退避），等发布脚本上传新静态包后再把新条目加进这张表。
+/// 长退避），等发布脚本上传新静态包后再把新条目加进这张表。蛇版更新频繁，静态包不追新，
+/// 只在 GitGud 限流/不可用时作为同字节兜底（见 [`snake_entries`]）。
 const SNAKE_STATIC_FULL_ASSETS: &[(&str, &str)] = &[
     // 当前 resources.lock 钉的 commit（2026-11-17，815,528,907 B 归档）。
     (
@@ -1382,10 +1383,11 @@ fn snake_variant(
 fn snake_entries(heads: &SnakeHeads) -> Vec<CatalogEntryDto> {
     // 素材包优先按代码分支 `resources.lock` 的 repo + commit 钉；锁读不到时才退回
     // `resources-clean` 分支 HEAD。两者都取不到才用写死的分支归档地址碰运气。
-    // 锁命中已发布的静态包时：主地址走 Cloudflare 静态镜像（带 SHA-1，支持 Range），
-    // GitGud 归档留在 mirrors 兜底 —— 下载器不再把唯一归档槽位堵死在 GitGud 上。
+    // 主地址永远是上游 GitGud 归档（锁定 commit，永远最新）；命中已发布的静态包时，
+    // 只把静态镜像放进 mirrors 做兜底，sha1 照写（两边是同一份 zip 字节）。
+    // 静态包不追 upstream 更新：锁更新到未发布 commit 时 mirrors 为空，直接走 GitGud。
     // lock 与分支 HEAD 两种钉法都过静态包表：GitGud API 抖动读不到 lock 时，
-    // 只要分支 HEAD 恰好是已发布的 commit，仍然走静态镜像而不是把玩家推回唯一的 GitGud 槽位。
+    // 只要分支 HEAD 恰好是已发布的 commit，同样能带上兜底镜像。
     let (full_commit, full_fallback) = match heads.full_lock.as_ref() {
         Some(pin) => (
             (pin.project == SNAKE_FULL_PROJECT).then(|| pin.commit.clone()),
@@ -1403,15 +1405,16 @@ fn snake_entries(heads: &SnakeHeads) -> Vec<CatalogEntryDto> {
         full_commit.and_then(|commit| snake_static_full_assets(&commit)),
         full_fallback,
     ) {
-        (Some((url, sha1)), Some(gitgud)) => SnakeAssets {
-            url,
+        (Some((static_url, sha1)), Some(gitgud)) => SnakeAssets {
+            url: gitgud,
             sha1: Some(sha1),
-            mirrors: vec![gitgud],
+            mirrors: vec![static_url],
             label: "全量素材",
             into: "resources",
         },
-        (Some((url, sha1)), None) => SnakeAssets {
-            url,
+        // 上游地址都取不到（lock 损坏/分支 HEAD 拉不到）时静态包只能自己当主地址。
+        (Some((static_url, sha1)), None) => SnakeAssets {
+            url: static_url,
             sha1: Some(sha1),
             mirrors: Vec::new(),
             label: "全量素材",
@@ -3452,11 +3455,15 @@ mod tests {
         );
     }
 
-    // 风险：已发布静态包的锁定 commit 没有改走静态镜像（或漏了 GitGud 兜底/sha1），
-    // 离线安装仍要去抢 GitGud 的唯一归档槽位；或静态包 sha1 写错，下载校验必失败。
+    // 风险：把静态包当主地址会让高频更新的蛇版被钉死在旧快照；或兜底镜像漏配/sha1 写错，
+    // GitGud 429 时没有同字节备用源，或下载校验必失败。
     #[test]
-    fn snake_full_assets_prefer_published_static_package() {
+    fn snake_full_assets_use_static_package_as_fallback_mirror() {
         let (commit, sha1) = SNAKE_STATIC_FULL_ASSETS[0];
+        let upstream = format!(
+            "https://gitgud.io/dominare/eratw-resources/-/archive/{commit}/eratw-resources-{commit}.zip"
+        );
+        let static_url = format!("{SNAKE_STATIC_PACKAGES_BASE}eratw-resources-{commit}.zip");
         let entries = snake_entries(&SnakeHeads {
             code: None,
             full: None,
@@ -3469,18 +3476,16 @@ mod tests {
         });
         let full = entries.iter().find(|e| e.id == "eratw-snake-full").unwrap();
         let part = &full.parts[1];
+        assert_eq!(part.url, upstream, "主地址必须仍是上游 GitGud 归档");
         assert_eq!(
-            part.url,
-            format!("{SNAKE_STATIC_PACKAGES_BASE}eratw-resources-{commit}.zip"),
-            "命中静态包时主地址必须是静态镜像"
+            part.sha1.as_deref(),
+            Some(sha1),
+            "静态包与上游是同一份字节，sha1 两边都成立"
         );
-        assert_eq!(part.sha1.as_deref(), Some(sha1), "静态包必须带 SHA-1");
         assert_eq!(
             part.mirrors,
-            vec![format!(
-                "https://gitgud.io/dominare/eratw-resources/-/archive/{commit}/eratw-resources-{commit}.zip"
-            )],
-            "GitGud 归档必须留作 mirrors 兜底"
+            vec![static_url.clone()],
+            "静态包只能放在 mirrors 当兜底"
         );
         assert_eq!(part.into.as_deref(), Some("resources"));
 
@@ -3504,7 +3509,7 @@ mod tests {
         assert!(other.parts[1].sha1.is_none());
         assert!(other.parts[1].mirrors.is_empty());
 
-        // lock 读不到、但资源分支 HEAD 正好是已发布的 commit：仍走静态包 + GitGud 兜底。
+        // lock 读不到、但资源分支 HEAD 正好是已发布的 commit：GitGud 主地址 + 静态包兜底。
         let by_head = snake_entries(&SnakeHeads {
             full: Some(SnakeHead {
                 sha: commit.to_string(),
@@ -3513,17 +3518,9 @@ mod tests {
             ..SnakeHeads::default()
         });
         let by_head_full = by_head.iter().find(|e| e.id == "eratw-snake-full").unwrap();
-        assert_eq!(
-            by_head_full.parts[1].url,
-            format!("{SNAKE_STATIC_PACKAGES_BASE}eratw-resources-{commit}.zip")
-        );
+        assert_eq!(by_head_full.parts[1].url, upstream);
         assert_eq!(by_head_full.parts[1].sha1.as_deref(), Some(sha1));
-        assert_eq!(
-            by_head_full.parts[1].mirrors,
-            vec![format!(
-                "https://gitgud.io/dominare/eratw-resources/-/archive/{commit}/eratw-resources-{commit}.zip"
-            )]
-        );
+        assert_eq!(by_head_full.parts[1].mirrors, vec![static_url]);
         // 分支 HEAD 是未发布的 commit 时仍只走 GitGud，不能拿旧静态包冒充新素材。
         let unpublished = snake_entries(&SnakeHeads {
             full: Some(SnakeHead {
