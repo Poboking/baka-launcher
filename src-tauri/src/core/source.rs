@@ -48,7 +48,11 @@ pub fn canonical_netdisk_provider(raw: &str) -> Option<&'static str> {
         "quark" | "quark_pan" => return Some("quark"),
         "uc" | "uc_pan" | "uc_drive" => return Some("uc"),
         "pan123" | "123pan" | "123pan_pan" | "123" => return Some("pan123"),
-        "aliyun" | "aliyundrive" | "ali_pan" | "ali" => return Some("aliyun"),
+        "xunlei" | "xunlei_pan" | "xl" => return Some("xunlei"),
+        "c139" | "139" | "139pan" | "139yun" | "m139" => return Some("c139"),
+        "pan115" | "115" | "115pan" | "115_pan" | "115cloud" => return Some("pan115"),
+        "guangya" | "guangyapan" | "guangya_pan" => return Some("guangya"),
+        "ilanzou" | "ilanzou_pan" | "lanzouy" | "lanzou_y" => return Some("ilanzou"),
         "lanzou" | "lanzou_pan" | "lanzouyun" => return Some("lanzou"),
         "mega" => return Some("mega"),
         _ => {}
@@ -61,8 +65,17 @@ pub fn canonical_netdisk_provider(raw: &str) -> Option<&'static str> {
         Some("uc")
     } else if value.contains("123") {
         Some("pan123")
-    } else if value.contains("阿里") {
-        Some("aliyun")
+    } else if value.contains("139") || value.contains("和彩云") || value.contains("移动云盘")
+    {
+        Some("c139")
+    } else if value.contains("115") {
+        Some("pan115")
+    } else if value.contains("迅雷") {
+        Some("xunlei")
+    } else if value.contains("光鸭") {
+        Some("guangya")
+    } else if value.contains("蓝奏") && (value.contains("优享") || value.contains("ilanzou")) {
+        Some("ilanzou")
     } else if value.contains("蓝奏") {
         Some("lanzou")
     } else {
@@ -346,8 +359,10 @@ mod tests {
     fn provider_alias_and_netdisk_kind_are_normalized() {
         assert_eq!(canonical_netdisk_provider("baidu_pan"), Some("baidu"));
         assert_eq!(canonical_netdisk_provider("123pan"), Some("pan123"));
-        assert_eq!(canonical_netdisk_provider("aliyundrive"), Some("aliyun"));
-        assert_eq!(canonical_netdisk_provider("139yun"), None);
+        assert_eq!(canonical_netdisk_provider("139yun"), Some("c139"));
+        assert_eq!(canonical_netdisk_provider("115pan"), Some("pan115"));
+        assert_eq!(canonical_netdisk_provider("lanzouy"), Some("ilanzou"));
+        assert_eq!(canonical_netdisk_provider("unknown_drive"), None);
 
         let mut source: SourceRef = serde_json::from_value(serde_json::json!({
             "id": "s1",
@@ -362,13 +377,13 @@ mod tests {
 
         let unknown: SourceRef = serde_json::from_value(serde_json::json!({
             "id": "s2",
-            "kind": "139yun",
-            "provider": "139yun",
-            "url": "https://yun.139.com/share/abc"
+            "kind": "unknown_drive",
+            "provider": "unknown_drive",
+            "url": "https://example.com/share/abc"
         }))
         .unwrap();
         assert_eq!(unknown.kind, SourceKind::Netdisk);
-        assert_eq!(unknown.provider, "139yun");
+        assert_eq!(unknown.provider, "unknown_drive");
         assert_eq!(
             crate::engine::source::required_helper_for(&unknown)
                 .unwrap_err()

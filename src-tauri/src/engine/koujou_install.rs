@@ -105,7 +105,11 @@ pub fn source_for_link(
         "quark" | "quark_pan" => (SourceKind::Netdisk, "quark"),
         "uc" | "uc_pan" => (SourceKind::Netdisk, "uc"),
         "pan123" | "123pan" | "123pan_pan" => (SourceKind::Netdisk, "pan123"),
-        "aliyun" | "aliyundrive" | "ali_pan" => (SourceKind::Netdisk, "aliyun"),
+        "xunlei" | "xunlei_pan" | "xl" => (SourceKind::Netdisk, "xunlei"),
+        "c139" | "139" | "139pan" | "139yun" | "m139" => (SourceKind::Netdisk, "c139"),
+        "pan115" | "115" | "115pan" | "115_pan" | "115cloud" => (SourceKind::Netdisk, "pan115"),
+        "guangya" | "guangyapan" | "guangya_pan" => (SourceKind::Netdisk, "guangya"),
+        "ilanzou" | "ilanzou_pan" | "lanzouy" | "lanzou_y" => (SourceKind::Netdisk, "ilanzou"),
         "lanzou" | "lanzou_pan" => (SourceKind::Netdisk, "lanzou"),
         "mega" => (SourceKind::Mega, "mega"),
         "http" | "direct" => (SourceKind::Http, "http"),
@@ -118,8 +122,17 @@ pub fn source_for_link(
                 (SourceKind::Netdisk, "uc")
             } else if provider_raw.contains("123") {
                 (SourceKind::Netdisk, "pan123")
-            } else if provider_has("阿里") {
-                (SourceKind::Netdisk, "aliyun")
+            } else if provider_has("139") || provider_has("和彩云") || provider_has("移动云盘")
+            {
+                (SourceKind::Netdisk, "c139")
+            } else if provider_has("115") {
+                (SourceKind::Netdisk, "pan115")
+            } else if provider_has("迅雷") {
+                (SourceKind::Netdisk, "xunlei")
+            } else if provider_has("光鸭") {
+                (SourceKind::Netdisk, "guangya")
+            } else if provider_has("蓝奏") && provider_has("优享") {
+                (SourceKind::Netdisk, "ilanzou")
             } else if provider_has("蓝奏") {
                 (SourceKind::Netdisk, "lanzou")
             } else if provider_has("mega") {
@@ -2056,10 +2069,14 @@ mod tests {
             Some("yunx")
         );
 
-        for index in [2usize, 3] {
-            let err = source_for_link(&resource.id, index, &resource.links[index]).unwrap_err();
-            assert_eq!(err.code, "LAUNCHER_NETDISK_UNSUPPORTED");
-        }
+        let c139 = source_for_link(&resource.id, 2, &resource.links[2]).unwrap();
+        assert_eq!(c139.provider, "c139");
+        assert_eq!(
+            crate::engine::source::required_helper_for(&c139).unwrap(),
+            Some("yunx")
+        );
+        let err = source_for_link(&resource.id, 3, &resource.links[3]).unwrap_err();
+        assert_eq!(err.code, "LAUNCHER_NETDISK_UNSUPPORTED");
 
         // 多文件分享的 fileId 必须从目录一路带到 SourceRef；旧字段 file_id 也要兼容。
         let with_file: KoujouLinkDto = serde_json::from_value(json!({

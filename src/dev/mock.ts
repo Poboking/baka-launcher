@@ -355,8 +355,8 @@ const mockHelpers: Record<
   // koujou-helper-fail：助手起初就绪，任务运行中突然失效，用来验失败后的自动门控与续跑。
   yunx:
     scene === 'koujou-helper-fail'
-      ? { id: 'yunx', state: 'done', available: true, version: '1.3.4', requiredVersion: '1.3.5', done: 0, total: 0, error: null }
-      : { id: 'yunx', state: 'idle', available: false, version: null, requiredVersion: '1.3.5', done: 0, total: 220_979_058, error: null },
+      ? { id: 'yunx', state: 'done', available: true, version: '1.3.7', requiredVersion: '1.3.8', done: 0, total: 0, error: null }
+      : { id: 'yunx', state: 'idle', available: false, version: null, requiredVersion: '1.3.8', done: 0, total: 220_979_058, error: null },
 };
 
 function helperDownloadDtos() {
@@ -413,7 +413,11 @@ function mockProviders() {
     { id: 'uc', status: 'disconnected' },
     { id: 'pan123', status: 'expired' },
     { id: 'baidu', status: 'disconnected' },
-    { id: 'aliyun', status: 'unavailable' },
+    { id: 'xunlei', status: 'disconnected' },
+    { id: 'c139', status: 'disconnected' },
+    { id: 'pan115', status: 'disconnected' },
+    { id: 'guangya', status: 'disconnected' },
+    { id: 'ilanzou', status: 'disconnected' },
   ];
   // 与真实后端一致：YunX 未就绪时登录网盘统一不可用，而不是一边缺助手一边显示已连接。
   if (!mockHelpers.yunx.available) {
@@ -440,7 +444,9 @@ type MockLinkKind = 'direct' | 'yunx' | 'mega' | 'unsupported';
 const MOCK_DIRECT_KINDS = new Set(['http', 'direct', 'lanzou', 'lanzou_pan']);
 const MOCK_HELPER_KINDS = new Set([
   'baidu', 'baidu_pan', 'quark', 'quark_pan', 'uc', 'uc_pan',
-  'pan123', '123pan', '123pan_pan', 'aliyun', 'aliyundrive', 'ali_pan', 'mega',
+  'pan123', '123pan', '123pan_pan',
+  'xunlei', 'xunlei_pan', 'c139', '139', '139yun', 'pan115', '115', '115pan',
+  'guangya', 'guangyapan', 'ilanzou', 'lanzouy', 'mega',
 ]);
 function classifyMockLink(link: { kind?: unknown; provider?: unknown }): MockLinkKind {
   const kind = String(link.kind ?? '').trim().toLowerCase();
@@ -452,7 +458,10 @@ function classifyMockLink(link: { kind?: unknown; provider?: unknown }): MockLin
   }
   const provider = String(link.provider ?? '').trim().toLowerCase();
   if (provider.includes('百度') || provider.includes('夸克') || provider.includes('uc') ||
-      provider.includes('123') || provider.includes('阿里')) return 'yunx';
+      provider.includes('123') || provider.includes('139') || provider.includes('115') ||
+      provider.includes('迅雷') || provider.includes('光鸭') ||
+      (provider.includes('蓝奏') && provider.includes('优享')) ||
+      provider.includes('ilanzou') || provider.includes('lanzouy')) return 'yunx';
   if (provider.includes('mega')) return 'mega';
   if (provider.includes('蓝奏') || provider.includes('直链') ||
       provider.includes('http') || provider.includes('direct')) return 'direct';
@@ -738,7 +747,7 @@ function startKoujouInstall(resourceId: string, indices: number[], manual = fals
         state: 'idle',
         available: false,
         version: null,
-        requiredVersion: '1.3.5',
+        requiredVersion: '1.3.8',
         done: 0,
         total: 230_000_000,
         error: null,

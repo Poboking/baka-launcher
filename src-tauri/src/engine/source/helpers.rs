@@ -42,7 +42,7 @@ const YUNX_RELEASE_BASE: &str = "https://github.com/Poboking/baka-yunx-bridge/re
 /// 只按固定表取地址：命令面不接受任意 URL（AGENTS §1.5），玩家也不该自己找包。
 /// MEGA 内置在可执行文件里，不在此表。
 const OFFICIAL_HELPERS: &[(&str, &str, &str, &str)] =
-    &[(YUNX_HELPER, "1.3.7", "helper-yunx-1.3.7", "yunx-1.3.7.zip")];
+    &[(YUNX_HELPER, "1.3.8", "helper-yunx-1.3.8", "yunx-1.3.8.zip")];
 /// 单次下载进度事件的节流间隔（10 Hz，AGENTS §3）。
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 /// 助手包（~221 MB）的分段并发：比普通安装包的默认 6 段多一倍，单连接限速时更容易跑满带宽。
@@ -1056,7 +1056,7 @@ mod tests {
         assert_eq!(official_url(MEGA_HELPER), None);
         assert_eq!(
             official_url(YUNX_HELPER).as_deref(),
-            Some("https://github.com/Poboking/baka-yunx-bridge/releases/download/helper-yunx-1.3.7/yunx-1.3.7.zip")
+            Some("https://github.com/Poboking/baka-yunx-bridge/releases/download/helper-yunx-1.3.8/yunx-1.3.8.zip")
         );
         assert_eq!(official_url("../evil"), None);
         assert_eq!(official_url("https://example.com/a.zip"), None);
@@ -1153,11 +1153,11 @@ mod tests {
         assert!(!status.available);
         assert_eq!(status.state, "outdated");
         assert_eq!(status.version.as_deref(), Some("1.0.0"));
-        assert_eq!(status.required_version.as_deref(), Some("1.3.7"));
-        assert!(version_at_least("1.3.7", "1.3.7"));
-        assert!(version_at_least("1.4", "1.3.7"));
-        assert!(!version_at_least("1.3.5", "1.3.7"));
-        assert!(!version_at_least("garbage", "1.3.7"));
+        assert_eq!(status.required_version.as_deref(), Some("1.3.8"));
+        assert!(version_at_least("1.3.8", "1.3.8"));
+        assert!(version_at_least("1.4", "1.3.8"));
+        assert!(!version_at_least("1.3.5", "1.3.8"));
+        assert!(!version_at_least("garbage", "1.3.8"));
 
         let state = download_states(&layout)
             .into_iter()
@@ -1178,13 +1178,13 @@ mod tests {
         let layout = LauncherLayout::new(&dir);
         layout.ensure_root().unwrap();
 
-        let yunx_dir = helpers_root(&layout).join(YUNX_HELPER).join("1.3.7");
+        let yunx_dir = helpers_root(&layout).join(YUNX_HELPER).join("1.3.8");
         std::fs::create_dir_all(&yunx_dir).unwrap();
         std::fs::write(yunx_dir.join("yunx.exe"), b"").unwrap();
         let doc = HelperInstallDoc {
             schema_version: INSTALL_SCHEMA_VERSION,
             id: YUNX_HELPER.to_string(),
-            version: "1.3.7".to_string(),
+            version: "1.3.8".to_string(),
             entry: "yunx.exe".to_string(),
             signer: "test".to_string(),
             installed_at: "2026-01-01T00:00:00Z".to_string(),
@@ -1247,12 +1247,12 @@ mod tests {
         let layout = LauncherLayout::new(&dir);
         layout.ensure_root().unwrap();
 
-        let root = helpers_root(&layout).join(YUNX_HELPER).join("1.3.7");
+        let root = helpers_root(&layout).join(YUNX_HELPER).join("1.3.8");
         write_legacy_yunx(&root);
         let doc = HelperInstallDoc {
             schema_version: INSTALL_SCHEMA_VERSION,
             id: YUNX_HELPER.to_string(),
-            version: "1.3.7".to_string(),
+            version: "1.3.8".to_string(),
             entry: "YunX-Desktop.exe".to_string(),
             signer: "baka-launcher-official".to_string(),
             installed_at: "2026-01-01T00:00:00Z".to_string(),

@@ -21,7 +21,9 @@ use super::mega::choose_entry;
 use super::sidecar::{default_route, CallPolicy, SidecarClient, SidecarProcess};
 
 /// 已接入的登录型网盘（顺序即界面展示顺序）。
-pub const LOGIN_PROVIDERS: [&str; 5] = ["quark", "uc", "pan123", "baidu", "aliyun"];
+pub const LOGIN_PROVIDERS: [&str; 9] = [
+    "quark", "uc", "pan123", "baidu", "xunlei", "c139", "pan115", "guangya", "ilanzou",
+];
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(20);
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(45);
@@ -510,7 +512,7 @@ mod tests {
 
     // 风险：助手返回未知状态或漏项导致整张网盘卡报错；未知值必须收敛成未连接而不是假装已连接。
     #[test]
-    fn statuses_normalize_to_fixed_five() {
+    fn statuses_normalize_to_fixed_providers() {
         let response = json!({
             "providers": [
                 {"id": "quark", "status": "connected"},
@@ -531,7 +533,10 @@ mod tests {
             "disconnected"
         );
         assert_eq!(
-            list.iter().find(|item| item.id == "aliyun").unwrap().status,
+            list.iter()
+                .find(|item| item.id == "guangya")
+                .unwrap()
+                .status,
             "disconnected"
         );
     }

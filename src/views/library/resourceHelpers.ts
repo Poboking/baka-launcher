@@ -14,9 +14,26 @@ const HELPER_KINDS = new Set([
   'pan123',
   '123pan',
   '123pan_pan',
-  'aliyun',
-  'aliyundrive',
-  'ali_pan',
+  'xunlei',
+  'xunlei_pan',
+  'xl',
+  'c139',
+  '139',
+  '139pan',
+  '139yun',
+  'm139',
+  'pan115',
+  '115',
+  '115pan',
+  '115_pan',
+  '115cloud',
+  'guangya',
+  'guangyapan',
+  'guangya_pan',
+  'ilanzou',
+  'ilanzou_pan',
+  'lanzouy',
+  'lanzou_y',
   'mega',
 ]);
 
@@ -34,17 +51,20 @@ export function linkSupport(link: KoujouLink): LinkSupport {
     provider.includes('夸克') ||
     provider.includes('uc') ||
     provider.includes('123') ||
-    provider.includes('阿里') ||
+    provider.includes('139') ||
+    provider.includes('和彩云') ||
+    provider.includes('移动云盘') ||
+    provider.includes('115') ||
+    provider.includes('迅雷') ||
+    provider.includes('光鸭') ||
     provider.includes('mega')
   ) {
     return 'helper';
   }
-  if (
-    provider.includes('蓝奏') ||
-    provider.includes('直链') ||
-    provider.includes('http') ||
-    provider.includes('direct')
-  ) {
+  if (provider.includes('蓝奏')) {
+    return provider.includes('优享') ? 'helper' : 'direct';
+  }
+  if (provider.includes('直链') || provider.includes('http') || provider.includes('direct')) {
     return 'direct';
   }
   return 'unsupported';

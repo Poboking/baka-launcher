@@ -396,8 +396,16 @@ fn netdisk_source_kind(kind: &str) -> Option<(&'static str, SourceKind)> {
         "baidu" => Some(("baidu", SourceKind::Netdisk)),
         "quark" => Some(("quark", SourceKind::Netdisk)),
         "uc" => Some(("uc", SourceKind::Netdisk)),
-        "pan123" => Some(("pan123", SourceKind::Netdisk)),
-        "aliyun" => Some(("aliyun", SourceKind::Netdisk)),
+        "pan123" | "123pan" | "123pan_pan" | "123" => Some(("pan123", SourceKind::Netdisk)),
+        "xunlei" | "xunlei_pan" | "xl" => Some(("xunlei", SourceKind::Netdisk)),
+        "c139" | "139" | "139pan" | "139yun" | "m139" => Some(("c139", SourceKind::Netdisk)),
+        "pan115" | "115" | "115pan" | "115_pan" | "115cloud" => {
+            Some(("pan115", SourceKind::Netdisk))
+        }
+        "guangya" | "guangyapan" | "guangya_pan" => Some(("guangya", SourceKind::Netdisk)),
+        "ilanzou" | "ilanzou_pan" | "lanzouy" | "lanzou_y" => {
+            Some(("ilanzou", SourceKind::Netdisk))
+        }
         _ => None,
     }
 }
@@ -793,7 +801,15 @@ mod tests {
         let merged_count = page.entries.len();
         merge_into_catalog_page(&layout, &mut page);
         assert_eq!(page.entries.len(), merged_count);
-        assert!(!page.entries.iter().any(|item| item.name == "反R安卓移植版"));
+        let c139_game = page
+            .entries
+            .iter()
+            .find(|item| item.name == "反R安卓移植版")
+            .expect("139 云盘链接应进入在线安装目录");
+        assert!(c139_game
+            .sources
+            .iter()
+            .all(|source| source.provider == "c139"));
 
         let mut cached = sample_catalog();
         cached.games[0].unpack_password = Some("fish".to_string());

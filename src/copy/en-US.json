@@ -73,7 +73,11 @@
       "uc": "UC Drive",
       "pan123": "123 Cloud",
       "baidu": "Baidu Netdisk",
-      "aliyun": "Aliyun Drive"
+      "xunlei": "Xunlei Drive",
+      "c139": "139 Cloud",
+      "pan115": "115 Cloud",
+      "guangya": "GuangYa Cloud",
+      "ilanzou": "Lanzou Cloud Pro"
     },
     "helpers": {
       "mega": "MEGA Download Helper",
