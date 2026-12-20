@@ -19,8 +19,8 @@ pub use service::{
     verify_instance, verify_instance_deep,
 };
 pub use view::{
-    instance_dto, instance_summary_dto, CreationDto, InstanceDto, InstancePatch,
-    InstanceSummaryDto, VerifyDto,
+    effective_game_id, instance_dto, instance_summary_dto, instance_supports_koujou, CreationDto,
+    InstanceDto, InstancePatch, InstanceSummaryDto, VerifyDto,
 };
 
 use std::path::PathBuf;

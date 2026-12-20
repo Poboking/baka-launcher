@@ -4,7 +4,6 @@
 //! 写操作先落本机并排队，立即返回本地状态，不因网络失败阻塞点击。
 
 use super::*;
-use crate::engine::koujou;
 use crate::engine::koujou_feedback::{
     self, FeedbackLocalReview, FeedbackSchema, FeedbackTargetState, KoujouFeedbackLoadDto,
     KoujouFeedbackReportDto,
@@ -16,7 +15,9 @@ async fn ensure_eratw(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherRe
     let id = instance_id.to_string();
     let supported = block("launcher_koujou_feedback", move || {
         let instance = store::load_instance(&layout, &id)?;
-        Ok(koujou::instance_supports_koujou(&instance.game_id))
+        Ok(crate::engine::instance::instance_supports_koujou(
+            &layout, &instance,
+        ))
     })
     .await?;
     if !supported {
@@ -44,7 +45,9 @@ pub async fn launcher_koujou_feedback_load(
     let id = instance_id.clone();
     let supported = block("launcher_koujou_feedback_load", move || {
         let instance = store::load_instance(&layout, &id)?;
-        Ok(koujou::instance_supports_koujou(&instance.game_id))
+        Ok(crate::engine::instance::instance_supports_koujou(
+            &layout, &instance,
+        ))
     })
     .await?;
     if !supported {

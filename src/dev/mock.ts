@@ -123,6 +123,7 @@ const instance = (
   name,
   adapterId: 'eratw',
   gameId: 'eratw',
+  supportsKoujou: true,
   createdAt: ISO,
   updatedAt: ISO,
   sourceRoot: 'D:\\Game\\eratw\\eratw-sub-modding-eratw4.980-260326-SANYOUSEI(PC)',

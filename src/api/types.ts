@@ -73,6 +73,8 @@ export interface StoredInstance {
 }
 
 export interface InstanceDto extends StoredInstance {
+  /** 口上资源入口是否可用（宿主按来源条目判定，旧数据误标 eratw 也不会误开）。 */
+  supportsKoujou: boolean;
   instanceRoot: string;
   gameRoot: string;
 }
@@ -83,6 +85,7 @@ export interface InstanceSummary {
   name: string;
   adapterId: string;
   gameId: string;
+  supportsKoujou: boolean;
   state: string;
   isolation: string;
   overlayMode: string;

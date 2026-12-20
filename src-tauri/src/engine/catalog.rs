@@ -518,6 +518,67 @@ fn read_cache(layout: &LauncherLayout) -> Option<CachedCatalog> {
     read_cache_entry(layout).map(|entry| entry.cached)
 }
 
+fn is_eratw_entry(entry: &CatalogEntryDto) -> bool {
+    let hay = format!("{} {}", entry.id, entry.name).to_ascii_lowercase();
+    hay.contains("eratw") || hay.contains("eratheworld")
+}
+
+fn entry_game_id(entry: &CatalogEntryDto) -> String {
+    entry.game_id.clone().unwrap_or_else(|| {
+        if is_eratw_entry(entry) {
+            "eratw"
+        } else {
+            "emuera"
+        }
+        .to_string()
+    })
+}
+
+/// 旧实例可能被错误写成 `eratw`（早期安装入口缺省回落到 eraTW）：按来源条目 id、
+/// 来源目录段或实例名在本机缓存/内置清单里找回真实 `gameId`。只读本地，不联网。
+pub fn instance_catalog_game_id(
+    layout: &LauncherLayout,
+    entry_id: &str,
+    source_root: Option<&str>,
+    name: &str,
+) -> Option<String> {
+    let mut pages = Vec::new();
+    if let Some(cached) = read_cache_entry(layout) {
+        pages.push(cached.cached.page);
+    }
+    if let Ok(bundled) = bundled_catalog() {
+        pages.push(bundled);
+    }
+    let lookup = |pred: &dyn Fn(&CatalogEntryDto) -> bool| -> Option<String> {
+        pages
+            .iter()
+            .flat_map(|page| page.entries.iter())
+            .find(|entry| pred(entry))
+            .map(entry_game_id)
+    };
+    let wanted = entry_id.trim();
+    if !wanted.is_empty() {
+        if let Some(game_id) = lookup(&|entry| entry.id == wanted) {
+            return Some(game_id);
+        }
+    }
+    if let Some(root) = source_root {
+        let parts: std::collections::HashSet<&str> =
+            root.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+        if let Some(game_id) = lookup(&|entry| parts.contains(entry.id.as_str())) {
+            return Some(game_id);
+        }
+    }
+    let wanted_name = name.trim();
+    if !wanted_name.is_empty() {
+        return lookup(&|entry| {
+            let entry_name = entry.name.trim();
+            !entry_name.is_empty() && entry_name == wanted_name
+        });
+    }
+    None
+}
+
 #[cfg(test)]
 fn write_cache(layout: &LauncherLayout, page: &CatalogPageDto) -> LauncherResult<()> {
     write_cache_with_snapshot(layout, page, None)
@@ -2665,9 +2726,12 @@ fn assign_game_ids(entries: &mut [CatalogEntryDto]) {
         if entry.game_id.is_some() {
             continue;
         }
-        let hay = format!("{} {}", entry.id, entry.name).to_ascii_lowercase();
-        let is_eratw = hay.contains("eratw") || hay.contains("eratheworld");
-        entry.game_id = Some(if is_eratw { "eratw" } else { "emuera" }.to_string());
+        entry.game_id = Some(if is_eratw_entry(entry) {
+            "eratw"
+        } else {
+            "emuera"
+        }
+        .to_string());
     }
 }
 
@@ -3778,6 +3842,41 @@ mod tests {
         assert!(old.snapshot_sha256.is_none());
         assert!(old.cached.cached_at == 1_000);
 
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    // 风险：旧实例被写成 eratw 后，非 eraTW 游戏（如 eraQueenA）继续露出「口上与补丁」入口。
+    #[test]
+    fn legacy_eratw_instance_resolves_real_catalog_game_id() {
+        let layout = temp_layout("legacy-game-id");
+        ensure_root(&layout).unwrap();
+        assert_eq!(
+            instance_catalog_game_id(
+                &layout,
+                "eraqueena",
+                Some(r"D:\BakaLauncher\install\eraqueena\part-0"),
+                "eraQueenA+人外拓展版"
+            )
+            .as_deref(),
+            Some("emuera")
+        );
+        assert_eq!(
+            instance_catalog_game_id(&layout, "", Some(r"D:\BakaLauncher\install\eraqueena"), "")
+                .as_deref(),
+            Some("emuera")
+        );
+        assert_eq!(
+            instance_catalog_game_id(&layout, "", None, "eraQueenA+人外拓展版").as_deref(),
+            Some("emuera")
+        );
+        assert_eq!(
+            instance_catalog_game_id(&layout, "eratw-snake-full", None, "eraTW 画蛇添足").as_deref(),
+            Some("eratw")
+        );
+        assert_eq!(
+            instance_catalog_game_id(&layout, "gg-eratw", None, "eraTW").as_deref(),
+            Some("eratw")
+        );
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }

@@ -1388,12 +1388,15 @@ fn execute_koujou_install(
     manual: bool,
 ) -> LauncherResult<Value> {
     let mut instance = crate::engine::store::load_instance(&host.layout, instance_id)?;
-    if !koujou::instance_supports_koujou(&instance.game_id) {
+    if !crate::engine::instance::instance_supports_koujou(&host.layout, &instance) {
         return Err(LauncherErrorDto::new(
             ErrorCode::NetdiskUnsupported,
             "该实例不支持安装口上资源",
         )
-        .detail(format!("gameId={}", instance.game_id)));
+        .detail(format!(
+            "gameId={}",
+            crate::engine::instance::effective_game_id(&host.layout, &instance)
+        )));
     }
     if selected.is_empty() {
         return Err(LauncherErrorDto::new(
@@ -1867,12 +1870,15 @@ fn enqueue_koujou_install_with_mode(
     manual: bool,
 ) -> LauncherResult<TaskDto> {
     let instance = crate::engine::store::load_instance(&host.layout, instance_id)?;
-    if !koujou::instance_supports_koujou(&instance.game_id) {
+    if !crate::engine::instance::instance_supports_koujou(&host.layout, &instance) {
         return Err(LauncherErrorDto::new(
             ErrorCode::NetdiskUnsupported,
             "该实例不支持安装口上资源",
         )
-        .detail(format!("gameId={}", instance.game_id)));
+        .detail(format!(
+            "gameId={}",
+            crate::engine::instance::effective_game_id(&host.layout, &instance)
+        )));
     }
     let catalog = catalog_for_install(&host.layout)?;
     let resource = find_resource(&catalog, resource_id)?;

@@ -20,8 +20,35 @@ use crate::engine::tasks::TaskDto;
 pub struct InstanceDto {
     #[serde(flatten)]
     pub instance: StoredInstance,
+    pub supports_koujou: bool,
     pub instance_root: String,
     pub game_root: String,
+}
+
+/// 实例的真实游戏定义 id。旧安装曾把非 eraTW 条目错误写成 `eratw`，
+/// 这里用来源记录/来源目录/名称对照清单条目纠正；不写盘、不改基座路径。
+pub fn effective_game_id(layout: &LauncherLayout, instance: &StoredInstance) -> String {
+    if instance.game_id != "eratw" {
+        return instance.game_id.clone();
+    }
+    let entry_id = layout
+        .instance_root(&instance.id)
+        .ok()
+        .and_then(|dir| crate::engine::origin::read_checked(&dir).ok().flatten())
+        .map(|origin| origin.entry_id)
+        .unwrap_or_default();
+    crate::engine::catalog::instance_catalog_game_id(
+        layout,
+        &entry_id,
+        instance.source_root.as_deref(),
+        &instance.name,
+    )
+    .unwrap_or_else(|| instance.game_id.clone())
+}
+
+/// 口上资源只对 eraTW 游戏开放；非 eraTW（含被旧数据误标成 eratw 的实例）一律拒绝。
+pub fn instance_supports_koujou(layout: &LauncherLayout, instance: &StoredInstance) -> bool {
+    crate::engine::koujou::instance_supports_koujou(&effective_game_id(layout, instance))
 }
 
 pub fn instance_dto(
@@ -29,6 +56,7 @@ pub fn instance_dto(
     instance: &StoredInstance,
 ) -> LauncherResult<InstanceDto> {
     Ok(InstanceDto {
+        supports_koujou: instance_supports_koujou(layout, instance),
         instance_root: layout
             .instance_root(&instance.id)?
             .to_string_lossy()
@@ -48,6 +76,7 @@ pub struct InstanceSummaryDto {
     pub name: String,
     pub adapter_id: String,
     pub game_id: String,
+    pub supports_koujou: bool,
     pub state: String,
     pub isolation: String,
     pub overlay_mode: String,
@@ -72,6 +101,7 @@ pub fn instance_summary_dto(
         name: instance.name.clone(),
         adapter_id: instance.adapter_id.clone(),
         game_id: instance.game_id.clone(),
+        supports_koujou: instance_supports_koujou(layout, instance),
         state: instance.state.clone(),
         isolation: instance.isolation.clone(),
         overlay_mode: instance.overlay_mode.clone(),
