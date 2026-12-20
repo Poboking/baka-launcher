@@ -14,6 +14,14 @@
 //!
 //! 分段不是无限开：一次下载只有一条路径在跑（安装闸上限 1），并发就是段数本身，
 //! 段数封顶 [`MAX_SEGMENTS`]，别把公益源站打崩。
+//!
+//! 限流与多策略：GitLab 的仓库归档（`gitgud.io/.../-/archive/...`）按项目限频，并发的
+//! 每个 Range 请求都算一次归档下载，连发 6 条正好撞上限；且 429 没有专用处理时，重试
+//! 只会继续放大并发。这里按「先少发请求、再退避、再降并发与单流、最后换等价端点」处理：
+//! - 429/503 的 `Retry-After`（秒数或 HTTP-date）优先，缺失时按限流窗口指数退避；
+//! - 限流后逐级减半并发，仍限流则改为单流整包（一个请求），已落盘的段仍可续传；
+//! - GitLab 归档地址自动准备同 commit 的 API 归档镜像，codeload 自动准备 github.com 镜像；
+//! - 单流或源忽略 Range 时沿用原有回归路径，不引入第二套下载实现。
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -235,6 +243,7 @@ fn reset_resume(part: &Path, meta_file: &Path, meta: &mut ResumeMeta) {
 }
 
 /// 404 / 410 = 上游把包删了：重试永远不会成功，单列一档让界面能标「已失效」。
+/// 429 = 来源限流：单列一档，最终失败时给玩家明确的「稍后重试」而不是内部错误。
 fn status_error(url: &str, status: reqwest::StatusCode) -> LauncherErrorDto {
     let gone = status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE;
     let dto = if gone {
@@ -242,6 +251,12 @@ fn status_error(url: &str, status: reqwest::StatusCode) -> LauncherErrorDto {
             crate::core::error::ErrorCode::SourceGone,
             "来源已失效",
         )
+    } else if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        crate::core::error::LauncherErrorDto::new(
+            crate::core::error::ErrorCode::SourceRateLimited,
+            "下载来源请求过于频繁",
+        )
+        .with_retryable(true)
     } else {
         internal("下载失败")
     };
@@ -330,6 +345,10 @@ pub(crate) async fn read_bounded_bytes(
 struct AttemptFailure {
     error: LauncherErrorDto,
     retry: bool,
+    /// 明确是 HTTP 429：调用方要降并发/必要时切单流，而不是原样再撞一遍。
+    rate_limited: bool,
+    /// 服务端给的等待时长（`Retry-After`）；只有 429/503 会填。
+    retry_after: Option<std::time::Duration>,
 }
 
 impl AttemptFailure {
@@ -337,11 +356,32 @@ impl AttemptFailure {
         Self {
             error,
             retry: false,
+            rate_limited: false,
+            retry_after: None,
         }
     }
 
     fn transient(error: LauncherErrorDto) -> Self {
-        Self { error, retry: true }
+        Self {
+            error,
+            retry: true,
+            rate_limited: false,
+            retry_after: None,
+        }
+    }
+
+    fn rate_limited(error: LauncherErrorDto, retry_after: Option<std::time::Duration>) -> Self {
+        Self {
+            error,
+            retry: true,
+            rate_limited: true,
+            retry_after,
+        }
+    }
+
+    fn with_retry_after(mut self, retry_after: Option<std::time::Duration>) -> Self {
+        self.retry_after = retry_after;
+        self
     }
 }
 
@@ -358,6 +398,15 @@ enum FetchError {
 const MAX_ATTEMPTS: u32 = 4;
 const BACKOFF_BASE_MS: u64 = 250;
 const BACKOFF_CAP_MS: u64 = 4_000;
+/// 限流单独计次：服务端给了限流窗口，普通弱网的重试预算不够跨过一个 60 秒窗口。
+const MAX_RATE_LIMIT_ATTEMPTS: u32 = 3;
+const RATE_LIMIT_BACKOFF_BASE_MS: u64 = 20_000;
+const RATE_LIMIT_BACKOFF_CAP_MS: u64 = 60_000;
+/// `Retry-After` 可能被写成数小时；转成无上限的睡眠会让任务看起来卡死，这里设硬上限。
+const MAX_RETRY_AFTER_SECS: u64 = 120;
+/// GitLab 项目归档限频为每分钟 5 次（认证口径）；未认证的 self-managed 可能收紧到同一档。
+/// 单个归档最多拆 4 段，给窗口留一次余量，避免一次下载自己把自己限流。
+const GITLAB_ARCHIVE_MAX_SEGMENTS: usize = 4;
 
 fn cancelled() -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消")
@@ -682,20 +731,102 @@ async fn fetch_segment(
         reqwest::StatusCode::OK => Err(FetchError::RangeIgnored),
         // 尾段续传的起点已越过新文件末尾：说明源在下载期间变短/换包了，清断点重来。
         reqwest::StatusCode::RANGE_NOT_SATISFIABLE if from > 0 => Err(FetchError::SourceChanged),
-        status => Err(FetchError::Failure(classify_status(url, status))),
+        status => Err(FetchError::Failure(classify_status(
+            url,
+            status,
+            response.headers(),
+        ))),
     }
 }
 
-fn classify_status(url: &str, status: reqwest::StatusCode) -> AttemptFailure {
-    if status == reqwest::StatusCode::REQUEST_TIMEOUT
-        || status == reqwest::StatusCode::TOO_MANY_REQUESTS
-        || status.is_server_error()
-    {
-        // 源在抖动（限流 / 过载 / 网关抽风）：退避后重试，不把"再来一次"甩给玩家。
-        AttemptFailure::transient(status_error(url, status))
+fn classify_status(
+    url: &str,
+    status: reqwest::StatusCode,
+    headers: &reqwest::header::HeaderMap,
+) -> AttemptFailure {
+    let retry_after = parse_retry_after(headers);
+    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        // 限流：退避必须看服务端窗口，且调用方要降低并发，不能原样再打一轮。
+        return AttemptFailure::rate_limited(status_error(url, status), retry_after);
+    }
+    if status == reqwest::StatusCode::REQUEST_TIMEOUT || status.is_server_error() {
+        // 源在抖动（过载 / 网关抽风）：退避后重试，不把"再来一次"甩给玩家。
+        AttemptFailure::transient(status_error(url, status)).with_retry_after(retry_after)
     } else {
         AttemptFailure::fatal(status_error(url, status))
     }
+}
+
+/// 解析 `Retry-After`：支持 delta-seconds 与 IMF-fixdate（如 `Sun, 20 Dec 2026 09:01:38 GMT`）。
+/// 值被夹在 [`MAX_RETRY_AFTER_SECS`]，避免上游写一个巨大值把任务永远挂起。
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duration> {
+    let raw = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let seconds = if let Ok(value) = raw.parse::<u64>() {
+        value
+    } else {
+        let target = http_date_unix(raw)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_secs();
+        target.saturating_sub(now)
+    };
+    Some(std::time::Duration::from_secs(
+        seconds.min(MAX_RETRY_AFTER_SECS),
+    ))
+}
+
+/// IMF-fixdate → Unix 秒。不引日期库：只解析 HTTP 规范要求的这一种固定格式。
+fn http_date_unix(raw: &str) -> Option<u64> {
+    let mut parts = raw.split_whitespace();
+    let _weekday = parts.next()?;
+    let day: u32 = parts.next()?.parse().ok()?;
+    let month = match parts.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = parts.next()?.parse().ok()?;
+    let mut clock = parts.next()?.split(':');
+    let hour: u64 = clock.next()?.parse().ok()?;
+    let minute: u64 = clock.next()?.parse().ok()?;
+    let second: u64 = clock.next()?.parse().ok()?;
+    if parts.next()? != "GMT" || day == 0 || day > 31 || hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    if days < 0 {
+        return None;
+    }
+    Some(days as u64 * 86_400 + hour * 3_600 + minute * 60 + second.min(59))
+}
+
+/// 公历日期 → 1970-01-01 起的天数（Howard Hinnant 算法）。
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month as i64 + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 fn url_host(url: &str) -> String {
@@ -1130,14 +1261,16 @@ async fn download_inner(
     if dest.exists() {
         return Err(internal("目标文件已存在").detail(dest.display().to_string()));
     }
-    let mut attempt = 1;
-    loop {
+    // 主地址 + 自动推导的等价镜像：归档 UI / API 限频口径可能不同，主地址彻底失败后换端点。
+    let candidates = download_candidates(url);
+    let mut last_error: Option<LauncherErrorDto> = None;
+    for (index, candidate) in candidates.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
-        match attempt_download(
+        match download_candidate(
             client,
-            url,
+            candidate,
             headers,
             dest,
             expected_sha1,
@@ -1148,21 +1281,249 @@ async fn download_inner(
         .await
         {
             Ok(report) => return Ok(report),
+            Err(error) => {
+                if error.code == ErrorCode::TaskCancelled.as_str() {
+                    return Err(error);
+                }
+                if index + 1 < candidates.len() {
+                    eprintln!(
+                        "[launcher] 下载来源失败，改试镜像（{}/{}）：{}",
+                        index + 2,
+                        candidates.len(),
+                        error.message
+                    );
+                }
+                // 镜像 404 不能盖掉主地址的 429/5xx：否则上层会把「限流」当「上游删包」标死。
+                let mirror_gone = error.code == ErrorCode::SourceGone.as_str();
+                let previous_meaningful = last_error
+                    .as_ref()
+                    .is_some_and(|prev| prev.code != ErrorCode::SourceGone.as_str());
+                if !(mirror_gone && previous_meaningful) {
+                    last_error = Some(error);
+                }
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| internal("没有可用的下载来源")))
+}
+
+/// 单个候选地址的重试循环。普通弱网 4 次；429 按限流窗口单独计次，
+/// 并逐级降并发，最后切单流整包，避免重试本身继续把请求打爆。
+#[allow(clippy::too_many_arguments)]
+async fn download_candidate(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(String, String)],
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+    max_segments: usize,
+) -> LauncherResult<DownloadReport> {
+    let archive_host = is_gitlab_archive_url(url);
+    let plan_segments = if archive_host {
+        max_segments.min(GITLAB_ARCHIVE_MAX_SEGMENTS)
+    } else {
+        max_segments
+    };
+    let mut active_limit = plan_segments.max(1);
+    let mut reset_single_stream = false;
+    let mut attempt = 1u32;
+    let mut rate_attempts = 0u32;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        // 只在决定切换的那一轮清一次盘；之后继续单流续传，不能每次弱网重试都从头下。
+        let reset_now = reset_single_stream;
+        reset_single_stream = false;
+        match attempt_download(
+            client,
+            url,
+            headers,
+            dest,
+            expected_sha1,
+            cancel,
+            progress,
+            plan_segments,
+            active_limit,
+            reset_now,
+        )
+        .await
+        {
+            Ok(report) => return Ok(report),
             Err(failure) => {
-                if !failure.retry || attempt >= MAX_ATTEMPTS {
+                if failure.rate_limited {
+                    rate_attempts += 1;
+                }
+                let can_retry = failure.retry
+                    && if failure.rate_limited {
+                        rate_attempts < MAX_RATE_LIMIT_ATTEMPTS
+                    } else {
+                        attempt < MAX_ATTEMPTS
+                    };
+                if !can_retry {
                     return Err(failure.error);
                 }
+                let delay = if failure.rate_limited {
+                    // 第一次限流只降并发；若仍限流，改成单流整包（一个请求），保住可完成性。
+                    if rate_attempts == 1 && active_limit > 1 {
+                        active_limit = (active_limit / 2).max(1);
+                        rate_limit_delay(rate_attempts, failure.retry_after)
+                    } else {
+                        reset_single_stream = true;
+                        active_limit = 1;
+                        rate_limit_delay(rate_attempts, failure.retry_after)
+                    }
+                } else if let Some(after) = failure.retry_after {
+                    after
+                } else {
+                    backoff_delay(attempt)
+                };
                 eprintln!(
-                    "[launcher] 下载第 {attempt} 次失败，退避后重试（{}/{}）：{}",
-                    attempt + 1,
-                    MAX_ATTEMPTS,
+                    "[launcher] 下载第 {} 次失败，{:.1}s 后重试（限流={}）：{}",
+                    attempt,
+                    delay.as_secs_f64(),
+                    failure.rate_limited,
                     failure.error.message
                 );
-                sleep_unless_cancelled(backoff_delay(attempt), cancel).await?;
+                sleep_unless_cancelled(delay, cancel).await?;
                 attempt += 1;
             }
         }
     }
+}
+
+/// 限流退避：服务端给了 `Retry-After` 就照它等（加轻微抖动防多实例同秒再撞）；
+/// 没给就按限流窗口放大，20s → 40s → 60s，而不是 250ms 的弱网退避。
+fn rate_limit_delay(round: u32, retry_after: Option<std::time::Duration>) -> std::time::Duration {
+    const MIN_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+    let jitter = {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| u64::from(elapsed.subsec_nanos()))
+            .unwrap_or(0);
+        std::time::Duration::from_millis(seed % 500)
+    };
+    match retry_after {
+        Some(after) => after.max(MIN_WAIT) + jitter,
+        None => {
+            let shift = round.saturating_sub(1).min(4);
+            let exp = RATE_LIMIT_BACKOFF_BASE_MS
+                .saturating_mul(1u64 << shift)
+                .min(RATE_LIMIT_BACKOFF_CAP_MS);
+            let span = (exp / 4).max(1);
+            let seed = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| u64::from(elapsed.subsec_nanos()))
+                .unwrap_or(0);
+            std::time::Duration::from_millis(exp + seed % span)
+        }
+    }
+}
+
+/// 按「主地址 → 等价镜像」的顺序列出候选。镜像只由地址形状推导，不接受外部输入；
+/// 推导不出就只保留原地址，行为与旧版完全一致。
+fn download_candidates(url: &str) -> Vec<String> {
+    let mut list = vec![url.to_string()];
+    if let Some(mirror) = gitlab_archive_mirror(url) {
+        if mirror != url && !list.contains(&mirror) {
+            list.push(mirror);
+        }
+    }
+    if let Some(mirror) = github_archive_mirror(url) {
+        if mirror != url && !list.contains(&mirror) {
+            list.push(mirror);
+        }
+    }
+    list
+}
+
+/// GitLab 仓库归档的 UI 地址 → 同项目同 ref 的 API 归档地址：
+/// `https://host/<project>/-/archive/<ref>/<name>.zip`
+/// → `https://host/api/v4/projects/<project 转义>/repository/archive.zip?sha=<ref>`
+///
+/// 两条路由生成的是同一 commit 的 zip（仅顶层目录名不同，安装器会剥单层包装），
+/// 但限流/缓存/网关策略可能不同；API 归档是 chunked、不认 Range，下载器会自动切单流。
+fn gitlab_archive_mirror(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    let path = parsed.path().trim_start_matches('/');
+    let (project, tail) = path.split_once("/-/archive/")?;
+    let mut pieces = tail.split('/');
+    let reference = pieces.next().filter(|value| !value.is_empty())?;
+    let file = pieces.next()?;
+    if pieces.next().is_some() || !file.ends_with(".zip") || project.is_empty() {
+        return None;
+    }
+    // project 段只允许路径安全的字符；ref 只允许 sha/分支常见字符，杜绝拼出奇怪查询。
+    if project.split('/').any(|segment| {
+        segment.is_empty()
+            || matches!(segment, "." | "..")
+            || !segment
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~'))
+    }) {
+        return None;
+    }
+    if !reference
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '%'))
+    {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    let host_port = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+    let encoded = project.replace('/', "%2F");
+    Some(format!(
+        "{}://{host_port}/api/v4/projects/{encoded}/repository/archive.zip?sha={reference}",
+        parsed.scheme()
+    ))
+}
+
+/// GitHub codeload 归档 → github.com 归档（302 到同一后端，但域名/网关不同）：
+/// `https://codeload.github.com/<owner>/<repo>/zip/<ref>`
+/// → `https://github.com/<owner>/<repo>/archive/<ref>.zip`
+fn github_archive_mirror(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if parsed.scheme() != "https" || parsed.host_str()? != "codeload.github.com" {
+        return None;
+    }
+    let path = parsed.path().trim_start_matches('/');
+    let mut pieces = path.split('/');
+    let owner = pieces.next().filter(|value| !value.is_empty())?;
+    let repo = pieces.next().filter(|value| !value.is_empty())?;
+    if pieces.next()? != "zip" {
+        return None;
+    }
+    let reference = pieces.collect::<Vec<_>>().join("/");
+    if reference.is_empty()
+        || owner
+            .chars()
+            .any(|ch| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')))
+        || repo
+            .chars()
+            .any(|ch| !(ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')))
+    {
+        return None;
+    }
+    let archive = if reference.ends_with(".zip") {
+        reference
+    } else {
+        format!("{reference}.zip")
+    };
+    Some(format!(
+        "https://github.com/{owner}/{repo}/archive/{archive}"
+    ))
+}
+
+fn is_gitlab_archive_url(url: &str) -> bool {
+    gitlab_archive_mirror(url).is_some()
 }
 
 type FetchFuture<'a> = Pin<Box<dyn Future<Output = Result<(), FetchError>> + Send + 'a>>;
@@ -1177,10 +1538,26 @@ async fn attempt_download(
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
     max_segments: usize,
+    active_limit: usize,
+    reset_single_stream: bool,
 ) -> Result<DownloadReport, AttemptFailure> {
     let part = dest.with_extension("part");
     let meta_file = meta_path(&part);
     let origin_file = origin_path(&part);
+    if reset_single_stream {
+        // 限流反复出现：丢掉分段账本，改成单流整包（只发一个 GET），断线后仍可 Range 续传。
+        clear_download_artifacts(dest);
+        let fresh_meta = ResumeMeta {
+            schema: META_SCHEMA,
+            single_stream: true,
+            segments: vec![Segment {
+                start: 0,
+                end: None,
+            }],
+            ..ResumeMeta::default()
+        };
+        write_meta(&meta_file, &fresh_meta).map_err(AttemptFailure::fatal)?;
+    }
     if !origin_accepts(&origin_file, url, expected_sha1) {
         // 换了来源或期望哈希：上一来源的分段/整包残留一律作废，不能续拼。
         clear_download_artifacts(dest);
@@ -1353,7 +1730,7 @@ async fn attempt_download(
                 internal("断点已失效，已重新开始").with_retryable(true),
             ));
         } else {
-            return Err(classify_status(url, status));
+            return Err(classify_status(url, status, response.headers()));
         }
 
         // 总长到手后才能定段尾。能拆则拆：源明确支持 Range，且这个包值得拆。
@@ -1418,6 +1795,7 @@ async fn attempt_download(
         let total = meta.total;
         let segments = meta.segments.clone();
 
+        let concurrency = active_limit.clamp(1, segments.len().max(1));
         let mut running: FuturesUnordered<FetchFuture<'_>> = FuturesUnordered::new();
         running.push(Box::pin(async {
             drain_body(
@@ -1427,6 +1805,10 @@ async fn attempt_download(
             .map_err(FetchError::Failure)
         }) as FetchFuture<'_>);
 
+        // 未开始的段先排队：同时最多跑 `concurrency` 条连接。限流后的重试会把
+        // `concurrency` 调小甚至切单流，避免旧版「每轮重试都一次性再发 6 条」的死循环。
+        let mut pending: std::collections::VecDeque<(usize, &Segment, u64)> =
+            std::collections::VecDeque::new();
         for (index, segment) in segments.iter().enumerate() {
             if index == served {
                 continue;
@@ -1438,24 +1820,32 @@ async fn attempt_download(
             {
                 continue;
             }
-            let from = segment.start + present[index];
-            running.push(Box::pin(fetch_segment(
-                client,
-                url,
-                headers,
-                &part,
-                index,
-                segment,
-                from,
-                validator.as_deref(),
-                total,
-                &sink,
-                cancel,
-                &abort,
-            )));
+            pending.push_back((index, segment, segment.start + present[index]));
         }
 
-        while let Some(result) = running.next().await {
+        loop {
+            while running.len() < concurrency {
+                let Some((index, segment, from)) = pending.pop_front() else {
+                    break;
+                };
+                running.push(Box::pin(fetch_segment(
+                    client,
+                    url,
+                    headers,
+                    &part,
+                    index,
+                    segment,
+                    from,
+                    validator.as_deref(),
+                    total,
+                    &sink,
+                    cancel,
+                    &abort,
+                )));
+            }
+            let Some(result) = running.next().await else {
+                break;
+            };
             match result {
                 Ok(()) => {}
                 Err(FetchError::RangeIgnored) => {
@@ -1847,6 +2237,8 @@ mod tests {
     /// 脚本化源：按顺序为每次连接给出预设响应，用来观察客户端到底重试了几次、带没带 Range。
     enum Reply {
         Status(u16),
+        /// 429 + `Retry-After` 秒数：验证客户端按服务端窗口退避，而不是原样猛撞。
+        RateLimited(u64),
         Full,
         /// 声明完整长度却只发一半就关连接——真实的"传到一半断了"。
         Truncated,
@@ -1872,6 +2264,14 @@ mod tests {
                     let _ = socket.write_all(
                         format!(
                             "HTTP/1.1 {code} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    );
+                }
+                Reply::RateLimited(after) => {
+                    let _ = socket.write_all(
+                        format!(
+                            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: {after}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                         )
                         .as_bytes(),
                     );
@@ -1952,6 +2352,178 @@ mod tests {
         assert_eq!(report.resumed_from, 0);
         assert_eq!(seen_rx.try_iter().count(), 2);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：429 被当成立即重试的普通抖动（忽略 Retry-After、原并发再撞），
+    /// 一次限流会放大成整轮失败；必须识别 429 并等够服务端窗口后继续。
+    #[tokio::test]
+    async fn retries_rate_limit_with_retry_after_then_succeeds() {
+        let dir = temp_dir("retry-429");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let digest = sha1(&body);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_rx = scripted(
+            listener,
+            body.clone(),
+            vec![Reply::RateLimited(0), Reply::Full],
+        );
+
+        let started = Instant::now();
+        let report = download(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.bytes, body.len() as u64);
+
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert!(started.elapsed() >= std::time::Duration::from_millis(250));
+        assert_eq!(seen_rx.try_iter().count(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：429 一直不降级/不单流，同一轮里每 250ms 重发 6 条并发把来源越打越限；
+    /// 连续 429 必须最终返回稳定的限流错误，而不是内部错误或无限挂住。
+    #[tokio::test]
+    async fn reports_rate_limit_error_after_retry_budget_exhausted() {
+        let dir = temp_dir("retry-429-exhausted");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_rx = scripted(
+            listener,
+            body,
+            vec![
+                Reply::RateLimited(0),
+                Reply::RateLimited(0),
+                Reply::RateLimited(0),
+            ],
+        );
+
+        let err = download(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap_err();
+
+        assert_eq!(err.code, "LAUNCHER_SOURCE_RATE_LIMITED");
+        assert!(err.retryable);
+        assert_eq!(seen_rx.try_iter().count(), MAX_RATE_LIMIT_ATTEMPTS as usize);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：限流后第 2 轮仍在旧分段表上按原并发重来；连续 429 应切到单流整包，
+    /// 最终成功且只发一个完整 GET（不再带 Range 分段风暴）。
+    #[tokio::test]
+    async fn repeated_rate_limit_collapses_to_single_stream() {
+        let dir = temp_dir("retry-429-single");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let digest = sha1(&body);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_rx = scripted(
+            listener,
+            body.clone(),
+            vec![Reply::RateLimited(0), Reply::RateLimited(0), Reply::Full],
+        );
+
+        let report = download(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(report.resumed_from, 0, "单流重来必须从零开始记账");
+        let requests: Vec<String> = seen_rx.try_iter().collect();
+        assert_eq!(requests.len(), 3);
+        assert!(
+            requests
+                .iter()
+                .all(|request| !request.to_ascii_lowercase().contains("range:")),
+            "小包不应带 Range；更重要的是单流阶段不能继续分段请求"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：GitLab 归档地址推导镜像时拼错项目转义/ref，兜底直接 404，等于没有镜像。
+    #[test]
+    fn derives_equivalent_archive_mirrors() {
+        let gitlab = "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/archive/8ad9bd597a193a5f738e9e72a9614b8d3591db92/eratw-sub-modding-8ad9bd597a193a5f738e9e72a9614b8d3591db92.zip";
+        let candidates = download_candidates(gitlab);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(
+            candidates[1],
+            "https://gitgud.io/api/v4/projects/era-games-zh%2Ftouhou%2Feratw-sub-modding/repository/archive.zip?sha=8ad9bd597a193a5f738e9e72a9614b8d3591db92"
+        );
+
+        let codeload = "https://codeload.github.com/Paradox-Phenomenon/eratw-sub-modding-BGI_Resource/zip/refs/heads/main";
+        let candidates = download_candidates(codeload);
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(
+            candidates[1],
+            "https://github.com/Paradox-Phenomenon/eratw-sub-modding-BGI_Resource/archive/refs/heads/main.zip"
+        );
+
+        let generic = "https://cdn.example.com/game.zip";
+        assert_eq!(download_candidates(generic), vec![generic.to_string()]);
+        // 非法形状不猜镜像：拼不出等价地址就只保留原地址。
+        assert_eq!(
+            download_candidates("https://gitgud.io/a/-/archive/main/x.tar.gz").len(),
+            1
+        );
+        assert_eq!(
+            download_candidates("https://gitgud.io/a%20b/-/archive/main/x.zip").len(),
+            1
+        );
+    }
+
+    /// 风险：`Retry-After` 的秒数与 HTTP-date 解析错位会让退避变成 0 或无限等。
+    #[test]
+    fn parses_retry_after_seconds_and_http_date() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "7".parse().unwrap());
+        assert_eq!(
+            parse_retry_after(&headers),
+            Some(std::time::Duration::from_secs(7))
+        );
+
+        headers.insert(reqwest::header::RETRY_AFTER, "3600".parse().unwrap());
+        assert_eq!(
+            parse_retry_after(&headers),
+            Some(std::time::Duration::from_secs(MAX_RETRY_AFTER_SECS))
+        );
+
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "Sun, 20 Dec 2026 09:01:38 GMT".parse().unwrap(),
+        );
+        assert!(parse_retry_after(&headers).is_some());
+        assert_eq!(
+            http_date_unix("Sun, 20 Dec 2026 09:01:38 GMT"),
+            Some(1_797_757_298)
+        );
+        assert_eq!(http_date_unix("not a date"), None);
     }
 
     /// 风险：把"包不存在"当成抖动重试四次——既拖时间又掩盖真实的源配置错误。

@@ -641,6 +641,7 @@
     "LAUNCHER_WORKSHOP_INDEX_STALE": "ワークショップのインデックスの有効期限が切れています。まず同期してください。",
     "LAUNCHER_CATALOG_MISSING": "ゲームはリストに見つかりません。",
     "LAUNCHER_SOURCE_GONE": "ダウンロードアドレスの有効期限が切れています。",
+    "LAUNCHER_SOURCE_RATE_LIMITED": "ダウンロード元へのリクエストが多すぎます。後でもう一度お試しください。",
     "LAUNCHER_NETDISK_UNSUPPORTED": "このクラウドストレージの自動ダウンロードには対応していません。「開く」をクリックして提供元に移動してください。",
     "LAUNCHER_NETDISK_AUTH_REQUIRED": "先に設定でこのクラウドストレージにログインしてください。",
     "LAUNCHER_NETDISK_SHARE_EXPIRED": "クラウドストレージの共有リンクの有効期限が切れました。",

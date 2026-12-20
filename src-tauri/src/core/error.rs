@@ -71,6 +71,8 @@ pub enum ErrorCode {
     /// 网盘接口明确拒绝下载文件（如百度返回 9013 / hit black uid file）。
     /// 这类响应是 HTTP 200 的 JSON 错误体，必须与「压缩包损坏」区分开。
     NetdiskDownloadBlocked,
+    /// 下载来源返回 HTTP 429：请求过频/并发过高，退避与降并发后仍失败。
+    SourceRateLimited,
     SourceHelperUnavailable,
     SourceHelperVersion,
     SourceLinkInvalid,
@@ -116,6 +118,7 @@ impl ErrorCode {
             Self::NetdiskSidecarUnavailable => "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE",
             Self::NetdiskSidecarVersion => "LAUNCHER_NETDISK_SIDECAR_VERSION",
             Self::NetdiskDownloadBlocked => "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED",
+            Self::SourceRateLimited => "LAUNCHER_SOURCE_RATE_LIMITED",
             Self::SourceHelperUnavailable => "LAUNCHER_SOURCE_HELPER_UNAVAILABLE",
             Self::SourceHelperVersion => "LAUNCHER_SOURCE_HELPER_VERSION",
             Self::SourceLinkInvalid => "LAUNCHER_SOURCE_LINK_INVALID",
@@ -151,6 +154,7 @@ impl ErrorCode {
                 | Self::NetdiskAuthRequired
                 | Self::NetdiskRateLimited
                 | Self::NetdiskSidecarUnavailable
+                | Self::SourceRateLimited
                 | Self::SourceHelperUnavailable
                 | Self::SourceQuotaExceeded
                 | Self::SourceNetwork
@@ -191,6 +195,7 @@ impl ErrorCode {
             Self::NetdiskSidecarUnavailable,
             Self::NetdiskSidecarVersion,
             Self::NetdiskDownloadBlocked,
+            Self::SourceRateLimited,
             Self::SourceHelperUnavailable,
             Self::SourceHelperVersion,
             Self::SourceLinkInvalid,
