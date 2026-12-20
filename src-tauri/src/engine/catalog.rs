@@ -206,7 +206,9 @@ const EN_WIKI_BUILDS: &[(&str, &str)] = &[
 ///       中文版；通用 Emuera 条目改归 `emuera`，只有 eraTW 显示口上资源。
 /// v14 = 重新上架魔王 Redux（改挂 v1.5.0 Win64 完整整合包并接入原生启动）。
 /// v15 = 补全 era 碧蓝度假村（erablue_resort）中文显示名，在线安装可直接按「度假村」检索。
-const CATALOG_REVISION: u32 = 15;
+/// v16 = 清单顶层新增特别推荐 `recommendations`；老缓存没有推荐且 revision 仍是 15，不升版本会一直被
+///       6 小时 TTL 的旧缓存顶在前面，重装也不清 `catalog/` 数据目录，永远看不到推荐位。
+const CATALOG_REVISION: u32 = 16;
 /// 远端快照信封版本（与缓存信封 `CACHE_SCHEMA_VERSION`、清单内容 `CATALOG_REVISION` 正交）。
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 const REMOTE_SOURCES: [&str; 2] = [
@@ -3949,6 +3951,26 @@ mod tests {
             instance_catalog_game_id(&layout, "gg-eratw", None, "eraTW").as_deref(),
             Some("eratw")
         );
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    // 风险：旧缓存缺 recommendations 但 revision 仍被接受，TTL 内直接返回旧表 → 重装也不清数据目录，特别推荐永远不出现。
+    #[test]
+    fn cache_without_recommendations_is_discarded_for_bundled_seed() {
+        let layout = temp_layout("recommendations-cache");
+        ensure_root(&layout).unwrap();
+        let mut old = test_cached(0).page;
+        old.revision = CATALOG_REVISION - 1;
+        old.recommendations = Vec::new();
+        write_cache(&layout, &old).unwrap();
+        assert!(read_cache_entry(&layout).is_none());
+
+        let seed = bundled_catalog().expect("内置种子必须可解析");
+        assert_eq!(seed.revision, CATALOG_REVISION);
+        let rec = seed.recommendations.first().expect("内置种子必须带特别推荐");
+        assert_eq!(rec.entry_id, "eratw-snake-full");
+        assert!(!rec.note.trim().is_empty());
+        assert!(seed.entries.iter().any(|entry| entry.id == rec.entry_id));
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }
