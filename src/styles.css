@@ -4588,75 +4588,185 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-.netdisk-list {
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  border: var(--stroke) solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  list-style: none;
+.netdisk-summary-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 2px var(--space-3);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-full);
+  background: var(--color-surface-raised);
+  color: var(--color-text-secondary);
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
-.netdisk-provider {
+.netdisk-summary-chip::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-text-tertiary);
+}
+
+.netdisk-summary-chip.is-ready {
+  border-color: color-mix(in srgb, var(--color-success) 34%, var(--color-border-subtle));
+  background: var(--color-success-soft);
+  color: color-mix(in srgb, var(--color-success) 72%, var(--color-text-primary));
+}
+
+.netdisk-summary-chip.is-ready::before {
+  background: var(--color-success);
+}
+
+.netdisk-summary-chip.is-blocked::before {
+  background: var(--color-warning);
+}
+
+.netdisk-free-card {
   display: flex;
   align-items: center;
   gap: var(--space-4);
   min-width: 0;
-  padding: var(--space-3) var(--space-5);
+  padding: var(--space-3) var(--space-4);
+  border: var(--stroke) solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--color-success-soft) 52%, var(--color-surface)) 0%,
+    var(--color-surface) 58%
+  );
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--color-success) 68%, transparent);
 }
 
-.netdisk-provider + .netdisk-provider {
-  border-top: 1px solid var(--color-border-subtle);
+.netdisk-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.netdisk-provider.is-anon {
-  background: var(--color-surface-raised);
+@media (min-width: 1081px) {
+  .netdisk-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.netdisk-provider {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: var(--stroke) solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  transition:
+    border-color var(--dur-1) var(--ease-ui),
+    background var(--dur-1) var(--ease-ui);
+}
+
+.netdisk-provider:hover {
+  border-color: var(--color-border-strong);
+}
+
+.netdisk-provider.is-connected {
+  border-color: color-mix(in srgb, var(--color-success) 30%, var(--color-border-strong));
+  background: color-mix(in srgb, var(--color-success-soft) 24%, var(--color-surface));
 }
 
 .netdisk-provider.is-expired {
-  background: color-mix(in srgb, var(--color-warning-soft) 55%, transparent);
+  border-color: color-mix(in srgb, var(--color-warning) 42%, var(--color-border-strong));
+  background: color-mix(in srgb, var(--color-warning-soft) 45%, var(--color-surface));
   box-shadow: inset 3px 0 0 var(--color-warning);
 }
 
+.netdisk-provider-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
 .netdisk-mark {
+  --mark-ink: var(--color-text-secondary);
   display: grid;
   place-items: center;
   flex: none;
-  width: 30px;
-  height: 30px;
-  border: var(--stroke) solid var(--color-border-strong);
+  width: 34px;
+  height: 34px;
+  border: var(--stroke) solid color-mix(in srgb, var(--mark-ink) 36%, var(--color-border-strong));
   border-radius: var(--radius-sm);
-  background: var(--color-surface-raised);
-  color: var(--color-text-secondary);
+  background: color-mix(in srgb, var(--mark-ink) 12%, var(--color-surface-raised));
+  color: color-mix(in srgb, var(--mark-ink) 74%, var(--color-text-primary));
   font-family: var(--font-mono);
-  font-size: var(--text-xs);
+  font-size: 13px;
   font-weight: var(--weight-semibold);
-  letter-spacing: -0.02em;
+  line-height: 1;
+  letter-spacing: -0.03em;
   user-select: none;
 }
 
-.netdisk-provider.is-anon .netdisk-mark,
-.netdisk-provider.is-connected .netdisk-mark {
-  border-color: color-mix(in srgb, var(--color-success) 40%, var(--color-border-strong));
-  background: var(--color-success-soft);
-  color: color-mix(in srgb, var(--color-success) 75%, var(--color-text-primary));
+.netdisk-mark.is-cramped {
+  font-size: 10px;
+  letter-spacing: -0.06em;
 }
 
-.netdisk-provider.is-expired .netdisk-mark {
-  border-color: color-mix(in srgb, var(--color-warning) 45%, var(--color-border-strong));
-  background: var(--color-warning-soft);
-  color: color-mix(in srgb, var(--color-warning) 75%, var(--color-text-primary));
+.netdisk-mark[data-provider='lanzou'] {
+  --mark-ink: #3f9d72;
+}
+
+.netdisk-mark[data-provider='quark'] {
+  --mark-ink: #4c6fff;
+}
+
+.netdisk-mark[data-provider='uc'] {
+  --mark-ink: #e6782d;
+}
+
+.netdisk-mark[data-provider='pan123'] {
+  --mark-ink: #2f8fef;
+}
+
+.netdisk-mark[data-provider='baidu'] {
+  --mark-ink: #3561e8;
+}
+
+.netdisk-mark[data-provider='xunlei'] {
+  --mark-ink: #1f7ae0;
+}
+
+.netdisk-mark[data-provider='c139'] {
+  --mark-ink: #20a0a8;
+}
+
+.netdisk-mark[data-provider='pan115'] {
+  --mark-ink: #3d7ee8;
+}
+
+.netdisk-mark[data-provider='guangya'] {
+  --mark-ink: #d8a13b;
+}
+
+.netdisk-mark[data-provider='ilanzou'] {
+  --mark-ink: #d9644f;
 }
 
 .netdisk-provider.is-awaiting .netdisk-mark,
 .netdisk-provider.is-unavailable .netdisk-mark {
-  opacity: 0.55;
+  opacity: 0.72;
+}
+
+.netdisk-provider.is-unavailable .netdisk-mark {
+  opacity: 0.45;
 }
 
 .netdisk-provider-main {
   display: flex;
-  flex: 1 1 120px;
+  flex: 1 1 80px;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
@@ -4667,11 +4777,11 @@ body {
   color: var(--color-text-primary);
   font-size: var(--text-md);
   font-weight: var(--weight-semibold);
+  line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.netdisk-provider.is-awaiting .netdisk-provider-name,
 .netdisk-provider.is-unavailable .netdisk-provider-name {
   color: var(--color-text-secondary);
 }
@@ -4691,6 +4801,7 @@ body {
   font-size: var(--text-xs);
   font-weight: var(--weight-medium);
   line-height: 1.5;
+  white-space: nowrap;
 }
 
 .netdisk-status::before {
@@ -4709,19 +4820,29 @@ body {
   color: var(--color-text-tertiary);
 }
 
+.netdisk-provider-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: auto;
+  padding-top: var(--space-3);
+  border-top: 1px dashed var(--color-border-subtle);
+}
+
 .netdisk-provider-action {
   display: inline-flex;
   flex: none;
   align-items: center;
+  justify-content: center;
   gap: var(--space-2);
-  margin-left: var(--space-1);
+  min-width: 72px;
+  margin-left: 0;
 }
 
 .helper-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4);
-  align-items: start;
+  align-items: stretch;
 }
 
 .helper-card {
@@ -4773,8 +4894,8 @@ body {
   display: grid;
   place-items: center;
   flex: none;
-  width: 34px;
-  height: 34px;
+  width: 36px;
+  height: 36px;
   border: var(--stroke) solid var(--color-border-strong);
   border-radius: var(--radius-md);
   background: var(--color-surface-raised);
@@ -4966,7 +5087,7 @@ body {
   flex-wrap: wrap;
   gap: var(--space-3) var(--space-4);
   margin-top: auto;
-  padding-top: var(--space-1);
+  padding-top: var(--space-2);
 }
 
 .helper-card-meta {
@@ -4996,6 +5117,7 @@ body {
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
+  min-width: 88px;
   margin-left: auto;
 }
 
@@ -5005,19 +5127,25 @@ body {
   }
 }
 
+@media (max-width: 640px) {
+  .netdisk-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .netdisk-section-meta {
+    margin-left: 0;
+  }
+}
+
 @media (max-width: 560px) {
   .netdisk-head .panel-actions,
   .netdisk-refresh {
     width: 100%;
   }
 
-  .netdisk-provider {
+  .netdisk-free-card {
     flex-wrap: wrap;
     row-gap: var(--space-3);
-  }
-
-  .netdisk-provider-action {
-    margin-left: auto;
   }
 
   .netdisk-error {
@@ -5039,13 +5167,9 @@ body {
 }
 
 @media (max-width: 420px) {
-  .netdisk-provider {
-    gap: var(--space-3);
+  .netdisk-provider,
+  .netdisk-free-card {
     padding: var(--space-3);
-  }
-
-  .netdisk-provider-main {
-    flex-basis: 80px;
   }
 
   .helper-card {
