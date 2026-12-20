@@ -22,9 +22,14 @@
   <img src="https://img.shields.io/badge/TypeScript-7-2e6fe4?style=for-the-badge&amp;logo=typescript&amp;logoColor=white&amp;labelColor=0f2244" alt="TypeScript 7">
 </p>
 
-An era-series game launcher: turns public release links into launchable, verifiable, rollback-capable local instances.
 
-First release: eraTW + Emuera; the architecture is designed for the final form of multiple games, a creative Workshop, and external runtimes. The launcher does not embed an engine; it only handles instances, verification, and rollback.
+</p>
+
+> **Era-series game launcher**: Includes 160+ Era game resources, automatic updates for the game itself, and consolidates a large amount of Koujou (dialogue) resources scattered across cloud drives.
+
+<p align="center">
+  ⭐ Please leave a Star while you're at it, nya~&nbsp;·&nbsp; <a href="https://github.com/Poboking/baka-launcher">Good nya!</a>
+</p>
 
 ## Status
 
