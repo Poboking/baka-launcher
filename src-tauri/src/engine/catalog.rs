@@ -1265,10 +1265,18 @@ const SNAKE_STATIC_PACKAGES_BASE: &str = "https://eratw-android.asia/updates/pac
 /// 静态包与 GitGud 归档是**同一份 zip 字节**，所以 sha1 对两个候选地址都成立。
 /// 上游更新 `resources.lock` 后，新 commit 不在表里 → 清单退回纯 GitGud 地址（下载器已单连接+
 /// 长退避），等发布脚本上传新静态包后再把新条目加进这张表。
-const SNAKE_STATIC_FULL_ASSETS: &[(&str, &str)] = &[(
-    "a5e29b504c8422a2b0e3724dfd6bb70db1c07089",
-    "7e144632342acb989f2f3a8a1bea16dd0c1ad39f",
-)];
+const SNAKE_STATIC_FULL_ASSETS: &[(&str, &str)] = &[
+    // 当前 resources.lock 钉的 commit（2026-11-17，815,528,907 B 归档）。
+    (
+        "8e76751ffbb5412bccce5db7d282423515b419ba",
+        "43bd1a0a485c9b26e9319150ad5658011ae87947",
+    ),
+    // 旧反馈里的归档 commit，保留静态镜像避免老缓存再次撞 GitGud 限流。
+    (
+        "a5e29b504c8422a2b0e3724dfd6bb70db1c07089",
+        "7e144632342acb989f2f3a8a1bea16dd0c1ad39f",
+    ),
+];
 
 /// 锁定的全量素材 commit 若已发布静态包，返回 `(静态包地址, SHA-1)`。
 fn snake_static_full_assets(commit: &str) -> Option<(String, String)> {
