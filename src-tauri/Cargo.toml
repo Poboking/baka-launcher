@@ -1,6 +1,6 @@
 [package]
 name = "baka-launcher"
-version = "0.1.12"
+version = "0.1.13"
 description = "Baka Launcher host"
 authors = ["Poboking"]
 edition = "2021"
