@@ -22,9 +22,13 @@
   <img src="https://img.shields.io/badge/TypeScript-7-2e6fe4?style=for-the-badge&amp;logo=typescript&amp;logoColor=white&amp;labelColor=0f2244" alt="TypeScript 7">
 </p>
 
-era 系游戏启动器：把公开的发布链接变成可启动、可校验、可回滚的本地实例。
+</p>
 
-首发 eraTW + Emuera；架构按多游戏、创意工坊、外部运行时的最终形态设计。启动器不内建引擎，只负责实例、校验与回滚。
+> **Era 系游戏启动器**：收录了 160+ Era游戏资源、游戏本体自动更新、整合散落在网盘里的大量口上资源。
+
+<p align="center">
+  ⭐ 顺手留颗Star给喵~&nbsp;·&nbsp; <a href="https://github.com/Poboking/baka-launcher">好喵！</a>
+</p>
 
 ## 状态
 
