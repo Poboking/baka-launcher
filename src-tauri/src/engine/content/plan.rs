@@ -282,7 +282,15 @@ fn build_plan(
         let merge_requested = is_merge_candidate(merge_roots.contains(root_id), &path);
         let all_merge = !owners.is_empty() && owners.iter().all(|(_, merge)| *merge);
         let self_only = owners.len() == 1 && owners[0].0 == manifest.id;
+        // 补丁资源通常是把改过的整张 CSV 直接盖回游戏根：若走 csv-rows 行追加，
+        // 基座旧行仍在、补丁新行只能堆在后面，修改行不生效或产生重复键。
+        // 只有补丁 CSV 的所有数据键都是新增时才按增量行合并，其余按整文件替换。
+        let patch_csv_replace = manifest.kind == "patch"
+            && merge_requested
+            && target.is_file()
+            && patch_csv_replaces(&target, &bytes);
         let merge = merge_requested
+            && !patch_csv_replace
             && variant.is_none()
             && (owners.is_empty() || all_merge || (self_only && owners[0].1));
 
@@ -448,6 +456,55 @@ fn build_plan(
     })
 }
 
+/// 判断补丁包里的 CSV 是否应整文件替换现有文件，而不是按行追加。
+///
+/// 风险：把修改既有行的补丁 CSV 当成增量行合并，基座旧行保留、补丁行追加，
+/// 补丁不生效或产生重复主键。反过来把纯新增行的小补丁整文件替换，会抹掉基座数据。
+fn patch_csv_replaces(target: &Path, patch_bytes: &[u8]) -> bool {
+    let Ok(base_bytes) = std::fs::read(target) else {
+        return false;
+    };
+    patch_csv_replaces_bytes(&base_bytes, patch_bytes)
+}
+
+fn patch_csv_replaces_bytes(base_bytes: &[u8], patch_bytes: &[u8]) -> bool {
+    let base_rows = csv_row_keys(base_bytes);
+    let patch_rows = csv_row_keys(patch_bytes);
+    if base_rows.is_empty() || patch_rows.is_empty() {
+        return false;
+    }
+    if patch_rows.iter().any(|key| base_rows.contains(key)) {
+        return true;
+    }
+    // 全量重编号后的新表：行数与基座相当或更多，按整表替换处理，避免旧表行残留。
+    base_rows.len() >= 4 && patch_rows.len() >= base_rows.len()
+}
+
+fn csv_row_keys(bytes: &[u8]) -> BTreeSet<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut keys = BTreeSet::new();
+    for raw in text.lines() {
+        let line = raw.trim_start_matches('\u{feff}').trim();
+        if line.is_empty()
+            || line.starts_with(';')
+            || line.starts_with('#')
+            || line.starts_with("//")
+        {
+            continue;
+        }
+        let first = line
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"');
+        if !first.is_empty() {
+            keys.insert(first.to_string());
+        }
+    }
+    keys
+}
+
 fn merge_roots(host: &Arc<LauncherHost>, instance: &StoredInstance) -> BTreeSet<String> {
     let mut roots = BTreeSet::new();
     let mut collect = |specs: &[Value]| {
@@ -551,5 +608,30 @@ mod tests {
         let err = validate_archive_argument(r"\\?\UNC\server\share\pack.zip")
             .expect_err("verbatim UNC 仍然要拒");
         assert!(err.message.contains("网络路径"), "{}", err.message);
+    }
+
+    /// 风险：补丁 CSV 修改既有行却走按行追加，基座旧行保留、补丁不生效或产生重复键。
+    #[test]
+    fn patch_csv_replaces_modified_rows_but_merges_new_rows() {
+        let base = b"\xef\xbb\xbf;\xe6\x84\x9f\xe8\xa6\x9a\r\n0,A\r\n1,B\r\n2,C\r\n3,D\r\n";
+        // 修改既有键：整表替换
+        assert!(patch_csv_replaces_bytes(
+            base,
+            b"0,A2\r\n1,B\r\n2,C\r\n3,D\r\n"
+        ));
+        // 完整复制基座并追加：整表替换（同样保留全部基座行）
+        assert!(patch_csv_replaces_bytes(
+            base,
+            b"0,A\r\n1,B\r\n2,C\r\n3,D\r\n4,E\r\n"
+        ));
+        // 只含新增键的小增量：按行合并
+        assert!(!patch_csv_replaces_bytes(base, b";add\r\n4,E\r\n5,F\r\n"));
+        // 全量重编号的新表：整表替换，旧行不能残留
+        assert!(patch_csv_replaces_bytes(
+            base,
+            b"10,W\r\n11,X\r\n12,Y\r\n13,Z\r\n"
+        ));
+        // 纯注释：不触发替换
+        assert!(!patch_csv_replaces_bytes(base, b";only comment\r\n"));
     }
 }

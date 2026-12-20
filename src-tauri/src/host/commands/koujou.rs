@@ -89,7 +89,7 @@ pub async fn launcher_koujou_open_manual(
             return Err(internal(problem));
         }
         app.opener()
-            .reveal_item_in_dir(&dir)
+            .open_path(shown, None::<&str>)
             .map_err(|err| internal("无法打开系统资源管理器").detail(err.to_string()))
     })
     .await

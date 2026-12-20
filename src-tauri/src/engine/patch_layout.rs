@@ -47,6 +47,8 @@ pub(crate) struct PatchRequest<'a> {
     pub resource_summary: &'a str,
     pub game_type: &'a str,
     pub game_version: &'a str,
+    /// 当前实例名称/来源目录名，例如 eraTW4.981-261017-EAGLOV3；资源元数据没写版本时用它兜底。
+    pub instance_label: &'a str,
 }
 
 /* ------------------------------ 目录逻辑 ------------------------------ */
@@ -84,22 +86,75 @@ impl Logical {
 
     fn aliases(self) -> &'static [&'static str] {
         match self {
-            Self::Erb => &["erb"],
-            Self::Csv => &["csv"],
-            Self::Resources => &["resources", "resource"],
-            Self::Plugins => &["plugins", "plugin", "插件"],
-            Self::Sound => &["sound", "sounds", "音频", "音效"],
-            Self::Font => &["font", "fonts", "字体"],
+            Self::Erb => &[
+                "scripts",
+                "script",
+                "脚本",
+                "代码",
+                "erb脚本",
+                "erb补丁",
+                "erb文件",
+            ],
+            Self::Csv => &["csv表格", "csv数据", "csv文件", "csv补丁", "表格", "数据表"],
+            Self::Resources => &["resource"],
+            Self::Plugins => &["plugin", "插件"],
+            Self::Sound => &["sounds", "音频", "音效"],
+            Self::Font => &["fonts", "字体"],
         }
     }
+}
 
-    fn from_segment(segment: &str) -> Option<Self> {
-        let lower = segment.trim().to_lowercase();
-        LOGICAL_ROOTS
-            .iter()
-            .copied()
-            .find(|root| root.aliases().iter().any(|alias| *alias == lower))
+/// 目录名归一化：去空白和常见装饰括号/标点，用来识别「【ERB】」「ERB补丁」这类变体。
+fn normalize_segment(segment: &str) -> String {
+    segment
+        .trim()
+        .trim_matches(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '[' | ']'
+                        | '【'
+                        | '】'
+                        | '('
+                        | ')'
+                        | '（'
+                        | '）'
+                        | '<'
+                        | '>'
+                        | '《'
+                        | '》'
+                        | '_'
+                        | '-'
+                        | '.'
+                        | '·'
+                        | '—'
+                )
+        })
+        .to_lowercase()
+}
+
+/// 返回 2 表示精确命中标准根名，1 表示命中别名/带中文说明后缀（如「ERB补丁」）。
+fn segment_match_strength(segment: &str, logical: Logical) -> u8 {
+    let lower = normalize_segment(segment);
+    if lower.is_empty() {
+        return 0;
     }
+    let key = logical.key().to_lowercase();
+    if lower == key {
+        return 2;
+    }
+    if logical.aliases().iter().any(|alias| lower == *alias) {
+        return 1;
+    }
+    for base in std::iter::once(key).chain(logical.aliases().iter().map(|s| s.to_string())) {
+        if let Some(rest) = lower.strip_prefix(&base) {
+            // 允许「erb补丁」「CSV数据」这种后缀；拒绝「resourcepack」「fontawesome」这种偶然前缀。
+            if !rest.is_empty() && !rest.chars().any(|c| c.is_ascii_alphanumeric()) {
+                return 1;
+            }
+        }
+    }
+    0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,11 +164,21 @@ enum AnchorClass {
     Ignored,
 }
 
+fn logical_anchor(segment: &str) -> Option<(Logical, u8)> {
+    LOGICAL_ROOTS
+        .iter()
+        .filter_map(|logical| {
+            let strength = segment_match_strength(segment, *logical);
+            (strength > 0).then_some((*logical, strength))
+        })
+        .max_by_key(|(_, strength)| *strength)
+}
+
 fn anchor_of(segment: &str) -> Option<AnchorClass> {
-    if let Some(logical) = Logical::from_segment(segment) {
+    if let Some((logical, _)) = logical_anchor(segment) {
         return Some(AnchorClass::Logical(logical));
     }
-    let lower = segment.trim().to_lowercase();
+    let lower = normalize_segment(segment);
     if matches!(lower.as_str(), "sav" | "save" | "saves" | "存档") {
         return Some(AnchorClass::Save);
     }
@@ -124,6 +189,71 @@ fn anchor_of(segment: &str) -> Option<AnchorClass> {
         return Some(AnchorClass::Ignored);
     }
     None
+}
+
+fn is_generic_wrapper_segment(segment: &str) -> bool {
+    let lower = normalize_segment(segment);
+    if lower.is_empty() {
+        return false;
+    }
+    if matches!(
+        lower.as_str(),
+        "patch"
+            | "patches"
+            | "mod"
+            | "mods"
+            | "update"
+            | "updates"
+            | "root"
+            | "game"
+            | "files"
+            | "file"
+            | "pack"
+            | "package"
+            | "install"
+            | "newfolder"
+            | "new folder"
+            | "补丁"
+            | "补丁包"
+            | "补丁文件"
+            | "更新"
+            | "更新包"
+            | "覆盖"
+            | "覆盖包"
+            | "解压后覆盖"
+            | "解压覆盖"
+            | "直接覆盖"
+            | "放到游戏根目录"
+            | "覆盖到游戏根目录"
+            | "游戏根目录"
+            | "游戏目录"
+            | "根目录"
+            | "文件"
+            | "新建文件夹"
+            | "安装"
+            | "安装包"
+            | "打包"
+            | "游戏文件"
+    ) {
+        return true;
+    }
+    lower.contains("补丁")
+        || lower.contains("patch")
+        || lower.contains("解压")
+        || lower.contains("覆盖到")
+        || lower.contains("放到")
+        || lower.contains("根目录")
+        || lower.contains("游戏目录")
+        || lower.starts_with("覆盖")
+}
+
+/// 去掉没有标准锚点时最外层的通用包装目录，例如「补丁包/」「解压后覆盖/」。
+fn strip_generic_wrappers(rel: &str) -> String {
+    let mut parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
+    while parts.len() > 1 && is_generic_wrapper_segment(parts[0]) {
+        parts.remove(0);
+    }
+    parts.join("/")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,35 +279,66 @@ fn is_script_path(path: &str) -> bool {
         || lower.ends_with(".er")
 }
 
+pub(crate) fn has_archive_extension(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    if [
+        ".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz", ".zst", ".iso",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+    {
+        return true;
+    }
+    // 分卷压缩包：.zip.001 / .7z.002 / .part1.rar / .z01 / .r00
+    let without_digits = lower.trim_end_matches(|c: char| c.is_ascii_digit());
+    if without_digits.len() != lower.len() && without_digits.len() < lower.len() {
+        let trimmed = without_digits.trim_end_matches(['.', 'z', 'r']);
+        if [
+            ".zip", ".7z", ".rar", ".tar", ".gz", ".bz2", ".xz", ".zst", ".iso",
+        ]
+        .iter()
+        .any(|ext| trimmed.ends_with(ext))
+        {
+            return true;
+        }
+        let ext_sep = without_digits.ends_with(".z") || without_digits.ends_with(".r");
+        if ext_sep {
+            return true;
+        }
+    }
+    false
+}
+
 fn classify_path(path: &str) -> FileKind {
     let lower = path.to_ascii_lowercase();
     let name = lower.rsplit('/').next().unwrap_or(&lower);
     if is_script_path(name) {
         return FileKind::Script;
     }
+    if has_archive_extension(name) {
+        return FileKind::Archive;
+    }
     let ext = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("");
     match ext {
         "csv" | "tsv" => FileKind::Csv,
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "svg" | "avif" => {
-            FileKind::Image
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "svg" | "avif" | "tga"
+        | "tiff" | "tif" => FileKind::Image,
+        "wav" | "ogg" | "mp3" | "mid" | "midi" | "flac" | "opus" | "m4a" | "aac" | "wma" => {
+            FileKind::Audio
         }
-        "wav" | "ogg" | "mp3" | "mid" | "midi" | "flac" | "opus" | "m4a" => FileKind::Audio,
         "ttf" | "otf" | "ttc" | "woff" | "woff2" => FileKind::Font,
         "dll" | "so" | "dylib" => FileKind::PluginLib,
-        "xml" | "db" | "sqlite" | "pdb" | "config" | "ini" | "json" => FileKind::PluginData,
-        "exe" | "msi" | "bat" | "cmd" | "ps1" | "vbs" | "wsf" | "scr" | "com" | "sh" | "py"
-        | "jar" => FileKind::Exec,
-        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" => FileKind::Archive,
+        "xml" | "db" | "sqlite" | "pdb" | "config" | "ini" | "json" | "yaml" | "yml" | "toml"
+        | "cfg" | "dat" => FileKind::PluginData,
+        "exe" | "msi" | "msix" | "appx" | "apk" | "bat" | "cmd" | "ps1" | "psm1" | "psd1"
+        | "vbs" | "wsf" | "scr" | "com" | "sh" | "bash" | "zsh" | "py" | "pyw" | "jar" | "lua"
+        | "rb" | "php" | "pl" | "reg" | "inf" | "hta" => FileKind::Exec,
+        "zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz" | "zst" | "iso" => FileKind::Archive,
         "txt" | "md" | "markdown" | "nfo" | "pdf" | "doc" | "docx" | "rtf" | "html" | "htm"
         | "chm" | "url" | "lnk" | "log" | "xlsx" | "xls" | "psd" | "sai" | "xcf" | "clip"
-        | "blend" | "aup3" => FileKind::Doc,
+        | "blend" | "aup3" | "torrent" => FileKind::Doc,
         _ => {
-            if name.starts_with("readme")
-                || name.starts_with("说明")
-                || name.starts_with("安装说明")
-                || name.starts_with("使用说明")
-                || name.starts_with("更新日志")
-            {
+            if looks_like_doc_name(name) {
                 FileKind::Doc
             } else {
                 FileKind::Other
@@ -186,12 +347,30 @@ fn classify_path(path: &str) -> FileKind {
     }
 }
 
+fn looks_like_doc_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.starts_with("readme")
+        || lower.starts_with("说明")
+        || lower.starts_with("安装说明")
+        || lower.starts_with("使用说明")
+        || lower.starts_with("使用教程")
+        || lower.starts_with("更新日志")
+        || lower.starts_with("更新说明")
+        || lower.starts_with("版本说明")
+        || lower.starts_with("注意事项")
+        || lower.starts_with("必看")
+        || lower.contains("教程")
+        || lower.contains("changelog")
+        || lower.contains("license")
+}
+
 fn is_ignored_archive_name(name: &str) -> bool {
     let lower = name.to_lowercase();
     lower == ".ds_store"
         || lower == "thumbs.db"
         || lower == "desktop.ini"
         || lower == ".gitkeep"
+        || lower.starts_with("._")
         || lower.ends_with(".bak")
         || lower.ends_with(".old")
         || lower.ends_with(".orig")
@@ -200,40 +379,40 @@ fn is_ignored_archive_name(name: &str) -> bool {
         || lower.starts_with("~$")
 }
 
-fn is_root_config(rel: &str) -> bool {
-    if rel.contains('/') {
-        return false;
-    }
-    let lower = rel.to_lowercase();
+fn is_root_config_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
     lower == "emuera.config"
+        || lower == "emuera.ini"
         || lower == "setting.json"
+        || lower == "settings.json"
         || lower == "macro.txt"
         || lower == "reraconfig.toml"
         || lower.starts_with("lazyloading.")
+        || lower.starts_with("lazyloading_")
 }
 
 fn is_ignored_variant_segment(segment: &str) -> bool {
-    let lower = segment.trim().to_lowercase();
+    let lower = normalize_segment(segment);
     matches!(
         lower.as_str(),
-        "backup" | "backups" | "备份" | "备用" | "旧版" | "旧版本" | "old" | "废弃" | "未使用"
-            | "disabled" | "__macosx"
+        "backup"
+            | "backups"
+            | "备份"
+            | "备用"
+            | "旧版"
+            | "旧版本"
+            | "old"
+            | "废弃"
+            | "未使用"
+            | "disabled"
+            | "__macosx"
+            | "旧"
+            | "老"
+            | "old version"
     )
 }
 
 /* ------------------------------ 文本解析 ------------------------------ */
-
-fn decode_text(bytes: &[u8]) -> String {
-    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        let (text, _, _) = encoding_rs::UTF_8.decode(bytes);
-        return text.into_owned();
-    }
-    if let Ok(text) = std::str::from_utf8(bytes) {
-        return text.to_string();
-    }
-    let (text, _, _) = encoding_rs::SHIFT_JIS.decode(bytes);
-    text.into_owned()
-}
 
 fn extract_functions(text: &str) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
@@ -254,6 +433,30 @@ fn extract_functions(text: &str) -> BTreeSet<String> {
     set
 }
 
+/// 补丁作者可能把脚本存成 UTF-8 / UTF-16 / Shift-JIS / GBK；函数名识别按候选编码取命中最多的一个。
+fn extract_functions_from_bytes(bytes: &[u8]) -> BTreeSet<String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        let (text, _, _) = encoding_rs::UTF_16LE.decode(bytes);
+        return extract_functions(&text);
+    }
+    if bytes.starts_with(&[0xFE, 0xFF]) {
+        let (text, _, _) = encoding_rs::UTF_16BE.decode(bytes);
+        return extract_functions(&text);
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) || std::str::from_utf8(bytes).is_ok() {
+        let (text, _, _) = encoding_rs::UTF_8.decode(bytes);
+        return extract_functions(&text);
+    }
+    let (sjis, _, _) = encoding_rs::SHIFT_JIS.decode(bytes);
+    let mut best = extract_functions(&sjis);
+    let (gbk, _, _) = encoding_rs::GB18030.decode(bytes);
+    let gbk_functions = extract_functions(&gbk);
+    if gbk_functions.len() > best.len() {
+        best = gbk_functions;
+    }
+    best
+}
+
 fn basename_lower(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_lowercase()
 }
@@ -271,6 +474,44 @@ struct ArchiveFile {
     functions: BTreeSet<String>,
     anchor_index: Option<usize>,
     anchor_class: Option<AnchorClass>,
+    save_flag: bool,
+    group_prefix: Option<String>,
+    inner_start: usize,
+}
+
+fn is_plugin_text_data(entry: &ArchiveFile) -> bool {
+    matches!(
+        entry.anchor_class,
+        Some(AnchorClass::Logical(Logical::Plugins))
+    ) && entry.kind == FileKind::Doc
+        && !looks_like_doc_name(&entry.name)
+        && !is_root_config_name(&entry.name)
+}
+
+fn canonical_logical(kind: FileKind, plugin_context: bool) -> Option<Logical> {
+    match kind {
+        FileKind::Script => Some(Logical::Erb),
+        FileKind::Csv => Some(Logical::Csv),
+        FileKind::Image => Some(Logical::Resources),
+        FileKind::Audio => Some(Logical::Sound),
+        FileKind::Font => Some(Logical::Font),
+        FileKind::PluginLib => Some(Logical::Plugins),
+        FileKind::PluginData => None,
+        FileKind::Other if plugin_context => Some(Logical::Plugins),
+        _ => None,
+    }
+}
+
+fn preferred_logicals_for(kind: FileKind) -> &'static [Logical] {
+    match kind {
+        FileKind::Script => &[Logical::Erb],
+        FileKind::Csv => &[Logical::Csv, Logical::Plugins],
+        FileKind::Image => &[Logical::Resources],
+        FileKind::Audio => &[Logical::Sound],
+        FileKind::Font => &[Logical::Font],
+        FileKind::PluginLib | FileKind::PluginData | FileKind::Other => &[Logical::Plugins],
+        _ => &[],
+    }
 }
 
 fn analyze_file(rel: &str, path: &Path) -> Option<ArchiveFile> {
@@ -294,27 +535,96 @@ fn analyze_file(rel: &str, path: &Path) -> Option<ArchiveFile> {
     if is_ignored_archive_name(&name) {
         return None;
     }
-    if segments
-        .iter()
-        .any(|seg| seg.eq_ignore_ascii_case("__MACOSX"))
-    {
+    if segments.iter().any(|seg| {
+        let lower = seg.to_lowercase();
+        matches!(
+            lower.as_str(),
+            "__macosx" | ".git" | ".svn" | ".hg" | ".idea" | ".vscode"
+        )
+    }) {
         return None;
     }
     let dirs: Vec<String> = segments.iter().map(|seg| (*seg).to_string()).collect();
     let kind = classify_path(&rel);
-    let mut anchor_index = None;
-    let mut anchor_class = None;
+
+    let mut logical_anchors: Vec<(usize, Logical, u8)> = Vec::new();
+    let mut special_anchors: Vec<(usize, AnchorClass)> = Vec::new();
+    let mut save_flag = false;
     for (index, segment) in dirs.iter().enumerate() {
-        if let Some(class) = anchor_of(segment) {
-            anchor_index = Some(index);
-            anchor_class = Some(class);
-            break;
+        if let Some((logical, strength)) = logical_anchor(segment) {
+            logical_anchors.push((index, logical, strength));
+        } else if let Some(class) = anchor_of(segment) {
+            if class == AnchorClass::Save {
+                save_flag = true;
+            }
+            special_anchors.push((index, class));
         }
     }
+
+    // 选锚点：先按文件类型找同类标准根（精确根名优先于「ERB补丁」这种别名），
+    // 再允许把放错壳子的文件（如 resources/foo.ERB）拉回它本该去的根。
+    let preferred = preferred_logicals_for(kind);
+    let mut chosen: Option<(usize, AnchorClass)> = None;
+    let mut preferred_any = false;
+    if !preferred.is_empty() {
+        let matches: Vec<&(usize, Logical, u8)> = logical_anchors
+            .iter()
+            .filter(|(_, logical, _)| preferred.contains(logical))
+            .collect();
+        if !matches.is_empty() {
+            preferred_any = true;
+            let picked = matches
+                .iter()
+                .rev()
+                .find(|(_, _, strength)| *strength == 2)
+                .or_else(|| matches.last())
+                .copied()
+                .copied()
+                .unwrap();
+            chosen = Some((picked.0, AnchorClass::Logical(picked.1)));
+            // docs/bad 这类忽略目录包在真正的补丁目录外层时，整棵子树不参与安装。
+            if let Some(&(ignored_idx, _)) = special_anchors
+                .iter()
+                .find(|(idx, class)| *class == AnchorClass::Ignored && *idx < picked.0)
+            {
+                chosen = Some((ignored_idx, AnchorClass::Ignored));
+                preferred_any = false;
+            }
+        }
+    }
+    if !preferred_any && chosen.is_none() {
+        if !logical_anchors.is_empty() {
+            if let Some(canonical) = canonical_logical(kind, false) {
+                let last_idx = logical_anchors.last().map(|(idx, _, _)| *idx).unwrap_or(0);
+                chosen = Some((last_idx, AnchorClass::Logical(canonical)));
+            } else {
+                let (idx, logical, _) = *logical_anchors.last().unwrap();
+                chosen = Some((idx, AnchorClass::Logical(logical)));
+            }
+        } else if let Some(&(idx, class)) = special_anchors.last() {
+            chosen = Some((idx, class));
+        }
+    }
+    if save_flag {
+        chosen = Some((0, AnchorClass::Save));
+    }
+    let anchor_index = chosen.map(|(idx, _)| idx);
+    let anchor_class = chosen.map(|(_, class)| class);
+    let group_prefix = match anchor_class {
+        Some(AnchorClass::Logical(_)) => {
+            let idx = anchor_index.unwrap_or(0);
+            Some(dirs[..idx.min(dirs.len())].join("/"))
+        }
+        _ => None,
+    };
+    let inner_start = match anchor_class {
+        Some(AnchorClass::Logical(_)) => anchor_index.unwrap_or(0) + 1,
+        _ => 0,
+    };
     let functions = if kind == FileKind::Script {
         std::fs::read(path)
             .ok()
-            .map(|bytes| extract_functions(&decode_text(&bytes)))
+            .map(|bytes| extract_functions_from_bytes(&bytes))
             .unwrap_or_default()
     } else {
         BTreeSet::new()
@@ -329,6 +639,9 @@ fn analyze_file(rel: &str, path: &Path) -> Option<ArchiveFile> {
         functions,
         anchor_index,
         anchor_class,
+        save_flag,
+        group_prefix,
+        inner_start,
     })
 }
 
@@ -436,18 +749,14 @@ impl BaseIndex {
                 {
                     std::fs::read(&path)
                         .ok()
-                        .map(|bytes| extract_functions(&decode_text(&bytes)))
+                        .map(|bytes| extract_functions_from_bytes(&bytes))
                         .unwrap_or_default()
                 } else {
                     BTreeSet::new()
                 };
                 let idx = base_root.files.len();
                 base_root.by_rel.insert(lower_rel.clone(), idx);
-                base_root
-                    .by_name
-                    .entry(lower_name)
-                    .or_default()
-                    .push(idx);
+                base_root.by_name.entry(lower_name).or_default().push(idx);
                 if logical == Logical::Erb {
                     for func in &functions {
                         function_map.entry(func.clone()).or_default().push(idx);
@@ -505,14 +814,6 @@ impl BaseIndex {
         }
     }
 
-    fn has_subdir(&self, logical: Logical, segment: &str) -> bool {
-        let Some(root) = self.roots.get(&logical) else {
-            return false;
-        };
-        let prefix = format!("{}/", segment.to_lowercase());
-        root.files.iter().any(|file| file.lower_rel.starts_with(&prefix))
-    }
-
     /// 散装未知文件：只在全游戏有唯一同名文件（或全游戏唯一路径后缀）时才自动归位。
     fn find_unique_across_roots(&self, hint: &str) -> Option<(Logical, String)> {
         let lower = hint.replace('\\', "/").to_lowercase();
@@ -556,7 +857,10 @@ impl BaseIndex {
 const OLD_MARKERS: &[&str] = &[
     "旧版",
     "旧版本",
+    "旧文件",
+    "旧补丁",
     "老版本",
+    "老版",
     "备份",
     "备用",
     "backup",
@@ -566,16 +870,75 @@ const OLD_MARKERS: &[&str] = &[
     "disabled",
     "废弃",
     "删除",
+    "旧",
 ];
-const TEST_MARKERS: &[&str] = &["测试版", "测试", "beta", "test", "体验版", "preview"];
+const TEST_MARKERS: &[&str] = &[
+    "测试版",
+    "测试",
+    "beta",
+    "test",
+    "体验版",
+    "preview",
+    "debug",
+    "试用",
+    "未测试",
+];
 const FORMAL_MARKERS: &[&str] = &["正式版", "正式", "release", "stable", "final", "发布"];
-const SNAKE_MARKERS: &[&str] = &["蛇版", "画蛇添足", "snake"];
+const NEW_MARKERS: &[&str] = &[
+    "新版",
+    "最新版",
+    "最新",
+    "更新版",
+    "修复版",
+    "修复后",
+    "new",
+    "latest",
+    "updated",
+    "fixed",
+];
+const SNAKE_MARKERS: &[&str] = &["蛇版", "画蛇添足", "画蛇", "snake"];
 const ORIGINAL_MARKERS: &[&str] = &["原版", "original", "本家"];
-const MOBILE_MARKERS: &[&str] = &["手机", "安卓", "android", "模拟器", "mobile", "phone"];
+const MOBILE_MARKERS: &[&str] = &[
+    "手机",
+    "安卓",
+    "android",
+    "模拟器",
+    "mobile",
+    "phone",
+    "ios",
+];
 const PC_MARKERS: &[&str] = &["电脑", "pc", "windows", "win", "桌面"];
 
+/// ASCII 线索按「字母边界」匹配，避免 latest 命中 test、epc 命中 pc；中文线索仍按子串。
+fn contains_marker(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    if !needle.is_ascii() {
+        return haystack.contains(needle);
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0usize;
+    while let Some(offset) = haystack[start..].find(needle) {
+        let idx = start + offset;
+        let end = idx + needle.len();
+        let prev_ok = idx == 0 || !(bytes[idx - 1] as char).is_ascii_alphabetic();
+        let next_ok = end >= bytes.len() || !(bytes[end] as char).is_ascii_alphabetic();
+        if prev_ok && next_ok {
+            return true;
+        }
+        start = idx + 1;
+        if start >= haystack.len() {
+            break;
+        }
+    }
+    false
+}
+
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|needle| haystack.contains(needle))
+    needles
+        .iter()
+        .any(|needle| contains_marker(haystack, needle))
 }
 
 fn numeric_tokens(text: &str) -> BTreeSet<String> {
@@ -596,7 +959,11 @@ fn numeric_tokens(text: &str) -> BTreeSet<String> {
                     digits.push(ch);
                     last_was_dot = false;
                     i += 1;
-                } else if ch == '.' && !last_was_dot && i + 1 < chars.len() && chars[i + 1].is_ascii_digit() {
+                } else if ch == '.'
+                    && !last_was_dot
+                    && i + 1 < chars.len()
+                    && chars[i + 1].is_ascii_digit()
+                {
                     dotted.push(ch);
                     last_was_dot = true;
                     i += 1;
@@ -620,6 +987,49 @@ fn numeric_tokens(text: &str) -> BTreeSet<String> {
     out
 }
 
+fn game_version_tokens(text: &str) -> BTreeSet<String> {
+    numeric_tokens(text)
+        .into_iter()
+        .filter(|token| {
+            if let Ok(value) = token.parse::<f64>() {
+                if token.contains('.') {
+                    return (4.0..=6.5).contains(&value);
+                }
+                if (4000..=6500).contains(&(value as i64)) {
+                    return true;
+                }
+            }
+            false
+        })
+        .collect()
+}
+
+fn combined_version_tokens(req: &PatchRequest<'_>) -> BTreeSet<String> {
+    let mut tokens = numeric_tokens(req.game_version);
+    tokens.extend(numeric_tokens(req.instance_label));
+    tokens.extend(game_version_tokens(req.game_version));
+    tokens.extend(game_version_tokens(req.instance_label));
+    tokens
+}
+
+fn has_short_version_number(text: &str) -> bool {
+    for part in text.split('/') {
+        let lower = normalize_segment(part);
+        if lower.is_empty() {
+            continue;
+        }
+        let core = lower
+            .strip_prefix("version")
+            .or_else(|| lower.strip_prefix("ver"))
+            .or_else(|| lower.strip_prefix("v"))
+            .unwrap_or(&lower);
+        if !core.is_empty() && core.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return true;
+        }
+    }
+    false
+}
+
 fn marker_score(lower: &str, req: &PatchRequest<'_>, include_size_bonus: bool) -> i32 {
     let mut score = 0i32;
     if contains_any(lower, OLD_MARKERS) {
@@ -630,6 +1040,9 @@ fn marker_score(lower: &str, req: &PatchRequest<'_>, include_size_bonus: bool) -
     }
     if contains_any(lower, FORMAL_MARKERS) {
         score += 18;
+    }
+    if contains_any(lower, NEW_MARKERS) {
+        score += 12;
     }
     let game_type = req.game_type.to_lowercase();
     let is_snake = contains_any(lower, SNAKE_MARKERS);
@@ -654,17 +1067,76 @@ fn marker_score(lower: &str, req: &PatchRequest<'_>, include_size_bonus: bool) -
     if contains_any(lower, PC_MARKERS) {
         score += 10;
     }
-    let version_tokens = numeric_tokens(req.game_version);
+    let version_tokens = combined_version_tokens(req);
     if !version_tokens.is_empty() {
         let path_tokens = numeric_tokens(lower);
-        if path_tokens.iter().any(|token| version_tokens.contains(token)) {
-            score += 22;
+        if path_tokens
+            .iter()
+            .any(|token| version_tokens.contains(token))
+        {
+            score += 30;
         }
     }
     if include_size_bonus {
         score += lower.len().min(16) as i32;
     }
     score
+}
+
+fn number_values(text: &str) -> Vec<f32> {
+    let chars: Vec<char> = text.to_lowercase().chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let mut raw = String::new();
+        while i < chars.len()
+            && (chars[i].is_ascii_digit()
+                || (chars[i] == '.' && i + 1 < chars.len() && chars[i + 1].is_ascii_digit()))
+        {
+            raw.push(chars[i]);
+            i += 1;
+        }
+        if let Ok(value) = raw.trim_matches('.').parse::<f32>() {
+            if value.is_finite() && value < 100.0 {
+                out.push(value);
+            }
+        }
+    }
+    out
+}
+
+fn version_number_rank(prefix: &str) -> f64 {
+    let mut rank = 0.0f32;
+    for part in prefix.split('/') {
+        for value in number_values(part) {
+            let normalized = if value >= 1000.0 {
+                value / 1000.0
+            } else {
+                value
+            };
+            if normalized.is_finite() && normalized > rank && normalized < 100.0 {
+                rank = normalized;
+            }
+        }
+    }
+    rank as f64
+}
+
+fn has_game_version_token(prefix: &str) -> bool {
+    !game_version_tokens(prefix).is_empty()
+}
+
+fn version_matches(prefix: &str, req: &PatchRequest<'_>) -> bool {
+    let hints = combined_version_tokens(req);
+    if hints.is_empty() {
+        return false;
+    }
+    let path_tokens = numeric_tokens(prefix);
+    path_tokens.iter().any(|token| hints.contains(token))
 }
 
 fn path_preference(rel: &str, req: &PatchRequest<'_>) -> i32 {
@@ -686,11 +1158,13 @@ fn has_variant_marker(prefix: &str) -> bool {
     contains_any(&lower, OLD_MARKERS)
         || contains_any(&lower, TEST_MARKERS)
         || contains_any(&lower, FORMAL_MARKERS)
+        || contains_any(&lower, NEW_MARKERS)
         || contains_any(&lower, SNAKE_MARKERS)
         || contains_any(&lower, ORIGINAL_MARKERS)
         || contains_any(&lower, MOBILE_MARKERS)
         || contains_any(&lower, PC_MARKERS)
         || !numeric_tokens(&lower).is_empty()
+        || has_short_version_number(&lower)
 }
 
 /* ------------------------------ 候选文件 ------------------------------ */
@@ -737,6 +1211,150 @@ fn manual(reason: impl Into<String>) -> PatchPlan {
     }
 }
 
+/// 给目录锚点之后的兄弟版本目录（如 `ERB/正式版` 与 `ERB/测试版`）以及散装版本目录
+/// （如 `正式版/foo.png`）补上分组前缀，让后面的版本选择能真正过滤掉落选版本。
+fn apply_variant_grouping(entries: &mut [ArchiveFile]) {
+    let mut parent_variants: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for entry in entries.iter() {
+        if entry.kind == FileKind::Doc
+            || entry.save_flag
+            || matches!(
+                entry.anchor_class,
+                Some(AnchorClass::Ignored) | Some(AnchorClass::Save)
+            )
+        {
+            continue;
+        }
+        for p in 0..entry.dirs.len() {
+            if has_variant_marker(&entry.dirs[p]) {
+                let parent = entry.dirs[..p].join("/");
+                parent_variants
+                    .entry(parent)
+                    .or_default()
+                    .insert(entry.dirs[p].to_lowercase());
+            }
+        }
+    }
+    for entry in entries.iter_mut() {
+        if entry.kind == FileKind::Doc
+            || entry.save_flag
+            || matches!(
+                entry.anchor_class,
+                Some(AnchorClass::Ignored) | Some(AnchorClass::Save)
+            )
+        {
+            continue;
+        }
+        match entry.anchor_class {
+            Some(AnchorClass::Logical(_)) => {
+                let start = entry.anchor_index.unwrap_or(0) + 1;
+                for p in start..entry.dirs.len() {
+                    if !has_variant_marker(&entry.dirs[p]) {
+                        continue;
+                    }
+                    let parent = entry.dirs[..p].join("/");
+                    let has_siblings = parent_variants
+                        .get(&parent)
+                        .map(|set| set.len() >= 2)
+                        .unwrap_or(false);
+                    if has_siblings {
+                        entry.group_prefix = Some(entry.dirs[..=p].join("/"));
+                        entry.inner_start = p + 1;
+                    }
+                    break;
+                }
+            }
+            _ => {
+                let mut chosen: Option<usize> = None;
+                for p in 0..entry.dirs.len() {
+                    if !has_variant_marker(&entry.dirs[p]) {
+                        continue;
+                    }
+                    let parent = entry.dirs[..p].join("/");
+                    let has_siblings = parent_variants
+                        .get(&parent)
+                        .map(|set| set.len() >= 2)
+                        .unwrap_or(false);
+                    let wrapped = entry.dirs[..p]
+                        .iter()
+                        .all(|segment| is_generic_wrapper_segment(segment));
+                    if p == 0 || has_siblings || wrapped {
+                        chosen = Some(p);
+                        break;
+                    }
+                }
+                if let Some(p) = chosen {
+                    entry.group_prefix = Some(entry.dirs[..=p].join("/"));
+                    entry.inner_start = p + 1;
+                }
+            }
+        }
+    }
+}
+
+fn base_root_snapshot(game_root: &Path) -> (BTreeSet<String>, BTreeSet<String>) {
+    let mut files = BTreeSet::new();
+    let mut dirs = BTreeSet::new();
+    if let Ok(entries) = std::fs::read_dir(game_root) {
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if file_type.is_dir() {
+                dirs.insert(name);
+            } else if file_type.is_file() {
+                files.insert(name);
+            }
+        }
+    }
+    (files, dirs)
+}
+
+/// 没有进入任何标准内容根、却命中了游戏根目录已有文件/目录或根配置的补丁，必须转手动。
+fn root_override_reason(
+    entry: &ArchiveFile,
+    root_files: &BTreeSet<String>,
+    root_dirs: &BTreeSet<String>,
+) -> Option<String> {
+    if matches!(
+        entry.anchor_class,
+        Some(AnchorClass::Logical(_)) | Some(AnchorClass::Ignored)
+    ) {
+        return None;
+    }
+    if is_root_config_name(&entry.name) {
+        return Some(format!(
+            "补丁需要修改游戏根目录文件「{}」，无法自动覆盖",
+            entry.rel
+        ));
+    }
+    if entry.kind == FileKind::Doc {
+        return None;
+    }
+    if root_files.contains(&entry.name.to_lowercase()) {
+        return Some(format!(
+            "补丁需要替换游戏根目录文件「{}」，无法自动覆盖",
+            entry.rel
+        ));
+    }
+    let stripped = strip_generic_wrappers(&entry.rel);
+    let mut parts = stripped.split('/');
+    if let (Some(first), Some(_)) = (parts.next(), parts.next()) {
+        let lower = first.to_lowercase();
+        if root_dirs.contains(&lower)
+            && logical_anchor(first).is_none()
+            && anchor_of(first).is_none()
+        {
+            return Some(format!(
+                "补丁需要修改游戏根目录目录「{}」，无法自动覆盖",
+                first
+            ));
+        }
+    }
+    None
+}
+
 /* ------------------------------ 主流程 ------------------------------ */
 
 pub(crate) fn plan_patch_layout(
@@ -752,8 +1370,10 @@ pub(crate) fn plan_patch_layout(
     if entries.is_empty() {
         return Ok(manual("安装包内没有可用文件"));
     }
+    apply_variant_grouping(&mut entries);
+    let (root_files, root_dirs) = base_root_snapshot(req.game_root);
 
-    // 先过一遍硬风险：任何可执行/安装脚本、未展开压缩包、存档、根配置都不自动动游戏目录。
+    // 先过一遍硬风险：任何可执行/安装脚本、未展开压缩包、存档、根配置/根文件覆盖都不自动动游戏目录。
     for entry in &entries {
         if entry.kind == FileKind::Exec {
             return Ok(manual(format!(
@@ -767,24 +1387,23 @@ pub(crate) fn plan_patch_layout(
                 entry.rel
             )));
         }
-        if entry.anchor_class == Some(AnchorClass::Save) {
+        if entry.save_flag || entry.anchor_class == Some(AnchorClass::Save) {
             return Ok(manual(format!(
                 "安装包包含存档目录文件「{}」，已停止自动安装",
                 entry.rel
             )));
         }
-        if is_root_config(&entry.rel) {
-            return Ok(manual(format!(
-                "补丁需要修改游戏根目录文件「{}」，无法自动覆盖",
-                entry.rel
-            )));
+        if let Some(reason) = root_override_reason(entry, &root_files, &root_dirs) {
+            return Ok(manual(reason));
         }
     }
 
     let script_count = entries
         .iter()
         .filter(|entry| {
-            entry.kind == FileKind::Script && entry.anchor_class != Some(AnchorClass::Ignored)
+            entry.kind == FileKind::Script
+                && !entry.save_flag
+                && entry.anchor_class != Some(AnchorClass::Ignored)
         })
         .count();
     let csv_count = entries
@@ -801,27 +1420,49 @@ pub(crate) fn plan_patch_layout(
     }
 
     let meaningful = entries.iter().any(|entry| {
-        entry.kind != FileKind::Doc && entry.anchor_class != Some(AnchorClass::Ignored)
+        (entry.kind != FileKind::Doc || is_plugin_text_data(entry))
+            && !entry.save_flag
+            && entry.anchor_class != Some(AnchorClass::Ignored)
     });
     if !meaningful {
         return Ok(manual("安装包内只有说明文档，没有可自动安装的内容"));
     }
 
-    // 1. 目录锚点分组（前缀 = 锚点目录之前的路径），用于识别多版本/多组件目录。
+    // 1. 目录锚点/版本目录分组（前缀 = 锚点或版本目录之前的路径），用于识别多版本/多组件目录。
     let mut groups: BTreeMap<String, GroupInfo> = BTreeMap::new();
+    let mut all_group_prefixes: BTreeSet<String> = BTreeSet::new();
     for entry in &entries {
-        if let (Some(index), Some(AnchorClass::Logical(logical))) =
-            (entry.anchor_index, entry.anchor_class)
+        if (entry.kind == FileKind::Doc && !is_plugin_text_data(entry))
+            || entry.save_flag
+            || matches!(
+                entry.anchor_class,
+                Some(AnchorClass::Ignored) | Some(AnchorClass::Save)
+            )
         {
-            if entry.kind == FileKind::Doc {
-                continue;
-            }
-            let prefix = entry.dirs[..index].join("/");
-            let group = groups.entry(prefix).or_default();
-            group.files += 1;
-            if entry.kind == FileKind::Script {
-                group.scripts += 1;
-            }
+            continue;
+        }
+        let Some(prefix) = entry.group_prefix.as_ref() else {
+            continue;
+        };
+        all_group_prefixes.insert(prefix.clone());
+        let group = groups.entry(prefix.clone()).or_default();
+        group.files += 1;
+        if entry.kind == FileKind::Script {
+            group.scripts += 1;
+        }
+        let mask = match entry.anchor_class {
+            Some(AnchorClass::Logical(logical)) => Some(logical),
+            _ => match entry.kind {
+                FileKind::Script => Some(Logical::Erb),
+                FileKind::Csv => Some(Logical::Csv),
+                FileKind::Image => Some(Logical::Resources),
+                FileKind::Audio => Some(Logical::Sound),
+                FileKind::Font => Some(Logical::Font),
+                FileKind::PluginLib | FileKind::PluginData => Some(Logical::Plugins),
+                _ => None,
+            },
+        };
+        if let Some(logical) = mask {
             group.masks.insert(logical);
         }
     }
@@ -842,6 +1483,11 @@ pub(crate) fn plan_patch_layout(
             .collect();
         scored.sort_by(|a, b| {
             b.2.cmp(&a.2)
+                .then_with(|| {
+                    version_number_rank(&b.0)
+                        .partial_cmp(&version_number_rank(&a.0))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
                 .then_with(|| b.1.files.cmp(&a.1.files))
                 .then_with(|| a.0.matches('/').count().cmp(&b.0.matches('/').count()))
                 .then_with(|| a.0.cmp(&b.0))
@@ -874,6 +1520,44 @@ pub(crate) fn plan_patch_layout(
             }
         }
 
+        // 目录里带游戏版本号但和当前实例版本不匹配，或多个未匹配版本并列时，不随便选一个。
+        let versioned: Vec<(String, i32)> = scored
+            .iter()
+            .filter(|(prefix, _, _)| has_game_version_token(prefix))
+            .map(|(prefix, _, _)| {
+                (
+                    prefix.clone(),
+                    marker_score(&prefix.to_lowercase(), req, false),
+                )
+            })
+            .collect();
+        if !versioned.is_empty() {
+            let game_hints: BTreeSet<String> = game_version_tokens(req.game_version)
+                .into_iter()
+                .chain(game_version_tokens(req.instance_label))
+                .collect();
+            let some_match = versioned
+                .iter()
+                .any(|(prefix, _)| version_matches(prefix, req));
+            if !game_hints.is_empty() && !some_match && has_game_version_token(&scored[0].0) {
+                return Ok(manual(format!(
+                    "安装包内的版本目录「{}」与当前实例版本不匹配，无法自动安装",
+                    scored[0].0
+                )));
+            }
+            let top_marker = versioned.iter().map(|(_, score)| *score).max().unwrap_or(0);
+            let tied: Vec<&String> = versioned
+                .iter()
+                .filter(|(_, score)| *score == top_marker)
+                .map(|(prefix, _)| prefix)
+                .collect();
+            if tied.len() >= 2 && !some_match && (game_hints.is_empty() || !some_match) {
+                return Ok(manual(
+                    "安装包包含多个游戏版本目录，无法判断当前实例适用哪一版",
+                ));
+            }
+        }
+
         let (top_prefix, top_info, _) = scored.remove(0);
         let top_variant = has_variant_marker(&top_prefix);
         let mut used_masks = top_info.masks;
@@ -892,41 +1576,39 @@ pub(crate) fn plan_patch_layout(
         }
     }
 
-    let inactive_prefixes: Vec<String> = {
-        let mut all_prefixes = BTreeSet::new();
-        for entry in &entries {
-            if let (Some(index), Some(AnchorClass::Logical(_))) =
-                (entry.anchor_index, entry.anchor_class)
-            {
-                all_prefixes.insert(entry.dirs[..index].join("/"));
-            }
-        }
-        all_prefixes
-            .into_iter()
-            .filter(|prefix| !prefix.is_empty() && !active_prefixes.contains(prefix))
-            .collect()
-    };
+    let inactive_prefixes: Vec<String> = all_group_prefixes
+        .into_iter()
+        .filter(|prefix| !prefix.is_empty() && !active_prefixes.contains(prefix))
+        .collect();
 
     // 2. 生成候选文件集合；先收集 active 文件以判断插件上下文。
     let mut skipped: usize = 0usize;
     let mut active_archive: Vec<ArchiveFile> = Vec::new();
     for entry in entries {
-        match entry.anchor_class {
-            Some(AnchorClass::Ignored) | Some(AnchorClass::Save) => {
-                skipped += 1;
-                continue;
-            }
-            _ => {}
-        }
-        if entry.kind == FileKind::Doc {
+        if entry.save_flag
+            || matches!(
+                entry.anchor_class,
+                Some(AnchorClass::Ignored) | Some(AnchorClass::Save)
+            )
+        {
             skipped += 1;
             continue;
         }
-        if let (Some(index), Some(AnchorClass::Logical(_))) =
-            (entry.anchor_index, entry.anchor_class)
-        {
-            let prefix = entry.dirs[..index].join("/");
-            if !active_prefixes.contains(&prefix) {
+        if entry.kind == FileKind::Doc && !is_plugin_text_data(&entry) {
+            skipped += 1;
+            continue;
+        }
+        if let Some(prefix) = entry.group_prefix.as_ref() {
+            if !active_prefixes.contains(prefix) {
+                skipped += 1;
+                continue;
+            }
+        } else {
+            let lower_rel = entry.rel.to_lowercase();
+            if inactive_prefixes.iter().any(|prefix| {
+                let needle = format!("{}/", prefix.to_lowercase());
+                lower_rel.starts_with(&needle)
+            }) {
                 skipped += 1;
                 continue;
             }
@@ -938,10 +1620,13 @@ pub(crate) fn plan_patch_layout(
     for entry in &active_archive {
         let (logical, hint, anchored, rel_archive) = match entry.anchor_class {
             Some(AnchorClass::Logical(logical)) => {
-                let Some(index) = entry.anchor_index else {
-                    continue;
-                };
-                let inner_segments: Vec<String> = entry.dirs[index + 1..].to_vec();
+                let index = entry
+                    .anchor_index
+                    .unwrap_or(0)
+                    .min(entry.dirs.len().saturating_sub(1))
+                    .max(0);
+                let start = entry.inner_start.max(index + 1).min(entry.dirs.len());
+                let inner_segments = &entry.dirs[start..];
                 if inner_segments
                     .iter()
                     .any(|segment| is_ignored_variant_segment(segment))
@@ -954,26 +1639,24 @@ pub(crate) fn plan_patch_layout(
                     inner.push('/');
                 }
                 inner.push_str(&entry.name);
+                if inner.is_empty() {
+                    skipped += 1;
+                    continue;
+                }
                 (Some(logical), inner, true, entry.rel.clone())
             }
             _ => {
                 // 无锚点散装文件：先看是否属于被淘汰的备选版本目录。
                 let mut loose = entry.rel.clone();
-                let mut excluded = false;
-                let mut prefixes: Vec<&String> = inactive_prefixes.iter().collect();
-                prefixes.sort_by_key(|prefix| std::cmp::Reverse(prefix.len()));
-                for prefix in prefixes {
-                    let needle = format!("{prefix}/");
-                    if loose.to_lowercase().starts_with(&needle.to_lowercase()) {
-                        excluded = true;
-                        break;
-                    }
-                }
-                if excluded {
+                let lower_loose = loose.to_lowercase();
+                if inactive_prefixes.iter().any(|prefix| {
+                    let needle = format!("{}/", prefix.to_lowercase());
+                    lower_loose.starts_with(&needle)
+                }) {
                     skipped += 1;
                     continue;
                 }
-                // 去掉 active 顶层包装前缀（例如「补丁包/xxx.png」）。
+                // 去掉 active 顶层包装/版本前缀（例如「补丁包/xxx.png」「正式版/xxx.png」）。
                 let mut active_list: Vec<&String> = active_prefixes.iter().collect();
                 active_list.sort_by_key(|prefix| std::cmp::Reverse(prefix.len()));
                 for prefix in active_list {
@@ -988,7 +1671,13 @@ pub(crate) fn plan_patch_layout(
                         break;
                     }
                 }
-                if entry.dirs.iter().any(|segment| is_ignored_variant_segment(segment)) {
+                loose = strip_generic_wrappers(&loose);
+                let dir_parts: Vec<&str> = loose.split('/').collect();
+                if dir_parts.len() > 1
+                    && dir_parts[..dir_parts.len() - 1]
+                        .iter()
+                        .any(|segment| is_ignored_variant_segment(segment))
+                {
                     skipped += 1;
                     continue;
                 }
@@ -1026,10 +1715,14 @@ pub(crate) fn plan_patch_layout(
     let has_dll = candidates
         .iter()
         .any(|candidate| candidate.kind == FileKind::PluginLib)
-        || active_archive.iter().any(|entry| entry.kind == FileKind::PluginLib);
+        || active_archive
+            .iter()
+            .any(|entry| entry.kind == FileKind::PluginLib);
     let resource_meta = format!("{} {}", req.resource_name, req.resource_summary).to_lowercase();
-    let plugin_context =
-        has_dll || resource_meta.contains("插件") || resource_meta.contains("plugin") || resource_meta.contains("dll");
+    let plugin_context = has_dll
+        || resource_meta.contains("插件")
+        || resource_meta.contains("plugin")
+        || resource_meta.contains("dll");
 
     let need_functions = candidates
         .iter()
@@ -1047,7 +1740,9 @@ pub(crate) fn plan_patch_layout(
     let mut unmatched: Vec<String> = Vec::new();
     for mut candidate in candidates {
         if candidate.logical.is_none() || candidate.kind == FileKind::PluginData {
-            if plugin_context && matches!(candidate.kind, FileKind::PluginLib | FileKind::PluginData) {
+            if plugin_context
+                && matches!(candidate.kind, FileKind::PluginLib | FileKind::PluginData)
+            {
                 candidate.logical = Some(Logical::Plugins);
             } else if let Some((logical, rel)) = base.find_unique_across_roots(&candidate.hint) {
                 candidate.logical = Some(logical);
@@ -1070,7 +1765,9 @@ pub(crate) fn plan_patch_layout(
             && plugin_context
             && candidate.logical == Some(Logical::Csv)
             && base.find_exact(Logical::Csv, &candidate.hint).is_none()
-            && base.unique_basename(Logical::Csv, &candidate.hint).is_none()
+            && base
+                .unique_basename(Logical::Csv, &candidate.hint)
+                .is_none()
         {
             candidate.logical = Some(Logical::Plugins);
         }
@@ -1224,6 +1921,12 @@ fn resolve_erb(
                 target_rel = Some(root.files[*idx].rel.clone());
                 matched_existing = true;
                 matched_idx = Some(*idx);
+            } else if let Some(rel) = base.suffix_match(Logical::Erb, &hint) {
+                if let Some(idx) = root.by_rel.get(&rel.to_lowercase()) {
+                    target_rel = Some(root.files[*idx].rel.clone());
+                    matched_existing = true;
+                    matched_idx = Some(*idx);
+                }
             } else if let Some(list) = root.by_name.get(&hint_name) {
                 if list.len() == 1 {
                     target_rel = Some(root.files[list[0]].rel.clone());
@@ -1269,7 +1972,9 @@ fn resolve_erb(
                         if best[0].1 * b_funcs == best[1].1 * a_funcs {
                             return Err(format!(
                                 "脚本「{}」同时匹配到多个现有文件（{} / {}），无法确定覆盖目标",
-                                cand.rel_archive, root.files[best[0].0].rel, root.files[best[1].0].rel
+                                cand.rel_archive,
+                                root.files[best[0].0].rel,
+                                root.files[best[1].0].rel
                             ));
                         }
                     }
@@ -1337,9 +2042,7 @@ fn resolve_erb(
                 let min = a.cand.functions.len().min(b.cand.functions.len());
                 overlap >= 1 && overlap * 2 >= min
             } else {
-                a.new_only
-                    && b.new_only
-                    && basename_lower(&a.target) == basename_lower(&b.target)
+                a.new_only && b.new_only && basename_lower(&a.target) == basename_lower(&b.target)
             };
             if !duplicate {
                 continue;
@@ -1396,28 +2099,18 @@ fn resolve_assets(
         });
         let suffix = base.suffix_match(logical, &hint);
         let unique = base.unique_basename(logical, &hint);
-        let path_hint = if let Some(rel) = exact {
+        let matched_existing = exact.or_else(|| suffix.or_else(|| unique.clone()));
+        let path_hint = if let Some(rel) = matched_existing {
+            // 补丁作者常把「替换某张图」直接放在标准根目录下而省掉子目录；
+            // 只要游戏内存在唯一同名/唯一后缀文件，就吸附到既有路径，避免新增一个游戏永远读不到的文件。
             rel
         } else if cand.anchored {
-            // 作者已经按标准根目录打包时，尊重其相对路径（新增文件不强行吸附到同名旧文件）。
             hint.clone()
         } else {
             match logical {
-                Logical::Csv | Logical::Resources => suffix.or(unique).unwrap_or_else(|| hint.clone()),
-                Logical::Sound => {
-                    if let Some(rel) = suffix.or(unique) {
-                        rel
-                    } else {
-                        let first = hint.split('/').next().unwrap_or("");
-                        if hint.contains('/') && base.has_subdir(logical, first) {
-                            hint.clone()
-                        } else {
-                            name_lower.clone()
-                        }
-                    }
-                }
-                Logical::Plugins => suffix.or(unique).unwrap_or_else(|| name_lower.clone()),
-                Logical::Font => suffix.or(unique).unwrap_or_else(|| name_lower.clone()),
+                Logical::Csv | Logical::Resources | Logical::Sound => hint.clone(),
+                Logical::Plugins => unique.unwrap_or_else(|| name_lower.clone()),
+                Logical::Font => unique.unwrap_or_else(|| name_lower.clone()),
                 Logical::Erb => hint.clone(),
             }
         };
@@ -1470,10 +2163,8 @@ mod tests {
 
     impl Fixture {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "baka-patch-layout-{name}-{}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("baka-patch-layout-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let base = dir.join("base");
             let unpacked = dir.join("unpacked");
@@ -1507,7 +2198,22 @@ mod tests {
             (rel.to_string(), path)
         }
 
-        fn plan(&self, files: &[(String, PathBuf)], game_type: &str, game_version: &str) -> PatchPlan {
+        fn plan(
+            &self,
+            files: &[(String, PathBuf)],
+            game_type: &str,
+            game_version: &str,
+        ) -> PatchPlan {
+            self.plan_label(files, game_type, game_version, "")
+        }
+
+        fn plan_label(
+            &self,
+            files: &[(String, PathBuf)],
+            game_type: &str,
+            game_version: &str,
+            instance_label: &str,
+        ) -> PatchPlan {
             let req = PatchRequest {
                 game_root: &self.base,
                 roots: &self.roots,
@@ -1515,6 +2221,7 @@ mod tests {
                 resource_summary: "",
                 game_type,
                 game_version,
+                instance_label,
             };
             plan_patch_layout(files, &req).unwrap()
         }
@@ -1585,10 +2292,16 @@ mod tests {
         ];
         let plan = fx.plan(&files, "", "");
         let keys = keys(&plan);
-        assert!(keys.contains(&"erb/日常指令/foo.ERB".to_string()), "{keys:?}");
+        assert!(
+            keys.contains(&"erb/日常指令/foo.ERB".to_string()),
+            "{keys:?}"
+        );
         assert!(keys.contains(&"erb/new.ERB".to_string()), "{keys:?}");
         assert!(keys.contains(&"csv/CHARA.csv".to_string()), "{keys:?}");
-        assert!(keys.contains(&"resources/EagloV/a.png".to_string()), "{keys:?}");
+        assert!(
+            keys.contains(&"resources/EagloV/a.png".to_string()),
+            "{keys:?}"
+        );
     }
 
     // 风险：压缩包同时塞入正式版/测试版或多个游戏版本时全量叠装，游戏直接出现重复定义/版本错配。
@@ -1650,10 +2363,7 @@ mod tests {
         }
 
         let fx = Fixture::new("partial");
-        fx.base_file(
-            "ERB/Big.ERB",
-            b"@A\n@B\n@C\n@D\n@E\n@F\n@G\n@H\n",
-        );
+        fx.base_file("ERB/Big.ERB", b"@A\n@B\n@C\n@D\n@E\n@F\n@G\n@H\n");
         let partial = vec![fx.archive_file("Big.ERB", b"@A\n")];
         match fx.plan(&partial, "", "") {
             PatchPlan::Manual { reason } => assert!(reason.contains("少量函数"), "{reason}"),
@@ -1676,5 +2386,174 @@ mod tests {
             PatchPlan::Manual { reason } => assert!(reason.contains("macro.txt"), "{reason}"),
             _ => panic!("根配置文件不能自动覆盖"),
         }
+    }
+
+    // 风险：嵌套/错壳锚点把文件放进错误根；包装里的根配置或根目录文件被静默忽略或写错位置。
+    #[test]
+    fn nested_anchors_attach_assets_and_root_overrides_go_manual() {
+        let fx = Fixture::new("nested-anchors");
+        fx.base_file("resources/EagloV/a.png", b"old");
+        fx.base_file("plugins/foo.dll", b"dll");
+        let files = vec![
+            fx.archive_file("resources/ERB/extra.ERB", b"@EXTRA\n"),
+            fx.archive_file("ERB/resources/a.png", b"new"),
+            fx.archive_file("ERB/resources/new.png", b"new"),
+            fx.archive_file("补丁/foo.dll", b"dll2"),
+            fx.archive_file("补丁/README.txt", b"doc"),
+        ];
+        let plan = fx.plan(&files, "", "");
+        let keys = keys(&plan);
+        for expected in [
+            "erb/extra.ERB",
+            "resources/EagloV/a.png",
+            "resources/new.png",
+            "plugins/foo.dll",
+        ] {
+            assert!(keys.contains(&expected.to_string()), "{keys:?}");
+        }
+
+        let fx = Fixture::new("wrapped-root-config");
+        let files = vec![
+            fx.archive_file("ERB/x.ERB", b"@X\n"),
+            fx.archive_file("补丁/macro.txt", b"macro"),
+        ];
+        match fx.plan(&files, "", "") {
+            PatchPlan::Manual { reason } => assert!(reason.contains("macro.txt"), "{reason}"),
+            _ => panic!("包装目录里的根配置也必须转手动"),
+        }
+
+        let fx = Fixture::new("root-file");
+        fx.base_file("SoundTouch_x64.dll", b"dll");
+        let files = vec![
+            fx.archive_file("ERB/x.ERB", b"@X\n"),
+            fx.archive_file("补丁/SoundTouch_x64.dll", b"dll2"),
+        ];
+        match fx.plan(&files, "", "") {
+            PatchPlan::Manual { reason } => {
+                assert!(reason.contains("SoundTouch_x64.dll"), "{reason}")
+            }
+            _ => panic!("替换游戏根目录已有文件必须转手动"),
+        }
+
+        let fx = Fixture::new("root-dir");
+        fx.base_file("profile/old.txt", b"old");
+        let files = vec![fx.archive_file("补丁/profile/config.json", b"{}")];
+        match fx.plan(&files, "", "") {
+            PatchPlan::Manual { reason } => assert!(reason.contains("profile"), "{reason}"),
+            _ => panic!("修改游戏根目录目录必须转手动"),
+        }
+    }
+
+    // 风险：散装版本目录不去重/不剥前缀，会把正式版和测试版一起装进游戏；松散音频目录被拍平后引用失效。
+    #[test]
+    fn loose_variant_dirs_and_audio_paths_are_handled() {
+        let fx = Fixture::new("loose-variants");
+        fx.base_file("ERB/x.ERB", b"@X\n");
+        let files = vec![
+            fx.archive_file("正式版/新图.png", b"new"),
+            fx.archive_file("测试版/新图.png", b"test"),
+            fx.archive_file("正式版/新.ERB", b"@NEW_FORMAL\n"),
+            fx.archive_file("测试版/新.ERB", b"@NEW_TEST\n"),
+        ];
+        let plan = fx.plan(&files, "", "");
+        match plan {
+            PatchPlan::Ready { files, .. } => {
+                let keys: Vec<String> = files
+                    .iter()
+                    .map(|file| format!("{}/{}", file.root_id, file.relative))
+                    .collect();
+                assert!(keys.contains(&"erb/新.ERB".to_string()), "{keys:?}");
+                assert!(keys.contains(&"resources/新图.png".to_string()), "{keys:?}");
+                assert_eq!(files.len(), 2, "{keys:?}");
+                assert!(files
+                    .iter()
+                    .all(|file| file.source_path.to_string_lossy().contains("正式版")));
+            }
+            PatchPlan::Manual { reason } => panic!("散装正式版应可自动安装：{reason}"),
+        }
+
+        let fx = Fixture::new("audio-paths");
+        fx.base_file("sound/游戏bgm/b.mp3", b"old");
+        let files = vec![
+            fx.archive_file("补丁/sound/b.mp3", b"new"),
+            fx.archive_file("BGM/new.mp3", b"new"),
+        ];
+        let keys = keys(&fx.plan(&files, "", ""));
+        assert!(
+            keys.contains(&"sound/游戏bgm/b.mp3".to_string()),
+            "{keys:?}"
+        );
+        assert!(keys.contains(&"sound/BGM/new.mp3".to_string()), "{keys:?}");
+    }
+
+    // 风险：版本目录出现在锚点内部或带游戏版本号时，不去重/乱选会装错版本。
+    #[test]
+    fn post_anchor_variants_and_instance_version_hint() {
+        let fx = Fixture::new("post-anchor");
+        fx.base_file("ERB/x.ERB", b"@X\n");
+        let files = vec![
+            fx.archive_file("ERB/正式版/x.ERB", b"@X\n;formal\n"),
+            fx.archive_file("ERB/测试版/x.ERB", b"@X\n;test\n"),
+        ];
+        match fx.plan(&files, "", "") {
+            PatchPlan::Ready { files, .. } => {
+                assert_eq!(files.len(), 1);
+                assert!(files[0].source_path.to_string_lossy().contains("正式版"));
+                assert_eq!(files[0].relative, "x.ERB");
+            }
+            PatchPlan::Manual { reason } => panic!("锚点内正式版应可自动选择：{reason}"),
+        }
+
+        let fx = Fixture::new("version-hint");
+        fx.base_file("ERB/x.ERB", b"@X\n");
+        let files = vec![
+            fx.archive_file("4.980/ERB/x.ERB", b"@X\n;old\n"),
+            fx.archive_file("4.981/ERB/x.ERB", b"@X\n;new\n"),
+        ];
+        match fx.plan_label(&files, "", "", "eraTW4.981-261017-EAGLOV3") {
+            PatchPlan::Ready { files, .. } => {
+                assert_eq!(files.len(), 1);
+                assert!(files[0].source_path.to_string_lossy().contains("4.981"));
+            }
+            PatchPlan::Manual { reason } => panic!("应按实例版本选择 4.981：{reason}"),
+        }
+        match fx.plan(&files, "", "") {
+            PatchPlan::Manual { reason } => assert!(reason.contains("多个游戏版本"), "{reason}"),
+            _ => panic!("没有版本线索时不能猜多版本目录"),
+        }
+
+        let fx = Fixture::new("version-mismatch");
+        fx.base_file("ERB/x.ERB", b"@X\n");
+        let single = vec![fx.archive_file("4.980/ERB/x.ERB", b"@X\n")];
+        match fx.plan_label(&single, "", "", "eraTW4.981-261017-EAGLOV3") {
+            PatchPlan::Manual { reason } => assert!(reason.contains("不匹配"), "{reason}"),
+            _ => panic!("版本不匹配的目录不能自动安装"),
+        }
+        assert!(!contains_marker("latest", "test"));
+        assert!(contains_marker("v2test", "test"));
+        assert!(contains_marker("pc版", "pc"));
+        assert!(!contains_marker("epc", "pc"));
+    }
+
+    // 风险：插件目录里的 txt 配置被当成说明文档丢掉，插件装完缺配置。
+    #[test]
+    fn plugin_text_data_is_kept_but_readme_is_skipped() {
+        let fx = Fixture::new("plugin-text");
+        let files = vec![
+            fx.archive_file("plugins/CallSharp.dll", b"dll"),
+            fx.archive_file("plugins/config.txt", b"port=8080"),
+            fx.archive_file("plugins/README.txt", b"doc"),
+        ];
+        let plan = fx.plan(&files, "", "");
+        let keys = keys(&plan);
+        assert!(
+            keys.contains(&"plugins/CallSharp.dll".to_string()),
+            "{keys:?}"
+        );
+        assert!(keys.contains(&"plugins/config.txt".to_string()), "{keys:?}");
+        assert!(
+            !keys.iter().any(|key| key.to_lowercase().contains("readme")),
+            "{keys:?}"
+        );
     }
 }
