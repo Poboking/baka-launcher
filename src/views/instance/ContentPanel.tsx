@@ -16,6 +16,7 @@ import Loading from '../../components/Loading';
 import Modal from '../../components/Modal';
 import { copy, f } from '../../copy';
 import { conflictKindText, contentCopy, detailCopy } from '../../copy/detail';
+import { supportsKoujou } from '../../lib/era';
 import { formatBytes, formatDate } from '../../lib/format';
 import { refreshTasks, reportFrom } from '../../store/launcher';
 
@@ -24,6 +25,7 @@ export default function ContentPanel({
   revision,
   running,
   fileBusy,
+  gameId,
   onOpenLibrary,
 }: {
   instanceId: string;
@@ -31,6 +33,8 @@ export default function ContentPanel({
   running: boolean;
   /** 同一实例上另有任务在写文件（修复/复制/切版本/移除）：内容变更必须等它结束。 */
   fileBusy: boolean;
+  /** 口上资源只对 eraTW 开放；其它游戏不显示相关提示。 */
+  gameId: string;
   onOpenLibrary?: () => void;
 }) {
   const [packs, setPacks] = useState<InstalledContent[] | null>(null);
@@ -325,14 +329,16 @@ export default function ContentPanel({
         </ul>
       )}
 
-      <div className="install-note moved-note">
-        <span>{contentCopy.koujouMoved}</span>
-        {onOpenLibrary && (
-          <button type="button" className="button tiny ghost" onClick={onOpenLibrary}>
-            {contentCopy.goLibrary}
-          </button>
-        )}
-      </div>
+      {supportsKoujou(gameId) && (
+        <div className="install-note moved-note">
+          <span>{contentCopy.koujouMoved}</span>
+          {onOpenLibrary && (
+            <button type="button" className="button tiny ghost" onClick={onOpenLibrary}>
+              {contentCopy.goLibrary}
+            </button>
+          )}
+        </div>
+      )}
 
       {plan && (
         <Modal

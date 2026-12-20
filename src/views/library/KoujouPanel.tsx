@@ -2776,6 +2776,9 @@ function KoujouPanel({
     ? f(copy.sourceMeta, { source: sourceLabel, time: formatTime(generatedAt) })
     : sourceLabel;
 
+  // 口上资源只对蛇版 eraTW 开放：其它游戏在任何加载/失败态都不出现界面。
+  if (!supported) return null;
+
   if (!loaded && !failed) {
     return (
       <section className="lib-res-section" aria-label={copy.title}>

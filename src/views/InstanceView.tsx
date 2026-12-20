@@ -1328,6 +1328,7 @@ export default function InstanceView({
             revision={revision}
             running={running}
             fileBusy={fileBusy}
+            gameId={inspection?.instance.gameId ?? item?.gameId ?? ''}
             onOpenLibrary={onBack}
           />
         )}
