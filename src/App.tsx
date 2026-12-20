@@ -13,6 +13,7 @@
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { copy, errorHeadline, f } from './copy';
+import { useLocale } from './copy/locale';
 import { process as processApi, runtime as runtimeApi } from './api/client';
 import {
   bootstrap,
@@ -196,6 +197,8 @@ function ThemeGlyph({ pref, theme }: { pref: 'system' | ThemeId; theme: ThemeId 
 }
 
 export default function App() {
+  // 订阅界面语言：切换时壳层重渲染，当前视图通过 key 重挂载，连同 memo 组件一起读到新字典。
+  const locale = useLocale();
   const [route, setRoute] = useState<Route>(() => {
     // 开发期直开某个视图：改版时每一屏都要亲眼看一遍，别靠手点。
     if (!import.meta.env.DEV) return { kind: 'library' };
@@ -742,21 +745,25 @@ export default function App() {
             }
           >
             {route.kind === 'library' && (
-              <LibraryView onOpen={(id) => navigate({ kind: 'instance', id })} />
+              <LibraryView
+                key={locale}
+                onOpen={(id) => navigate({ kind: 'instance', id })}
+              />
             )}
             {route.kind === 'instance' && (
               <InstanceView
-                key={route.id}
+                key={`${route.id}:${locale}`}
                 instanceId={route.id}
                 onBack={() => navigate({ kind: 'library' })}
                 onOpen={(id) => navigate({ kind: 'instance', id })}
               />
             )}
-{route.kind === 'tasks' && (
-              <TasksView onGoLibrary={() => navigate({ kind: 'library' })} />
+            {route.kind === 'tasks' && (
+              <TasksView key={locale} onGoLibrary={() => navigate({ kind: 'library' })} />
             )}
             {route.kind === 'workshop' && (
               <WorkshopView
+                key={locale}
                 onGoLibrary={() => navigate({ kind: 'library' })}
                 intent={workshopIntent}
                 recheckNonce={workshopRecheck}

@@ -1,12 +1,17 @@
-// 实例详情页的文案：`detail` / `content` / `saves` 三段。
-//
-// 它们只在懒加载的详情视图里用，所以单独成文件——留在 `zh-CN.json` 就会被塞进首屏主包。
-// 仍然只有一份文案源（这个 JSON），`pnpm copy:export` 会把两份合并导出。
-import zhCN from "./zh-CN.detail.json";
+// 实例详情页的文案：`detail` / `content` / `saves` 三段，按当前语言读取。
+import { getBundle, type DetailDoc } from './locale';
 
-export const detailCopy = zhCN.detail;
-export const contentCopy = zhCN.content;
-export const savesCopy = zhCN.saves;
+function section<K extends keyof DetailDoc>(key: K): DetailDoc[K] {
+  return new Proxy({} as DetailDoc[K], {
+    get(_target, prop: string) {
+      return (getBundle().detail[key] as Record<string, unknown>)[prop];
+    },
+  });
+}
+
+export const detailCopy = section('detail');
+export const contentCopy = section('content');
+export const savesCopy = section('saves');
 
 /** 隔离方式与 overlay 模式：`overlay · hardlink` 这种内部词不上界面。 */
 export function isolationText(isolation: string): string {

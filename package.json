@@ -11,6 +11,7 @@
     "perf:startup": "node tools/perf-startup.mjs",
     "check:error-copy": "node scripts/check-error-copy.mjs",
     "check:copy-style": "node scripts/check-copy-style.mjs",
+    "check:i18n": "node scripts/check-i18n.mjs",
     "version:sync": "node scripts/version.mjs sync",
     "version:check": "node scripts/version.mjs check",
     "manifest:publish": "node scripts/publish-manifest.mjs",

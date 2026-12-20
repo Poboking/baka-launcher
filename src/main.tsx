@@ -5,6 +5,7 @@ import App from './App';
 import ErrorBoundary from './components/ErrorBoundary';
 import { ThemeProvider } from './theme/ThemeProvider';
 import { currentBackground } from './desktop/window-appearance';
+import { initLocale } from './copy/locale';
 import { collectStartupPerf, markStartup } from './lib/startup-perf';
 import './design/tokens.css';
 import './styles.css';
@@ -22,6 +23,8 @@ async function boot() {
     const { installMock } = await import('./dev/mock');
     installMock();
   }
+  // 首帧前加载目标语言字典：避免先闪一帧默认语言，也让懒加载视图首次执行即可读到当前语言。
+  await initLocale();
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>

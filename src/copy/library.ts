@@ -1,4 +1,10 @@
-// 库页展开面板（时长统计 / 口上资源）的文案单独成文件：只随库页懒加载 chunk 走。
-import zhCN from './zh-CN.library.json';
+// 库页展开面板（时长统计 / 口上资源）的文案：按当前语言从共享字典读取。
+import { getBundle, type LibraryDoc } from './locale';
 
-export const libraryCopy = zhCN.libraryPanel;
+type LibraryPanel = LibraryDoc['libraryPanel'];
+
+export const libraryCopy = new Proxy({} as LibraryPanel, {
+  get(_target, key: string) {
+    return (getBundle().library.libraryPanel as Record<string, unknown>)[key];
+  },
+});

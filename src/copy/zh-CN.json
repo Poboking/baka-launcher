@@ -18,6 +18,8 @@
     "tasksWorking": "任务（{count} 项进行中）"
   },
   "settings": {
+    "language": "语言",
+    "languageHint": "切换后立即生效。",
     "appearance": "外观",
     "appearanceHint": "纸与墨的颜色。",
     "about": "关于",
@@ -559,6 +561,7 @@
     "koujouVerifying": "正在检查安装包",
     "koujouApplying": "正在安装口上资源",
     "koujouDone": "口上资源已安装",
+    "koujouManualPreparing": "正在准备手动安装文件",
     "koujouManualDone": "手动安装文件已就绪",
     "cancelling": "正在取消…",
     "removing": "正在移除实例",
@@ -642,6 +645,7 @@
     "LAUNCHER_NETDISK_PARSE_FAILED": "无法解析网盘链接。",
     "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE": "网盘登录组件不可用，请前往设置安装。",
     "LAUNCHER_NETDISK_SIDECAR_VERSION": "网盘登录组件版本不匹配，请更新组件。",
+    "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED": "网盘拒绝下载此文件，请更换账号或链接，或点击“打开”前往来源查看。",
     "LAUNCHER_SOURCE_HELPER_UNAVAILABLE": "下载助手不可用，请前往设置安装。",
     "LAUNCHER_SOURCE_HELPER_VERSION": "下载助手版本不匹配，请更新助手。",
     "LAUNCHER_SOURCE_LINK_INVALID": "下载来源无法使用，请更换链接或点击“打开”前往来源查看。",

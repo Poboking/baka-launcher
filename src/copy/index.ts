@@ -1,7 +1,14 @@
-import zhCN from "./zh-CN.json";
+import { getBundle, type MainCopy } from "./locale";
 
-/** 玩家可见文案的唯一来源；改文案只动 zh-CN.json，不在组件里写字面量。 */
-export const copy = zhCN;
+/**
+ * 玩家可见文案的当前语言视图；文案源在 `src/copy/<locale>*.json`，
+ * 组件不直接依赖具体语言文件。
+ */
+export const copy = new Proxy({} as MainCopy, {
+  get(_target, key: string) {
+    return (getBundle().main as Record<string, unknown>)[key];
+  },
+});
 
 /** `启动 {count} 次` → `启动 3 次`。缺变量时保留占位符，便于导出时发现。 */
 export function f(template: string, vars: Record<string, string | number>): string {
