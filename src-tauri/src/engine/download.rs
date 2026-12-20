@@ -456,9 +456,11 @@ const RATE_LIMIT_BACKOFF_BASE_MS: u64 = 20_000;
 const RATE_LIMIT_BACKOFF_CAP_MS: u64 = 60_000;
 /// `Retry-After` 可能被写成数小时；转成无上限的睡眠会让任务看起来卡死，这里设硬上限。
 const MAX_RETRY_AFTER_SECS: u64 = 120;
-/// GitLab 项目归档限频为每分钟 5 次（认证口径）；未认证的 self-managed 可能收紧到同一档。
-/// 单个归档最多拆 4 段，给窗口留一次余量，避免一次下载自己把自己限流。
-const GITLAB_ARCHIVE_MAX_SEGMENTS: usize = 4;
+/// GitLab 项目归档限频为每分钟 5 次（认证口径）；未认证的 self-managed / 反代可能更严，
+/// 而且并发的每个 Range 请求都算一次归档下载。单个 GitLab 归档只拆 2 段：
+/// 首轮最多 2 个请求，给同分钟的弱网重试留出余量，保证玩家第一次下载不会自己把自己限流。
+/// 其他源（GitHub、普通 CDN）不受此限制，仍按调用方上限跑。
+const GITLAB_ARCHIVE_MAX_CONCURRENCY: usize = 2;
 
 fn cancelled() -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::TaskCancelled, "已取消")
@@ -1393,12 +1395,7 @@ async fn download_candidate(
     progress: &(dyn Fn(u64, u64) + Send + Sync),
     max_segments: usize,
 ) -> LauncherResult<DownloadReport> {
-    let archive_host = is_gitlab_archive_url(url);
-    let plan_segments = if archive_host {
-        max_segments.min(GITLAB_ARCHIVE_MAX_SEGMENTS)
-    } else {
-        max_segments
-    };
+    let plan_segments = segment_limit_for_url(url, max_segments);
     let mut active_limit = plan_segments.max(1);
     let mut reset_single_stream = false;
     let mut attempt = 1u32;
@@ -1597,6 +1594,30 @@ fn github_archive_mirror(url: &str) -> Option<String> {
 
 fn is_gitlab_archive_url(url: &str) -> bool {
     gitlab_archive_mirror(url).is_some()
+}
+
+/// GitLab 仓库归档的 UI 与 API 两种形态都按保守并发跑；其它地址沿用调用方上限。
+fn segment_limit_for_url(url: &str, requested: usize) -> usize {
+    let requested = requested.max(1);
+    if is_gitlab_archive_endpoint(url) {
+        requested.min(GITLAB_ARCHIVE_MAX_CONCURRENCY)
+    } else {
+        requested
+    }
+}
+
+fn is_gitlab_archive_endpoint(url: &str) -> bool {
+    if is_gitlab_archive_url(url) {
+        return true;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let path = parsed.path();
+    path.starts_with("/api/v4/projects/") && path.contains("/repository/archive")
 }
 
 type FetchFuture<'a> = Pin<Box<dyn Future<Output = Result<(), FetchError>> + Send + 'a>>;
@@ -2711,6 +2732,14 @@ mod tests {
 
         let generic = "https://cdn.example.com/game.zip";
         assert_eq!(download_candidates(generic), vec![generic.to_string()]);
+
+        // GitLab 归档（UI 与 API 两种形态）都必须压到 2 并发：5 次/分钟的限频下，
+        // 给首次下载的同分钟重试留余量，不能一上来就把自己打限流。
+        assert_eq!(segment_limit_for_url(gitlab, MAX_SEGMENTS), 2);
+        let mirror = gitlab_archive_mirror(gitlab).unwrap();
+        assert_eq!(segment_limit_for_url(&mirror, MAX_SEGMENTS), 2);
+        assert_eq!(segment_limit_for_url(codeload, MAX_SEGMENTS), MAX_SEGMENTS);
+        assert_eq!(segment_limit_for_url(generic, MAX_SEGMENTS), MAX_SEGMENTS);
         // 非法形状不猜镜像：拼不出等价地址就只保留原地址。
         assert_eq!(
             download_candidates("https://gitgud.io/a/-/archive/main/x.tar.gz").len(),
