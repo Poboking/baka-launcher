@@ -491,7 +491,8 @@ function mockCatalogEntries(): Record<string, any>[] {
       name: 'eraTW 画蛇添足',
       version: '蛇版 · 全量素材',
       author: '中文 era 宇宙',
-      description: '全量素材：立绘、差分、背景与音效一次装齐。',
+      description:
+        '全量素材：立绘、差分、背景与音效一次装齐，包含完整剧本与口上数据，解压即玩；安装前请确认磁盘剩余空间充足，不要在线解压压缩包。附带的额外补丁与字体文件请按包内说明放置，遇到报错先看目录里的指引文件。如果启动后画面比例异常，请检查 Emuera 版本与显卡缩放设置；存档默认落在游戏目录的 saves 文件夹内，升级版本时保留该文件夹即可继承进度。',
       fileName: null,
       size: '938 MB',
       updatedAt: '2024-12-01T00:00:00Z',
@@ -505,7 +506,8 @@ function mockCatalogEntries(): Record<string, any>[] {
       name: 'eraTW 画蛇添足',
       version: '蛇版 · 轻量立绘',
       author: '中文 era 宇宙',
-      description: '只带 BGI 立绘与通用背景，体积约为全量版的三分之一。',
+      description:
+        '只带 BGI 立绘与通用背景，体积约为全量版的三分之一；适合硬盘吃紧或先试玩的人。包含完整剧本、口上与系统数据，立绘差分少于全量版，存档与全量版通用。',
       fileName: null,
       size: '319 MB',
       updatedAt: '2024-12-01T00:00:00Z',
