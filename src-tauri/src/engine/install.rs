@@ -188,13 +188,7 @@ fn is_junk_entry(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "__macosx"
-            | ".ds_store"
-            | "thumbs.db"
-            | "desktop.ini"
-            | ".git"
-            | ".svn"
-            | ".hg"
+        "__macosx" | ".ds_store" | "thumbs.db" | "desktop.ini" | ".git" | ".svn" | ".hg"
     ) || lower.starts_with("._")
 }
 
@@ -208,8 +202,8 @@ fn is_metadata_file(name: &str) -> bool {
         return true;
     }
     const SUFFIXES: [&str; 18] = [
-        ".txt", ".md", ".url", ".lnk", ".htm", ".html", ".nfo", ".jpg", ".jpeg", ".png",
-        ".gif", ".webp", ".bmp", ".pdf", ".doc", ".docx", ".rtf", ".chm",
+        ".txt", ".md", ".url", ".lnk", ".htm", ".html", ".nfo", ".jpg", ".jpeg", ".png", ".gif",
+        ".webp", ".bmp", ".pdf", ".doc", ".docx", ".rtf", ".chm",
     ];
     SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
 }
@@ -375,12 +369,16 @@ fn keyword_bias(dir: &Path) -> i64 {
         .map(|value| value.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     let mut bias = 0i64;
-    for keyword in ["最新", "newest", "latest", "final", "最终", "修复", "fix", "汉化", "完整", "蛇版"] {
+    for keyword in [
+        "最新", "newest", "latest", "final", "最终", "修复", "fix", "汉化", "完整", "蛇版",
+    ] {
         if lower.contains(keyword) {
             bias += 1;
         }
     }
-    for keyword in ["备份", "backup", "旧", "old", "弃坑", "demo", "test", "beta", "debug", "损坏"] {
+    for keyword in [
+        "备份", "backup", "旧", "old", "弃坑", "demo", "test", "beta", "debug", "损坏",
+    ] {
         if lower.contains(keyword) {
             bias -= 1;
         }

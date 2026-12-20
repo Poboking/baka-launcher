@@ -1372,7 +1372,9 @@ pub fn delete_custom_tag(layout: &LauncherLayout, tag_id: &str) -> LauncherResul
     for state in local.tags.values_mut() {
         state.tag_ids.retain(|id| id != tag_id);
     }
-    local.tags.retain(|_, state| !state.tag_ids.is_empty() || state.dirty);
+    local
+        .tags
+        .retain(|_, state| !state.tag_ids.is_empty() || state.dirty);
     save_local_file(layout, &local)?;
     Ok(schema_with_custom_tags(base, &local.custom_tags))
 }
@@ -3178,12 +3180,7 @@ mod tests {
                 dirty: true,
             },
         );
-        let entry = make_outbox_entry(
-            "tags",
-            "kojo:1",
-            None,
-            json!({ "tagIds": ["pure_love"] }),
-        );
+        let entry = make_outbox_entry("tags", "kojo:1", None, json!({ "tagIds": ["pure_love"] }));
         apply_success(&mut local, &entry, 100);
         assert!(!local.tags["kojo:1"].dirty, "自定义标签不应阻止同步收敛");
 
@@ -3211,8 +3208,14 @@ mod tests {
             .iter()
             .all(|category| category.tags.iter().all(|tag| tag.id != custom_id)));
         assert!(load_local_file(&layout).custom_tags.is_empty());
-        assert!(delete_custom_tag(&layout, &custom_id).is_err(), "重复删除应报错");
-        assert!(delete_custom_tag(&layout, "pure_love").is_err(), "预置标签不可删");
+        assert!(
+            delete_custom_tag(&layout, &custom_id).is_err(),
+            "重复删除应报错"
+        );
+        assert!(
+            delete_custom_tag(&layout, "pure_love").is_err(),
+            "预置标签不可删"
+        );
     }
 
     // 风险：快速连续 set_tags 时旧 in-flight 成功回包把新状态 dirty 误清；已有更新队列条目时也不能清。

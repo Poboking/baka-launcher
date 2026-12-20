@@ -72,7 +72,12 @@ pub struct KoujouResourceDto {
     /// 序列化时不再输出已弃用的 `note`。
     #[serde(default, deserialize_with = "null_as_empty")]
     pub summary: String,
-    #[serde(default, rename = "note", skip_serializing, deserialize_with = "null_as_empty")]
+    #[serde(
+        default,
+        rename = "note",
+        skip_serializing,
+        deserialize_with = "null_as_empty"
+    )]
     pub legacy_note: String,
     #[serde(default)]
     pub characters: Vec<String>,

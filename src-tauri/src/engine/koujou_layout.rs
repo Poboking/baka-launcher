@@ -118,8 +118,7 @@ fn strip_versions_and_noise(s: &str) -> String {
                         i = j;
                         continue;
                     }
-                } else if j + 4 <= chars.len()
-                    && chars[j..j + 4].iter().all(|c| c.is_ascii_digit())
+                } else if j + 4 <= chars.len() && chars[j..j + 4].iter().all(|c| c.is_ascii_digit())
                 {
                     i = j + 4;
                     continue;
@@ -145,7 +144,11 @@ fn strip_versions_and_noise(s: &str) -> String {
             }
         }
         // 0.05 / 1.2.3 这类小数/版本号
-        if c.is_ascii_digit() && i + 2 < chars.len() && chars[i + 1] == '.' && chars[i + 2].is_ascii_digit() {
+        if c.is_ascii_digit()
+            && i + 2 < chars.len()
+            && chars[i + 1] == '.'
+            && chars[i + 2].is_ascii_digit()
+        {
             let prev_is_digit = i > 0 && chars[i - 1].is_ascii_digit();
             if !prev_is_digit {
                 let mut j = consume_digits(&chars, i, &mut Vec::new());
@@ -231,9 +234,7 @@ fn extract_version_info(dirs: &[String]) -> (Vec<u32>, u32) {
                     let mut month = 0u32;
                     let mut day = 0u32;
                     let mut date_end = None;
-                    if j + 4 <= chars.len()
-                        && chars[j..j + 4].iter().all(|c| c.is_ascii_digit())
-                    {
+                    if j + 4 <= chars.len() && chars[j..j + 4].iter().all(|c| c.is_ascii_digit()) {
                         let m: String = chars[j..j + 2].iter().collect();
                         let d: String = chars[j + 2..j + 4].iter().collect();
                         month = m.parse().unwrap_or(0);
@@ -289,7 +290,11 @@ fn extract_version_info(dirs: &[String]) -> (Vec<u32>, u32) {
                         }
                         let part: String = chars[start..j].iter().collect();
                         parts.push(part.parse::<u32>().unwrap_or(0));
-                        if j < chars.len() && chars[j] == '.' && j + 1 < chars.len() && chars[j + 1].is_ascii_digit() {
+                        if j < chars.len()
+                            && chars[j] == '.'
+                            && j + 1 < chars.len()
+                            && chars[j + 1].is_ascii_digit()
+                        {
                             j += 1;
                         } else {
                             break;
@@ -324,7 +329,11 @@ fn extract_version_info(dirs: &[String]) -> (Vec<u32>, u32) {
                     }
                     let part: String = chars[start..j].iter().collect();
                     parts.push(part.parse::<u32>().unwrap_or(0));
-                    if j < chars.len() && chars[j] == '.' && j + 1 < chars.len() && chars[j + 1].is_ascii_digit() {
+                    if j < chars.len()
+                        && chars[j] == '.'
+                        && j + 1 < chars.len()
+                        && chars[j + 1].is_ascii_digit()
+                    {
                         j += 1;
                     } else {
                         break;
@@ -365,8 +374,25 @@ fn marker_score(dirs: &[String], negative_only: bool) -> i32 {
         "fixed", "fix", "update",
     ];
     let negatives = [
-        "旧版", "旧", "老版", "备份", "backup", "bak", "历史", "废弃", "未完成", "废案", "测试",
-        "test", "demo", "副本", "复制", "copy", "old", "(1)", "（1）",
+        "旧版",
+        "旧",
+        "老版",
+        "备份",
+        "backup",
+        "bak",
+        "历史",
+        "废弃",
+        "未完成",
+        "废案",
+        "测试",
+        "test",
+        "demo",
+        "副本",
+        "复制",
+        "copy",
+        "old",
+        "(1)",
+        "（1）",
     ];
     let mut score = 0i32;
     if !negative_only {
@@ -387,14 +413,32 @@ fn marker_score(dirs: &[String], negative_only: bool) -> i32 {
 fn has_negative_marker(segments: &[String]) -> bool {
     for seg in segments {
         let lower = seg.to_lowercase();
-        if ["旧版", "备份", "backup", "bak", "副本", "复制", "copy", "old", "废弃", "未完成", "废案", "(1)", "（1）"]
-            .iter()
-            .any(|word| lower.contains(word))
+        if [
+            "旧版",
+            "备份",
+            "backup",
+            "bak",
+            "副本",
+            "复制",
+            "copy",
+            "old",
+            "废弃",
+            "未完成",
+            "废案",
+            "(1)",
+            "（1）",
+        ]
+        .iter()
+        .any(|word| lower.contains(word))
         {
             return true;
         }
         // 「旧」单独成词或作前缀时排除，避免误伤「依旧」之类正常词。
-        if lower == "旧" || lower.starts_with("旧-") || lower.starts_with("旧_") || lower.starts_with("旧 ") {
+        if lower == "旧"
+            || lower.starts_with("旧-")
+            || lower.starts_with("旧_")
+            || lower.starts_with("旧 ")
+        {
             return true;
         }
     }
@@ -406,7 +450,9 @@ fn is_version_like_segment(seg: &str) -> bool {
     if t.is_empty() {
         return true;
     }
-    if t.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '_' | ' ')) {
+    if t.chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '_' | ' '))
+    {
         return true;
     }
     if (t.starts_with('v') || t.starts_with("ver") || t.starts_with("版本"))
@@ -421,7 +467,11 @@ fn is_version_like_segment(seg: &str) -> bool {
 
 fn is_generic_dir(seg: &str) -> bool {
     let norm = norm_raw(seg);
-    if norm.is_empty() || norm.starts_with("baka") || norm.starts_with("nested") || norm.starts_with("macosx") {
+    if norm.is_empty()
+        || norm.starts_with("baka")
+        || norm.starts_with("nested")
+        || norm.starts_with("macosx")
+    {
         return true;
     }
     let lower = seg.trim().to_lowercase();
@@ -432,14 +482,79 @@ fn is_generic_dir(seg: &str) -> bool {
         return true;
     }
     let exact = [
-        "erb", "csv", "口上メッセージ関連", "個人口上", "个人口上", "口上", "口上资源", "口上包",
-        "口上发布", "eratw", "era", "tw", "game", "games", "游戏", "资源", "下载", "download",
-        "downloads", "百度网盘", "baidupan", "baidudisk", "网盘", "解压", "解压密码", "新建文件夹",
-        "资料", "文档", "doc", "docs", "说明", "readme", "附件", "附图", "图片", "立绘", "素材",
-        "asset", "assets", "resource", "resources", "子目录", "其他", "其它", "extra", "misc",
-        "未分类", "旧版", "旧", "新版", "老版", "最新", "final", "new", "old", "backup", "bak",
-        "备份", "副本", "复制", "copy", "历史", "废弃", "未完成", "废案", "测试", "测试版", "test",
-        "demo", "patch", "补丁", "分卷", "合集",
+        "erb",
+        "csv",
+        "口上メッセージ関連",
+        "個人口上",
+        "个人口上",
+        "口上",
+        "口上资源",
+        "口上包",
+        "口上发布",
+        "eratw",
+        "era",
+        "tw",
+        "game",
+        "games",
+        "游戏",
+        "资源",
+        "下载",
+        "download",
+        "downloads",
+        "百度网盘",
+        "baidupan",
+        "baidudisk",
+        "网盘",
+        "解压",
+        "解压密码",
+        "新建文件夹",
+        "资料",
+        "文档",
+        "doc",
+        "docs",
+        "说明",
+        "readme",
+        "附件",
+        "附图",
+        "图片",
+        "立绘",
+        "素材",
+        "asset",
+        "assets",
+        "resource",
+        "resources",
+        "子目录",
+        "其他",
+        "其它",
+        "extra",
+        "misc",
+        "未分类",
+        "旧版",
+        "旧",
+        "新版",
+        "老版",
+        "最新",
+        "final",
+        "new",
+        "old",
+        "backup",
+        "bak",
+        "备份",
+        "副本",
+        "复制",
+        "copy",
+        "历史",
+        "废弃",
+        "未完成",
+        "废案",
+        "测试",
+        "测试版",
+        "test",
+        "demo",
+        "patch",
+        "补丁",
+        "分卷",
+        "合集",
     ];
     if exact.iter().any(|word| norm == norm_raw(word)) {
         return true;
@@ -457,7 +572,9 @@ fn sanitize_segment(raw: &str) -> String {
     let mut out = String::new();
     let mut last_space = false;
     for ch in raw.chars() {
-        let ch = if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+        let ch = if ch.is_control()
+            || matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        {
             '_'
         } else {
             ch
@@ -525,7 +642,11 @@ fn parse_leading_id(seg: &str) -> Option<u32> {
     if i == 0 || i > 3 {
         return None;
     }
-    let rest = &trimmed[trimmed.char_indices().nth(i).map(|(idx, _)| idx).unwrap_or(trimmed.len())..];
+    let rest = &trimmed[trimmed
+        .char_indices()
+        .nth(i)
+        .map(|(idx, _)| idx)
+        .unwrap_or(trimmed.len())..];
     if rest.starts_with('.') {
         return None;
     }
@@ -592,9 +713,15 @@ impl CharacterIndex {
                         continue;
                     }
                     let mut parts = trimmed.splitn(2, ',');
-                    let Some(id_part) = parts.next() else { continue };
-                    let Some(name_part) = parts.next() else { continue };
-                    let Ok(id) = id_part.trim().parse::<u32>() else { continue };
+                    let Some(id_part) = parts.next() else {
+                        continue;
+                    };
+                    let Some(name_part) = parts.next() else {
+                        continue;
+                    };
+                    let Ok(id) = id_part.trim().parse::<u32>() else {
+                        continue;
+                    };
                     let name = name_part.trim().to_string();
                     if name.is_empty() {
                         continue;
@@ -667,10 +794,7 @@ impl CharacterIndex {
             let outside = format!(
                 "{} {}",
                 &stripped[..open],
-                stripped
-                    .split([']', '】', '）', ')'])
-                    .next()
-                    .unwrap_or("")
+                stripped.split([']', '】', '）', ')']).next().unwrap_or("")
             );
             for token in outside.split_whitespace() {
                 push_alias(token, &mut aliases);
@@ -688,11 +812,7 @@ impl CharacterIndex {
             push_alias(&id.to_string(), &mut aliases);
         }
         let idx = self.dirs.len();
-        self.dirs.push(CharDir {
-            name,
-            id,
-            aliases,
-        });
+        self.dirs.push(CharDir { name, id, aliases });
         if let Some(id) = id {
             self.by_id.entry(id).or_insert(idx);
         }
@@ -741,7 +861,8 @@ impl CharacterIndex {
                     && (raw_catalog_norm.contains(alias) || catalog_norm.contains(alias))
                 {
                     score = score.max(500 + alias.chars().count() as i32 * 10);
-                } else if raw_catalog_norm.chars().count() >= 2 && alias.contains(&raw_catalog_norm) {
+                } else if raw_catalog_norm.chars().count() >= 2 && alias.contains(&raw_catalog_norm)
+                {
                     score = score.max(400 + raw_catalog_norm.chars().count() as i32 * 10);
                 } else if alias.chars().count() == 1
                     && alias.chars().next().map(is_cjk).unwrap_or(false)
@@ -770,7 +891,9 @@ impl CharacterIndex {
                 }
                 let hit = n == raw_catalog_norm
                     || (n.chars().count() >= 2 && raw_catalog_norm.contains(&n))
-                    || (n.chars().count() == 1 && is_cjk(n.chars().next().unwrap()) && raw_catalog_norm.contains(&n));
+                    || (n.chars().count() == 1
+                        && is_cjk(n.chars().next().unwrap())
+                        && raw_catalog_norm.contains(&n));
                 if hit {
                     let len = n.chars().count();
                     if best_existing.map(|(l, _)| len > l).unwrap_or(true) {
@@ -801,8 +924,7 @@ impl CharacterIndex {
                 .min_by_key(|idx| self.dirs[*idx].id.unwrap_or(u32::MAX))
         }
     }
-
-    }
+}
 
 /* ------------------------------ 现有口上索引 ------------------------------ */
 
@@ -951,7 +1073,10 @@ enum FileKind {
 
 fn is_script_path(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    lower.ends_with(".erb") || lower.ends_with(".erh") || lower.ends_with(".emu") || lower.ends_with(".er")
+    lower.ends_with(".erb")
+        || lower.ends_with(".erh")
+        || lower.ends_with(".emu")
+        || lower.ends_with(".er")
 }
 
 fn is_asset_path(path: &str) -> bool {
@@ -1007,7 +1132,6 @@ struct ArchiveFile {
     char_idx: Option<usize>,
     assigned_unit: Option<usize>,
 }
-
 
 fn analyze_archive_file(rel: &str, path: &Path) -> Option<ArchiveFile> {
     let meta = std::fs::metadata(path).ok()?;
@@ -1209,7 +1333,11 @@ pub(crate) fn plan_layout(
         };
         let chosen = if let Some(id) = fn_ids.first().copied() {
             Some(chars.ensure_by_id(id))
-        } else if let Some((id, _)) = k_counts[idx].iter().max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0))).map(|(id, count)| (*id, *count)) {
+        } else if let Some((id, _)) = k_counts[idx]
+            .iter()
+            .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+            .map(|(id, count)| (*id, *count))
+        {
             Some(chars.ensure_by_id(id))
         } else if let Some(id) = path_ids.first().copied() {
             Some(chars.ensure_by_id(id))
@@ -1236,7 +1364,8 @@ pub(crate) fn plan_layout(
         for depth in (0..=dirs.len()).rev() {
             let key = dirs[..depth].join("/").to_lowercase();
             if let Some(counts) = char_resolved_by_dir.get(&key) {
-                if let Some((ci, _)) = counts.iter().max_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(b.0))) {
+                if let Some((ci, _)) = counts.iter().max_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(b.0)))
+                {
                     entries[idx].char_idx = Some(*ci);
                     break;
                 }
@@ -1314,7 +1443,10 @@ pub(crate) fn plan_layout(
             entries[idx].char_idx = chosen;
         }
     }
-    if script_indices.iter().all(|idx| entries[*idx].char_idx.is_none()) {
+    if script_indices
+        .iter()
+        .all(|idx| entries[*idx].char_idx.is_none())
+    {
         return Ok(None);
     }
 
@@ -1322,9 +1454,9 @@ pub(crate) fn plan_layout(
     let mut existing_by_char: HashMap<usize, ExistingCharIndex> = HashMap::new();
     for idx in &script_indices {
         if let Some(ci) = entries[*idx].char_idx {
-            existing_by_char.entry(ci).or_insert_with(|| {
-                ExistingCharIndex::load(&person_dir.join(&chars.dirs[ci].name))
-            });
+            existing_by_char
+                .entry(ci)
+                .or_insert_with(|| ExistingCharIndex::load(&person_dir.join(&chars.dirs[ci].name)));
         }
     }
 
@@ -1423,7 +1555,11 @@ pub(crate) fn plan_layout(
             .iter()
             .flat_map(|idx| entries[*idx].functions.iter().cloned())
             .collect::<BTreeSet<_>>();
-        let total_bytes = raw.scripts.iter().map(|idx| entries[*idx].size).sum::<u64>();
+        let total_bytes = raw
+            .scripts
+            .iter()
+            .map(|idx| entries[*idx].size)
+            .sum::<u64>();
         let hint = hint_index.map(|i| dirs[i].clone());
         let preference = UnitPreference::from_dirs(&dirs);
 
@@ -1433,17 +1569,18 @@ pub(crate) fn plan_layout(
             let mut best_fn: Option<(usize, usize)> = None; // (overlap, variant_idx)
             for (vi, variant) in existing.variants.iter().enumerate() {
                 let ov = overlap_count(&functions, &variant.functions);
-                if significant_overlap(
-                    functions.len(),
-                    variant.functions.len(),
-                    ov,
-                ) && best_fn.map(|(o, _)| ov > o).unwrap_or(true)
+                if significant_overlap(functions.len(), variant.functions.len(), ov)
+                    && best_fn.map(|(o, _)| ov > o).unwrap_or(true)
                 {
                     best_fn = Some((ov, vi));
                 }
             }
             if let Some((ov, vi)) = best_fn {
-                let name_hit = variant_name_matches_hint(&existing.variants[vi].dir_name, hint.as_deref(), &[dirs.join("/")]);
+                let name_hit = variant_name_matches_hint(
+                    &existing.variants[vi].dir_name,
+                    hint.as_deref(),
+                    &[dirs.join("/")],
+                );
                 matched_existing = Some((vi, ov + usize::from(name_hit)));
             } else {
                 let mut best_name: Option<(i32, usize)> = None;
@@ -1479,10 +1616,14 @@ pub(crate) fn plan_layout(
                 .unwrap_or_default();
             // 现有变体名出现在路径里时，以它为边界，保留其下的子目录。
             if !dir_name.is_empty() {
-                if let Some(pos) = dirs.iter().rposition(|seg| name_match_score(seg, &dir_name) > 0) {
+                if let Some(pos) = dirs
+                    .iter()
+                    .rposition(|seg| name_match_score(seg, &dir_name) > 0)
+                {
                     if pos >= after_marker && pos + 1 > strip_dirs {
                         strip_dirs = pos + 1;
-                        while strip_dirs < dirs.len() && is_version_like_segment(&dirs[strip_dirs]) {
+                        while strip_dirs < dirs.len() && is_version_like_segment(&dirs[strip_dirs])
+                        {
                             strip_dirs += 1;
                         }
                     }
@@ -1535,13 +1676,11 @@ pub(crate) fn plan_layout(
         for ui in sorted.into_iter().skip(1) {
             let other = &units[ui];
             let top = &units[best];
-            let preference_diff = other.preference.selection_key_cmp(&top.preference) != Ordering::Equal;
+            let preference_diff =
+                other.preference.selection_key_cmp(&top.preference) != Ordering::Equal;
             let func_ov = overlap_count(&other.functions, &top.functions);
-            let func_conflict = significant_overlap(
-                other.functions.len(),
-                top.functions.len(),
-                func_ov,
-            );
+            let func_conflict =
+                significant_overlap(other.functions.len(), top.functions.len(), func_ov);
             let rel_overlap = {
                 let other_names: HashSet<String> = script_rel_paths(&entries, other, ui)
                     .into_iter()
@@ -1574,11 +1713,7 @@ pub(crate) fn plan_layout(
     for ui in ordered_units {
         let conflicts = accepted_units.iter().any(|&kept| {
             let ov = overlap_count(&units[ui].functions, &units[kept].functions);
-            significant_overlap(
-                units[ui].functions.len(),
-                units[kept].functions.len(),
-                ov,
-            )
+            significant_overlap(units[ui].functions.len(), units[kept].functions.len(), ov)
         });
         if conflicts {
             kept_unit[ui] = false;
@@ -1595,7 +1730,12 @@ pub(crate) fn plan_layout(
     }
     for entry in entries.iter().filter(|e| e.kind == FileKind::Asset) {
         // 顶层 CSV/ 是游戏表补丁，不归口上目录。
-        if entry.dirs.first().map(|s| s.eq_ignore_ascii_case("csv")).unwrap_or(false) {
+        if entry
+            .dirs
+            .first()
+            .map(|s| s.eq_ignore_ascii_case("csv"))
+            .unwrap_or(false)
+        {
             continue;
         }
     }
@@ -1634,11 +1774,15 @@ pub(crate) fn plan_layout(
 
         // 单元路径里同时出现旧版/备份和正常文件时，先丢掉带旧标记的文件。
         let any_clean_script = unit_scripts.iter().any(|idx| {
-            !has_negative_marker(&entries[*idx].dirs[unit.strip_dirs.min(entries[*idx].dirs.len())..])
+            !has_negative_marker(
+                &entries[*idx].dirs[unit.strip_dirs.min(entries[*idx].dirs.len())..],
+            )
         });
         if any_clean_script {
             unit_scripts.retain(|idx| {
-                !has_negative_marker(&entries[*idx].dirs[unit.strip_dirs.min(entries[*idx].dirs.len())..])
+                !has_negative_marker(
+                    &entries[*idx].dirs[unit.strip_dirs.min(entries[*idx].dirs.len())..],
+                )
             });
         }
 
@@ -1656,10 +1800,9 @@ pub(crate) fn plan_layout(
                     entries[idx].functions.len(),
                     entries[kept].functions.len(),
                     ov,
-                ) && (
-                    script_rel_after(&entries[idx], unit.strip_dirs).eq_ignore_ascii_case(&script_rel_after(&entries[kept], unit.strip_dirs))
-                    || entries[idx].functions == entries[kept].functions
-                )
+                ) && (script_rel_after(&entries[idx], unit.strip_dirs)
+                    .eq_ignore_ascii_case(&script_rel_after(&entries[kept], unit.strip_dirs))
+                    || entries[idx].functions == entries[kept].functions)
             });
             if duplicate_rel || duplicate_func {
                 // 未进入 planned 的脚本在收尾时统一计入 skipped。
@@ -1673,10 +1816,9 @@ pub(crate) fn plan_layout(
         }
 
         let existing_index = existing_by_char.get(&unit.char_idx);
-        let matched_variant_idx = unit.matched_existing.and_then(|(vi, _)| {
-            existing_index
-                .and_then(|e| e.variants.get(vi).map(|_| vi))
-        });
+        let matched_variant_idx = unit
+            .matched_existing
+            .and_then(|(vi, _)| existing_index.and_then(|e| e.variants.get(vi).map(|_| vi)));
 
         // 新版本文件可能改名：按高重合函数映射到现有变体里的旧文件名，避免两个文件同时被加载。
         let mut target_paths: Vec<(usize, String)> = Vec::new(); // (entry idx, relative to variant dir or char dir)
@@ -1738,11 +1880,7 @@ pub(crate) fn plan_layout(
                 let ov = overlap_count(&old.functions, &new_functions_union);
                 if significant_overlap(old.functions.len(), new_functions_union.len(), ov) {
                     let target_rel = format!("{base_prefix}/{}", old.rel);
-                    let stub = ensure_stub_file(
-                        &scratch_dir,
-                        &mut scratch_counter,
-                        &target_rel,
-                    )?;
+                    let stub = ensure_stub_file(&scratch_dir, &mut scratch_counter, &target_rel)?;
                     if planned_keys.insert(target_rel.to_lowercase()) {
                         planned.push(PlannedKoujouFile {
                             source_path: stub,
@@ -1777,7 +1915,12 @@ pub(crate) fn plan_layout(
         if asset.kind != FileKind::Asset || asset.assigned_unit.is_some() {
             continue;
         }
-        if asset.dirs.first().map(|s| s.eq_ignore_ascii_case("csv")).unwrap_or(false) {
+        if asset
+            .dirs
+            .first()
+            .map(|s| s.eq_ignore_ascii_case("csv"))
+            .unwrap_or(false)
+        {
             continue;
         }
         let mut best: Option<(i32, usize)> = None;
@@ -1859,7 +2002,12 @@ pub(crate) fn plan_layout(
         let _ = idx;
         if entry.kind == FileKind::Asset && entry.assigned_unit.is_none() {
             let matched_any_unit = units.iter().any(|unit| {
-                if entry.dirs.first().map(|s| s.eq_ignore_ascii_case("csv")).unwrap_or(false) {
+                if entry
+                    .dirs
+                    .first()
+                    .map(|s| s.eq_ignore_ascii_case("csv"))
+                    .unwrap_or(false)
+                {
                     return false;
                 }
                 unit.prefix_dirs.is_empty()
@@ -1981,14 +2129,17 @@ fn name_match_score(candidate: &str, variant: &str) -> i32 {
     0
 }
 
-fn pick_new_variant_name(hint: Option<&str>, req: &LayoutRequest<'_>, char_dir: &CharDir) -> String {
+fn pick_new_variant_name(
+    hint: Option<&str>,
+    req: &LayoutRequest<'_>,
+    char_dir: &CharDir,
+) -> String {
     let is_char_only = |name: &str| {
         let key = match_key(name);
         if key.is_empty() {
             return true;
         }
-        char_dir.aliases.iter().any(|alias| alias == &key)
-            || norm_raw(&char_dir.name) == key
+        char_dir.aliases.iter().any(|alias| alias == &key) || norm_raw(&char_dir.name) == key
     };
     if let Some(hint) = hint {
         let cleaned = clean_folder_name(hint);
@@ -1997,7 +2148,10 @@ fn pick_new_variant_name(hint: Option<&str>, req: &LayoutRequest<'_>, char_dir: 
         }
     }
     let from_resource = clean_folder_name(req.resource_name);
-    if !from_resource.is_empty() && !is_char_only(&from_resource) && norm_raw(&from_resource).chars().count() >= 2 {
+    if !from_resource.is_empty()
+        && !is_char_only(&from_resource)
+        && norm_raw(&from_resource).chars().count() >= 2
+    {
         return from_resource;
     }
     let from_author = clean_folder_name(req.resource_author);
@@ -2082,10 +2236,8 @@ mod tests {
     use super::*;
 
     fn temp_root(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "baka-koujou-layout-{tag}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("baka-koujou-layout-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -2116,7 +2268,9 @@ mod tests {
         let overlay = root.join("overlay");
         let erb = overlay.join("ERB");
         write(
-            &erb.join("口上・メッセージ関連/個人口上/024 Chen [橙]/摩卡橙/M_KOJO_K24_2_COUNTER系.ERB"),
+            &erb.join(
+                "口上・メッセージ関連/個人口上/024 Chen [橙]/摩卡橙/M_KOJO_K24_2_COUNTER系.ERB",
+            ),
             b"@M_KOJO_MOKA_MESSAGE_COUNTER_K24_122_1\nRETURN\n",
         );
         write(&overlay.join("CSV/_Rename.csv"), "24 , 橙\n".as_bytes());
@@ -2146,10 +2300,9 @@ mod tests {
             "{:?}",
             plan.files
         );
-        assert!(plan
-            .files
-            .iter()
-            .all(|file| file.target_rel.starts_with("口上・メッセージ関連/個人口上/")));
+        assert!(plan.files.iter().all(|file| file
+            .target_rel
+            .starts_with("口上・メッセージ関連/個人口上/")));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -2230,7 +2383,10 @@ mod tests {
             .iter()
             .find(|f| f.source_path.ends_with("M_KOJO_K24_2_COUNTER系.ERB"))
             .unwrap();
-        assert_eq!(renamed.target_rel, format!("{prefix}/M_KOJO_K24_2_COUNTER.ERB"));
+        assert_eq!(
+            renamed.target_rel,
+            format!("{prefix}/M_KOJO_K24_2_COUNTER.ERB")
+        );
         let stub = find(&plan, &format!("{prefix}/M_KOJO_K24_2_EVENT.ERB")).unwrap();
         let stub_text = std::fs::read_to_string(&stub.source_path).unwrap();
         assert!(stub_text.contains("superseded"), "{stub_text}");
@@ -2239,4 +2395,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 }
-

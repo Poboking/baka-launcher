@@ -134,9 +134,9 @@ impl SidecarProcess {
 
     fn write_line(&self, line: &[u8]) -> std::io::Result<()> {
         let mut guard = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
-        let stdin = guard.as_mut().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::BrokenPipe, "stdin 已关闭")
-        })?;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::BrokenPipe, "stdin 已关闭"))?;
         stdin.write_all(line)?;
         stdin.write_all(b"\n")?;
         stdin.flush()
@@ -337,14 +337,8 @@ impl SidecarClient {
         timeout: Duration,
         proxy: &crate::platform::proxy::ProxyEnv,
     ) -> LauncherResult<Self> {
-        let mut client = Self::spawn_process(
-            program,
-            args,
-            label,
-            unavailable_code,
-            proxy,
-            timeout,
-        )?;
+        let mut client =
+            Self::spawn_process(program, args, label, unavailable_code, proxy, timeout)?;
         client.handshake(verify_kind, version_code)?;
         Ok(client)
     }

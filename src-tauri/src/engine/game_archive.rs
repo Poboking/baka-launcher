@@ -68,11 +68,10 @@ impl ExtractBudget {
     fn add_entry(&mut self) -> LauncherResult<()> {
         self.entries += 1;
         if self.entries > MAX_GAME_ENTRIES {
-            return Err(LauncherErrorDto::new(
-                ErrorCode::ArchiveLimit,
-                "安装包文件数量超出限制",
-            )
-            .detail(format!("超过 {MAX_GAME_ENTRIES} 个条目")));
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveLimit, "安装包文件数量超出限制")
+                    .detail(format!("超过 {MAX_GAME_ENTRIES} 个条目")),
+            );
         }
         Ok(())
     }
@@ -319,11 +318,7 @@ fn safe_relative_str(raw: &str, is_dir: bool, max_depth: usize) -> LauncherResul
     Ok(relative)
 }
 
-fn safe_relative_path(
-    raw: &Path,
-    is_dir: bool,
-    max_depth: usize,
-) -> LauncherResult<PathBuf> {
+fn safe_relative_path(raw: &Path, is_dir: bool, max_depth: usize) -> LauncherResult<PathBuf> {
     let text = raw
         .to_str()
         .ok_or_else(|| invalid("安装包路径非法", raw.to_string_lossy().to_string()))?;
@@ -349,8 +344,7 @@ fn copy_limited<R: Read>(
     cancel: Option<&AtomicBool>,
 ) -> LauncherResult<u64> {
     if let Some(parent) = out_path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| io_failure("创建解压目录", parent, &err))?;
+        std::fs::create_dir_all(parent).map_err(|err| io_failure("创建解压目录", parent, &err))?;
     }
     let mut output =
         File::create(out_path).map_err(|err| io_failure("创建解压文件", out_path, &err))?;
@@ -382,15 +376,15 @@ fn extract_zip_once(
     budget: &mut ExtractBudget,
     cancel: Option<&AtomicBool>,
 ) -> LauncherResult<()> {
-    let file = File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
+    let file =
+        File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
     let mut archive = zip::ZipArchive::new(file)
         .map_err(|err| invalid("安装包无法解压", format!("zip: {err}")))?;
     if archive.len() > MAX_GAME_ENTRIES {
-        return Err(LauncherErrorDto::new(
-            ErrorCode::ArchiveLimit,
-            "安装包文件数量超出限制",
-        )
-        .detail(format!("{} > {MAX_GAME_ENTRIES}", archive.len())));
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "安装包文件数量超出限制")
+                .detail(format!("{} > {MAX_GAME_ENTRIES}", archive.len())),
+        );
     }
     std::fs::create_dir_all(target).map_err(|err| io_failure("创建解压目录", target, &err))?;
     for index in 0..archive.len() {
@@ -463,7 +457,10 @@ fn map_zip_password_error(err: zip::result::ZipError) -> LauncherErrorDto {
 
 fn map_zip_read_error(err: io::Error, had_password: bool) -> LauncherErrorDto {
     if had_password {
-        invalid("安装包无法解压", format!("zip: {err}（密码错误或数据损坏）"))
+        invalid(
+            "安装包无法解压",
+            format!("zip: {err}（密码错误或数据损坏）"),
+        )
     } else {
         invalid("安装包无法解压", format!("zip: {err}"))
     }
@@ -475,9 +472,10 @@ fn map_sevenz_error(err: sevenz_rust::Error) -> LauncherErrorDto {
     match err {
         sevenz_rust::Error::PasswordRequired => invalid("安装包需要解压密码", "缺少密码"),
         sevenz_rust::Error::ChecksumVerificationFailed
-        | sevenz_rust::Error::MaybeBadPassword(_) => {
-            invalid("安装包无法解压", format!("7z: {err:?}（密码错误或数据损坏）"))
-        }
+        | sevenz_rust::Error::MaybeBadPassword(_) => invalid(
+            "安装包无法解压",
+            format!("7z: {err:?}（密码错误或数据损坏）"),
+        ),
         sevenz_rust::Error::UnsupportedCompressionMethod(method) => {
             invalid("安装包无法解压", format!("不支持的压缩方式：{method}"))
         }
@@ -492,7 +490,8 @@ fn extract_sevenz_once(
     budget: &mut ExtractBudget,
     cancel: Option<&AtomicBool>,
 ) -> LauncherResult<()> {
-    let file = File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
+    let file =
+        File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
     let len = file
         .metadata()
         .map_err(|err| io_failure("读取安装包信息", archive_path, &err))?
@@ -504,78 +503,79 @@ fn extract_sevenz_once(
 
     let mut failure: Option<LauncherErrorDto> = None;
     let mut attempt_budget = budget.clone();
-    let outcome = reader.for_each_entries(&mut |entry: &sevenz_rust::SevenZArchiveEntry,
-                                                input: &mut dyn Read| {
-        if let Err(err) = check_cancel(cancel) {
-            failure = Some(err);
-            return Err(sevenz_rust::Error::other("cancelled"));
-        }
-        if let Err(err) = attempt_budget.add_entry() {
-            failure = Some(err);
-            return Err(sevenz_rust::Error::other("entry limit"));
-        }
-        let raw = entry.name();
-        let relative = match safe_relative_str(raw, entry.is_directory(), MAX_GAME_DEPTH) {
-            Ok(relative) => relative,
-            Err(err) => {
-                failure = Some(err);
-                return Err(sevenz_rust::Error::other("bad entry path"));
-            }
-        };
-        let out_path = match relative_to_target(target, &relative) {
-            Ok(path) => path,
-            Err(err) => {
-                failure = Some(err);
-                return Err(sevenz_rust::Error::other("bad entry path"));
-            }
-        };
-        if entry.is_directory() {
-            if let Err(err) = std::fs::create_dir_all(&out_path) {
-                failure = Some(io_failure("创建解压目录", &out_path, &err));
-                return Err(sevenz_rust::Error::other("mkdir failed"));
-            }
-            return Ok(true);
-        }
-        if let Some(parent) = out_path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                failure = Some(io_failure("创建解压目录", parent, &err));
-                return Err(sevenz_rust::Error::other("mkdir failed"));
-            }
-        }
-        let mut output = match File::create(&out_path) {
-            Ok(file) => file,
-            Err(err) => {
-                failure = Some(io_failure("创建解压文件", &out_path, &err));
-                return Err(sevenz_rust::Error::other("create failed"));
-            }
-        };
-        let mut buffer = vec![0u8; COPY_BUFFER];
-        loop {
+    let outcome =
+        reader.for_each_entries(&mut |entry: &sevenz_rust::SevenZArchiveEntry,
+                                      input: &mut dyn Read| {
             if let Err(err) = check_cancel(cancel) {
                 failure = Some(err);
                 return Err(sevenz_rust::Error::other("cancelled"));
             }
-            let read = match input.read(&mut buffer) {
-                Ok(read) => read,
+            if let Err(err) = attempt_budget.add_entry() {
+                failure = Some(err);
+                return Err(sevenz_rust::Error::other("entry limit"));
+            }
+            let raw = entry.name();
+            let relative = match safe_relative_str(raw, entry.is_directory(), MAX_GAME_DEPTH) {
+                Ok(relative) => relative,
                 Err(err) => {
-                    failure = Some(invalid("安装包无法解压", err.to_string()));
-                    return Err(sevenz_rust::Error::other("read failed"));
+                    failure = Some(err);
+                    return Err(sevenz_rust::Error::other("bad entry path"));
                 }
             };
-            if read == 0 {
-                break;
+            let out_path = match relative_to_target(target, &relative) {
+                Ok(path) => path,
+                Err(err) => {
+                    failure = Some(err);
+                    return Err(sevenz_rust::Error::other("bad entry path"));
+                }
+            };
+            if entry.is_directory() {
+                if let Err(err) = std::fs::create_dir_all(&out_path) {
+                    failure = Some(io_failure("创建解压目录", &out_path, &err));
+                    return Err(sevenz_rust::Error::other("mkdir failed"));
+                }
+                return Ok(true);
             }
-            if let Err(err) = attempt_budget.add_bytes(read as u64) {
-                failure = Some(err);
-                return Err(sevenz_rust::Error::other("unpacked limit"));
+            if let Some(parent) = out_path.parent() {
+                if let Err(err) = std::fs::create_dir_all(parent) {
+                    failure = Some(io_failure("创建解压目录", parent, &err));
+                    return Err(sevenz_rust::Error::other("mkdir failed"));
+                }
             }
-            if let Err(err) = output.write_all(&buffer[..read]) {
-                failure = Some(io_failure("写入解压文件", &out_path, &err));
-                return Err(sevenz_rust::Error::other("write failed"));
+            let mut output = match File::create(&out_path) {
+                Ok(file) => file,
+                Err(err) => {
+                    failure = Some(io_failure("创建解压文件", &out_path, &err));
+                    return Err(sevenz_rust::Error::other("create failed"));
+                }
+            };
+            let mut buffer = vec![0u8; COPY_BUFFER];
+            loop {
+                if let Err(err) = check_cancel(cancel) {
+                    failure = Some(err);
+                    return Err(sevenz_rust::Error::other("cancelled"));
+                }
+                let read = match input.read(&mut buffer) {
+                    Ok(read) => read,
+                    Err(err) => {
+                        failure = Some(invalid("安装包无法解压", err.to_string()));
+                        return Err(sevenz_rust::Error::other("read failed"));
+                    }
+                };
+                if read == 0 {
+                    break;
+                }
+                if let Err(err) = attempt_budget.add_bytes(read as u64) {
+                    failure = Some(err);
+                    return Err(sevenz_rust::Error::other("unpacked limit"));
+                }
+                if let Err(err) = output.write_all(&buffer[..read]) {
+                    failure = Some(io_failure("写入解压文件", &out_path, &err));
+                    return Err(sevenz_rust::Error::other("write failed"));
+                }
             }
-        }
-        Ok(true)
-    });
+            Ok(true)
+        });
     if let Some(err) = failure {
         return Err(err);
     }
@@ -776,7 +776,8 @@ fn extract_compressed_stream(
     budget: &mut ExtractBudget,
     cancel: Option<&AtomicBool>,
 ) -> LauncherResult<()> {
-    let file = File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
+    let file =
+        File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
     let reader: Box<dyn Read> = match format {
         ArchiveFormat::Gzip => Box::new(flate2::read::MultiGzDecoder::new(BufReader::new(file))),
         ArchiveFormat::Bzip2 => Box::new(bzip2::read::BzDecoder::new(BufReader::new(file))),
@@ -788,7 +789,8 @@ fn extract_compressed_stream(
         _ => return Err(invalid("安装包无法解压", "不是压缩流格式")),
     };
     let mut reader = BufReader::with_capacity(COPY_BUFFER, reader);
-    let head = read_prefix(&mut reader, 512).map_err(|err| invalid("安装包无法解压", err.to_string()))?;
+    let head =
+        read_prefix(&mut reader, 512).map_err(|err| invalid("安装包无法解压", err.to_string()))?;
     if head.len() == 512 && is_tar_header(&head) {
         let mut chained = ChainReader {
             head: io::Cursor::new(head),
@@ -819,7 +821,8 @@ fn extract_tar_file(
     budget: &mut ExtractBudget,
     cancel: Option<&AtomicBool>,
 ) -> LauncherResult<()> {
-    let file = File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
+    let file =
+        File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
     extract_tar_stream(BufReader::new(file), target, budget, cancel)
 }
 
@@ -875,8 +878,12 @@ impl<R: Read> Read for CleanBase64<R> {
             }
             self.pending.clear();
             self.offset = 0;
-            self.pending
-                .extend(raw[..read].iter().copied().filter(|byte| !byte.is_ascii_whitespace()));
+            self.pending.extend(
+                raw[..read]
+                    .iter()
+                    .copied()
+                    .filter(|byte| !byte.is_ascii_whitespace()),
+            );
             if !self.started {
                 self.started = true;
                 if self.pending.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -887,8 +894,11 @@ impl<R: Read> Read for CleanBase64<R> {
     }
 }
 
-
-fn concat_numeric_split(path: &Path, work_dir: &Path, cancel: Option<&AtomicBool>) -> Option<PathBuf> {
+fn concat_numeric_split(
+    path: &Path,
+    work_dir: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Option<PathBuf> {
     let name = path.file_name()?.to_string_lossy().to_string();
     if !name.to_ascii_lowercase().ends_with(".001") {
         return None;
@@ -964,11 +974,12 @@ fn materialize_archive(
         return Ok(archive_path.to_path_buf());
     }
     let decoded_path = work_dir.join(format!("decoded-{}.bin", clean_temp_key(archive_path)));
-    let file = File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
+    let file =
+        File::open(archive_path).map_err(|err| io_failure("打开安装包", archive_path, &err))?;
     let mut clean = CleanBase64::new(BufReader::new(file));
     let mut decoder = DecoderReader::new(&mut clean, &BASE64_STANDARD);
-    let mut output =
-        File::create(&decoded_path).map_err(|err| io_failure("创建临时解压文件", &decoded_path, &err))?;
+    let mut output = File::create(&decoded_path)
+        .map_err(|err| io_failure("创建临时解压文件", &decoded_path, &err))?;
     let mut buffer = vec![0u8; COPY_BUFFER];
     loop {
         check_cancel(cancel)?;
@@ -996,7 +1007,9 @@ fn extract_detected_into(
 ) -> LauncherResult<()> {
     match format {
         ArchiveFormat::Zip => extract_zip_once(archive_path, target, password, budget, cancel),
-        ArchiveFormat::SevenZ => extract_sevenz_once(archive_path, target, password, budget, cancel),
+        ArchiveFormat::SevenZ => {
+            extract_sevenz_once(archive_path, target, password, budget, cancel)
+        }
         ArchiveFormat::Rar => extract_rar_once(archive_path, target, password, budget, cancel),
         ArchiveFormat::Tar => extract_tar_file(archive_path, target, budget, cancel),
         ArchiveFormat::Gzip | ArchiveFormat::Bzip2 | ArchiveFormat::Xz | ArchiveFormat::Zstd => {
@@ -1072,10 +1085,7 @@ fn tree_has_playable_signals(root: &Path) -> bool {
     walk(root, 0)
 }
 
-fn collect_nested_candidates(
-    root: &Path,
-    attempted: &HashSet<PathBuf>,
-) -> Vec<PathBuf> {
+fn collect_nested_candidates(root: &Path, attempted: &HashSet<PathBuf>) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, attempted: &HashSet<PathBuf>) {
         if depth > 8 || out.len() >= MAX_NESTED_CANDIDATES * 4 {
             return;
@@ -1118,10 +1128,20 @@ fn unique_extract_dir(parent: &Path, archive: &Path) -> PathBuf {
         .unwrap_or_else(|| "unpacked".to_string());
     let cleaned: String = stem
         .chars()
-        .map(|ch| if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') { '_' } else { ch })
+        .map(|ch| {
+            if matches!(ch, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                ch
+            }
+        })
         .collect();
     let cleaned = cleaned.trim_end_matches('.').trim();
-    let base = if cleaned.is_empty() { "unpacked" } else { cleaned };
+    let base = if cleaned.is_empty() {
+        "unpacked"
+    } else {
+        cleaned
+    };
     let mut candidate = parent.join(base);
     let mut index = 2usize;
     while candidate.exists() {
@@ -1134,7 +1154,10 @@ fn unique_extract_dir(parent: &Path, archive: &Path) -> PathBuf {
 /// 删除已成功展开的压缩包及其分卷，避免分卷/压缩包残留在游戏根旁。
 fn remove_extracted_archive_family(archive: &Path) {
     let _ = std::fs::remove_file(archive);
-    let Some(name) = archive.file_name().map(|value| value.to_string_lossy().to_string()) else {
+    let Some(name) = archive
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+    else {
         return;
     };
     let lower = name.to_ascii_lowercase();
@@ -1186,7 +1209,10 @@ fn remove_extracted_archive_family(archive: &Path) {
                 let Some(rest) = candidate_lower.strip_prefix(&prefix.to_ascii_lowercase()) else {
                     continue;
                 };
-                if rest.len() == 4 && rest.starts_with(".r") && rest[2..].chars().all(|c| c.is_ascii_digit()) {
+                if rest.len() == 4
+                    && rest.starts_with(".r")
+                    && rest[2..].chars().all(|c| c.is_ascii_digit())
+                {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -1227,7 +1253,9 @@ fn expand_nested_archives(
                 continue;
             };
             let target = unique_extract_dir(parent, &archive);
-            match extract_archive_to(&archive, &target, passwords, budget, cancel, work_dir, false) {
+            match extract_archive_to(
+                &archive, &target, passwords, budget, cancel, work_dir, false,
+            ) {
                 Ok(()) => {
                     succeeded += 1;
                     remove_extracted_archive_family(&archive);
@@ -1281,10 +1309,7 @@ fn extract_archive_to(
             } else {
                 return Err(invalid(
                     "安装包格式无法识别",
-                    format!(
-                        "文件不是受支持的压缩格式：{}",
-                        archive_path.display()
-                    ),
+                    format!("文件不是受支持的压缩格式：{}", archive_path.display()),
                 ));
             }
         }
@@ -1408,11 +1433,15 @@ mod tests {
             "/abs",
             "\\abs",
         ] {
-            assert!(validate_entry_path_for_test(bad, false, MAX_GAME_DEPTH).is_err(), "应拒绝 {bad:?}");
+            assert!(
+                validate_entry_path_for_test(bad, false, MAX_GAME_DEPTH).is_err(),
+                "应拒绝 {bad:?}"
+            );
         }
         let legacy = validate_entry_path_for_test("a\\b.txt", false, MAX_GAME_DEPTH).unwrap();
         assert_eq!(legacy, PathBuf::from("a").join("b.txt"));
-        let ok = validate_entry_path_for_test("./erauma-3.304//csv/a.csv", false, MAX_GAME_DEPTH).unwrap();
+        let ok = validate_entry_path_for_test("./erauma-3.304//csv/a.csv", false, MAX_GAME_DEPTH)
+            .unwrap();
         assert_eq!(ok, PathBuf::from("erauma-3.304").join("csv").join("a.csv"));
         assert!(validate_entry_path_for_test("a/b/c", false, 2).is_err());
     }
@@ -1464,7 +1493,13 @@ mod tests {
         write_tar_gz(&tar_path, &[("游戏/game.zip", &inner_bytes)]);
         let target = base.join("out");
         extract_into(&tar_path, &target, &[], None).unwrap();
-        assert!(target.join("游戏").join("game").join("eraTW").join("ERB").join("a.erb").is_file());
+        assert!(target
+            .join("游戏")
+            .join("game")
+            .join("eraTW")
+            .join("ERB")
+            .join("a.erb")
+            .is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 

@@ -286,8 +286,11 @@ pub fn helper_requirements_for_entry_with_mode(
     }
     let mut required = Vec::<&'static str>::new();
     for (_, candidates) in &groups {
-        let group =
-            helper_requirements_for_sources_with_mode(layout, candidates, include_fallback_candidates)?;
+        let group = helper_requirements_for_sources_with_mode(
+            layout,
+            candidates,
+            include_fallback_candidates,
+        )?;
         for req in group.requirements {
             // 重新从静态表取 id 的生命周期：只收集已知助手。
             if req.id == helpers::MEGA_HELPER {

@@ -77,8 +77,7 @@ impl HelperDownloadDto {
 /// 进程级下载表：key 是 helper id。启动器一次只跑一个实例，不按 layout 分桶。
 static DOWNLOADS: Mutex<BTreeMap<String, HelperDownloadDto>> = Mutex::new(BTreeMap::new());
 /// 正在跑的下载线程各自的取消开关；取消命令只置位并发布终态，线程自己收尾清表。
-static DOWNLOAD_CANCELS: Mutex<BTreeMap<String, Arc<AtomicBool>>> =
-    Mutex::new(BTreeMap::new());
+static DOWNLOAD_CANCELS: Mutex<BTreeMap<String, Arc<AtomicBool>>> = Mutex::new(BTreeMap::new());
 
 fn downloads_lock() -> MutexGuard<'static, BTreeMap<String, HelperDownloadDto>> {
     DOWNLOADS
@@ -286,7 +285,8 @@ fn yunx_runtime_intact(root: &Path, entry_path: &Path) -> bool {
                     .any(|item| item.trim_matches('"') == "java.base")
             })
     });
-    let cfg = std::fs::read_to_string(root.join("app").join("YunX-Desktop.cfg")).unwrap_or_default();
+    let cfg =
+        std::fs::read_to_string(root.join("app").join("YunX-Desktop.cfg")).unwrap_or_default();
     let jar_ok = std::fs::File::open(root.join("app").join("desktop.jar"))
         .ok()
         .and_then(|mut file| {
@@ -678,21 +678,21 @@ pub fn start_downloads(
             .spawn(move || run_download(worker_layout, worker_emit, worker_id, worker_cancel))
         {
             {
-            let mut cancels = cancels_lock();
-            if cancels
-                .get(id)
-                .is_some_and(|flag| Arc::ptr_eq(flag, &cancel))
-            {
-                write_state(
-                    &emit,
-                    HelperDownloadDto {
-                        error: Some(internal("启动助手下载失败").detail(err.to_string())),
-                        ..HelperDownloadDto::new(id, "failed")
-                    },
-                );
-                cancels.remove(id);
+                let mut cancels = cancels_lock();
+                if cancels
+                    .get(id)
+                    .is_some_and(|flag| Arc::ptr_eq(flag, &cancel))
+                {
+                    write_state(
+                        &emit,
+                        HelperDownloadDto {
+                            error: Some(internal("启动助手下载失败").detail(err.to_string())),
+                            ..HelperDownloadDto::new(id, "failed")
+                        },
+                    );
+                    cancels.remove(id);
+                }
             }
-        }
         }
     }
     Ok(download_states(layout))
@@ -735,12 +735,7 @@ pub fn cancel_download(
     Ok(download_states(layout))
 }
 
-fn run_download(
-    layout: LauncherLayout,
-    emit: EmitFn,
-    id: String,
-    cancel: Arc<AtomicBool>,
-) {
+fn run_download(layout: LauncherLayout, emit: EmitFn, id: String, cancel: Arc<AtomicBool>) {
     let last_emit: Mutex<Option<Instant>> = Mutex::new(None);
     let progress = |done: u64, total: u64| {
         // 已请求取消后不再发布进度，避免把刚显示的「已取消」又覆盖回「下载中」。
@@ -883,11 +878,10 @@ fn install_helper_locked(
             // 清单与签名也落盘：之后状态自检可核对签名与关键文件哈希，不靠「exe 在就算好」。
             if relative == MANIFEST_NAME {
                 if entry.size() > MAX_MANIFEST_BYTES {
-                    return Err(LauncherErrorDto::new(
-                        ErrorCode::ArchiveInvalid,
-                        "助手包清单过大",
-                    )
-                    .detail(format!("bytes={}", entry.size())));
+                    return Err(
+                        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "助手包清单过大")
+                            .detail(format!("bytes={}", entry.size())),
+                    );
                 }
                 let mut bytes = Vec::with_capacity(entry.size() as usize);
                 entry.read_to_end(&mut bytes).map_err(|err| {
@@ -915,10 +909,11 @@ fn install_helper_locked(
             }
             // 验签之后重新打开 ZIP，仍按已验签清单逐条核大小与哈希：防验签与解压之间被换包。
             let Some(expected) = package.files.iter().find(|file| file.path == relative) else {
-                return Err(
-                    LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "助手包里有清单没写的文件")
-                        .detail(relative),
-                );
+                return Err(LauncherErrorDto::new(
+                    ErrorCode::ArchiveInvalid,
+                    "助手包里有清单没写的文件",
+                )
+                .detail(relative));
             };
             if entry.size() != expected.size {
                 return Err(LauncherErrorDto::new(
@@ -949,7 +944,10 @@ fn install_helper_locked(
                     ErrorCode::ArchiveInvalid,
                     "助手包文件哈希与清单不符",
                 )
-                .detail(format!("{relative}：清单 {} / 实际 {digest}", expected.sha256)));
+                .detail(format!(
+                    "{relative}：清单 {} / 实际 {digest}",
+                    expected.sha256
+                )));
             }
             store::atomic_write(&target, &bytes)?;
         }
@@ -957,17 +955,17 @@ fn install_helper_locked(
         let manifest_bytes = manifest_bytes.ok_or_else(|| {
             LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "助手包缺少 runtime.json")
         })?;
-        let signature_text = signature_text.ok_or_else(|| {
-            LauncherErrorDto::new(ErrorCode::TrustRequired, "助手包没有签名")
-        })?;
+        let signature_text = signature_text
+            .ok_or_else(|| LauncherErrorDto::new(ErrorCode::TrustRequired, "助手包没有签名"))?;
         // 重新核落盘的清单/签名，并要求与第一次验签返回的包完全一致（防换包/夹带）。
         let (verified_package, verified_signer) =
             runtime::package::verify_manifest_bytes(layout, &manifest_bytes, &signature_text)?;
         if verified_package != package || verified_signer != signer {
-            return Err(
-                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "助手包内容在安装过程中发生变化")
-                    .detail(format!("id={} version={}", package.id, package.version)),
-            );
+            return Err(LauncherErrorDto::new(
+                ErrorCode::ArchiveInvalid,
+                "助手包内容在安装过程中发生变化",
+            )
+            .detail(format!("id={} version={}", package.id, package.version)));
         }
         store::atomic_write(&staging.join(MANIFEST_NAME), &manifest_bytes)?;
         store::atomic_write(&staging.join(SIGNATURE_NAME), signature_text.as_bytes())?;
@@ -1196,8 +1194,7 @@ mod tests {
         assert!(!broken.available, "0 字节入口不能算可用");
         assert_eq!(broken.state, "missing");
 
-        let (mega_program, _) =
-            helper_program(&layout, MEGA_HELPER).expect("内置 MEGA 应当落盘");
+        let (mega_program, _) = helper_program(&layout, MEGA_HELPER).expect("内置 MEGA 应当落盘");
         std::fs::write(&mega_program, b"truncated").unwrap();
         assert_eq!(
             status_of(&layout, MEGA_HELPER).state,
@@ -1289,12 +1286,19 @@ mod tests {
         jvm.seek(SeekFrom::Start(pe_offset + 4)).unwrap();
         jvm.write_all(&0x014Cu16.to_le_bytes()).unwrap();
         drop(jvm);
-        assert!(!status_of(&layout, YUNX_HELPER).available, "架构不一致必须拒绝");
+        assert!(
+            !status_of(&layout, YUNX_HELPER).available,
+            "架构不一致必须拒绝"
+        );
         write_legacy_yunx(&root);
         assert!(status_of(&layout, YUNX_HELPER).available);
 
         // 3) 模块清单被删掉 java.base / 主 jar 被换成非 ZIP → 缺失 JRE 语义。
-        std::fs::write(root.join("runtime/release"), b"JAVA_VERSION=\"17\"\nMODULES=\"\"").unwrap();
+        std::fs::write(
+            root.join("runtime/release"),
+            b"JAVA_VERSION=\"17\"\nMODULES=\"\"",
+        )
+        .unwrap();
         assert!(!status_of(&layout, YUNX_HELPER).available);
         write_legacy_yunx(&root);
         std::fs::write(root.join("app/desktop.jar"), b"not-a-zip").unwrap();
@@ -1329,7 +1333,9 @@ mod tests {
         )
         .expect_err("未知助手必须拒绝");
         assert_eq!(err.code, "LAUNCHER_ARCHIVE_INVALID");
-        assert!(cancel_download(&layout, std::sync::Arc::new(|_, _| {}), "unknown-helper").is_err());
+        assert!(
+            cancel_download(&layout, std::sync::Arc::new(|_, _| {}), "unknown-helper").is_err()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

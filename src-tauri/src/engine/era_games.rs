@@ -27,8 +27,7 @@ const CACHE_TTL_MS: u64 = 12 * 60 * 60 * 1000;
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
-const REMOTE_SOURCE: &str =
-    "https://eratw-android.asia/updates/kojo/era-games-catalog.v1.json";
+const REMOTE_SOURCE: &str = "https://eratw-android.asia/updates/kojo/era-games-catalog.v1.json";
 const BUNDLED_CATALOG: &str = include_str!("../../data/era-games-catalog.v1.json");
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -429,7 +428,9 @@ fn catalog_source_from_link(index: usize, link: &KoujouLinkDto) -> Option<Source
         .filter(|value| {
             !value.is_empty()
                 && value.len() <= 512
-                && !value.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+                && !value
+                    .chars()
+                    .any(|ch| ch.is_control() || ch.is_whitespace())
         })
         .map(str::to_string);
     let label = if link.provider.trim().is_empty() {
@@ -532,7 +533,6 @@ pub fn unpack_password_for_catalog_id(layout: &LauncherLayout, entry_id: &str) -
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
 }
-
 
 fn write_cache(layout: &LauncherLayout, catalog: &EraGamesCatalogData) -> LauncherResult<()> {
     let envelope = EraGamesCacheFile {
@@ -649,7 +649,11 @@ pub async fn load_for_ui(
     }
     if let Some(cached) = read_cache(layout) {
         if cache_is_fresh(cached.cached_at, super::unix_ms()) {
-            return Ok(EraGamesCatalogDto::from_data(cached.catalog, "cache", false));
+            return Ok(EraGamesCatalogDto::from_data(
+                cached.catalog,
+                "cache",
+                false,
+            ));
         }
         spawn_background_refresh(layout.clone(), emit, in_flight);
         return Ok(EraGamesCatalogDto::from_data(cached.catalog, "cache", true));
@@ -741,14 +745,19 @@ mod tests {
         game.unpack_password = Some("fish".to_string());
         let entry = catalog_entry_from_game(&game).expect("有百度来源的条目必须能并入");
         assert_eq!(entry.id, "era-game-1-1");
-        assert!(entry.id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')));
+        assert!(entry
+            .id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')));
         assert_eq!(entry.game_id.as_deref(), Some("emuera"));
         assert_eq!(entry.lang, Some(LangTag::Zh));
         assert_eq!(entry.version.as_deref(), Some("v1"));
         assert_eq!(entry.sources.len(), 1);
         assert_eq!(entry.sources[0].provider, "baidu");
         assert_eq!(entry.sources[0].passcode.as_deref(), Some("abcd"));
-        entry.sources[0].validate().expect("转换出的来源必须通过形状闸");
+        entry.sources[0]
+            .validate()
+            .expect("转换出的来源必须通过形状闸");
 
         let mut external_only = game.clone();
         external_only.links = vec![KoujouLinkDto {
@@ -776,7 +785,10 @@ mod tests {
         merge_into_catalog_page(&layout, &mut page);
         assert!(page.entries.len() >= 40);
         assert!(page.entries.iter().all(|item| !item.sources.is_empty()));
-        assert!(page.entries.iter().all(|item| item.sources.iter().all(|source| source.validate().is_ok())));
+        assert!(page
+            .entries
+            .iter()
+            .all(|item| item.sources.iter().all(|source| source.validate().is_ok())));
         let merged_count = page.entries.len();
         merge_into_catalog_page(&layout, &mut page);
         assert_eq!(page.entries.len(), merged_count);

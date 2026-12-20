@@ -121,7 +121,9 @@ fn warm_slot() -> &'static Mutex<Option<SidecarClient>> {
 }
 
 fn warm_lock() -> MutexGuard<'static, Option<SidecarClient>> {
-    warm_slot().lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    warm_slot()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// 创建子进程的闸门：`spawn_process` 只在「CreateProcess → 挂进 Job」这一段持有读锁
@@ -362,7 +364,9 @@ fn is_archive_name(name: &str) -> bool {
     const ARCHIVE_SUFFIXES: &[&str] = &[
         ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".001",
     ];
-    ARCHIVE_SUFFIXES.iter().any(|suffix| lower.ends_with(suffix))
+    ARCHIVE_SUFFIXES
+        .iter()
+        .any(|suffix| lower.ends_with(suffix))
 }
 
 /// 网盘分享常把资源放在多层文件夹里，文件夹中可能还混着说明/校验文件或同款多个版本：

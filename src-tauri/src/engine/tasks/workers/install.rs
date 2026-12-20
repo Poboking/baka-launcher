@@ -195,7 +195,10 @@ fn combine_source_failures(
     let all_gone = failures.iter().all(|(_, err)| gone(err));
     let chosen = if all_gone {
         &failures[0].1
-    } else if let Some(helper_err) = failures.iter().map(|(_, err)| err).find(|err| helper_blocked(err))
+    } else if let Some(helper_err) = failures
+        .iter()
+        .map(|(_, err)| err)
+        .find(|err| helper_blocked(err))
     {
         helper_err
     } else {
@@ -234,7 +237,12 @@ fn declared_native_executable(
     let files: Vec<String> = std::fs::read_dir(root)
         .ok()?
         .flatten()
-        .filter(|entry| entry.file_type().map(|kind| kind.is_file()).unwrap_or(false))
+        .filter(|entry| {
+            entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false)
+        })
         .map(|entry| entry.file_name().to_string_lossy().to_string())
         .collect();
     let ordered = def
@@ -306,15 +314,13 @@ fn run_install(
             .as_ref()
             .map(|def| def.executable_from_runtime)
             .unwrap_or(false);
-        let archive_password = super::super::super::era_games::unpack_password_for_catalog_id(
-            &host.layout,
-            &entry.id,
-        )
-        .or_else(|| {
-            game_def
-                .as_ref()
-                .and_then(|def| def.archive_password.clone())
-        });
+        let archive_password =
+            super::super::super::era_games::unpack_password_for_catalog_id(&host.layout, &entry.id)
+                .or_else(|| {
+                    game_def
+                        .as_ref()
+                        .and_then(|def| def.archive_password.clone())
+                });
         // 在下载第一个字节之前先把所有目标子目录与直链形状验完：坏条目不该先骗玩家下完一个包才报错。
         let source_intos: Vec<Option<String>> = entry
             .sources
@@ -725,7 +731,9 @@ fn run_install(
                 let probed = if declared.is_none() {
                     install::probe_executable(&root).filter(|probed| {
                         crate::engine::paths::resolve_relative(&root, probed)
-                            .map(|path| !crate::engine::runtime_pack::exe_needs_bundled_engine(&path))
+                            .map(|path| {
+                                !crate::engine::runtime_pack::exe_needs_bundled_engine(&path)
+                            })
                             .unwrap_or(false)
                     })
                 } else {
@@ -969,19 +977,14 @@ mod tests {
     // 风险：直链先超时、回退网盘又缺助手时，合并错误只留下超时，前端无法在回退点弹门控续跑。
     #[test]
     fn helper_failure_wins_over_earlier_network_failure() {
-        let timeout = crate::core::error::LauncherErrorDto::new(
-            ErrorCode::SourceNetwork,
-            "网络连接失败",
-        );
+        let timeout =
+            crate::core::error::LauncherErrorDto::new(ErrorCode::SourceNetwork, "网络连接失败");
         let helper = crate::core::error::LauncherErrorDto::new(
             ErrorCode::SourceHelperUnavailable,
             "下载助手不可用",
         );
         let combined = combine_source_failures(
-            &[
-                ("http".to_string(), timeout),
-                ("baidu".to_string(), helper),
-            ],
+            &[("http".to_string(), timeout), ("baidu".to_string(), helper)],
             None,
         );
         assert_eq!(combined.code, "LAUNCHER_SOURCE_HELPER_UNAVAILABLE");

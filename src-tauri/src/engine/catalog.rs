@@ -2497,9 +2497,8 @@ pub(super) fn curated_entries() -> Vec<CatalogEntryDto> {
     azurlane.author = Some("Werenor".to_string());
     azurlane.description = "碧蓝航线同人 era 游戏，使用 EraElectron 引擎。".to_string();
     azurlane.updated_at = Some("2026-12-18".to_string());
-    azurlane.download_url = Some(
-        "https://gitgud.io/ereal/game/-/archive/release/game-release.zip".to_string(),
-    );
+    azurlane.download_url =
+        Some("https://gitgud.io/ereal/game/-/archive/release/game-release.zip".to_string());
     azurlane.file_name = Some("game-release.zip".to_string());
     azurlane.commit_url = Some("https://gitgud.io/ereal/game".to_string());
     azurlane.game_id = Some("eraazurlane".to_string());
@@ -2521,7 +2520,8 @@ pub(super) fn curated_entries() -> Vec<CatalogEntryDto> {
     let mut kancolle = base("erakancolle-sj-v090", "EraKanColle+SJ");
     kancolle.version = Some("v0.90 社群改版".to_string());
     kancolle.author = Some("Cotrail_".to_string());
-    kancolle.description = "eraKanColle+SJ 1.034 社群改版 v0.90：331 舰娘、943 件装备。".to_string();
+    kancolle.description =
+        "eraKanColle+SJ 1.034 社群改版 v0.90：331 舰娘、943 件装备。".to_string();
     kancolle.size = Some("38 MB".to_string());
     kancolle.updated_at = Some("2026-11-27".to_string());
     kancolle.download_url = Some(
@@ -2534,8 +2534,8 @@ pub(super) fn curated_entries() -> Vec<CatalogEntryDto> {
 
     let mut erablue = base("erablue-resort-zh", "era碧蓝度假村（erablue_resort）");
     erablue.version = Some("v0.111 汉化测试1.611版".to_string());
-    erablue.description = "erablue_resort 中文版：游戏本体 + 截至 11 月 18 日的图像包，解压密码 era。"
-        .to_string();
+    erablue.description =
+        "erablue_resort 中文版：游戏本体 + 截至 11 月 18 日的图像包，解压密码 era。".to_string();
     erablue.size = Some("2.43 GB".to_string());
     erablue.commit_url = Some(mega_url.to_string());
     erablue.sources = vec![
@@ -2582,8 +2582,8 @@ pub(super) fn curated_entries() -> Vec<CatalogEntryDto> {
     let mut maou = base("gg-era-maou-redux", "魔王 Redux");
     maou.version = Some("v1.5.0".to_string());
     maou.author = Some("Lizabove".to_string());
-    maou.description = "基于 EraElectron 的成人文字经营与调教游戏，含九层迷宫、魔城经营与多周目继承。"
-        .to_string();
+    maou.description =
+        "基于 EraElectron 的成人文字经营与调教游戏，含九层迷宫、魔城经营与多周目继承。".to_string();
     maou.size = Some("333 MB".to_string());
     maou.updated_at = Some("2026-12-16".to_string());
     maou.download_url = Some(
