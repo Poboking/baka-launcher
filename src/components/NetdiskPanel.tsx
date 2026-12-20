@@ -63,25 +63,8 @@ function helperLabel(id: string): string {
   return labels[id] ?? id;
 }
 
-const PROVIDER_MARKS: Record<string, string> = {
-  lanzou: '蓝',
-  quark: '夸',
-  uc: 'UC',
-  pan123: '123',
-  baidu: '百',
-  xunlei: '迅',
-  c139: '139',
-  pan115: '115',
-  guangya: '光',
-  ilanzou: '优',
-};
-
 function providerMark(id: string): string {
-  return PROVIDER_MARKS[id] ?? Array.from(providerLabel(id))[0] ?? '·';
-}
-
-function markClass(mark: string): string {
-  return `netdisk-mark${mark.length >= 3 ? ' is-cramped' : ''}`;
+  return Array.from(providerLabel(id))[0] ?? '·';
 }
 
 function phaseOf(
@@ -622,24 +605,22 @@ export default function NetdiskPanel() {
                     {copy.netdisk.builtinGroup}
                   </h3>
                 </div>
-                <div className="netdisk-free-card">
-                  <span
-                    className={markClass(providerMark(lanzouProvider.id))}
-                    data-provider={lanzouProvider.id}
-                    aria-hidden="true"
-                  >
-                    {providerMark(lanzouProvider.id)}
-                  </span>
-                  <div className="netdisk-provider-main">
-                    <span className="netdisk-provider-name">
-                      {providerLabel(lanzouProvider.id)}
+                <ul className="netdisk-list">
+                  <li className="netdisk-provider is-anon">
+                    <span className="netdisk-mark" aria-hidden="true">
+                      {providerMark(lanzouProvider.id)}
                     </span>
-                    <span className="netdisk-provider-desc">{copy.netdisk.lanzouDesc}</span>
-                  </div>
-                  <span className={providerBadgeClass(lanzouProvider.status)}>
-                    {providerStatusLabel(lanzouProvider.status)}
-                  </span>
-                </div>
+                    <div className="netdisk-provider-main">
+                      <span className="netdisk-provider-name">
+                        {providerLabel(lanzouProvider.id)}
+                      </span>
+                      <span className="netdisk-provider-desc">{copy.netdisk.lanzouDesc}</span>
+                    </div>
+                    <span className={providerBadgeClass(lanzouProvider.status)}>
+                      {providerStatusLabel(lanzouProvider.status)}
+                    </span>
+                  </li>
+                </ul>
               </section>
             )}
 
@@ -651,9 +632,7 @@ export default function NetdiskPanel() {
                 <h3 className="netdisk-section-title" id={`${titleId}-login`}>
                   {copy.netdisk.loginGroup}
                 </h3>
-                <span
-                  className={`netdisk-section-meta netdisk-summary-chip${yunxReady && connectedCount > 0 ? ' is-ready' : yunxReady ? ' is-idle' : ' is-blocked'}`}
-                >
+                <span className="netdisk-section-meta">
                   {yunxReady
                     ? f(copy.netdisk.loginSummary, {
                         connected: connectedCount,
@@ -663,57 +642,48 @@ export default function NetdiskPanel() {
                 </span>
               </div>
               {loginProviders.length > 0 && (
-                <ul className="netdisk-grid">
+                <ul className="netdisk-list">
                   {loginProviders.map((item) => {
                     const status = providerViewStatus(item);
                     const needsLogin = status === 'disconnected' || status === 'expired';
                     const canSwitch = status === 'connected';
                     const busy = sourceBusyProvider === item.id;
-                    const mark = providerMark(item.id);
                     return (
                       <li
                         key={item.id}
                         className={`netdisk-provider is-${status}`}
                         data-provider={item.id}
                       >
-                        <div className="netdisk-provider-top">
-                          <span
-                            className={markClass(mark)}
-                            data-provider={item.id}
-                            aria-hidden="true"
-                          >
-                            {mark}
-                          </span>
-                          <div className="netdisk-provider-main">
-                            <span className="netdisk-provider-name">{providerLabel(item.id)}</span>
-                          </div>
-                          <span className={providerBadgeClass(status)}>
-                            {providerStatusLabel(status)}
-                          </span>
+                        <span className="netdisk-mark" aria-hidden="true">
+                          {providerMark(item.id)}
+                        </span>
+                        <div className="netdisk-provider-main">
+                          <span className="netdisk-provider-name">{providerLabel(item.id)}</span>
                         </div>
+                        <span className={providerBadgeClass(status)}>
+                          {providerStatusLabel(status)}
+                        </span>
                         {yunxReady && (needsLogin || canSwitch) && (
-                          <div className="netdisk-provider-foot">
-                            <button
-                              type="button"
-                              className={
-                                status === 'expired'
-                                  ? 'button compact primary netdisk-provider-action'
-                                  : 'button compact ghost netdisk-provider-action'
-                              }
-                              onClick={() => void connectProvider(item.id)}
-                              disabled={sourceActionsDisabled}
-                              aria-busy={busy}
-                            >
-                              {busy && <Spinner />}
-                              {busy
-                                ? copy.netdisk.connecting
-                                : canSwitch
-                                  ? copy.netdisk.switchAccount
-                                  : status === 'expired'
-                                    ? copy.netdisk.reconnect
-                                    : copy.netdisk.connect}
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            className={
+                              needsLogin
+                                ? 'button compact primary netdisk-provider-action'
+                                : 'button compact ghost netdisk-provider-action'
+                            }
+                            onClick={() => void connectProvider(item.id)}
+                            disabled={sourceActionsDisabled}
+                            aria-busy={busy}
+                          >
+                            {busy && <Spinner />}
+                            {busy
+                              ? copy.netdisk.connecting
+                              : canSwitch
+                                ? copy.netdisk.switchAccount
+                                : status === 'expired'
+                                  ? copy.netdisk.reconnect
+                                  : copy.netdisk.connect}
+                          </button>
                         )}
                       </li>
                     );
