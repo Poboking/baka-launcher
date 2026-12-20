@@ -231,7 +231,11 @@ resolve → fetch → verify → stage(extract) → flatten → probe → manife
 
 - `channel = dev` 时，`resolve_channel` **在装的那一刻**重取开发分支 HEAD，把代码包钉到那颗 commit。
   清单有 6 小时 TTL，而开发分支按天在动；沿用清单里的旧 commit 等于让玩家「抢先体验」到早上的版本。
-- 只重钉**代码包**（`parts` 里 `into` 为空的那一件）；素材库跟代码不是一个节奏，不跟着重取。
+- 只重钉**代码包**（`parts` 里 `into` 为空的那一件）。素材按代码分支的 `resources.lock`
+  钉 `repo + commit`：清单刷新读 `main` 的锁，`channel = dev` 装配时现场读 `develop` 的锁，
+  只替换 `into == "resources"` 的全量素材包；轻量 BGI 仓不在锁里，不重钉。锁读不到或格式
+  不合法时沿用清单里已钉好的素材版本并记日志，绝不按已删分支拼地址；清单刷新时锁也读不到
+  才退回 `resources-clean` 分支 HEAD。
 - 取不到 HEAD：退回清单里记着的那颗 commit（它一定存在）；连那颗都没有就报错，**绝不静默装成稳定版**。
 - 渠道与 commit 落两处：`origin.json.channel`（决定「检查更新」比哪条分支）、`base.json.source.{channel,sha}`
   （决定「切换版本」里能不能认出抢先体验版）。开发版实例的更新判定比**开发分支 HEAD**，不比稳定包指纹。

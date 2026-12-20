@@ -361,7 +361,7 @@ pub const COMMAND_NAMES: [&str; 126] = [
     "launcher_koujou_feedback_edit_review",
     "launcher_koujou_feedback_delete_review",
     "launcher_koujou_feedback_report_review",
-        "launcher_task_list",
+    "launcher_task_list",
     "launcher_task_cancel",
     "launcher_task_clear_finished",
     "launcher_task_dismiss",

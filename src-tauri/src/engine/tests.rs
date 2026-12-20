@@ -3442,10 +3442,27 @@ fn zip_with_assets() -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(&mut cursor);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored);
-        zip.start_file("BGI.csv", options).unwrap();
+        // 真实素材仓归档的形状：单层 repo-sha 包装 + 多顶层目录；其中
+        // `As06MARK-IV/TEST.ERB` 是上游真实存在的测试脚本，不能把整包当成游戏根。
+        zip.start_file("eratw-resources-309aee/BGI.csv", options)
+            .unwrap();
         zip.write_all(b"name,path").unwrap();
-        zip.start_file("00/bg.webp", options).unwrap();
+        zip.start_file("eratw-resources-309aee/00/bg.webp", options)
+            .unwrap();
         zip.write_all(b"webp").unwrap();
+        zip.start_file("eratw-resources-309aee/As06MARK-IV/TEST.ERB", options)
+            .unwrap();
+        zip.write_all(b"@TEST").unwrap();
+        zip.start_file(
+            "eratw-resources-309aee/As06MARK-IV/SCOM/SCOM_26_66.webp",
+            options,
+        )
+        .unwrap();
+        zip.write_all(b"webp").unwrap();
+        zip.start_file("eratw-resources-309aee/背景图/BGI.csv", options)
+            .unwrap();
+        zip.write_all("通用浴室_0_0,通用/通用浴室_昼.webp".as_bytes())
+            .unwrap();
         zip.finish().unwrap();
     }
     cursor.into_inner()
@@ -3674,6 +3691,25 @@ fn multi_part_install_merges_assets_into_resources() {
     assert!(root.join("resources").join("BGI.csv").is_file());
     assert!(root.join("resources").join("00").join("bg.webp").is_file());
     assert!(!root.join("assets").exists());
+    // 素材树里的 `.erb` 不是游戏根信号：整棵素材树必须原样并进 `resources/`，
+    // 不能被“找游戏根”启发式裁成 As06MARK-IV 一个目录、还剥掉它自己的目录层。
+    assert!(root
+        .join("resources")
+        .join("As06MARK-IV")
+        .join("TEST.ERB")
+        .is_file());
+    assert!(root
+        .join("resources")
+        .join("As06MARK-IV")
+        .join("SCOM")
+        .join("SCOM_26_66.webp")
+        .is_file());
+    assert!(root
+        .join("resources")
+        .join("背景图")
+        .join("BGI.csv")
+        .is_file());
+    assert!(!root.join("resources").join("TEST.ERB").exists());
 
     let settled = wait_until(
         || {

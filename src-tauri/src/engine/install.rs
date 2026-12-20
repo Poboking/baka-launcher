@@ -386,6 +386,30 @@ fn keyword_bias(dir: &Path) -> i64 {
     bias
 }
 
+/// 找到素材包/资源包的内容根：只剥掉归档自带的单层包装目录（`repo-<sha>/`）。
+///
+/// 资源包要整棵合并进 `into` 指定的子目录，绝不能跑 [`resolve_extracted_root`] 的
+/// “找游戏根”启发式：素材树里只要有一个 `.erb`（如 `As06MARK-IV/TEST.ERB`），
+/// 整包就会被当成游戏根，只合并那一个子目录，其余素材全丢。
+pub fn resolve_payload_root(source: &Path) -> LauncherResult<PathBuf> {
+    if !source.is_dir() {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "解压目录不存在")
+                .detail(source.display().to_string()),
+        );
+    }
+    let mut current = source.to_path_buf();
+    loop {
+        let (dirs, files) = dir_children(&current);
+        if dirs.len() == 1 && files.is_empty() {
+            current = dirs.into_iter().next().unwrap_or(current);
+            continue;
+        }
+        break;
+    }
+    Ok(current)
+}
+
 /// 找到解包树里的游戏根：
 /// 1. 连续剥掉「只有一层子目录 + 说明文档」的包装；
 /// 2. 在剩余树里找带游戏特征的目录（ERB / game/ere / 可执行文件等）；

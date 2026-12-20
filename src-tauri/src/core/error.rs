@@ -262,8 +262,7 @@ pub fn io_failure(what: &str, path: &std::path::Path, err: &std::io::Error) -> L
     } else {
         format!("{what}失败")
     };
-    LauncherErrorDto::new(ErrorCode::Internal, message)
-        .detail(format!("{}：{err}", path.display()))
+    LauncherErrorDto::new(ErrorCode::Internal, message).detail(format!("{}：{err}", path.display()))
 }
 
 /// 平台闸：非 Windows 一律 `LAUNCHER_PLATFORM_UNSUPPORTED`，不做 shell 兜底。

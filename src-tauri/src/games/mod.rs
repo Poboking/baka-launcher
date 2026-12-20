@@ -26,9 +26,7 @@ pub fn register_drivers() {
         })
         .unwrap_or(false);
     if wants_direct {
-        crate::engine::runtime::register(Arc::new(
-            crate::engine::runtime::DirectExecutableDriver,
-        ));
+        crate::engine::runtime::register(Arc::new(crate::engine::runtime::DirectExecutableDriver));
     }
 }
 

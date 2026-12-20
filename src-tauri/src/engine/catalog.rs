@@ -597,8 +597,10 @@ pub fn instance_catalog_game_id(
         }
     }
     if let Some(root) = source_root {
-        let parts: std::collections::HashSet<&str> =
-            root.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+        let parts: std::collections::HashSet<&str> = root
+            .split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .collect();
         if let Some(game_id) = lookup(&|entry| parts.contains(entry.id.as_str())) {
             return Some(game_id);
         }
@@ -1244,6 +1246,24 @@ struct SnakeHeads {
     /// 开发分支（`develop`）的 HEAD。蛇版的稳定包钉在 `main`，玩家想抢先体验的
     /// 就是这一支 —— 它每天都在动，所以只能在装的那一刻现取。
     dev: Option<SnakeHead>,
+    /// 全量素材的权威版本：代码分支 `resources.lock` 里的 `repo + commit`。
+    /// 有它就按它钉归档；读不到才退回 `resources-clean` 分支 HEAD。
+    full_lock: Option<ResourcesLockPin>,
+}
+
+/// `resources.lock` 钉死的一份素材快照。只认 GitLab 仓库 + 40 位 commit，
+/// 不认分支名：上游会删旧素材分支（`res/bionic-4chars-20261202` 已删），
+/// 但对应 commit 仍在仓库历史里，按 commit 取的归档依然可下载。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResourcesLockPin {
+    project: String,
+    commit: String,
+}
+
+impl ResourcesLockPin {
+    fn archive_url(&self) -> Option<String> {
+        gitgud_archive(&self.project, &self.commit)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1261,6 +1281,7 @@ const SNAKE_FULL_PROJECT: &str = "dominare/eratw-resources";
 const SNAKE_FULL_BRANCH: &str = "resources-clean";
 const SNAKE_LITE_REPO: &str = "Paradox-Phenomenon/eratw-sub-modding-BGI_Resource";
 const SNAKE_LITE_BRANCH: &str = "main";
+const SNAKE_LOCK_FILE: &str = "resources.lock";
 
 /// 蛇版每个条目都是「代码包 + 素材包」两个部件：代码库单独一个 zip 只有 ERB 与引擎，
 /// 素材库单独一个 zip 只有图 —— 缺一个都开不了游戏，绝不能让玩家自己拼文件夹。
@@ -1334,11 +1355,18 @@ fn snake_variant(
 /// 代码包 + BGI 素材 220 MB ≈ 319 MB。写小了玩家会以为下错了东西。
 /// 「代码 + 素材」这种构成由 `parts` 的 label 说，不在这里重复一遍。
 fn snake_entries(heads: &SnakeHeads) -> Vec<CatalogEntryDto> {
-    // 素材包同样按 commit 钉：没钉到就用分支地址，那一支这次不承诺内容固定。
+    // 素材包优先按代码分支 `resources.lock` 的 repo + commit 钉；锁读不到时才退回
+    // `resources-clean` 分支 HEAD。两者都取不到才用写死的分支归档地址碰运气。
     let full_assets = heads
-        .full
+        .full_lock
         .as_ref()
-        .and_then(|head| gitgud_archive(SNAKE_FULL_PROJECT, &head.sha))
+        .and_then(ResourcesLockPin::archive_url)
+        .or_else(|| {
+            heads
+                .full
+                .as_ref()
+                .and_then(|head| gitgud_archive(SNAKE_FULL_PROJECT, &head.sha))
+        })
         .unwrap_or_else(|| SNAKE_ASSETS_FULL.to_string());
     let lite_assets = heads
         .lite
@@ -1370,11 +1398,18 @@ fn github_archive(repo: &str, sha: &str) -> String {
     format!("https://codeload.github.com/{repo}/zip/{sha}")
 }
 
-/// 四支上游各取一次 HEAD（代码 / 全量素材 / BGI 素材 / 开发分支）。任何一支取不到
-/// 都不影响出清单：稳定包退回分支归档，开发通道缺席（界面就不给那个开关）。
+/// 三支上游 HEAD（代码 / 全量素材 / BGI 素材 / 开发分支）+ 主分支的素材锁。
+/// 任何一支取不到都不影响出清单：全量素材优先用 `resources.lock` 的 repo+commit，
+/// 锁读不到才退回 `resources-clean` 分支 HEAD；开发通道取不到 HEAD 就缺席。
 async fn snake_heads(client: reqwest::Client) -> SnakeHeads {
     let code = gitgud_head(&client, SNAKE_CODE_PROJECT, SNAKE_CODE_BRANCH).await;
-    let full = gitgud_head(&client, SNAKE_FULL_PROJECT, SNAKE_FULL_BRANCH).await;
+    let full_lock = gitgud_lock(&client, SNAKE_CODE_PROJECT, SNAKE_CODE_BRANCH).await;
+    // 锁已经钉死 commit 时不必再碰素材分支 HEAD：那一支将来被删或改名也不影响出清单。
+    let full = if full_lock.is_some() {
+        None
+    } else {
+        gitgud_head(&client, SNAKE_FULL_PROJECT, SNAKE_FULL_BRANCH).await
+    };
     let lite = github_head(&client, SNAKE_LITE_REPO, SNAKE_LITE_BRANCH).await;
     let dev = gitgud_head(&client, SNAKE_CODE_PROJECT, SNAKE_DEV_BRANCH).await;
     SnakeHeads {
@@ -1382,7 +1417,72 @@ async fn snake_heads(client: reqwest::Client) -> SnakeHeads {
         full,
         lite,
         dev,
+        full_lock,
     }
+}
+
+/// 读代码分支的 `resources.lock` 并解析成可钉的素材版本。
+async fn gitgud_lock(
+    client: &reqwest::Client,
+    project: &str,
+    branch: &str,
+) -> Option<ResourcesLockPin> {
+    let branch_ok = !branch.is_empty()
+        && branch
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'));
+    if !branch_ok {
+        return None;
+    }
+    let encoded = project.replace('/', "%2F");
+    let url = format!(
+        "{GITGUD_ROOT}/api/v4/projects/{encoded}/repository/files/{SNAKE_LOCK_FILE}/raw?ref={branch}"
+    );
+    let body = get_text(client, &url).await?;
+    parse_resources_lock(&body)
+}
+
+/// 解析 `resources.lock`（version 1）：只认 `https://gitgud.io/<project>[.git]`
+/// 的仓库地址 + 40 位 hex commit；别的形状整份不认，交给调用方退回既有兜底。
+fn parse_resources_lock(body: &str) -> Option<ResourcesLockPin> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    if value.get("version")?.as_u64()? != 1 {
+        return None;
+    }
+    let project = gitgud_project_from_repo(value.get("repo")?.as_str()?)?;
+    let commit = value.get("commit")?.as_str()?;
+    if !is_full_sha(commit) {
+        return None;
+    }
+    let pin = ResourcesLockPin {
+        project,
+        commit: commit.to_ascii_lowercase(),
+    };
+    // 归档地址拼不出来等于没钉到。
+    pin.archive_url()?;
+    Some(pin)
+}
+
+fn gitgud_project_from_repo(repo: &str) -> Option<String> {
+    let repo = repo.trim().trim_end_matches('/');
+    let rest = repo.strip_prefix("https://gitgud.io/")?;
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    if rest.contains(['?', '#', '@', '%', '\\', ' ']) {
+        return None;
+    }
+    let path_ok = !rest.is_empty()
+        && rest.contains('/')
+        && rest
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+        && !rest
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..");
+    path_ok.then(|| rest.to_string())
+}
+
+fn is_full_sha(sha: &str) -> bool {
+    sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 async fn gitgud_head(client: &reqwest::Client, project: &str, branch: &str) -> Option<SnakeHead> {
@@ -1427,7 +1527,7 @@ fn atom_head(body: &str) -> Option<SnakeHead> {
 
 /// 只要 40 位 sha + 可解析日期；别的形状一律当没取到 —— 半个 sha 拼出来的地址是 404。
 fn head_from(sha: &str, stamp: &str) -> Option<SnakeHead> {
-    let sha_ok = sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit());
+    let sha_ok = is_full_sha(sha);
     // 外部 API 文本按字符截取；坏日期里的多字节字符若按字节切片会 panic。
     let day: String = stamp.trim().chars().take(10).collect();
     let day_ok = day.chars().count() == 10 && day.bytes().all(|b| b.is_ascii());
@@ -1535,6 +1635,19 @@ pub async fn resolve_channel(
     })?;
     let client = client()?;
     let fresh = head_of(&client, &dev.provider, &dev.repo, &dev.branch).await;
+    // 开发版的素材也跟代码走同一份 `resources.lock`：作者按哪份素材测的，玩家就装哪份。
+    // 只取此刻的锁来配此刻的 HEAD；任一边取不到就整体沿用清单里已钉好的版本，不混搭。
+    let mut assets_url = None;
+    if dev.provider == "gitlab" {
+        if fresh.is_some() {
+            match gitgud_lock(&client, &dev.repo, &dev.branch).await {
+                Some(pin) => assets_url = pin.archive_url(),
+                None => crate::blog!("[launcher] 开发版 resources.lock 读取失败，素材沿用清单版本"),
+            }
+        } else {
+            crate::blog!("[launcher] 开发分支 HEAD 读取失败，代码与素材沿用清单版本");
+        }
+    }
     let head = fresh.or_else(|| {
         dev.head_sha.clone().map(|sha| SnakeHead {
             sha,
@@ -1548,17 +1661,20 @@ pub async fn resolve_channel(
                 .with_retryable(true),
         );
     };
-    pin_dev(entry, &dev, head)
+    pin_dev(entry, &dev, head, assets_url)
 }
 
-/// 把开发分支的 HEAD 钉进条目（纯函数，不联网）。
+/// 把开发分支的 HEAD 与素材锁钉进条目（纯函数，不联网）。
 ///
-/// 只换**代码包**：素材库跟游戏代码不是一个节奏（839 MB 的立绘不会因为一个修 bug 的
-/// commit 变一次），每次都为它重取 HEAD 等于让玩家多下一遍。
+/// 代码包钉到开发分支 HEAD；全量素材包（`into == "resources"`）钉到开发分支
+/// `resources.lock` 的 repo + commit —— 分仓不等于各装各的，素材必须对得上作者测的那一份。
+/// 轻量 BGI 素材不在 `resources.lock` 里，保持原地址；锁取不到时 `assets_url` 为 `None`，
+/// 沿用清单里已经钉好的素材版本。
 fn pin_dev(
     entry: &CatalogEntryDto,
     dev: &DevChannelDto,
     head: SnakeHead,
+    assets_url: Option<String>,
 ) -> LauncherResult<CatalogEntryDto> {
     let code_url = match dev.provider.as_str() {
         "gitlab" => gitgud_archive(&dev.repo, &head.sha),
@@ -1576,6 +1692,16 @@ fn pin_dev(
         None => {
             resolved.download_url = Some(code_url.clone());
             resolved.sha1 = None;
+        }
+    }
+    if let Some(assets_url) = assets_url {
+        if let Some(part) = resolved
+            .parts
+            .iter_mut()
+            .find(|part| part.into.as_deref() == Some("resources"))
+        {
+            part.url = assets_url;
+            part.sha1 = None;
         }
     }
     resolved.dev = Some(DevChannelDto {
@@ -2062,7 +2188,11 @@ pub async fn scrape_upstream() -> LauncherResult<CatalogPageDto> {
             unique.push(entry);
         }
     }
-    let snake = snake_entries(&heads.await.unwrap_or_default());
+    let heads = heads.await.unwrap_or_default();
+    if heads.full_lock.is_none() {
+        warnings.push("画蛇添足全量素材锁读取失败，已退回 resources-clean 分支".to_string());
+    }
+    let snake = snake_entries(&heads);
     assign_game_ids(&mut unique);
     unique.splice(0..0, snake);
     apply_lang(&mut unique);
@@ -2802,12 +2932,14 @@ fn assign_game_ids(entries: &mut [CatalogEntryDto]) {
         if entry.game_id.is_some() {
             continue;
         }
-        entry.game_id = Some(if is_eratw_entry(entry) {
-            "eratw"
-        } else {
-            "emuera"
-        }
-        .to_string());
+        entry.game_id = Some(
+            if is_eratw_entry(entry) {
+                "eratw"
+            } else {
+                "emuera"
+            }
+            .to_string(),
+        );
     }
 }
 
@@ -2958,6 +3090,7 @@ mod tests {
             full: None,
             lite: None,
             dev: None,
+            full_lock: None,
         };
         let entries = snake_entries(&heads);
         let full = entries.iter().find(|e| e.id == "eratw-snake-full").unwrap();
@@ -3222,10 +3355,84 @@ mod tests {
         assert!(page.entries[0].parts.is_empty());
     }
 
-    // 风险：开发版把**素材包**也钉到了代码 commit 上（于是每次都要重下 839 MB），
-    // 或者钉错了部件（代码还是稳定树），玩家以为自己在测新版本。
+    // 风险：全量素材不跟代码分支的 `resources.lock` 走，玩家装到作者没测过的素材组合；
+    // 或已经拿到锁时还去碰资源分支 HEAD（分支一删清单就挂），或把 BGI 轻量素材也覆盖掉。
     #[test]
-    fn dev_channel_pins_only_the_code_part() {
+    fn snake_full_assets_follow_resources_lock() {
+        let lock_sha = "d".repeat(40);
+        let entries = snake_entries(&SnakeHeads {
+            code: None,
+            full: Some(SnakeHead {
+                sha: "f".repeat(40),
+                day: "2026-12-18".to_string(),
+            }),
+            lite: None,
+            dev: None,
+            full_lock: Some(ResourcesLockPin {
+                project: "dominare/eratw-resources".to_string(),
+                commit: lock_sha.clone(),
+            }),
+        });
+        let full = entries.iter().find(|e| e.id == "eratw-snake-full").unwrap();
+        assert_eq!(
+            full.parts[1].url,
+            format!(
+                "https://gitgud.io/dominare/eratw-resources/-/archive/{lock_sha}/eratw-resources-{lock_sha}.zip"
+            ),
+            "有 resources.lock 时必须钉到锁里的 repo + commit，而不是分支 HEAD"
+        );
+        let lite = entries.iter().find(|e| e.id == "eratw-snake-lite").unwrap();
+        assert_eq!(
+            lite.parts[1].url, SNAKE_ASSETS_LITE,
+            "轻量 BGI 素材不在 resources.lock 里，不能被全量锁覆盖"
+        );
+    }
+
+    // 风险：锁解析太松（接受任意域名/短 sha）会把玩家导向非预期归档；
+    // 太严（不认 .git 后缀或多余字段）又会在上游小改格式后静默退回旧分支。
+    #[test]
+    fn resources_lock_parses_repo_and_commit_and_rejects_bad_shapes() {
+        let sha = "a5e29b504c8422a2b0e3724dfd6bb70db1c07089";
+        let body = format!(
+            r#"{{"version":1,"repo":"https://gitgud.io/dominare/eratw-resources.git","branch":"res/x","commit":"{sha}","files":4499}}"#
+        );
+        let pin = parse_resources_lock(&body).expect("合法锁必须能解析");
+        assert_eq!(pin.project, "dominare/eratw-resources");
+        assert_eq!(pin.commit, sha);
+        assert_eq!(
+            pin.archive_url().unwrap(),
+            format!(
+                "https://gitgud.io/dominare/eratw-resources/-/archive/{sha}/eratw-resources-{sha}.zip"
+            )
+        );
+        assert!(
+            parse_resources_lock(&format!(
+                r#"{{"version":1,"repo":"https://gitgud.io/dominare/eratw-resources","commit":"{sha}"}}"#
+            ))
+            .is_some(),
+            "仓库地址不带 .git 也要认"
+        );
+        for bad in [
+            format!(
+                r#"{{"version":2,"repo":"https://gitgud.io/dominare/eratw-resources.git","commit":"{sha}"}}"#
+            ),
+            format!(
+                r#"{{"version":1,"repo":"https://evil.example/dominare/eratw-resources.git","commit":"{sha}"}}"#
+            ),
+            format!(
+                r#"{{"version":1,"repo":"https://gitgud.io/dominare/eratw-resources.git?x=1","commit":"{sha}"}}"#
+            ),
+            r#"{"version":1,"repo":"https://gitgud.io/dominare/eratw-resources.git","commit":"abc"}"#
+                .to_string(),
+        ] {
+            assert!(parse_resources_lock(&bad).is_none(), "坏锁不能放行：{bad}");
+        }
+    }
+
+    // 风险：开发版把代码钉到 develop、素材却还留在稳定版的快照上（作者没测过的组合）；
+    // 或锁读不到时素材地址被清空/换错；或轻量变体的 BGI 素材被全量锁覆盖。
+    #[test]
+    fn dev_channel_pins_code_and_full_assets_from_lock() {
         let entry = snake_entries(&SnakeHeads {
             code: Some(SnakeHead {
                 sha: "b".repeat(40),
@@ -3237,6 +3444,7 @@ mod tests {
                 sha: "a".repeat(40),
                 day: "2026-12-14".to_string(),
             }),
+            full_lock: None,
         });
         let full = entry.iter().find(|e| e.id == "eratw-snake-full").unwrap();
         assert_eq!(
@@ -3249,25 +3457,35 @@ mod tests {
         );
 
         let dev = full.dev.clone().unwrap();
-        let pinned = pin_dev(
-            full,
-            &dev,
-            SnakeHead {
-                sha: "c".repeat(40),
-                day: "2026-12-15".to_string(),
-            },
-        )
-        .unwrap();
+        let dev_head = SnakeHead {
+            sha: "c".repeat(40),
+            day: "2026-12-15".to_string(),
+        };
+        let lock_sha = "e".repeat(40);
+        let lock_asset_url = format!(
+            "https://gitgud.io/dominare/eratw-resources/-/archive/{lock_sha}/eratw-resources-{lock_sha}.zip"
+        );
+        let pinned = pin_dev(full, &dev, dev_head.clone(), Some(lock_asset_url.clone())).unwrap();
         assert!(
             pinned.parts[0].url.contains(&"c".repeat(40)),
             "代码包必须钉到开发分支 HEAD"
         );
         assert_eq!(
-            pinned.parts[1].url, full.parts[1].url,
-            "素材包跟代码节奏不同，不许被一起重钉"
+            pinned.parts[1].url, lock_asset_url,
+            "全量素材包必须跟开发分支 resources.lock 的 repo + commit 走"
         );
         assert_eq!(pinned.updated_at.as_deref(), Some("2026-12-15"));
         assert!(sha_in_url(&pinned.parts[0].url).is_some());
+
+        // 锁取不到：沿用清单里已钉好的素材版本，不能清空或乱换。
+        let no_lock = pin_dev(full, &dev, dev_head.clone(), None).unwrap();
+        assert_eq!(no_lock.parts[1].url, full.parts[1].url);
+
+        // 轻量变体的 BGI 素材不归 resources.lock 管，不能被全量锁覆盖。
+        let lite = entry.iter().find(|e| e.id == "eratw-snake-lite").unwrap();
+        let pinned_lite =
+            pin_dev(lite, &dev, dev_head.clone(), Some(lock_asset_url.clone())).unwrap();
+        assert_eq!(pinned_lite.parts[1].url, lite.parts[1].url);
 
         // 单包条目（没有 parts）走 downloadUrl 那一路，也不能漏。
         let single = CatalogEntryDto {
@@ -3286,12 +3504,13 @@ mod tests {
                 head_day: None,
             },
             SnakeHead {
-                sha: "d".repeat(40),
+                sha: "0".repeat(40),
                 day: "2026-12-15".to_string(),
             },
+            None,
         )
         .unwrap();
-        assert!(single.download_url.unwrap().contains(&"d".repeat(40)));
+        assert!(single.download_url.unwrap().contains(&"0".repeat(40)));
         assert!(single.sha1.is_none(), "换了包地址，旧 sha1 必须一起作废");
     }
 
@@ -3452,6 +3671,30 @@ mod tests {
         assert!(
             dev.head_sha.as_deref().is_some_and(|sha| sha.len() == 40),
             "开发分支 HEAD 没取到，界面上的「开发版」会变成一个假开关"
+        );
+        assert!(
+            sha_in_url(&snake.parts[1].url).is_some()
+                && !snake.parts[1].url.contains("/archive/resources-clean/"),
+            "稳定版全量素材必须钉到 main 的 resources.lock commit：{}",
+            snake.parts[1].url
+        );
+        let dev_entry = tauri::async_runtime::block_on(resolve_channel(snake, CHANNEL_DEV))
+            .expect("解析开发通道");
+        assert!(
+            dev_entry.parts[0]
+                .url
+                .contains(dev.head_sha.as_deref().expect("开发分支 HEAD 已断言存在")),
+            "开发版代码包应钉到 develop HEAD"
+        );
+        assert!(
+            sha_in_url(&dev_entry.parts[1].url).is_some()
+                && !dev_entry.parts[1].url.contains("/archive/resources-clean/"),
+            "开发版全量素材应钉到 develop 的 resources.lock commit：{}",
+            dev_entry.parts[1].url
+        );
+        eprintln!(
+            "蛇版素材：稳定 {} / 开发 {}",
+            snake.parts[1].url, dev_entry.parts[1].url
         );
         assert!(first
             .entries
@@ -3976,7 +4219,8 @@ mod tests {
             Some("emuera")
         );
         assert_eq!(
-            instance_catalog_game_id(&layout, "eratw-snake-full", None, "eraTW 画蛇添足").as_deref(),
+            instance_catalog_game_id(&layout, "eratw-snake-full", None, "eraTW 画蛇添足")
+                .as_deref(),
             Some("eratw")
         );
         assert_eq!(
@@ -3999,7 +4243,10 @@ mod tests {
 
         let seed = bundled_catalog().expect("内置种子必须可解析");
         assert_eq!(seed.revision, CATALOG_REVISION);
-        let rec = seed.recommendations.first().expect("内置种子必须带特别推荐");
+        let rec = seed
+            .recommendations
+            .first()
+            .expect("内置种子必须带特别推荐");
         assert_eq!(rec.entry_id, "eratw-snake-full");
         assert!(!rec.note.trim().is_empty());
         assert!(seed.entries.iter().any(|entry| entry.id == rec.entry_id));
@@ -4020,7 +4267,11 @@ mod tests {
             "cachedAt": crate::engine::unix_ms(),
             "page": page,
         });
-        std::fs::write(cache_path(&layout), serde_json::to_vec(&old_schema).unwrap()).unwrap();
+        std::fs::write(
+            cache_path(&layout),
+            serde_json::to_vec(&old_schema).unwrap(),
+        )
+        .unwrap();
         assert!(read_cache_entry(&layout).is_none());
 
         // 版本对但 page 缺契约字段：同样丢弃，不按空推荐吞掉。

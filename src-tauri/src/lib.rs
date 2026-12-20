@@ -172,7 +172,7 @@ pub fn run() {
             host::commands::launcher_koujou_feedback_edit_review,
             host::commands::launcher_koujou_feedback_delete_review,
             host::commands::launcher_koujou_feedback_report_review,
-                        host::commands::launcher_task_list,
+            host::commands::launcher_task_list,
             host::commands::launcher_task_cancel,
             host::commands::launcher_task_clear_finished,
             host::commands::launcher_task_dismiss,

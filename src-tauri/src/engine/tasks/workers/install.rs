@@ -683,7 +683,11 @@ fn run_install(
                 clear_archive(&part.archive);
                 return Err(err);
             }
-            let inner = install::resolve_extracted_root(&unpacked, Some(&entry.name))?;
+            let inner = if part.into.is_some() {
+                install::resolve_payload_root(&unpacked)?
+            } else {
+                install::resolve_extracted_root(&unpacked, Some(&entry.name))?
+            };
             if cancel.load(Ordering::SeqCst) {
                 return Err(cancelled());
             }
