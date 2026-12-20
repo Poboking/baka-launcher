@@ -80,30 +80,10 @@ jobs:
           BAKA_MIN_VERSION: ${{ vars.BAKA_MIN_VERSION }}
           BAKA_BLOCKED_VERSIONS: ${{ vars.BAKA_BLOCKED_VERSIONS }}
         run: |
-          # --target 会让产物落在 target/<triple>/release 下，先按常见根目录找，再全 target 兜底。
-          $manifest = $null
-          foreach ($root in @(
-            'src-tauri/target/x86_64-pc-windows-msvc/release/bundle',
-            'src-tauri/target/release/bundle',
-            'src-tauri/target/x86_64-pc-windows-msvc/release',
-            'src-tauri/target/release'
-          )) {
-            if (Test-Path $root) {
-              $manifest = Get-ChildItem -Path $root -Recurse -Filter 'latest.json' -File -ErrorAction SilentlyContinue | Select-Object -First 1
-              if ($manifest) { break }
-            }
-          }
-          if (-not $manifest) {
-            $manifest = Get-ChildItem -Path 'src-tauri/target' -Recurse -Filter 'latest.json' -File -ErrorAction SilentlyContinue | Select-Object -First 1
-          }
-          if (-not $manifest) {
-            Write-Error '未找到 tauri-action 生成的 latest.json（src-tauri/target 下）'
-            exit 1
-          }
-          Copy-Item -LiteralPath $manifest.FullName -Destination 'latest.json' -Force
-          node scripts/publish-manifest.mjs
-          # releaseDraft: true 时 Release 是草稿，但 tag 形态仍是 github.ref_name（vX.Y.Z）；
-          # gh 按 tag 定位草稿并以 --clobber 覆盖同名资产，--repo 显式指定避免依赖工作目录推断。
+          # tauri-action 已把它生成的 latest.json 直接传到草稿 Release；先读回资产再注入策略，
+          # 不依赖 runner 上残留的 target 路径。
+          gh release download $env:GITHUB_REF_NAME --pattern latest.json --dir . --repo $env:GITHUB_REPOSITORY --clobber
+          node scripts/publish-manifest.mjs latest.json
           gh release upload $env:GITHUB_REF_NAME latest.json --clobber --repo $env:GITHUB_REPOSITORY
 
       # 前端资源热更包：pnpm build 后用 pack-assets 产出 raw ed25519 签名的 flat zip 并上传 Release。
