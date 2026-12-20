@@ -1,5 +1,6 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
+import { dialogJelly } from '../effects/dialogJelly';
 
 type Variant = 'card' | 'ask';
 
@@ -66,6 +67,7 @@ export default function Modal({
   className,
   label,
   onClose,
+  jelly = false,
 }: {
   children: ReactNode;
   variant?: Variant;
@@ -75,6 +77,8 @@ export default function Modal({
   label?: string;
   /** 给了才可关（Esc / 点背板）；不给就是必须走完的流程。 */
   onClose?: () => void;
+  /** 卡片弹窗的果冻入场；只驱动 transform/opacity，减动效或设置关闭时自动跳过。 */
+  jelly?: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
   // 渲染那一刻的焦点。到 effect 里再读就晚了：框内的 `autoFocus` 已经在提交阶段生效。
@@ -85,6 +89,12 @@ export default function Modal({
   // 输入框的 `onFocus` 全选把刚敲的字重新选中。所以只认第一次拿到的那个函数。
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
+
+  // 入场弹簧必须在浏览器绘制前落好第一帧，否则会先闪一下满尺寸再压扁。
+  useLayoutEffect(() => {
+    if (!jelly) return;
+    return dialogJelly(boxRef.current);
+  }, [jelly]);
 
   useEffect(() => {
     const tokenValue = token.current;

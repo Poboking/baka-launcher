@@ -21,19 +21,10 @@ import { changelog as changelogApi } from '../../api/client';
 import type { Changelog, ChangelogItem } from '../../api/types';
 import Modal from '../../components/Modal';
 import { copy, errorHeadline, f } from '../../copy';
+import { openExternal } from '../../lib/openExternal';
 
 /** 分组顺序：新内容在前，修复次之，其余垫底。空组不渲染。 */
 const KIND_ORDER: ChangelogItem['kind'][] = ['feature', 'fix', 'polish', 'other'];
-
-/** 浏览器打开。插件不可用（浏览器回路、或能力被拒）时退到 window.open，不让按钮变死键。 */
-async function openExternal(url: string) {
-  try {
-    const { openUrl } = await import('@tauri-apps/plugin-opener');
-    await openUrl(url);
-  } catch {
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
-}
 
 /**
  * 「3 天前」比「12-12」好读：这一页要回答的是"有多新"，不是"哪一天"。

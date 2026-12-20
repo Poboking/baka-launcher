@@ -989,6 +989,70 @@ body {
   background: var(--color-warning-soft);
 }
 
+/* 手动安装就绪说明：任务中心、资源卡片、详情共用一套状态/原因/位置/下一步。 */
+.manual-notice {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: var(--stroke) solid var(--color-border);
+  border-left: 3px solid var(--color-warning);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+}
+
+.manual-notice.is-ready {
+  border-left-color: var(--color-success);
+}
+
+.manual-notice p {
+  margin: 0;
+}
+
+.manual-notice-reason {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.manual-notice-dir {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+}
+
+.manual-notice-label {
+  flex: none;
+  color: var(--color-text-tertiary);
+}
+
+.manual-notice-dir code {
+  min-width: 0;
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  user-select: all;
+}
+
+.manual-notice-steps {
+  color: var(--color-text-primary);
+}
+
+.manual-notice.is-compact {
+  display: block;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-tertiary);
+}
+
 /* ------------------------------- 实例详情 ------------------------------- */
 
 /* 英雄区：谁、在不在跑、能不能开。不做卡片背景——它下面是卡片，再套一层就糊了。 */
@@ -2265,6 +2329,37 @@ body {
   display: grid;
   place-items: center;
   background: var(--color-scrim);
+}
+
+/* 果冻弹窗：遮罩放在伪元素上单独淡入，避免动到弹窗自身的 opacity/layout。 */
+.overlay.is-jelly-anim {
+  background: transparent;
+  isolation: isolate;
+}
+
+.overlay.is-jelly-anim::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  background: var(--color-scrim);
+  pointer-events: none;
+  animation: baka-jelly-scrim 180ms var(--ease-out) both;
+}
+
+.overlay.is-jelly-anim > .dialog {
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes baka-jelly-scrim {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
 }
 
 .dialog {
@@ -3849,6 +3944,67 @@ body {
 /* 设置页：两块纸，段落之间留白由 `.view` 的 gap 管。 */
 .settings {
   gap: var(--space-9);
+}
+
+.locale-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.locale-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-3) var(--space-4);
+  border: var(--stroke) solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface-sunken);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out),
+    color var(--dur-fast) var(--ease-out);
+}
+
+.locale-option:hover:not(:disabled) {
+  border-color: var(--color-border-strong);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+}
+
+.locale-option.is-active {
+  border-color: var(--color-ink);
+  background: var(--color-surface-raised);
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+.locale-option:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.locale-option:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.locale-option-check {
+  flex: none;
+  color: var(--color-accent);
+}
+
+@media (max-width: 640px) {
+  .locale-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 /* 七套配色是一整组，别让它按 auto-fill 排成 5+2 —— 第二行孤零零两张会看成排错了。

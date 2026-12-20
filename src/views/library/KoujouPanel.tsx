@@ -21,19 +21,16 @@ import type {
   TaskDto,
 } from '../../api/types';
 import Modal from '../../components/Modal';
+import ManualInstallNotice from '../../components/ManualInstallNotice';
 import { copy as appCopy, errorDetail, errorHeadline, f, taskLine } from '../../copy';
 import { libraryCopy } from '../../copy/library';
+import { koujouManualState } from '../../lib/koujouManual';
 import { IconChevron } from '../../components/icons';
 import { formatBytes } from '../../lib/format';
 import { isHelperError, openHelperGate } from '../../lib/helperGate';
+import { openExternal } from '../../lib/openExternal';
 import { refreshTasks, reportFrom, useTasks } from '../../store/launcher';
-import {
-  copyText,
-  formatTime,
-  linkSupport,
-  openExternal,
-  providerClass,
-} from './resourceHelpers';
+import { copyText, formatTime, linkSupport, providerClass } from './resourceHelpers';
 
 const BATCH_SIZE = 8;
 const MAX_FEEDBACK_TAGS = 32;
@@ -1406,10 +1403,7 @@ export function KoujouTaskStatus({
 }) {
   const copy = libraryCopy.koujou;
   const active = task.state === 'queued' || task.state === 'running';
-  const manualRequired =
-    task.state === 'failed' && task.error?.code === 'LAUNCHER_PATCH_MANUAL_REQUIRED';
-  const manualSucceeded =
-    task.state === 'succeeded' && (task.koujouIntent?.manual === true || (task.result as { manual?: boolean } | null)?.manual === true);
+  const manual = koujouManualState(task);
   const percent =
     task.progress && task.progress.total > 0
       ? Math.min(100, Math.floor((task.progress.done / task.progress.total) * 100))
@@ -1428,20 +1422,18 @@ export function KoujouTaskStatus({
           ? taskLine(task)
           : copy.installing
         : task.state === 'failed'
-          ? manualRequired
+          ? manual.required
             ? copy.taskManualRequired
             : copy.taskFailed
           : task.state === 'cancelled'
             ? copy.taskCancelled
-            : manualSucceeded
+            : manual.succeeded
               ? copy.taskManualSucceeded
               : copy.taskSucceeded;
-  const showOpenManual =
-    (manualRequired && Boolean(onOpenManual)) ||
-    (manualSucceeded && Boolean(onOpenManual));
+  const showOpenManual = manual.ready && Boolean(onOpenManual);
   return (
     <div
-      className={`lib-koujou-task is-${task.state}${compact ? ' is-compact' : ''}`}
+      className={`lib-koujou-task is-${task.state}${manual.required ? ' is-manual' : ''}${compact ? ' is-compact' : ''}`}
       data-testid="koujou-task-status"
     >
       <div className="lib-koujou-task-head">
@@ -1463,12 +1455,13 @@ export function KoujouTaskStatus({
             type="button"
             className="button compact primary"
             data-testid="koujou-task-open-manual"
+            aria-label={copy.openManualDir}
             onClick={onOpenManual}
           >
             {compact ? copy.openManualDirShort : copy.openManualDir}
           </button>
         )}
-        {(task.state === 'failed' && !manualRequired || task.state === 'cancelled') && (
+        {((task.state === 'failed' && !manual.required) || task.state === 'cancelled') && (
           <button
             type="button"
             className="button compact primary"
@@ -1490,17 +1483,27 @@ export function KoujouTaskStatus({
           </div>
         </>
       )}
-      {task.state === 'failed' && task.error && (
-        <div className="lib-koujou-error">
-          <p className="row-error">{errorHeadline(task.error)}</p>
-          {!compact && (
+      {manual.ready && <ManualInstallNotice state={manual} compact={compact} />}
+      {manual.required
+        ? task.error &&
+          !compact && (
             <details className="detail">
               <summary>{appCopy.misc.details}</summary>
               <pre>{errorDetail(task.error)}</pre>
             </details>
+          )
+        : task.state === 'failed' &&
+          task.error && (
+            <div className="lib-koujou-error">
+              <p className="row-error">{errorHeadline(task.error)}</p>
+              {!compact && (
+                <details className="detail">
+                  <summary>{appCopy.misc.details}</summary>
+                  <pre>{errorDetail(task.error)}</pre>
+                </details>
+              )}
+            </div>
           )}
-        </div>
-      )}
     </div>
   );
 }
@@ -1570,6 +1573,8 @@ function ResourceDetail({
     setSelected([]);
   }, [item.id, linksKey]);
   const activeTask = task !== null && (task.state === 'queued' || task.state === 'running');
+  const manual = koujouManualState(task);
+  const manualRunning = activeTask && task?.koujouIntent?.manual === true;
   const selectedSorted = useMemo(() => [...selected].sort((a, b) => a - b), [selected]);
   const toggleSelect = (index: number) => {
     setSelected((prev) => {
@@ -1609,7 +1614,7 @@ function ResourceDetail({
     Boolean(item.version || gameType || item.gameVersion || item.updatedAt || item.unpackPassword) ||
     characters.length > 0;
   return (
-    <Modal className="lib-detail-dialog" label={item.name} onClose={onClose}>
+    <Modal className="lib-detail-dialog" label={item.name} onClose={onClose} jelly>
       <div className="install-head">
         <h2>{item.name}</h2>
         <button className="button ghost tiny" type="button" onClick={onClose}>
@@ -1842,10 +1847,15 @@ function ResourceDetail({
             : copy.selectHint}
         </p>
       )}
+      {item.links.length > 0 && !manual.ready && (
+        <p className="lib-detail-install-hint lib-detail-manual-note">
+          {copy.manualInstallNote}
+        </p>
+      )}
       <div className="lib-detail-actions">
         {item.links.length > 0 && (
           <button
-            className="button primary"
+            className={`button${manual.ready ? '' : ' primary'}`}
             type="button"
             data-testid="koujou-install-selected"
             disabled={activeTask || selectedSorted.length === 0}
@@ -1854,18 +1864,28 @@ function ResourceDetail({
             {f(copy.installSelected, { count: selectedSorted.length })}
           </button>
         )}
-        {item.category === 'patch' && item.links.length > 0 && (
-          <button
-            className="button"
-            type="button"
-            data-testid="koujou-manual-install"
-            data-tip={copy.manualInstallTip}
-            disabled={activeTask || manualIndices.length === 0}
-            onClick={() => onManualInstall(manualIndices)}
-          >
-            {copy.manualInstall}
-          </button>
-        )}
+        {item.links.length > 0 &&
+          (manual.ready ? (
+            <button
+              className="button primary"
+              type="button"
+              data-testid="koujou-manual-open"
+              onClick={onOpenManual}
+            >
+              {copy.openManualDir}
+            </button>
+          ) : (
+            <button
+              className="button"
+              type="button"
+              data-testid="koujou-manual-install"
+              data-tip={copy.manualInstallTip}
+              disabled={activeTask || manualIndices.length === 0}
+              onClick={() => onManualInstall(manualIndices)}
+            >
+              {manualRunning ? copy.manualPreparing : copy.manualInstall}
+            </button>
+          ))}
         <button
           className="button"
           type="button"

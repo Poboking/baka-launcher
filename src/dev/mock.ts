@@ -352,8 +352,8 @@ const mockHelpers: Record<
   // koujou-helper-fail：助手起初就绪，任务运行中突然失效，用来验失败后的自动门控与续跑。
   yunx:
     scene === 'koujou-helper-fail'
-      ? { id: 'yunx', state: 'done', available: true, version: '1.3.4', requiredVersion: '1.3.4', done: 0, total: 0, error: null }
-      : { id: 'yunx', state: 'idle', available: false, version: null, requiredVersion: '1.3.4', done: 0, total: 220_979_058, error: null },
+      ? { id: 'yunx', state: 'done', available: true, version: '1.3.4', requiredVersion: '1.3.5', done: 0, total: 0, error: null }
+      : { id: 'yunx', state: 'idle', available: false, version: null, requiredVersion: '1.3.5', done: 0, total: 220_979_058, error: null },
 };
 
 function helperDownloadDtos() {
@@ -644,7 +644,7 @@ function emitTask(task: MockTask) {
 }
 
 /** 口上安装任务状态机：queued → running（下载/校验/安装阶段）→ succeeded；koujou-fail 场景首次失败。 */
-function startKoujouInstall(resourceId: string, indices: number[]): MockTask {
+function startKoujouInstall(resourceId: string, indices: number[], manual = false): MockTask {
   const resource = koujouResources.find((item) => item.id === resourceId);
   if (!resource) throw { code: 'LAUNCHER_NOT_FOUND', message: 'mock: 口上资源不存在' };
   // 与宿主一致：同一资源已有在途口上安装任务时合并返回，不重复开任务。
@@ -666,7 +666,12 @@ function startKoujouInstall(resourceId: string, indices: number[]): MockTask {
     endedAt: null,
     error: null,
     cancellable: true,
-    koujouIntent: { resourceId: resource.id, linkIndices: indices, label: resource.name },
+    koujouIntent: {
+      resourceId: resource.id,
+      linkIndices: indices,
+      label: resource.name,
+      ...(manual ? { manual: true } : {}),
+    },
   };
   dynamicTasks.unshift(task);
   emitTask(task);
@@ -700,7 +705,7 @@ function startKoujouInstall(resourceId: string, indices: number[]): MockTask {
         state: 'idle',
         available: false,
         version: null,
-        requiredVersion: '1.3.4',
+        requiredVersion: '1.3.5',
         done: 0,
         total: 230_000_000,
         error: null,
@@ -717,6 +722,14 @@ function startKoujouInstall(resourceId: string, indices: number[]): MockTask {
     task.state = 'succeeded';
     task.endedAt = ISO;
     task.cancellable = false;
+    if (manual) {
+      task.result = {
+        instanceId: task.instanceId,
+        resourceId: resource.id,
+        manual: true,
+        manualDir: `D:\\BakaLauncher\\instances\\${task.instanceId}\\manual\\${resource.id}`,
+      };
+    }
     task.progress = { done: total, total, unit: 'bytes', message: 'koujouDone', messageKey: 'koujouDone' };
     emitTask(task);
   }, 1850);
@@ -781,7 +794,11 @@ function retryDynamicTask(taskId: string): MockTask | null {
   const task = dynamicTasks.find((item) => item.id === taskId);
   if (!task) return null;
   if (task.koujouIntent) {
-    return startKoujouInstall(task.koujouIntent.resourceId, task.koujouIntent.linkIndices ?? []);
+    return startKoujouInstall(
+      task.koujouIntent.resourceId,
+      task.koujouIntent.linkIndices ?? [],
+      task.koujouIntent.manual === true,
+    );
   }
   if (task.intent?.entryId) {
     return startCatalogInstall(task.intent.entryId);
@@ -1201,6 +1218,15 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
       : [];
     return startKoujouInstall(resourceId, linkIndices);
   },
+  launcher_koujou_manual: (args) => {
+    const resourceId = String(args.resourceId ?? '');
+    const linkIndices = Array.isArray(args.linkIndices)
+      ? [...new Set(args.linkIndices.map((value) => Number(value)).filter((value) => Number.isInteger(value)))]
+          .slice(0, 8)
+      : [];
+    return startKoujouInstall(resourceId, linkIndices, true);
+  },
+  launcher_koujou_open_manual: () => null,
   /** 设置页的「本地运行时」面板：一份可用、一份缺依赖，顺带把告警行撑出来。 */
   launcher_runtime_list: () => [
     {

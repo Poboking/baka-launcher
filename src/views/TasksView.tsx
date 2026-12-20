@@ -4,9 +4,11 @@
  * 数据来自任务 store（事件驱动，10 Hz 合并）；取消走 `launcher_task_cancel`。
  */
 import { useEffect, useRef, useState } from 'react';
-import { sources as sourceApi, tasks as taskApi } from '../api/client';
+import { sources as sourceApi, tasks as taskApi, koujou as koujouApi } from '../api/client';
 import { useAsk } from '../components/Ask';
+import ManualInstallNotice from '../components/ManualInstallNotice';
 import { copy, errorDetail, errorHeadline, f, kindText, taskLine, taskStateText } from '../copy';
+import { libraryCopy } from '../copy/library';
 import { useProgressChase } from '../effects/chase';
 import { useNow } from '../lib/clock';
 import { formatDate, formatElapsed } from '../lib/format';
@@ -16,6 +18,7 @@ import {
   useHelperDownloads,
 } from '../lib/helperDownload';
 import { isHelperError, openHelperGate } from '../lib/helperGate';
+import { koujouManualState } from '../lib/koujouManual';
 import { refreshTasks, reportFrom, useLibrary, useTasks } from '../store/launcher';
 import type { HelperDownload, TaskDto } from '../api/types';
 
@@ -222,6 +225,22 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
     }
   };
 
+  const openManual = async (task: TaskDto) => {
+    if (!task.instanceId || !task.koujouIntent) return;
+    setBusy(task.id);
+    try {
+      await koujouApi.openManual(task.instanceId, task.koujouIntent.resourceId);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** 手动安装任务成功、或自动安装回退到手动目录时，任务行必须能直达目录。 */
+  const needsManualOpen = (task: TaskDto) =>
+    Boolean(task.instanceId && task.koujouIntent) && koujouManualState(task).ready;
+
   /** 单行关闭：摘掉一条终态任务；运行中的任务后端会拒绝，错误进根 notice。 */
   const dismiss = async (taskId: string) => {
     setBusy(taskId);
@@ -341,6 +360,7 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
                 ? Math.min(100, Math.floor((task.progress.done / task.progress.total) * 100))
                 : null;
             const running = task.state === 'queued' || task.state === 'running';
+            const manual = koujouManualState(task);
             return (
               <li key={task.id} className={`row-item task-${task.state}`}>
                 <div className="row-main">
@@ -355,18 +375,27 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
                     {task.koujouIntent?.label && (
                       <span className="muted">{task.koujouIntent.label}</span>
                     )}
-                    <span className={`pill state-${task.state}`}>{taskStateText(task.state)}</span>
+                    {manual.ready ? (
+                      <span className={`pill ${manual.required ? 'state-warning' : 'state-succeeded'}`}>
+                        {manual.required
+                          ? libraryCopy.koujou.taskManualRequired
+                          : libraryCopy.koujou.taskManualSucceeded}
+                      </span>
+                    ) : (
+                      <span className={`pill state-${task.state}`}>{taskStateText(task.state)}</span>
+                    )}
                   </div>
                   <div className="row-sub">
-                    <span>{taskLine(task)}</span>
+                    {!manual.ready && <span>{taskLine(task)}</span>}
                     <Duration task={task} />
                     {percent !== null && <span className="mono">{percent}%</span>}
                     <span>{formatDate(task.createdAt)}</span>
                   </div>
                   {percent !== null && running && <TaskBar percent={percent} />}
-                  {task.state === 'failed' && task.error && (
+                  {task.state === 'failed' && task.error && !manual.required && (
                     <p className="row-error">{errorHeadline(task.error)}</p>
                   )}
+                  {manual.ready && <ManualInstallNotice state={manual} />}
                   {task.state === 'failed' &&
                     (() => {
                       const partial = partialInstall(task);
@@ -399,10 +428,22 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
                       {busy === task.id ? copy.tasks.cancelling : copy.tasks.cancel}
                     </button>
                   )}
+                  {!running && needsManualOpen(task) && (
+                    <button
+                      className="button tiny primary"
+                      data-testid="task-open-manual"
+                      onClick={() => void openManual(task)}
+                      disabled={busy === task.id}
+                    >
+                      {libraryCopy.koujou.openManualDir}
+                    </button>
+                  )}
                   {/* 只有失败/取消且带意图的任务能重来，且同一个条目已经在排队时不再给按钮：
-                      再点一次只会多下载一遍，玩家等的是那一条，不是两条。 */}
+                      再点一次只会多下载一遍，玩家等的是那一条，不是两条。
+                      手动安装就绪时自动安装已无法安全继续，重试只会再失败一次。 */}
                   {!running &&
                     (task.state === 'failed' || task.state === 'cancelled') &&
+                    !manual.required &&
                     (task.intent || task.koujouIntent) &&
                     !pending.has(task.intent?.entryId ?? task.koujouIntent?.resourceId ?? '') && (
                       <button

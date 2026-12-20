@@ -1,4 +1,3 @@
-import { external } from '../../api/client';
 import type { KoujouLink } from '../../api/types';
 
 /** 链接自动下载形态：direct=免助手（直链/蓝奏）；helper=需助手（含内置 MEGA）；unsupported=只读打开。 */
@@ -81,23 +80,6 @@ export function formatTime(iso: string | number): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return String(iso);
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-function isTauriHost(): boolean {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
-}
-
-export async function openExternal(url: string): Promise<void> {
-  if (!url) return;
-  if (!isTauriHost()) {
-    window.open(url, '_blank', 'noopener,noreferrer');
-    return;
-  }
-  try {
-    await external.open(url);
-  } catch {
-    window.open(url, '_blank', 'noopener,noreferrer');
-  }
 }
 
 export async function copyText(text: string): Promise<boolean> {

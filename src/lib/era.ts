@@ -10,6 +10,11 @@ import type { CreateInstanceRequest, GameDefinition, LaunchProfile } from '../ap
 
 export const ERA_GAME_ID = 'eratw';
 
+/** 口上资源只收录 eraTW（含蛇版）；与宿主 `engine/koujou.rs::instance_supports_koujou` 同口径。 */
+export function supportsKoujou(gameId: string): boolean {
+  return gameId === ERA_GAME_ID;
+}
+
 const cached = new Map<string, Promise<GameDefinition>>();
 
 /** 按游戏定义 id 取一次；失败不缓存，下次重试。 */

@@ -12,6 +12,7 @@ import { useProgressChase } from '../effects/chase';
 import type { InstanceSummary } from '../api/types';
 import { copy, errorDetail, errorHeadline, f, stateText, taskLine } from '../copy';
 import { libraryCopy } from '../copy/library';
+import { supportsKoujou } from '../lib/era';
 import brand from '../assets/brand.png';
 import { elapsedSince, useNow } from '../lib/clock';
 import { formatDate, formatElapsed, lastSegment } from '../lib/format';
@@ -427,9 +428,11 @@ function InstanceRow({
               running={running}
               revision={revision}
             />
-            <Suspense fallback={<div className="lib-res-loading">{libraryCopy.koujou.loading}</div>}>
-              <KoujouPanel open={open} instanceId={item.id} />
-            </Suspense>
+            {supportsKoujou(item.gameId) && (
+              <Suspense fallback={<div className="lib-res-loading">{libraryCopy.koujou.loading}</div>}>
+                <KoujouPanel open={open} instanceId={item.id} />
+              </Suspense>
+            )}
           </div>
         </div>
       </div>

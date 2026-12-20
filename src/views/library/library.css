@@ -1771,6 +1771,24 @@
   border-color: var(--color-danger);
 }
 
+/* 手动安装不是安装失败：用提示色与「已保留文件」说明，避免和真错误混在一起。 */
+.lib-koujou-task.is-manual {
+  border-color: color-mix(in srgb, var(--color-warning) 60%, var(--color-border));
+  background: color-mix(in srgb, var(--color-warning-soft) 45%, var(--color-surface-sunken));
+}
+
+.lib-koujou-task.is-manual .lib-koujou-task-state {
+  color: color-mix(in srgb, var(--color-warning) 72%, var(--color-text-primary));
+}
+
+.lib-koujou-task .manual-notice {
+  margin: 0;
+}
+
+.lib-detail-manual-note {
+  margin-top: calc(var(--space-1) * -1);
+}
+
 .lib-koujou-task-head {
   display: flex;
   flex-wrap: wrap;

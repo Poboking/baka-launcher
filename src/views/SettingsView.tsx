@@ -21,12 +21,15 @@ import avatar from '../assets/avatar-poboking.png';
 import { IconCat, IconCheck, IconChevron, IconMonitor, IconPenguin, IconStar } from '../components/icons';
 import { ThemeSwatch } from '../components/ThemeMenu';
 import { copy, errorDetail, errorHeadline, f } from '../copy';
+import { LOCALES, setLocale, useLocale, type Locale } from '../copy/locale';
 import { isDefaultTheme, THEMES, type ThemeId } from '../theme/themes';
 import { useTheme } from '../theme/ThemeProvider';
 import { formatDate } from '../lib/format';
+import { openExternal } from '../lib/openExternal';
 import { setMotion, useMotionPrefs, type MotionKey } from '../lib/motion';
 import { useRepoStar } from '../lib/star';
 import { updateSupported } from '../lib/updater';
+import { reportFrom } from '../store/launcher';
 
 /** 项目仓库。地址是玩家可见的链接目标，与文案表里的 `repoPath` 必须一致。 */
 const REPO = 'https://github.com/Poboking/baka-launcher';
@@ -48,11 +51,11 @@ function normalizePackError(raw: unknown): {
 }
 
 /** 开关顺序 = 玩家感觉得到的顺序：先是最费的那一下，再是常驻的那些。 */
-const MOTION_ROWS: { key: MotionKey; label: string }[] = [
-  { key: 'genie', label: copy.settings.motionGenie },
-  { key: 'jelly', label: copy.settings.motionJelly },
-  { key: 'sakuga', label: copy.settings.motionSakuga },
-  { key: 'chase', label: copy.settings.motionChase },
+const MOTION_ROWS: { key: MotionKey; label: keyof typeof copy.settings }[] = [
+  { key: 'genie', label: 'motionGenie' },
+  { key: 'jelly', label: 'motionJelly' },
+  { key: 'sakuga', label: 'motionSakuga' },
+  { key: 'chase', label: 'motionChase' },
 ];
 
 /**
@@ -79,9 +82,24 @@ function MotionRow({ on, label, onToggle }: { on: boolean; label: string; onTogg
 
 export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => void }) {
   const { pref, select } = useTheme();
+  const locale = useLocale();
+  const [localeBusy, setLocaleBusy] = useState(false);
   const [version, setVersion] = useState<string | null>(null);
   const prefs = useMotionPrefs();
-  const onCount = MOTION_ROWS.filter((row) => prefs[row.key]).length;
+  const motionRows = MOTION_ROWS.map(({ key, label }) => ({ key, label: copy.settings[label] }));
+  const onCount = motionRows.filter((row) => prefs[row.key]).length;
+
+  const switchLocale = async (next: Locale) => {
+    if (next === locale || localeBusy) return;
+    setLocaleBusy(true);
+    try {
+      await setLocale(next);
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setLocaleBusy(false);
+    }
+  };
   /** 折叠状态不落盘：每次进设置都从合起来开始。 */
   const [open, setOpen] = useState(false);
   /** 折起来的那一段：高度由弹簧写，见 `effects/fold.ts`。 */
@@ -150,18 +168,35 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     void openExternal(REPO);
   };
 
-  /** 浏览器打开。插件不可用（浏览器回路、或能力被拒）时退到 window.open，不让按钮变死键。 */
-  const openExternal = async (url: string) => {
-    try {
-      const { openUrl } = await import('@tauri-apps/plugin-opener');
-      await openUrl(url);
-    } catch {
-      window.open(url, '_blank', 'noopener,noreferrer');
-    }
-  };
-
   return (
     <div className="view settings">
+      <section className="panel">
+        <div className="panel-head">
+          <h2 className="panel-title">{copy.settings.language}</h2>
+          <span className="panel-note">{copy.settings.languageHint}</span>
+        </div>
+        <div className="panel-body">
+          <div className="locale-grid" role="group" aria-label={copy.settings.language}>
+            {LOCALES.map((option) => {
+              const active = option.id === locale;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  className={active ? 'locale-option is-active' : 'locale-option'}
+                  aria-pressed={active}
+                  disabled={localeBusy}
+                  onClick={() => void switchLocale(option.id)}
+                >
+                  <span>{option.label}</span>
+                  {active && <IconCheck size={14} className="locale-option-check" />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
       <section className="panel">
         <div className="panel-head">
           <h2 className="panel-title">{copy.settings.appearance}</h2>
@@ -241,7 +276,7 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
           onClick={() => setOpen((v) => !v)}
         >
           <h2 className="panel-title">{copy.settings.motion}</h2>
-          <span className="panel-note">{f(copy.settings.motionSummary, { on: onCount, all: MOTION_ROWS.length })}</span>
+          <span className="panel-note">{f(copy.settings.motionSummary, { on: onCount, all: motionRows.length })}</span>
           <span className="fold-caret" aria-hidden="true">
             <IconChevron size={16} />
           </span>
@@ -256,7 +291,7 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
         >
           <div className="fold-inner">
             <span className="fold-rule" aria-hidden="true" />
-            {MOTION_ROWS.map(({ key, label }) => (
+            {motionRows.map(({ key, label }) => (
               <MotionRow
                 key={key}
                 label={label}
