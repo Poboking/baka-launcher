@@ -40,6 +40,8 @@ const MAX_SEGMENTS: usize = 6;
 const MAX_TUNED_SEGMENTS: usize = 12;
 /// 进度合并窗口：与 `DESIGN.md` §13 的 10 Hz 一致，段数再多也不放大事件量。
 const PROGRESS_INTERVAL_MS: u64 = 100;
+/// 判定响应是不是网盘接口错误时最多窥探的字节数；错误 JSON/网页远小于此，正常包首块直接通过。
+const PAYLOAD_PEEK_LIMIT: usize = 16 * 1024;
 /// 断点信封版本。0 = 旧版单流（只有一个 `.part`），2 = 分段。
 const META_SCHEMA: u32 = 2;
 
@@ -495,6 +497,7 @@ async fn drain_body(
     response: reqwest::Response,
     path: &Path,
     limit: Option<u64>,
+    prefetched: Vec<u8>,
     sink: &ProgressSink<'_>,
     cancel: &AtomicBool,
     abort: &AtomicBool,
@@ -506,34 +509,57 @@ async fn drain_body(
             AttemptFailure::fatal(crate::core::error::io_failure("打开分段文件", path, &err))
         })?;
     let mut remaining = limit;
-    let mut stream = response.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(AttemptFailure::fatal(cancelled()));
-        }
-        if abort.load(Ordering::SeqCst) {
-            // 兄弟段先失败了：这里安静收场，由兄弟段带回真正的错误。
-            return Err(AttemptFailure::fatal(
-                internal("另一段已失败").with_retryable(true),
-            ));
-        }
-        let chunk = chunk.map_err(|err| {
-            AttemptFailure::transient(internal("下载中断").detail(err.to_string()))
-        })?;
+    if !prefetched.is_empty() {
         let take = match remaining {
-            Some(rest) if (chunk.len() as u64) > rest => &chunk[..rest as usize],
-            _ => &chunk[..],
+            Some(rest) => (prefetched.len() as u64).min(rest) as usize,
+            None => prefetched.len(),
         };
-        std::io::Write::write_all(&mut file, take).map_err(|err| {
-            AttemptFailure::fatal(crate::core::error::io_failure("写入下载文件", path, &err))
-        })?;
-        sink.add(take.len() as u64);
-        if let Some(rest) = remaining {
-            let left = rest - take.len() as u64;
-            remaining = Some(left);
-            if left == 0 {
-                // 本段已满：响应体剩下的字节不归这一段，直接丢掉连接里还在路上的部分。
-                break;
+        if take > 0 {
+            std::io::Write::write_all(&mut file, &prefetched[..take]).map_err(|err| {
+                AttemptFailure::fatal(crate::core::error::io_failure("写入下载文件", path, &err))
+            })?;
+            sink.add(take as u64);
+            if let Some(rest) = remaining {
+                remaining = Some(rest - take as u64);
+            }
+        }
+    }
+    if remaining != Some(0) {
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(AttemptFailure::fatal(cancelled()));
+            }
+            if abort.load(Ordering::SeqCst) {
+                // 兄弟段先失败了：这里安静收场，由兄弟段带回真正的错误。
+                return Err(AttemptFailure::fatal(
+                    internal("另一段已失败").with_retryable(true),
+                ));
+            }
+            let chunk = chunk.map_err(|err| {
+                AttemptFailure::transient(internal("下载中断").detail(err.to_string()))
+            })?;
+            let take = match remaining {
+                Some(rest) if (chunk.len() as u64) > rest => &chunk[..rest as usize],
+                _ => &chunk[..],
+            };
+            if !take.is_empty() {
+                std::io::Write::write_all(&mut file, take).map_err(|err| {
+                    AttemptFailure::fatal(crate::core::error::io_failure(
+                        "写入下载文件",
+                        path,
+                        &err,
+                    ))
+                })?;
+                sink.add(take.len() as u64);
+            }
+            if let Some(rest) = remaining {
+                let left = rest - take.len() as u64;
+                remaining = Some(left);
+                if left == 0 {
+                    // 本段已满：响应体剩下的字节不归这一段，直接丢掉连接里还在路上的部分。
+                    break;
+                }
             }
         }
     }
@@ -640,9 +666,17 @@ async fn fetch_segment(
                 }
             }
             let path = segment_path(part, index);
-            drain_body(response, &path, Some(end - from + 1), sink, cancel, abort)
-                .await
-                .map_err(FetchError::Failure)
+            drain_body(
+                response,
+                &path,
+                Some(end - from + 1),
+                Vec::new(),
+                sink,
+                cancel,
+                abort,
+            )
+            .await
+            .map_err(FetchError::Failure)
         }
         // 源不认 Range：整包从 0 开始发过来，这一段拿不到自己要的区间。
         reqwest::StatusCode::OK => Err(FetchError::RangeIgnored),
@@ -661,6 +695,259 @@ fn classify_status(url: &str, status: reqwest::StatusCode) -> AttemptFailure {
         AttemptFailure::transient(status_error(url, status))
     } else {
         AttemptFailure::fatal(status_error(url, status))
+    }
+}
+
+fn url_host(url: &str) -> String {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+        .unwrap_or_else(|| "来源".to_string())
+}
+
+fn trim_text_prefix(bytes: &[u8]) -> &[u8] {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let start = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_whitespace())
+        .unwrap_or(bytes.len());
+    &bytes[start..]
+}
+
+fn summarize_text(bytes: &[u8], max_chars: usize) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = String::new();
+    let mut count = 0usize;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                if count >= max_chars {
+                    break;
+                }
+                out.push(' ');
+                count += 1;
+            }
+        } else {
+            if count >= max_chars {
+                out.push('…');
+                break;
+            }
+            out.push(ch);
+            count += 1;
+        }
+    }
+    out.trim().to_string()
+}
+
+fn declares_text_payload(content_type: Option<&str>) -> bool {
+    let lower = content_type.unwrap_or("").to_ascii_lowercase();
+    lower.contains("json") || lower.contains("html") || lower.contains("xml")
+}
+
+/// 判断响应是否可能不是文件而是网盘接口错误/网页：声明了文本类型，或正文以 JSON/HTML 开头。
+fn looks_like_markup_payload(content_type: Option<&str>, bytes: &[u8]) -> bool {
+    if declares_text_payload(content_type) {
+        return true;
+    }
+    matches!(
+        trim_text_prefix(bytes).first().copied(),
+        Some(b'{' | b'[' | b'<')
+    )
+}
+
+fn payload_fallback_error(url: &str, content_type: Option<&str>, bytes: &[u8]) -> LauncherErrorDto {
+    let host = url_host(url);
+    let head = trim_text_prefix(bytes);
+    let excerpt = summarize_text(head, 120);
+    let kind = if head.first() == Some(&b'<')
+        || content_type
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("html")
+    {
+        "网页"
+    } else if matches!(head.first().copied(), Some(b'{' | b'['))
+        || declares_text_payload(content_type)
+    {
+        "接口数据"
+    } else {
+        "异常内容"
+    };
+    LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "下载来源无法使用")
+        .detail(format!("来源返回了{kind}而不是文件（{host}）：{excerpt}"))
+}
+
+fn classify_json_payload(url: &str, value: &serde_json::Value, raw: &str) -> LauncherErrorDto {
+    use serde_json::Value;
+
+    let host = url_host(url);
+    let Some(obj) = value.as_object() else {
+        return LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "下载来源无法使用").detail(
+            format!(
+                "来源返回了 JSON 数据而不是文件（{host}）：{}",
+                summarize_text(trim_text_prefix(raw.as_bytes()), 120)
+            ),
+        );
+    };
+    let errno = obj
+        .get("errno")
+        .and_then(Value::as_i64)
+        .or_else(|| obj.get("error_code").and_then(Value::as_i64))
+        .or_else(|| obj.get("errcode").and_then(Value::as_i64));
+    let code_text = obj.get("code").and_then(|value| {
+        value
+            .as_i64()
+            .map(|number| number.to_string())
+            .or_else(|| value.as_str().map(str::to_string))
+    });
+    let msg = ["errmsg", "error_msg", "message", "msg", "error"]
+        .iter()
+        .find_map(|key| obj.get(*key).and_then(Value::as_str))
+        .map(str::trim)
+        .unwrap_or("");
+    let lower = msg.to_ascii_lowercase();
+    let label = match (&errno, code_text.as_deref()) {
+        (Some(number), _) => format!("errno={number}"),
+        (None, Some(code)) => format!("code={code}"),
+        (None, None) => "接口错误".to_string(),
+    };
+    let summary = if msg.is_empty() {
+        label
+    } else {
+        format!("{label} · {}", summarize_text(msg.as_bytes(), 80))
+    };
+    let detail = format!("{summary}（{host}）");
+    if errno == Some(9013) || lower.contains("black uid") || msg.contains("黑名单") {
+        return LauncherErrorDto::new(ErrorCode::NetdiskDownloadBlocked, "网盘拒绝下载此文件")
+            .detail(format!(
+                "{detail}；当前登录的网盘账号可能被限制，可更换账号后重试"
+            ));
+    }
+    if lower.contains("rate limit")
+        || lower.contains("too many")
+        || lower.contains("frequent")
+        || msg.contains("频繁")
+        || msg.contains("限流")
+    {
+        return LauncherErrorDto::new(ErrorCode::NetdiskRateLimited, "网盘请求过于频繁")
+            .detail(detail);
+    }
+    if lower.contains("expired")
+        || lower.contains("not found")
+        || lower.contains("not exist")
+        || lower.contains("deleted")
+        || msg.contains("过期")
+        || msg.contains("失效")
+        || msg.contains("不存在")
+        || msg.contains("已删除")
+    {
+        return LauncherErrorDto::new(ErrorCode::SourceGone, "来源已失效").detail(detail);
+    }
+    let has_error_shape = errno.is_some()
+        || code_text.is_some()
+        || obj.contains_key("errmsg")
+        || obj.contains_key("error_msg")
+        || obj.contains_key("error");
+    if has_error_shape {
+        return LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "下载来源无法使用")
+            .detail(format!("来源接口返回错误：{detail}"));
+    }
+    LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "下载来源无法使用").detail(format!(
+        "来源返回了 JSON 数据而不是文件（{host}）：{}",
+        summarize_text(trim_text_prefix(raw.as_bytes()), 120)
+    ))
+}
+
+/// 已经攒到完整 JSON/HTML 就返回错误；JSON 还没收完时返回 `None` 让调用方继续窥探。
+fn classify_payload_error(
+    url: &str,
+    content_type: Option<&str>,
+    bytes: &[u8],
+) -> Option<LauncherErrorDto> {
+    let head = trim_text_prefix(bytes);
+    match head.first().copied() {
+        Some(b'{') | Some(b'[') => {
+            let value = serde_json::from_slice::<serde_json::Value>(head).ok()?;
+            let raw = String::from_utf8_lossy(head);
+            Some(classify_json_payload(url, &value, &raw))
+        }
+        Some(b'<') => {
+            let detail = format!(
+                "来源返回了网页而不是文件（{}）：{}",
+                url_host(url),
+                summarize_text(head, 120)
+            );
+            Some(
+                LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "下载来源无法使用")
+                    .detail(detail),
+            )
+        }
+        _ => {
+            let ct = content_type.unwrap_or("").to_ascii_lowercase();
+            if (ct.contains("html") || ct.contains("json") || ct.contains("xml"))
+                && !head.is_empty()
+            {
+                Some(payload_fallback_error(url, content_type, bytes))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// 在落盘之前窥探首块响应：网盘风控/限流常以 HTTP 200 + JSON/HTML 返回，
+/// 直接当压缩包保存只会在解压阶段报「压缩包无效或已损坏」，掩盖真正的来源错误。
+async fn inspect_download_start(
+    response: &mut reqwest::Response,
+    url: &str,
+) -> Result<Vec<u8>, AttemptFailure> {
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let first = match response.chunk().await {
+        Ok(Some(chunk)) => chunk,
+        Ok(None) => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(AttemptFailure::transient(
+                internal("下载中断").detail(err.to_string()),
+            ))
+        }
+    };
+    if !looks_like_markup_payload(content_type.as_deref(), &first) {
+        return Ok(first.to_vec());
+    }
+    let mut buffer = first.to_vec();
+    loop {
+        if let Some(error) = classify_payload_error(url, content_type.as_deref(), &buffer) {
+            return Err(AttemptFailure::fatal(error));
+        }
+        if buffer.len() >= PAYLOAD_PEEK_LIMIT {
+            return Err(AttemptFailure::fatal(payload_fallback_error(
+                url,
+                content_type.as_deref(),
+                &buffer,
+            )));
+        }
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let room = PAYLOAD_PEEK_LIMIT.saturating_sub(buffer.len());
+                buffer.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+            Ok(None) => {
+                return Err(AttemptFailure::fatal(payload_fallback_error(
+                    url,
+                    content_type.as_deref(),
+                    &buffer,
+                )));
+            }
+            Err(err) => {
+                return Err(AttemptFailure::transient(
+                    internal("下载中断").detail(err.to_string()),
+                ))
+            }
+        }
     }
 }
 
@@ -962,10 +1249,28 @@ async fn attempt_download(
             }
         }
 
-        let response = request.send().await.map_err(|err| {
+        let mut response = request.send().await.map_err(|err| {
             AttemptFailure::transient(internal("下载失败").detail(err.to_string()))
         })?;
         let status = response.status();
+        // reqwest 的 content_length() 在读过首块后会变成剩余长度，必须在窥探前记下完整长度。
+        let declared_length = response.content_length();
+        // 只有响应从文件开头开始时才窥探内容：断点续传的中间片段可能恰好以 `{` 等字节开头。
+        let at_file_start = status == reqwest::StatusCode::OK
+            || (status == reqwest::StatusCode::PARTIAL_CONTENT && from == 0);
+        let prefetched = if at_file_start {
+            match inspect_download_start(&mut response, url).await {
+                Ok(bytes) => bytes,
+                Err(failure) => {
+                    if !failure.retry {
+                        clear_download_artifacts(dest);
+                    }
+                    return Err(failure);
+                }
+            }
+        } else {
+            Vec::new()
+        };
         let ranged = status == reqwest::StatusCode::PARTIAL_CONTENT;
         let advertised = accepts_ranges(&response);
 
@@ -1020,7 +1325,7 @@ async fn attempt_download(
                 meta.single_stream = true;
             }
             clear_segments(&part);
-            let total = response.content_length();
+            let total = declared_length;
             meta.total = total;
             meta.segments = vec![Segment {
                 start: 0,
@@ -1115,9 +1420,11 @@ async fn attempt_download(
 
         let mut running: FuturesUnordered<FetchFuture<'_>> = FuturesUnordered::new();
         running.push(Box::pin(async {
-            drain_body(response, &head_path, head_limit, &sink, cancel, &abort)
-                .await
-                .map_err(FetchError::Failure)
+            drain_body(
+                response, &head_path, head_limit, prefetched, &sink, cancel, &abort,
+            )
+            .await
+            .map_err(FetchError::Failure)
         }) as FetchFuture<'_>);
 
         for (index, segment) in segments.iter().enumerate() {
@@ -1395,6 +1702,49 @@ mod tests {
         assert!(request.to_ascii_lowercase().contains("referer:"));
         assert_eq!(report.bytes, body.len() as u64);
         assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：网盘以 HTTP 200 返回 JSON 风控错误时被原样写成 .zip，玩家只看到「压缩包无效或已损坏」。
+    #[tokio::test]
+    async fn json_error_payload_is_not_saved_as_archive() {
+        let dir = temp_dir("json-error");
+        let dest = dir.join("part-0.zip");
+        let payload =
+            br#"{"errno":9013,"errmsg":"hit black uid file","request_id":114577961846090962}"#
+                .to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = payload.clone();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _request = read_request(&mut socket);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=UTF-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                served.len()
+            );
+            socket.write_all(header.as_bytes()).unwrap();
+            socket.write_all(&served).unwrap();
+        });
+
+        let err = download_with_headers(
+            &client(),
+            &format!("http://{addr}/file.zip"),
+            &[],
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap_err();
+
+        server.join().unwrap();
+        assert_eq!(err.code, "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED");
+        assert!(err.detail.unwrap_or_default().contains("9013"));
+        assert!(!dest.exists(), "错误 JSON 不能落成目标压缩包");
+        assert!(!dest.with_extension("part").exists());
+        assert!(!dest.with_extension("part.json").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

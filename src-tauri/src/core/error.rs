@@ -68,6 +68,9 @@ pub enum ErrorCode {
     NetdiskParseFailed,
     NetdiskSidecarUnavailable,
     NetdiskSidecarVersion,
+    /// 网盘接口明确拒绝下载文件（如百度返回 9013 / hit black uid file）。
+    /// 这类响应是 HTTP 200 的 JSON 错误体，必须与「压缩包损坏」区分开。
+    NetdiskDownloadBlocked,
     SourceHelperUnavailable,
     SourceHelperVersion,
     SourceLinkInvalid,
@@ -112,6 +115,7 @@ impl ErrorCode {
             Self::NetdiskParseFailed => "LAUNCHER_NETDISK_PARSE_FAILED",
             Self::NetdiskSidecarUnavailable => "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE",
             Self::NetdiskSidecarVersion => "LAUNCHER_NETDISK_SIDECAR_VERSION",
+            Self::NetdiskDownloadBlocked => "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED",
             Self::SourceHelperUnavailable => "LAUNCHER_SOURCE_HELPER_UNAVAILABLE",
             Self::SourceHelperVersion => "LAUNCHER_SOURCE_HELPER_VERSION",
             Self::SourceLinkInvalid => "LAUNCHER_SOURCE_LINK_INVALID",
@@ -186,6 +190,7 @@ impl ErrorCode {
             Self::NetdiskParseFailed,
             Self::NetdiskSidecarUnavailable,
             Self::NetdiskSidecarVersion,
+            Self::NetdiskDownloadBlocked,
             Self::SourceHelperUnavailable,
             Self::SourceHelperVersion,
             Self::SourceLinkInvalid,
