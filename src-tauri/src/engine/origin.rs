@@ -339,11 +339,80 @@ pub fn record(instance_dir: &Path, entry: &CatalogEntryDto, channel: &str) {
     );
 }
 
+/// 清单里每个部件允许匹配的指纹集合：主地址与 `mirrors` 指向的是同一份字节的等价来源，
+/// 老版本安装记录里的地址也可能是迁移到静态镜像前的归档 URL（如 GitGud）。
+/// 同一部件的所有候选都保留同一份期望 sha1 与落点，_match 时逐项尝试。
+fn fingerprint_candidates(entry: &CatalogEntryDto) -> Vec<Vec<PartFingerprint>> {
+    if !entry.parts.is_empty() {
+        return entry
+            .parts
+            .iter()
+            .map(|part| {
+                let mut urls = vec![part.url.clone()];
+                for mirror in &part.mirrors {
+                    if !urls.contains(mirror) {
+                        urls.push(mirror.clone());
+                    }
+                }
+                urls.into_iter()
+                    .map(|url| PartFingerprint {
+                        url,
+                        sha1: part.sha1.clone(),
+                        into: part.into.clone(),
+                    })
+                    .collect()
+            })
+            .collect();
+    }
+    if !entry.sources.is_empty() {
+        return entry
+            .sources
+            .iter()
+            .map(|source| {
+                vec![PartFingerprint {
+                    // 来源 URL 可能带 MEGA `#key`；来源记录只留脱敏地址。
+                    url: source.redacted_url(),
+                    sha1: source.sha1.clone(),
+                    into: source.into.clone(),
+                }]
+            })
+            .collect();
+    }
+    vec![vec![PartFingerprint {
+        url: entry.download_url.clone().unwrap_or_default(),
+        sha1: entry.sha1.clone(),
+        into: None,
+    }]]
+}
+
+/// 安装记录里的旧指纹是否仍代表当前清单的同一份安装。
+///
+/// 1. URL 可以是部件的主地址或任意 mirror（主地址从 GitGud 迁到静态镜像不算换包）。
+/// 2. 旧记录没写 sha1（旧清单该部件无摘要），而清单后来为同一地址补了摘要：不算换包；
+///    反过来旧记录有摘要而清单没有，说明来源承诺变弱，按有变化处理。
+fn origin_parts_match(origin: &[PartFingerprint], entry: &CatalogEntryDto) -> bool {
+    let candidates = fingerprint_candidates(entry);
+    if origin.len() != candidates.len() {
+        return false;
+    }
+    origin.iter().zip(candidates.iter()).all(|(old, options)| {
+        options.iter().any(|current| {
+            old.into == current.into
+                && old.url == current.url
+                && match (&old.sha1, &current.sha1) {
+                    (None, _) => true,
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    (Some(_), None) => false,
+                }
+        })
+    })
+}
+
 /// 旧结论函数：指纹与当前清单一致即 `latest`，否则 `update_available`。
 /// 保留给既有测试与外部调用方；新代码请用 [`evaluate_origin`] / [`check_one`]。
 #[allow(dead_code)]
 pub fn verdict(origin: &OriginDto, entry: &CatalogEntryDto) -> &'static str {
-    if origin.parts == fingerprints_of(entry) {
+    if origin_parts_match(&origin.parts, entry) {
         LATEST
     } else {
         OUTDATED
@@ -352,7 +421,7 @@ pub fn verdict(origin: &OriginDto, entry: &CatalogEntryDto) -> &'static str {
 
 /// 指纹比对的规范状态码（`update_available` 为新线协议名）。
 fn verdict_state(origin: &OriginDto, entry: &CatalogEntryDto) -> &'static str {
-    if origin.parts == fingerprints_of(entry) {
+    if origin_parts_match(&origin.parts, entry) {
         LATEST
     } else {
         UPDATE_AVAILABLE
@@ -443,6 +512,7 @@ fn entry_urls(entry: &CatalogEntryDto) -> Vec<String> {
     }
     for part in &entry.parts {
         urls.push(part.url.clone());
+        urls.extend(part.mirrors.iter().cloned());
     }
     urls
 }
@@ -785,7 +855,10 @@ fn failed_dto(instance: &StoredInstance, error: &str) -> InstanceUpdateDto {
 fn entry_has_url(entry: &CatalogEntryDto, url: &str) -> bool {
     entry.download_url.as_deref() == Some(url)
         || entry.commit_url.as_deref() == Some(url)
-        || entry.parts.iter().any(|part| part.url == url)
+        || entry
+            .parts
+            .iter()
+            .any(|part| part.url == url || part.mirrors.iter().any(|mirror| mirror == url))
 }
 
 /// 把一个清单条目套到结论上；返回 `Some((reason, action))` 表示只能给「推不出来」。
@@ -1129,6 +1202,7 @@ mod tests {
             sha1: sha1.map(str::to_string),
             into: into.map(str::to_string),
             label: None,
+            mirrors: Vec::new(),
         }
     }
 
@@ -1577,6 +1651,55 @@ mod tests {
             None,
         );
         assert_eq!(verdict(&origin, &entry), OUTDATED);
+    }
+
+    // 风险：全量素材主地址从 GitGud 迁到静态镜像并补上 sha1 后，旧指纹（GitGud 地址、
+    // 无 sha1）被判成「可更新」，所有老实例被弹假更新提示重新下载 839 MB。
+    #[test]
+    fn moved_part_mirror_and_added_sha1_keep_old_install_latest() {
+        let mut static_part = part(
+            "https://eratw-android.asia/updates/packages/eratw-resources-aaaa.zip",
+            Some("7e144632342acb989f2f3a8a1bea16dd0c1ad39f"),
+            Some("resources"),
+        );
+        static_part.mirrors =
+            vec!["https://gitgud.io/dominare/eratw-resources/-/archive/aaaa/x.zip".to_string()];
+        let entry = entry(
+            vec![part("https://x/code.zip", Some("333"), None), static_part],
+            None,
+            None,
+        );
+        let old_origin = origin(
+            vec![
+                fingerprint("https://x/code.zip", "333", None),
+                PartFingerprint {
+                    url: "https://gitgud.io/dominare/eratw-resources/-/archive/aaaa/x.zip"
+                        .to_string(),
+                    sha1: None,
+                    into: Some("resources".to_string()),
+                },
+            ],
+            "2026-09-01T00:00:00Z",
+        );
+        assert_eq!(
+            verdict_state(&old_origin, &entry),
+            LATEST,
+            "同一份字节换了主地址/补了摘要不能算更新"
+        );
+
+        let wrong_sha = origin(
+            vec![
+                fingerprint("https://x/code.zip", "333", None),
+                PartFingerprint {
+                    url: "https://gitgud.io/dominare/eratw-resources/-/archive/aaaa/x.zip"
+                        .to_string(),
+                    sha1: Some("0000000000000000000000000000000000000000".to_string()),
+                    into: Some("resources".to_string()),
+                },
+            ],
+            "2026-09-01T00:00:00Z",
+        );
+        assert_eq!(verdict_state(&wrong_sha, &entry), UPDATE_AVAILABLE);
     }
 
     #[test]

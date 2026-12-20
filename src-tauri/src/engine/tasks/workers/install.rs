@@ -344,6 +344,9 @@ fn run_install(
         }
         for (index, part) in entry.parts.iter().enumerate() {
             validate_part_url(&part.url, &format!("parts[{index}]"))?;
+            for (mirror_index, mirror) in part.mirrors.iter().enumerate() {
+                validate_part_url(mirror, &format!("parts[{index}].mirrors[{mirror_index}]"))?;
+            }
         }
 
         // 一个条目可以是"代码 + 素材"多个包：按 `into` 分别落位，代码包（`into` 为空）必须在前。
@@ -372,7 +375,6 @@ fn run_install(
                 label: None,
                 size: None,
             };
-            // (into, [(尝试标签, 来源)])
             let mut groups: Vec<(Option<String>, Vec<(String, SourceRef)>)> = Vec::new();
             let mut push = |into: Option<String>, label: String, source: SourceRef| {
                 if let Some((_, list)) = groups.iter_mut().find(|(key, _)| key == &into) {
@@ -392,8 +394,15 @@ fn run_install(
                     push(
                         into.clone(),
                         "直链".to_string(),
-                        direct(part.url.clone(), part.sha1.clone(), into),
+                        direct(part.url.clone(), part.sha1.clone(), into.clone()),
                     );
+                    for (mirror_index, mirror) in part.mirrors.iter().enumerate() {
+                        push(
+                            into.clone(),
+                            format!("备用直链 {}", mirror_index + 1),
+                            direct(mirror.clone(), part.sha1.clone(), into.clone()),
+                        );
+                    }
                 }
             } else if let Some(url) = entry.download_url.clone() {
                 push(
@@ -547,6 +556,7 @@ fn run_install(
                             sha1: entry.sha1.clone(),
                             into: None,
                             label: None,
+                            mirrors: Vec::new(),
                         },
                         None,
                     )]
@@ -577,9 +587,22 @@ fn run_install(
             let reported_max = std::sync::atomic::AtomicU64::new(0);
             for (index, (part, into)) in raw_parts.iter().enumerate() {
                 let archive = staging.join(format!("part-{index}.zip"));
-                let identity = part.url.as_str();
-                let reusable = archive_reusable(&archive, part.sha1.as_deref(), identity);
-                if !reusable {
+                // 部件候选：主地址优先，失败后按 mirrors 顺序兜底（同一份字节、同一个 sha1）。
+                let candidates: Vec<String> = std::iter::once(part.url.clone())
+                    .chain(part.mirrors.iter().cloned())
+                    .collect();
+                let mut failures: Vec<(String, crate::core::error::LauncherErrorDto)> = Vec::new();
+                let mut fetched = false;
+                for (candidate_index, candidate_url) in candidates.iter().enumerate() {
+                    if cancel.load(Ordering::SeqCst) {
+                        return Err(cancelled());
+                    }
+                    let identity = candidate_url.as_str();
+                    let reusable = archive_reusable(&archive, part.sha1.as_deref(), identity);
+                    if reusable {
+                        fetched = true;
+                        break;
+                    }
                     if archive.exists() {
                         clear_archive(&archive);
                     }
@@ -609,15 +632,37 @@ fn run_install(
                             "正在下载安装包",
                         );
                     };
-                    tauri::async_runtime::block_on(download::download(
+                    match tauri::async_runtime::block_on(download::download(
                         &client,
-                        &part.url,
+                        candidate_url,
                         &archive,
                         part.sha1.as_deref(),
                         &cancel,
                         &progress,
-                    ))?;
-                    mark_archive_source(&archive, identity);
+                    )) {
+                        Ok(_) => {
+                            mark_archive_source(&archive, identity);
+                            fetched = true;
+                            break;
+                        }
+                        Err(err) => {
+                            if cancel.load(Ordering::SeqCst) {
+                                return Err(cancelled());
+                            }
+                            if archive.exists() {
+                                clear_archive(&archive);
+                            }
+                            let label = if candidate_index == 0 {
+                                "主地址".to_string()
+                            } else {
+                                format!("备用地址 {candidate_index}")
+                            };
+                            failures.push((label, err));
+                        }
+                    }
+                }
+                if !fetched {
+                    return Err(combine_source_failures(&failures, into.as_deref()));
                 }
                 base_bytes += std::fs::metadata(&archive)
                     .map(|meta| meta.len())
@@ -641,7 +686,6 @@ fn run_install(
         });
         emit_task(&host, &dto);
 
-        // 先铺代码包拿到游戏根，再把每个素材包并进它指定的子目录。
         let mut root: Option<PathBuf> = None;
         // 目录明确给了压缩包密码就优先用它；没给或不对时，再试各网盘来源的提取码
         // （不少作者把分享提取码兼作压缩包密码）。
@@ -653,7 +697,6 @@ fn run_install(
         if let Some(password) = explicit {
             passwords.push(password.to_string());
         }
-        // 不少作者把网盘分享提取码兼作压缩包密码；排在目录密码之后兜底。
         for source in &entry.sources {
             if let Some(code) = source
                 .passcode

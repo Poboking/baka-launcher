@@ -28,8 +28,6 @@ const DIR_ENV: &str = "KOJO_LAUNCHER_DIR";
 const EXIT_ENV: &str = "KOJO_LAUNCHER_EXIT";
 const FIXTURE_NAME: &str = "engine::tests::fixture_entry";
 
-/* ------------------------------- 夹具 ------------------------------- */
-
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) struct TestDir {
@@ -414,8 +412,6 @@ fn terminated_process_still_reads_start_ticks_but_is_not_alive() {
         "新探针必须只认 signaled 态：pid={pid} 已真退出，却读出 alive={alive}"
     );
 }
-
-/* ------------------------------- 纯判据 ------------------------------- */
 
 #[test]
 fn iso_time_matches_known_epoch_and_round_trip() {
@@ -1710,8 +1706,6 @@ fn command_surface_never_takes_a_target_path() {
     }
 }
 
-/* ------------------------------- 运行时 ------------------------------- */
-
 /// 风险：注册表查不到声明过的运行时却回退成直启 —— 会拿错误 exe 跑起来。
 #[test]
 fn unknown_runtime_fails_closed_and_direct_driver_is_the_only_fallback() {
@@ -1761,8 +1755,6 @@ fn emuera_driver_prepares_cwd_at_game_root() {
     );
     assert!(spec.kill_tree_on_close);
 }
-
-/* ------------------------------- 进程 ------------------------------- */
 
 #[test]
 fn start_stop_lifecycle_clears_lock_and_marks_user_stop() {
@@ -2046,8 +2038,6 @@ fn stop_kills_the_whole_tree() {
         "Job 收尸必须连孙进程一起（pid={grandchild} 仍活着）"
     );
 }
-
-/* ------------------------------- 停止：优雅 / 强杀 ------------------------------- */
 
 /// 起一个实例并等到夹具报到（`witness_name` 是夹具写的就绪见证文件），回 pid。
 fn start_ready(host: &Arc<LauncherHost>, id: &str, witness: &Path, witness_name: &str) -> u32 {
@@ -2449,8 +2439,6 @@ fn natural_exit_emits_instance_updated_after_terminal_process() {
     );
 }
 
-/* ------------------------------- 实例复制 ------------------------------- */
-
 /// 风险：「重新准备」对好实例也放行，会把玩家手工放进 overlay 的文件抹掉。
 #[test]
 fn repair_refuses_an_instance_that_is_not_incomplete() {
@@ -2737,8 +2725,6 @@ fn copy_instance_task_completes_and_marks_ready() {
     assert!(game.join("sub").join("data.bin").exists());
     assert!(!game.join("run.log").exists(), "*.log 默认跳过");
 }
-
-/* ---------------------------- 真实语料冒烟 ---------------------------- */
 
 #[test]
 #[ignore = "真实语料读盘基准：需设置 BAKA_SMOKE_GAME"]
@@ -3624,12 +3610,14 @@ fn multi_part_install_merges_assets_into_resources() {
                 sha1: None,
                 into: None,
                 label: Some("代码".to_string()),
+                mirrors: Vec::new(),
             },
             super::catalog::CatalogPartDto {
                 url: format!("http://{addr}/assets.zip"),
                 sha1: None,
                 into: Some("resources".to_string()),
                 label: Some("BGI 立绘".to_string()),
+                mirrors: Vec::new(),
             },
         ],
         lang: None,

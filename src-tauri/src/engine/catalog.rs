@@ -62,15 +62,6 @@ const GITGUD_EXTRA_GROUPS: &[u32] = &[8167, 157913, 67163];
 
 /// GitHub 上能直接跑的整合仓（仓库根就有 emuera exe、ERB/CSV 齐全）。
 /// 归档走 codeload：和 gitgud 的 `/-/archive/` 一样是现成 zip，不用 API 鉴权。
-///
-/// 2026-12-15 追加四仓：`eraBEMANI`（本体分支，自带 Emuera.NET 1824+v24）、
-/// `eraTW_Self_Pregnancy` 与 `eratw-with-llm`（两个 eratw mod，根目录各自带 skia 壳）、
-/// `eraMegaten_KR`（韩文版，根带 Emuera1824+v8.1）。判据仍是"根层有引擎 + 有 ERB/CSV"，
-/// 不看仓库描述 —— 描述说能跑不算数。
-///
-/// 2026-12-18 追加七仓（逐个拉根目录树核对过 `EMUERA*.exe` + `ERB/` + `CSV/`）：
-/// eraAkumaMaid 0.214、eratohoTW 自分用、eraTW 暮时雨版、eraTW 韩文版、
-/// eratoho TWKR、eratohoЯeverse 韩文版，以及官方 eratohoK（develop 分支）。
 struct GitHubGame {
     repo: &'static str,
     branch: &'static str,
@@ -196,21 +187,6 @@ const EN_WIKI_BUILDS: &[(&str, &str)] = &[
     ("-master", "master"),
 ];
 
-/// 清单结构版本：v2 = 并入 era 宇宙群组 + 画蛇添足三变体；v3 = 追加三组 + GitHub 整合仓；
-/// v4 = 三个世界观分页 + 语言标签；v6 = 内置运行时兜底，四条 .NET 壳包重新上架；
-/// v7 = 蛇版钉 commit（地址不再随分支漂移）+ 简介与真实更新时间；
-/// v8 = 蛇版带开发通道（develop HEAD），老缓存失效一次才会出现「开发版」；
-/// v9 = 四个 GitHub 整合仓（eraBEMANI / eraTW 两个 mod / eraMegaten 韩文版）+ 已失效标签；
-/// v10 = 清单条目可挂 `sources[]`（网盘/MEGA 来源）与 `gameId`（非 eratw 游戏定义），
-///       老缓存没有 `sources`/`gameId` 由 `default` 兜住，版本变化只触发一次重拉。
-/// v11 = 内置在线 EraUma 3.304 条目（MEGA 游戏包 + 资源包，`gameId = erauma`）。
-/// v12 = 追加 Era Games Wiki 英文构建（11 个中文目录缺的游戏）+ 七个 GitHub 整合仓。
-/// v13 = 追加 Rorona 三版本、EraAzurLane、MistERA、eraKanColle 社群改版、erablue_resort
-///       中文版；通用 Emuera 条目改归 `emuera`，只有 eraTW 显示口上资源。
-/// v14 = 重新上架魔王 Redux（改挂 v1.5.0 Win64 完整整合包并接入原生启动）。
-/// v15 = 补全 era 碧蓝度假村（erablue_resort）中文显示名，在线安装可直接按「度假村」检索。
-/// v16 = 清单顶层新增特别推荐 `recommendations`；老缓存没有推荐且 revision 仍是 15，不升版本会一直被
-///       6 小时 TTL 的旧缓存顶在前面，重装也不清 `catalog/` 数据目录，永远看不到推荐位。
 const CATALOG_REVISION: u32 = 16;
 /// 远端快照信封版本（与缓存信封 `CACHE_SCHEMA_VERSION`、清单内容 `CATALOG_REVISION` 正交）。
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
@@ -313,6 +289,10 @@ pub struct CatalogPartDto {
     /// 解到游戏根的哪个子目录；`None` = 游戏根（代码包）。
     pub into: Option<String>,
     pub label: Option<String>,
+    /// 同一部件的备用下载地址：与主地址是同一份字节（同一 `sha1`），主地址失败后依次尝试。
+    /// 旧清单没有该字段时为空（serde default），行为与单地址完全一致。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mirrors: Vec<String>,
 }
 
 /// 特别推荐：清单顶层的一条推荐，`entry_id` 指向某个条目（同名组即整张卡片）。
@@ -938,8 +918,6 @@ fn slug(raw: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
-/* ------------------------- era 宇宙群组（gitgud） ------------------------- */
-
 /// 组里的 75 个项目按 `last_activity_at` 倒序；wiki 那 16 个是"打包好的发布版"，
 /// 这里的每个仓是"可以直接取分支归档"的开发树 —— 两边交叉，玩家能选到 wiki 里没有的
 /// 游戏（同人 / 原创）和更新的版本。
@@ -1221,8 +1199,6 @@ async fn gitgud_tree(
     )
 }
 
-/* ------------------------------ 画蛇添足 ------------------------------ */
-
 const SNAKE_NAME: &str = "eraTW 画蛇添足";
 const SNAKE_CODE: &str =
     "https://gitgud.io/era-games-zh/touhou/eratw-sub-modding/-/archive/main/eratw-sub-modding-main.zip";
@@ -1282,6 +1258,39 @@ const SNAKE_FULL_BRANCH: &str = "resources-clean";
 const SNAKE_LITE_REPO: &str = "Paradox-Phenomenon/eratw-sub-modding-BGI_Resource";
 const SNAKE_LITE_BRANCH: &str = "main";
 const SNAKE_LOCK_FILE: &str = "resources.lock";
+/// 静态分发包镜像前缀（Cloudflare R2 `baka-content` 的 `packages/`，经内容 Worker 提供 Range）。
+/// 文件名必须带锁定 commit：同 commit 内容不可变，可永久缓存。
+const SNAKE_STATIC_PACKAGES_BASE: &str = "https://eratw-android.asia/updates/packages/";
+/// 已发布到静态镜像的全量素材归档：`(resources.lock commit, zip SHA-1)`。
+/// 静态包与 GitGud 归档是**同一份 zip 字节**，所以 sha1 对两个候选地址都成立。
+/// 上游更新 `resources.lock` 后，新 commit 不在表里 → 清单退回纯 GitGud 地址（下载器已单连接+
+/// 长退避），等发布脚本上传新静态包后再把新条目加进这张表。
+const SNAKE_STATIC_FULL_ASSETS: &[(&str, &str)] = &[(
+    "a5e29b504c8422a2b0e3724dfd6bb70db1c07089",
+    "7e144632342acb989f2f3a8a1bea16dd0c1ad39f",
+)];
+
+/// 锁定的全量素材 commit 若已发布静态包，返回 `(静态包地址, SHA-1)`。
+fn snake_static_full_assets(commit: &str) -> Option<(String, String)> {
+    SNAKE_STATIC_FULL_ASSETS
+        .iter()
+        .find(|(pinned, _)| pinned.eq_ignore_ascii_case(commit))
+        .map(|(pinned, sha1)| {
+            (
+                format!("{SNAKE_STATIC_PACKAGES_BASE}eratw-resources-{pinned}.zip"),
+                (*sha1).to_string(),
+            )
+        })
+}
+
+/// 蛇版条目里素材包的候选集合：`url` 为主地址，`mirrors` 为同字节备用地址。
+struct SnakeAssets {
+    url: String,
+    sha1: Option<String>,
+    mirrors: Vec<String>,
+    label: &'static str,
+    into: &'static str,
+}
 
 /// 蛇版每个条目都是「代码包 + 素材包」两个部件：代码库单独一个 zip 只有 ERB 与引擎，
 /// 素材库单独一个 zip 只有图 —— 缺一个都开不了游戏，绝不能让玩家自己拼文件夹。
@@ -1290,10 +1299,16 @@ fn snake_variant(
     variant: &str,
     description: &str,
     size: &str,
-    assets: (String, &str, &str),
+    assets: SnakeAssets,
     heads: &SnakeHeads,
 ) -> CatalogEntryDto {
-    let (url, label, into) = assets;
+    let SnakeAssets {
+        url,
+        sha1,
+        mirrors,
+        label,
+        into,
+    } = assets;
     // 钉了 commit 就用 commit，没钉到（离线/接口挂了）退回分支归档：地址仍然可用，
     // 只是这次清单不承诺"内容固定"。
     let code_url = match heads.code.as_ref() {
@@ -1324,12 +1339,14 @@ fn snake_variant(
                 sha1: None,
                 into: None,
                 label: Some("代码".to_string()),
+                mirrors: Vec::new(),
             },
             CatalogPartDto {
-                url: url,
-                sha1: None,
+                url,
+                sha1,
                 into: Some(into.to_string()),
                 label: Some(label.to_string()),
+                mirrors,
             },
         ],
         sources: Vec::new(),
@@ -1357,29 +1374,74 @@ fn snake_variant(
 fn snake_entries(heads: &SnakeHeads) -> Vec<CatalogEntryDto> {
     // 素材包优先按代码分支 `resources.lock` 的 repo + commit 钉；锁读不到时才退回
     // `resources-clean` 分支 HEAD。两者都取不到才用写死的分支归档地址碰运气。
-    let full_assets = heads
-        .full_lock
-        .as_ref()
-        .and_then(ResourcesLockPin::archive_url)
-        .or_else(|| {
+    // 锁命中已发布的静态包时：主地址走 Cloudflare 静态镜像（带 SHA-1，支持 Range），
+    // GitGud 归档留在 mirrors 兜底 —— 下载器不再把唯一归档槽位堵死在 GitGud 上。
+    // lock 与分支 HEAD 两种钉法都过静态包表：GitGud API 抖动读不到 lock 时，
+    // 只要分支 HEAD 恰好是已发布的 commit，仍然走静态镜像而不是把玩家推回唯一的 GitGud 槽位。
+    let (full_commit, full_fallback) = match heads.full_lock.as_ref() {
+        Some(pin) => (
+            (pin.project == SNAKE_FULL_PROJECT).then(|| pin.commit.clone()),
+            pin.archive_url(),
+        ),
+        None => (
+            heads.full.as_ref().map(|head| head.sha.clone()),
             heads
                 .full
                 .as_ref()
-                .and_then(|head| gitgud_archive(SNAKE_FULL_PROJECT, &head.sha))
-        })
-        .unwrap_or_else(|| SNAKE_ASSETS_FULL.to_string());
-    let lite_assets = heads
-        .lite
-        .as_ref()
-        .map(|head| github_archive(SNAKE_LITE_REPO, &head.sha))
-        .unwrap_or_else(|| SNAKE_ASSETS_LITE.to_string());
+                .and_then(|head| gitgud_archive(SNAKE_FULL_PROJECT, &head.sha)),
+        ),
+    };
+    let full_assets = match (
+        full_commit.and_then(|commit| snake_static_full_assets(&commit)),
+        full_fallback,
+    ) {
+        (Some((url, sha1)), Some(gitgud)) => SnakeAssets {
+            url,
+            sha1: Some(sha1),
+            mirrors: vec![gitgud],
+            label: "全量素材",
+            into: "resources",
+        },
+        (Some((url, sha1)), None) => SnakeAssets {
+            url,
+            sha1: Some(sha1),
+            mirrors: Vec::new(),
+            label: "全量素材",
+            into: "resources",
+        },
+        (None, Some(gitgud)) => SnakeAssets {
+            url: gitgud,
+            sha1: None,
+            mirrors: Vec::new(),
+            label: "全量素材",
+            into: "resources",
+        },
+        (None, None) => SnakeAssets {
+            url: SNAKE_ASSETS_FULL.to_string(),
+            sha1: None,
+            mirrors: Vec::new(),
+            label: "全量素材",
+            into: "resources",
+        },
+    };
+    let lite_assets = SnakeAssets {
+        url: heads
+            .lite
+            .as_ref()
+            .map(|head| github_archive(SNAKE_LITE_REPO, &head.sha))
+            .unwrap_or_else(|| SNAKE_ASSETS_LITE.to_string()),
+        sha1: None,
+        mirrors: Vec::new(),
+        label: "BGI 立绘",
+        into: "resources/BGI",
+    };
     vec![
         snake_variant(
             "eratw-snake-full",
             "蛇版 · 全量素材",
             "全量素材：立绘、差分、背景与音效一次装齐。",
             "938 MB",
-            (full_assets, "全量素材", "resources"),
+            full_assets,
             heads,
         ),
         snake_variant(
@@ -1387,7 +1449,7 @@ fn snake_entries(heads: &SnakeHeads) -> Vec<CatalogEntryDto> {
             "蛇版 · 轻量立绘",
             "只带 BGI 立绘与通用背景，体积约为全量版的三分之一。",
             "319 MB",
-            (lite_assets, "BGI 立绘", "resources/BGI"),
+            lite_assets,
             heads,
         ),
     ]
@@ -1585,8 +1647,6 @@ pub fn entry_of(page: &CatalogPageDto, entry_id: &str) -> LauncherResult<Catalog
     }
     Ok(entry)
 }
-
-/* ------------------------------ 安装渠道 ------------------------------ */
 
 /// 安装渠道。`stable` 就是条目本身；`dev` 是仓库的开发分支。
 pub const CHANNEL_STABLE: &str = "stable";
@@ -2466,8 +2526,6 @@ fn github_entries() -> Vec<CatalogEntryDto> {
         .collect()
 }
 
-/* ------------------------- Era Games Wiki（英文） ------------------------- */
-
 /// 取英文 wiki 主页面并解析自动构建表。软失败：wiki 挂了不影响中文目录。
 async fn fetch_en_wiki(client: &reqwest::Client) -> Result<Vec<CatalogEntryDto>, String> {
     let bytes = read_bounded_bytes(client, EN_WIKI_PAGE, MAX_HTML_BYTES as usize, None)
@@ -2864,8 +2922,6 @@ pub(super) fn curated_entries() -> Vec<CatalogEntryDto> {
 
     vec![azurlane, mistera, kancolle, erablue, maou]
 }
-
-/* ------------------------------ 语言标签 ------------------------------ */
 
 /// 由 `tools/lang-probe.py` 生成：条目 id → ERB 里 PRINT/MES 字符串的行计数。
 ///
@@ -3386,6 +3442,95 @@ mod tests {
             lite.parts[1].url, SNAKE_ASSETS_LITE,
             "轻量 BGI 素材不在 resources.lock 里，不能被全量锁覆盖"
         );
+    }
+
+    // 风险：已发布静态包的锁定 commit 没有改走静态镜像（或漏了 GitGud 兜底/sha1），
+    // 离线安装仍要去抢 GitGud 的唯一归档槽位；或静态包 sha1 写错，下载校验必失败。
+    #[test]
+    fn snake_full_assets_prefer_published_static_package() {
+        let (commit, sha1) = SNAKE_STATIC_FULL_ASSETS[0];
+        let entries = snake_entries(&SnakeHeads {
+            code: None,
+            full: None,
+            lite: None,
+            dev: None,
+            full_lock: Some(ResourcesLockPin {
+                project: SNAKE_FULL_PROJECT.to_string(),
+                commit: commit.to_string(),
+            }),
+        });
+        let full = entries.iter().find(|e| e.id == "eratw-snake-full").unwrap();
+        let part = &full.parts[1];
+        assert_eq!(
+            part.url,
+            format!("{SNAKE_STATIC_PACKAGES_BASE}eratw-resources-{commit}.zip"),
+            "命中静态包时主地址必须是静态镜像"
+        );
+        assert_eq!(part.sha1.as_deref(), Some(sha1), "静态包必须带 SHA-1");
+        assert_eq!(
+            part.mirrors,
+            vec![format!(
+                "https://gitgud.io/dominare/eratw-resources/-/archive/{commit}/eratw-resources-{commit}.zip"
+            )],
+            "GitGud 归档必须留作 mirrors 兜底"
+        );
+        assert_eq!(part.into.as_deref(), Some("resources"));
+
+        // 别的项目即使撞上同一 commit 也不能套用 dominare 的静态包。
+        let other_project = snake_entries(&SnakeHeads {
+            full_lock: Some(ResourcesLockPin {
+                project: "someone/other".to_string(),
+                commit: commit.to_string(),
+            }),
+            ..SnakeHeads::default()
+        });
+        let other = other_project
+            .iter()
+            .find(|e| e.id == "eratw-snake-full")
+            .unwrap();
+        assert!(
+            other.parts[1].url.contains("gitgud.io"),
+            "{}",
+            other.parts[1].url
+        );
+        assert!(other.parts[1].sha1.is_none());
+        assert!(other.parts[1].mirrors.is_empty());
+
+        // lock 读不到、但资源分支 HEAD 正好是已发布的 commit：仍走静态包 + GitGud 兜底。
+        let by_head = snake_entries(&SnakeHeads {
+            full: Some(SnakeHead {
+                sha: commit.to_string(),
+                day: "2026-12-20".to_string(),
+            }),
+            ..SnakeHeads::default()
+        });
+        let by_head_full = by_head.iter().find(|e| e.id == "eratw-snake-full").unwrap();
+        assert_eq!(
+            by_head_full.parts[1].url,
+            format!("{SNAKE_STATIC_PACKAGES_BASE}eratw-resources-{commit}.zip")
+        );
+        assert_eq!(by_head_full.parts[1].sha1.as_deref(), Some(sha1));
+        assert_eq!(
+            by_head_full.parts[1].mirrors,
+            vec![format!(
+                "https://gitgud.io/dominare/eratw-resources/-/archive/{commit}/eratw-resources-{commit}.zip"
+            )]
+        );
+        // 分支 HEAD 是未发布的 commit 时仍只走 GitGud，不能拿旧静态包冒充新素材。
+        let unpublished = snake_entries(&SnakeHeads {
+            full: Some(SnakeHead {
+                sha: "b".repeat(40),
+                day: "2026-12-21".to_string(),
+            }),
+            ..SnakeHeads::default()
+        });
+        let unpublished_full = unpublished
+            .iter()
+            .find(|e| e.id == "eratw-snake-full")
+            .unwrap();
+        assert!(unpublished_full.parts[1].url.contains("gitgud.io"));
+        assert!(unpublished_full.parts[1].sha1.is_none());
+        assert!(unpublished_full.parts[1].mirrors.is_empty());
     }
 
     // 风险：锁解析太松（接受任意域名/短 sha）会把玩家导向非预期归档；
