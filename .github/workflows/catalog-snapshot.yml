@@ -3,7 +3,7 @@
 # 需要仓库 secret：CATALOG_PUBLISH_TOKEN（baka-launcher-content Worker 的 KOJO_ADMIN_TOKEN），
 # 经 https://eratw-android.asia/updates/catalog/* 的 Bearer PUT 发布，无需 R2 S3 token。
 # 内容未变化时发布脚本直接跳过上传；变化时按 快照 → manifest → 直读回退 → latest.json 顺序发布并回读校验，
-# 同时把最新快照字节同步回 src-tauri/data/catalog-seed.v1.json 并以 PR 形式提交。
+# 同时把最新快照字节同步回 src-tauri/data/catalog-seed.v1.json，以 PR 形式提交并自动合并。
 
 name: catalog-snapshot
 
@@ -16,7 +16,8 @@ on:
       - src-tauri/data/catalog-seed.v1.json
       - src-tauri/data/recommendations.v1.json
   schedule:
-    - cron: '17 */6 * * *'
+    # 每日一次：UTC 18:17 = 北京时间次日 02:17。
+    - cron: '17 18 * * *'
   workflow_dispatch:
 
 jobs:
@@ -63,12 +64,13 @@ jobs:
           CATALOG_PUBLISH_TOKEN: ${{ secrets.CATALOG_PUBLISH_TOKEN }}
         run: node scripts/publish-catalog-snapshot.mjs --dist dist-catalog --sync-seed src-tauri/data/catalog-seed.v1.json
 
-      - name: Open seed refresh PR
+      - name: Open and auto-merge seed refresh PR
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if (git diff --quiet -- src-tauri/data/catalog-seed.v1.json) {
+          git diff --quiet -- src-tauri/data/catalog-seed.v1.json
+          if ($LASTEXITCODE -eq 0) {
             Write-Output "内置种子未变化，跳过 PR。"
             exit 0
           }
@@ -76,7 +78,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add src-tauri/data/catalog-seed.v1.json
-          if (git diff --cached --quiet) {
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) {
             Write-Output "内置种子内容未变化，跳过 PR。"
             exit 0
           }
@@ -84,3 +87,14 @@ jobs:
           git commit -m "chore(catalog): 刷新内置种子"
           git push origin $branch
           gh pr create --title "chore(catalog): 刷新内置种子" --body "定时任务自动同步在线安装清单内置种子。" --head $branch --base main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # PR 创建后立即合并；新 PR 的可合并状态是异步计算的，未就绪时短暂重试。
+          for ($i = 1; $i -le 12; $i++) {
+            gh pr merge $branch --squash
+            if ($LASTEXITCODE -eq 0) {
+              gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$branch"
+              exit 0
+            }
+            Start-Sleep -Seconds 5
+          }
+          Write-Error "自动合并 PR 失败：$branch"
