@@ -19,8 +19,10 @@
 //! 每个 Range 请求都算一次归档下载，连发 6 条正好撞上限；且 429 没有专用处理时，重试
 //! 只会继续放大并发。这里按「先少发请求、再退避、再降并发与单流、最后换等价端点」处理：
 //! - 429/503 的 `Retry-After`（秒数或 HTTP-date）优先，缺失时按限流窗口指数退避；
+//!   网盘以 HTTP 200 JSON 形式返回的限流也按同一套限流策略处理；
 //! - 限流后逐级减半并发，仍限流则改为单流整包（一个请求），已落盘的段仍可续传；
 //! - GitLab 归档地址自动准备同 commit 的 API 归档镜像，codeload 自动准备 github.com 镜像；
+//! - 206 缺少/伪造 `Content-Range` 或偏移不符时切换单流或清全部断点，绝不混拼新旧字节；
 //! - 单流或源忽略 Range 时沿用原有回归路径，不引入第二套下载实现。
 
 use std::future::Future;
@@ -190,9 +192,23 @@ fn segment_present(path: &Path, expected: Option<u64>) -> u64 {
 fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
     let rest = value.trim().strip_prefix("bytes ")?;
     let (range, total) = rest.split_once('/')?;
-    let (start, _) = range.split_once('-')?;
-    let start = start.trim().parse().ok()?;
-    let total = total.trim().parse().ok();
+    let (start, end) = range.split_once('-')?;
+    let start = start.trim().parse::<u64>().ok()?;
+    let end = end.trim().parse::<u64>().ok()?;
+    // 反了或越界的区间是坏代理/坏镜像的典型症状，不能拿它当合法 206 继续写盘。
+    if end < start {
+        return None;
+    }
+    let total = match total.trim() {
+        "*" => None,
+        raw => {
+            let total = raw.parse::<u64>().ok()?;
+            if total == 0 || end >= total {
+                return None;
+            }
+            Some(total)
+        }
+    };
     Some((start, total))
 }
 
@@ -237,9 +253,45 @@ fn clear_segments(part: &Path) {
 /// 否则旧 `total`/`end` 会让每次重试都撞上同一个总长不符/416 死循环。
 fn reset_resume(part: &Path, meta_file: &Path, meta: &mut ResumeMeta) {
     clear_segments(part);
+    // 拼装中断遗留的 `.part` 不能让下一轮被当成 legacy 断点重新捡起来。
+    let _ = std::fs::remove_file(part);
     let _ = std::fs::remove_file(meta_file);
     *meta = ResumeMeta::default();
     meta.schema = META_SCHEMA;
+}
+
+/// 源站不认/弄坏了 Range：彻底清掉分段与可能残留的 `.part`，下一轮发无 Range 原始 GET。
+/// 一旦走到这里就记进 meta，后续重试/重启都不会再对同一目标试分段。
+fn switch_to_single_stream(
+    part: &Path,
+    meta_file: &Path,
+    meta: &mut ResumeMeta,
+) -> LauncherResult<()> {
+    clear_segments(part);
+    let _ = std::fs::remove_file(part);
+    *meta = ResumeMeta::default();
+    meta.schema = META_SCHEMA;
+    meta.single_stream = true;
+    meta.segments = vec![Segment {
+        start: 0,
+        end: None,
+    }];
+    write_meta(meta_file, meta)
+}
+
+/// 拼装前先核对每段长度：任何一段少了/多了都不该交给 `assemble` 硬拼。
+/// 返回错误描述而不是直接失败，调用方可以清断点重试一次，而不是把坏状态留给玩家。
+fn verify_segments_complete(part: &Path, segments: &[Segment]) -> Result<(), String> {
+    for (index, segment) in segments.iter().enumerate() {
+        let path = segment_path(part, index);
+        let len = std::fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+        if let Some(expected) = segment.len() {
+            if len != expected {
+                return Err(format!("第 {index} 段 {len}/{expected} 字节"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 404 / 410 = 上游把包删了：重试永远不会成功，单列一档让界面能标「已失效」。
@@ -394,10 +446,10 @@ enum FetchError {
     SourceChanged,
 }
 
-/// 弱网重试上限（含首次）：4 次足够跨过一次镜像抖动，又不让玩家干等。
-const MAX_ATTEMPTS: u32 = 4;
-const BACKOFF_BASE_MS: u64 = 250;
-const BACKOFF_CAP_MS: u64 = 4_000;
+/// 弱网重试上限（含首次）：6 次覆盖约 20 秒的抖动窗口，断点续传把每次重试的成本压到最低。
+const MAX_ATTEMPTS: u32 = 6;
+const BACKOFF_BASE_MS: u64 = 300;
+const BACKOFF_CAP_MS: u64 = 8_000;
 /// 限流单独计次：服务端给了限流窗口，普通弱网的重试预算不够跨过一个 60 秒窗口。
 const MAX_RATE_LIMIT_ATTEMPTS: u32 = 3;
 const RATE_LIMIT_BACKOFF_BASE_MS: u64 = 20_000;
@@ -414,7 +466,7 @@ fn cancelled() -> LauncherErrorDto {
 
 /// 指数退避 + 抖动。抖动是必要的：多实例同时失败时，不该踩同一个节拍再撞同一台源。
 fn backoff_delay(attempt: u32) -> std::time::Duration {
-    let shift = attempt.saturating_sub(1).min(4);
+    let shift = attempt.saturating_sub(1).min(5);
     let exp = BACKOFF_BASE_MS
         .saturating_mul(1u64 << shift)
         .min(BACKOFF_CAP_MS);
@@ -694,20 +746,16 @@ async fn fetch_segment(
     })?;
     match response.status() {
         reqwest::StatusCode::PARTIAL_CONTENT => {
+            // 缺 Content-Range 的 206 比 200 更危险：不知道落在哪一段，直接按"不认 Range"处理。
             let (start, total) = response
                 .headers()
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
                 .and_then(parse_content_range)
-                .ok_or_else(|| {
-                    FetchError::Failure(AttemptFailure::fatal(
-                        internal("分段响应缺少 Content-Range").detail(format!("第 {index} 段")),
-                    ))
-                })?;
+                .ok_or(FetchError::RangeIgnored)?;
             if start != from {
-                return Err(FetchError::Failure(AttemptFailure::transient(
-                    internal("断点位置与源不一致，已重新开始").with_retryable(true),
-                )));
+                // 偏移对不上说明换包/代理改写了区间；清全部断点重来，不能只删这一段后混拼。
+                return Err(FetchError::SourceChanged);
             }
             if let (Some(expected), Some(actual)) = (expect_total, total) {
                 if expected != actual {
@@ -749,7 +797,10 @@ fn classify_status(
         // 限流：退避必须看服务端窗口，且调用方要降低并发，不能原样再打一轮。
         return AttemptFailure::rate_limited(status_error(url, status), retry_after);
     }
-    if status == reqwest::StatusCode::REQUEST_TIMEOUT || status.is_server_error() {
+    if status == reqwest::StatusCode::REQUEST_TIMEOUT
+        || status.as_u16() == 425
+        || status.is_server_error()
+    {
         // 源在抖动（过载 / 网关抽风）：退避后重试，不把"再来一次"甩给玩家。
         AttemptFailure::transient(status_error(url, status)).with_retry_after(retry_after)
     } else {
@@ -961,6 +1012,7 @@ fn classify_json_payload(url: &str, value: &serde_json::Value, raw: &str) -> Lau
         || msg.contains("限流")
     {
         return LauncherErrorDto::new(ErrorCode::NetdiskRateLimited, "网盘请求过于频繁")
+            .with_retryable(true)
             .detail(detail);
     }
     if lower.contains("expired")
@@ -1037,6 +1089,15 @@ async fn inspect_download_start(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
+    let retry_after = parse_retry_after(response.headers());
+    let payload_failure = |error: LauncherErrorDto| {
+        if error.code == ErrorCode::NetdiskRateLimited.as_str() {
+            // 网盘把限流藏在 HTTP 200 的 JSON 里：同样要退避重试，而不是直接判死。
+            AttemptFailure::rate_limited(error, retry_after)
+        } else {
+            AttemptFailure::fatal(error)
+        }
+    };
     let first = match response.chunk().await {
         Ok(Some(chunk)) => chunk,
         Ok(None) => return Ok(Vec::new()),
@@ -1052,7 +1113,7 @@ async fn inspect_download_start(
     let mut buffer = first.to_vec();
     loop {
         if let Some(error) = classify_payload_error(url, content_type.as_deref(), &buffer) {
-            return Err(AttemptFailure::fatal(error));
+            return Err(payload_failure(error));
         }
         if buffer.len() >= PAYLOAD_PEEK_LIMIT {
             return Err(AttemptFailure::fatal(payload_fallback_error(
@@ -1260,6 +1321,18 @@ async fn download_inner(
 ) -> LauncherResult<DownloadReport> {
     if dest.exists() {
         return Err(internal("目标文件已存在").detail(dest.display().to_string()));
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|err| {
+        LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "下载地址无效")
+            .detail(format!("{url}: {err}"))
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.host_str().is_some_and(|host| !host.is_empty())
+    {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::SourceLinkInvalid, "下载地址无效")
+                .detail(url.to_string()),
+        );
     }
     // 主地址 + 自动推导的等价镜像：归档 UI / API 限频口径可能不同，主地址彻底失败后换端点。
     let candidates = download_candidates(url);
@@ -1656,18 +1729,22 @@ async fn attempt_download(
         let mut served = head_index;
 
         if ranged {
-            let (start, total) = response
+            let parsed_range = response
                 .headers()
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|value| value.to_str().ok())
-                .and_then(parse_content_range)
-                .ok_or_else(|| {
-                    AttemptFailure::fatal(
-                        internal("断点响应缺少 Content-Range").detail(url.to_string()),
-                    )
-                })?;
+                .and_then(parse_content_range);
+            let Some((start, total)) = parsed_range else {
+                // 206 却给不出合法 Content-Range：别把它当 fatal 甩给玩家，退回单流整包。
+                switch_to_single_stream(&part, &meta_file, &mut meta)
+                    .map_err(AttemptFailure::fatal)?;
+                return Err(AttemptFailure::transient(
+                    internal("分段响应无效，已改为单流").with_retryable(true),
+                ));
+            };
             if start != from {
-                let _ = std::fs::remove_file(segment_path(&part, head_index));
+                // 偏移不符说明源换了/中间层改写了 Range：旧段一个都不能留。
+                reset_resume(&part, &meta_file, &mut meta);
                 return Err(AttemptFailure::transient(
                     internal("断点位置与源不一致，已重新开始").with_retryable(true),
                 ));
@@ -1853,16 +1930,8 @@ async fn attempt_download(
                     // 认栽，改单流重来，并把这件事记进 meta，下一次不再试分段。
                     abort.store(true, Ordering::SeqCst);
                     while running.next().await.is_some() {}
-                    clear_segments(&part);
-                    meta = ResumeMeta::default();
-                    meta.schema = META_SCHEMA;
-                    meta.single_stream = true;
-                    // 旧 total/etag 属于可能已经换掉的响应；清空后下一轮发无 Range 原始 GET。
-                    meta.segments = vec![Segment {
-                        start: 0,
-                        end: None,
-                    }];
-                    write_meta(&meta_file, &meta).map_err(AttemptFailure::fatal)?;
+                    switch_to_single_stream(&part, &meta_file, &mut meta)
+                        .map_err(AttemptFailure::fatal)?;
                     return Err(AttemptFailure::transient(
                         internal("源不支持分段，已改为单流").with_retryable(true),
                     ));
@@ -1884,6 +1953,15 @@ async fn attempt_download(
         }
     }
 
+    if let Err(detail) = verify_segments_complete(&part, &meta.segments) {
+        // 段长不齐只可能来自上一版残留/外部改动/磁盘截断：清断点从零重来比硬拼坏包强。
+        reset_resume(&part, &meta_file, &mut meta);
+        return Err(AttemptFailure::transient(
+            internal("分段数据不完整，已重新开始")
+                .detail(detail)
+                .with_retryable(true),
+        ));
+    }
     assemble(&part, &meta.segments).map_err(AttemptFailure::fatal)?;
 
     if let Some(expected) = expected_sha1 {
@@ -2209,11 +2287,157 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 风险：206 缺 Content-Range 时直接失败，玩家断点续传一次就卡死；
+    /// 必须清断点改用单流整包重下，最终文件完整。
+    #[tokio::test]
+    async fn partial_without_content_range_falls_back_to_single_stream() {
+        let dir = temp_dir("bad-206-no-range");
+        let dest = dir.join("eraTW.zip");
+        let part = dest.with_extension("part");
+        let body = body();
+        let digest = sha1(&body);
+        std::fs::write(&part, &body[..1000]).unwrap();
+        let meta = ResumeMeta {
+            etag: Some("\"v1\"".to_string()),
+            total: Some(body.len() as u64),
+            ..Default::default()
+        };
+        std::fs::write(meta_path(&part), serde_json::to_vec(&meta).unwrap()).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut first_socket, _) = listener.accept().unwrap();
+            let first = read_request(&mut first_socket);
+            let _ = first_socket.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let (mut second_socket, _) = listener.accept().unwrap();
+            let second = read_request(&mut second_socket);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                served.len()
+            );
+            second_socket.write_all(header.as_bytes()).unwrap();
+            second_socket.write_all(&served).unwrap();
+            (first, second)
+        });
+
+        let report = download(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        let (first, second) = server.join().unwrap();
+        assert!(first.to_ascii_lowercase().contains("range:"));
+        assert!(!second.to_ascii_lowercase().contains("range:"));
+        assert_eq!(report.bytes, body.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：206 的 Content-Range 偏移对不上时只删当前段、保留其余旧段，
+    /// 会把两个版本的字节拼成坏包；必须清空全部断点重来。
+    #[tokio::test]
+    async fn mismatched_content_range_start_discards_all_resume_data() {
+        let dir = temp_dir("bad-206-start");
+        let dest = dir.join("eraTW.zip");
+        let part = dest.with_extension("part");
+        let body = body();
+        let digest = sha1(&body);
+        std::fs::write(&part, &body[..1000]).unwrap();
+        let meta = ResumeMeta {
+            etag: Some("\"v1\"".to_string()),
+            total: Some(body.len() as u64),
+            ..Default::default()
+        };
+        std::fs::write(meta_path(&part), serde_json::to_vec(&meta).unwrap()).unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = body.clone();
+        let server = std::thread::spawn(move || {
+            let (mut first_socket, _) = listener.accept().unwrap();
+            let first = read_request(&mut first_socket);
+            // 请求的是 1000-，却谎称从 0 开始：绝不能把它当续传数据。
+            let _ = first_socket.write_all(
+                b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/98304\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            let (mut second_socket, _) = listener.accept().unwrap();
+            let second = read_request(&mut second_socket);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"v1\"\r\nConnection: close\r\n\r\n",
+                served.len()
+            );
+            second_socket.write_all(header.as_bytes()).unwrap();
+            second_socket.write_all(&served).unwrap();
+            (first, second)
+        });
+
+        let report = download(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            Some(&digest),
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap();
+
+        let (first, second) = server.join().unwrap();
+        assert!(first.to_ascii_lowercase().contains("range:"));
+        assert!(!second.to_ascii_lowercase().contains("range:"));
+        assert_eq!(report.resumed_from, 0);
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：网盘把限流藏在 HTTP 200 JSON 里时被当成不可重试，玩家重试按钮都救不了；
+    /// 必须把限流 JSON 标成可重试错误，交给下载器的限流退避处理。
+    #[test]
+    fn netdisk_rate_limit_payload_is_retryable() {
+        let value = serde_json::json!({"errno": -1, "errmsg": "too many requests"});
+        let raw = value.to_string();
+        let err = classify_json_payload("https://pan.example.com/file", &value, &raw);
+        assert_eq!(err.code, "LAUNCHER_NETDISK_RATE_LIMITED");
+        assert!(err.retryable);
+    }
+
+    /// 风险：非法下载地址被当成网络抖动重试 6 轮，浪费十几秒才报错。
+    #[tokio::test]
+    async fn invalid_url_fails_fast_without_network() {
+        let dir = temp_dir("invalid-url");
+        let err = download(
+            &client(),
+            "ftp://example.com/eraTW.zip",
+            &dir.join("eraTW.zip"),
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "LAUNCHER_SOURCE_LINK_INVALID");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn parses_content_range() {
         assert_eq!(parse_content_range("bytes 10-19/20"), Some((10, Some(20))));
         assert_eq!(parse_content_range("bytes 10-19/*"), Some((10, None)));
         assert_eq!(parse_content_range("items 10-19/20"), None);
+        // 反向区间、越界区间、零总长都是坏响应，不能当合法 206 使用。
+        assert_eq!(parse_content_range("bytes 19-10/20"), None);
+        assert_eq!(parse_content_range("bytes 10-20/20"), None);
+        assert_eq!(parse_content_range("bytes 0-0/0"), None);
     }
 
     #[test]
