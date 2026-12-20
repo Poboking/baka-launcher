@@ -8,6 +8,8 @@ workers_dev = false
 
 routes = [
   { pattern = "eratw-android.asia/updates/catalog/*", zone_name = "eratw-android.asia" },
+  # 静态分发包（只读、支持 Range）；比 eratw-updates 的 /updates/* 更具体，优先命中本 Worker。
+  { pattern = "eratw-android.asia/updates/packages/*", zone_name = "eratw-android.asia" },
   { pattern = "eratw-android.asia/updates/kojo/*", zone_name = "eratw-android.asia" },
   { pattern = "eratw-android.asia/kojo/feedback*", zone_name = "eratw-android.asia" },
 ]

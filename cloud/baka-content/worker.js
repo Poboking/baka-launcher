@@ -1,11 +1,11 @@
 /**
  * baka-launcher-content：BaKa 启动器云端内容 Worker。
  *
- * 2026-12-18 从 eratw-android 的 eratw-report-endpoint 拆出，独立绑定：
  *   - R2 桶 baka-content（绑定 BUCKET）：catalog/ 在线安装清单、kojo/ 口上反馈快照
  *   - D1 库 baka-kojo-feedback（绑定 KOJO_DB）：标签计数 / 评价 / 管理
  * 路由（同一域名 eratw-android.asia 的 Workers Routes）：
  *   GET|HEAD /updates/catalog/*   目录指针、直读回退与内容寻址快照
+ *   GET|HEAD /updates/packages/*  已发布静态分发包（大文件，支持 Range 断点续传）
  *   GET|HEAD /updates/kojo/*      口上标签/评价聚合快照
  *   *        /kojo/feedback*      公开标签/评价读写与 Bearer 管理接口
  * Cron（*\/15 * * * *）构建 kojo/feedback.v1.json 写入 BUCKET。
@@ -14,7 +14,14 @@
  * REPORT_TOKEN / REPORTS KV / eratw-* R2 桶。
  */
 const CONTENT_PREFIX = "/updates/";
-const CONTENT_KEY_PREFIXES = ["catalog/", "kojo/"];
+// packages/ 是启动器的静态分发包（如 839 MB 的 eraTW 全量素材）：只读、不可变、
+// 按文件名里的 commit 永久缓存；写入只走 wrangler r2 object put，不经 HTTP。
+const CONTENT_KEY_PREFIXES = ["catalog/", "kojo/", "packages/"];
+const PACKAGE_PREFIX = "packages/";
+const PACKAGE_CACHE_CONTROL = "public, max-age=31536000, immutable";
+// packages/ 上传走 R2 分块（multipart）：免费版 Worker 单请求体上限 100 MB，
+// 839 MB 的素材归档必须拆块上传；只有持有管理令牌的发布脚本能调用。
+const PACKAGE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$/;
 
 function contentJson(obj, status) {
   return new Response(JSON.stringify(obj, null, 2), {
@@ -83,6 +90,191 @@ function toHex(buffer) {
   return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** 对象 ETag 的 HTTP 形态（带引号）；R2 的 httpEtag 已是该形态，旧桶/模拟桶可能只有 etag。 */
+function objectEtag(obj) {
+  if (typeof obj.httpEtag === "string" && obj.httpEtag) return obj.httpEtag;
+  if (typeof obj.etag === "string" && obj.etag) return `"${obj.etag.replace(/^"|"$/g, "")}"`;
+  return "";
+}
+
+/**
+ * 解析单区间 `Range: bytes=a-b | a- | -n`。
+ * 返回 null 表示没有可用区间（忽略 Range，回 200 整包）；`{ unsatisfiable: true }` 回 416。
+ * 多区间请求按忽略处理：下载器只需要单区间续传，多段 multipart 只会徒增复杂度。
+ */
+function parseSingleRange(raw, total) {
+  if (!raw) return null;
+  const value = raw.trim().toLowerCase();
+  if (!value.startsWith("bytes=")) return null;
+  const spec = value.slice("bytes=".length).trim();
+  if (!spec || spec.includes(",")) return null;
+  const match = /^(\d*)-(\d*)$/.exec(spec);
+  if (!match) return null;
+  const [, startText, endText] = match;
+  if (startText === "" && endText === "") return null;
+  if (total <= 0) return { unsatisfiable: true };
+  if (startText === "") {
+    const suffix = Number(endText);
+    if (!Number.isSafeInteger(suffix)) return null;
+    if (suffix <= 0) return { unsatisfiable: true };
+    const length = Math.min(suffix, total);
+    return { offset: total - length, length, total };
+  }
+  const start = Number(startText);
+  if (!Number.isSafeInteger(start) || start < 0) return null;
+  if (start >= total) return { unsatisfiable: true };
+  let end = total - 1;
+  if (endText !== "") {
+    const parsedEnd = Number(endText);
+    if (!Number.isSafeInteger(parsedEnd)) return null;
+    if (parsedEnd < start) return { unsatisfiable: true };
+    end = Math.min(parsedEnd, end);
+  }
+  return { offset: start, length: end - start + 1, total };
+}
+
+/**
+ * /updates/packages/*：静态分发包（不可变、大文件）。
+ * GET/HEAD 支持单区间 Range（206 + Content-Range）与 If-Range；不满足回 416。
+ * R2 的 range 读取需要先 head 拿总长（2 次子请求，远低于免费额度 50 次上限）。
+ */
+async function handlePackageGet(request, env, key) {
+  const isHead = request.method === "HEAD";
+  let meta;
+  try {
+    meta = await env.BUCKET.head(key);
+  } catch {
+    return contentJson({ error: "存储暂时不可用" }, 503);
+  }
+  if (!meta) return contentJson({ error: "对象不存在" }, 404);
+  const total = Number(meta.size) || 0;
+  const etag = objectEtag(meta);
+  const baseHeaders = {
+    "Access-Control-Allow-Origin": "*",
+    "Accept-Ranges": "bytes",
+    "Content-Type": meta.httpMetadata?.contentType || "application/octet-stream",
+    "Cache-Control": PACKAGE_CACHE_CONTROL,
+  };
+  if (etag) baseHeaders.ETag = etag;
+
+  const ifRange = request.headers.get("if-range");
+  // If-Range 只认强校验器 ETag：与当前对象不一致说明客户端手里是旧字节，必须回 200 整包。
+  const ifRangeMatches = !ifRange || (etag !== "" && ifRange.trim() === etag);
+  const range = ifRangeMatches ? parseSingleRange(request.headers.get("range"), total) : null;
+
+  if (range && range.unsatisfiable) {
+    return new Response(null, {
+      status: 416,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Accept-Ranges": "bytes",
+        "Content-Range": `bytes */${total}`,
+        "Content-Length": "0",
+      },
+    });
+  }
+  if (range) {
+    const end = range.offset + range.length - 1;
+    const headers = {
+      ...baseHeaders,
+      "Content-Length": String(range.length),
+      "Content-Range": `bytes ${range.offset}-${end}/${total}`,
+    };
+    if (isHead) return new Response(null, { status: 206, headers });
+    let obj;
+    try {
+      obj = await env.BUCKET.get(key, { range: { offset: range.offset, length: range.length } });
+    } catch {
+      return contentJson({ error: "存储暂时不可用" }, 503);
+    }
+    if (!obj) return contentJson({ error: "对象不存在" }, 404);
+    return new Response(obj.body, { status: 206, headers });
+  }
+
+  const headers = { ...baseHeaders, "Content-Length": String(total) };
+  if (isHead) return new Response(null, { status: 200, headers });
+  let obj;
+  try {
+    obj = await env.BUCKET.get(key);
+  } catch {
+    return contentJson({ error: "存储暂时不可用" }, 503);
+  }
+  if (!obj) return contentJson({ error: "对象不存在" }, 404);
+  return new Response(obj.body, { status: 200, headers });
+}
+
+/**
+ * /updates/packages/* 的发布接口（Bearer `KOJO_ADMIN_TOKEN`）：
+ *   POST  <key>                              → 创建 R2 分块上传，返回 { uploadId }
+ *   PUT   <key>?uploadId=<id>&partNumber=<n> → 上传一块（body 为二进制，≤100 MB/块）
+ *   POST  <key>?uploadId=<id>                → 提交 { parts: [{ partNumber, etag }] } 完成合并
+ * 只允许 `packages/<安全文件名>.zip`；GET/HEAD 不走这里（公开只读）。
+ */
+async function handlePackageUpload(request, env, key, url) {
+  if (!env.KOJO_ADMIN_TOKEN) return contentJson({ error: "发布未配置" }, 503);
+  const auth = request.headers.get("authorization") || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7) : (request.headers.get("x-publish-token") || "");
+  if (!timingSafeEqualText(token, env.KOJO_ADMIN_TOKEN)) {
+    return contentJson({ error: "unauthorized" }, 403);
+  }
+  const name = key.slice(PACKAGE_PREFIX.length);
+  if (!PACKAGE_KEY_RE.test(name) || name.includes("..")) {
+    return contentJson({ error: "路径不允许发布" }, 403);
+  }
+  const uploadId = url.searchParams.get("uploadId") || "";
+  const partRaw = url.searchParams.get("partNumber");
+  if (request.method === "POST" && !uploadId) {
+    try {
+      const upload = await env.BUCKET.createMultipartUpload(key, {
+        httpMetadata: { contentType: "application/zip", cacheControl: PACKAGE_CACHE_CONTROL },
+      });
+      return contentJson({ key, uploadId: upload.uploadId }, 201);
+    } catch {
+      return contentJson({ error: "存储暂时不可用" }, 503);
+    }
+  }
+  if (!uploadId || uploadId.length > 512 || !/^[A-Za-z0-9._~-]+$/.test(uploadId)) {
+    return contentJson({ error: "uploadId 不合法" }, 400);
+  }
+  if (request.method === "PUT" && partRaw !== null) {
+    const partNumber = Number(partRaw);
+    if (!Number.isInteger(partNumber) || partNumber < 1 || partNumber > 10000) {
+      return contentJson({ error: "partNumber 不合法" }, 400);
+    }
+    if (!request.body) return contentJson({ error: "缺少分块内容" }, 400);
+    try {
+      const upload = env.BUCKET.resumeMultipartUpload(key, uploadId);
+      const part = await upload.uploadPart(partNumber, request.body);
+      return contentJson({ partNumber: part.partNumber, etag: part.etag }, 200);
+    } catch {
+      return contentJson({ error: "存储暂时不可用" }, 503);
+    }
+  }
+  if (request.method === "POST" && partRaw === null) {
+    let payload;
+    try {
+      payload = await request.json();
+    } catch {
+      return contentJson({ error: "请求格式不正确" }, 400);
+    }
+    const parts = Array.isArray(payload?.parts) ? payload.parts : [];
+    if (
+      !parts.length ||
+      parts.some((p) => !Number.isInteger(p?.partNumber) || p.partNumber < 1 || typeof p?.etag !== "string" || !p.etag)
+    ) {
+      return contentJson({ error: "分块清单不合法" }, 400);
+    }
+    try {
+      const upload = env.BUCKET.resumeMultipartUpload(key, uploadId);
+      const obj = await upload.complete(parts.map((p) => ({ partNumber: p.partNumber, etag: p.etag })));
+      return contentJson({ ok: true, key, size: obj.size, etag: objectEtag(obj) }, 200);
+    } catch {
+      return contentJson({ error: "存储暂时不可用" }, 503);
+    }
+  }
+  return contentJson({ error: "上传请求不合法" }, 400);
+}
+
 /**
  * /updates/catalog/* 与 /updates/kojo/* 只读内容面。
  * 先解码再校验前缀与 ..；除 catalog/、kojo/ 外的任何键（含 site/player/active/market/meta）
@@ -90,7 +282,8 @@ function toHex(buffer) {
  */
 async function handleContent(request, env, url) {
   if (request.method === "OPTIONS") return contentCorsPreflight();
-  if (request.method !== "GET" && request.method !== "HEAD" && request.method !== "PUT") {
+  const method = request.method;
+  if (method !== "GET" && method !== "HEAD" && method !== "PUT" && method !== "POST") {
     return contentJson({ error: "只支持 GET/PUT" }, 405);
   }
   if (!env.BUCKET) {
@@ -108,9 +301,16 @@ async function handleContent(request, env, url) {
   if (!CONTENT_KEY_PREFIXES.some((prefix) => key.startsWith(prefix))) {
     return contentJson({ error: "对象不存在" }, 404);
   }
+  if (key.startsWith(PACKAGE_PREFIX)) {
+    if (method === "GET" || method === "HEAD") return handlePackageGet(request, env, key);
+    return handlePackageUpload(request, env, key, url);
+  }
   if (request.method === "PUT") {
     if (!key.startsWith("catalog/")) return contentJson({ error: "只读内容" }, 405);
     return handleCatalogPut(request, env, key);
+  }
+  if (method !== "GET" && method !== "HEAD") {
+    return contentJson({ error: "只支持 GET/PUT" }, 405);
   }
   let obj;
   try {
@@ -273,7 +473,6 @@ function kojoLog(code, status, detail = "") {
   try {
     console.error(`[kojo-feedback] ${code} status=${status}${detail ? ` ${detail}` : ""}`);
   } catch (_) {
-    // 日志失败不影响响应。
   }
 }
 

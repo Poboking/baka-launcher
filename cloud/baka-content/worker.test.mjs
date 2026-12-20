@@ -61,17 +61,83 @@ function makeR2(initial = {}) {
     const body = typeof v === "string" ? v : JSON.stringify(v);
     store.set(k, { body, size: new TextEncoder().encode(body).length, httpMetadata: null });
   }
+  const multiparts = new Map();
+  let uploadSeq = 0;
+  const asBytes = async (value) => {
+    if (typeof value === "string") return new TextEncoder().encode(value);
+    if (value instanceof Uint8Array) return value;
+    return new Uint8Array(await new Response(value).arrayBuffer());
+  };
+  const uploadHandle = (key, uploadId) => {
+    const rec = () => {
+      const found = multiparts.get(uploadId);
+      if (!found || found.key !== key) throw new Error("no such multipart upload");
+      return found;
+    };
+    return {
+      uploadId,
+      async uploadPart(partNumber, value) {
+        const bytes = await asBytes(value);
+        rec().parts.set(partNumber, bytes);
+        return { partNumber, etag: `etag-${partNumber}` };
+      },
+      async complete(list) {
+        const found = rec();
+        const parts = [...list].sort((a, b) => a.partNumber - b.partNumber);
+        const chunks = parts.map((p) => {
+          if (p.etag !== `etag-${p.partNumber}`) throw new Error("bad etag");
+          const chunk = found.parts.get(p.partNumber);
+          if (!chunk) throw new Error("missing part");
+          return chunk;
+        });
+        const total = chunks.reduce((n, c) => n + c.length, 0);
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.length; }
+        store.set(key, {
+          body: out,
+          size: out.length,
+          httpMetadata: found.options?.httpMetadata || null,
+          httpEtag: '"mp-etag"',
+        });
+        multiparts.delete(uploadId);
+        return { size: out.length, httpEtag: '"mp-etag"' };
+      },
+    };
+  };
   return {
     store,
-    async get(key) {
+    multiparts,
+    async createMultipartUpload(key, options) {
+      uploadSeq += 1;
+      const uploadId = `up-${uploadSeq}`;
+      multiparts.set(uploadId, { key, options: options || {}, parts: new Map() });
+      return uploadHandle(key, uploadId);
+    },
+    resumeMultipartUpload(key, uploadId) {
+      return uploadHandle(key, uploadId);
+    },
+    async get(key, options) {
       const obj = store.get(key);
       if (!obj) return null;
+      let body = obj.body;
+      if (options?.range) {
+        const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
+        body = bytes.slice(options.range.offset, options.range.offset + options.range.length);
+      }
       return {
-        body: obj.body,
+        body,
         size: obj.size,
         httpMetadata: obj.httpMetadata,
-        text: async () => obj.body,
+        httpEtag: obj.httpEtag,
+        etag: obj.etag,
+        text: async () => (typeof body === "string" ? body : new TextDecoder().decode(body)),
       };
+    },
+    async head(key) {
+      const obj = store.get(key);
+      if (!obj) return null;
+      return { size: obj.size, httpMetadata: obj.httpMetadata, httpEtag: obj.httpEtag, etag: obj.etag };
     },
     async put(key, value, options) {
       const body = typeof value === "string"
@@ -110,7 +176,12 @@ async function call(env, method, path, body, headers = {}) {
   return { status: res.status, json, text, headers: res.headers };
 }
 
-// ---- 1. 内容面：前缀白名单、缓存头、HEAD ----
+async function rawCall(env, method, path, headers = {}) {
+  const res = await worker.fetch(new Request(`https://eratw-android.asia${path}`, { method, headers }), env);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  return { status: res.status, headers: res.headers, bytes };
+}
+
 const bucket = makeR2({
   "catalog/latest.json": '{"schemaVersion":1}',
   "catalog/catalog.v1.json": '{"schemaVersion":1}',
@@ -149,7 +220,102 @@ expect(postContent.status === 405, "内容面 POST 405");
 const optContent = await call(env0, "OPTIONS", "/updates/catalog/latest.json");
 expect(optContent.status === 204, "内容面 OPTIONS 204");
 
-// 清单发布面：Bearer 鉴权 + 键白名单 + 体积上限
+const pkgBytes = new Uint8Array(1024).map((_, i) => (i * 7) % 251);
+const PKG_PATH = "/updates/packages/eratw-resources-abc.zip";
+bucket.store.set("packages/eratw-resources-abc.zip", {
+  body: pkgBytes,
+  size: pkgBytes.length,
+  httpMetadata: { contentType: "application/zip" },
+  httpEtag: '"pkg-etag"',
+});
+const pkgFull = await rawCall(env0, "GET", PKG_PATH);
+expect(pkgFull.status === 200 && pkgFull.bytes.length === 1024 &&
+  pkgFull.headers.get("content-length") === "1024" &&
+  pkgFull.headers.get("content-type") === "application/zip" &&
+  pkgFull.headers.get("cache-control") === "public, max-age=31536000, immutable" &&
+  pkgFull.headers.get("accept-ranges") === "bytes" &&
+  pkgFull.headers.get("etag") === '"pkg-etag"' &&
+  pkgFull.bytes.every((b, i) => b === pkgBytes[i]), "静态包整包 200 + 不可变缓存头");
+const pkgRange = await rawCall(env0, "GET", PKG_PATH, { range: "bytes=100-199" });
+expect(pkgRange.status === 206 && pkgRange.headers.get("content-range") === "bytes 100-199/1024" &&
+  pkgRange.headers.get("content-length") === "100" &&
+  pkgRange.bytes.length === 100 && pkgRange.bytes.every((b, i) => b === pkgBytes[100 + i]), "Range 区间 206");
+const pkgOpen = await rawCall(env0, "GET", PKG_PATH, { range: "bytes=1000-" });
+expect(pkgOpen.status === 206 && pkgOpen.headers.get("content-range") === "bytes 1000-1023/1024" &&
+  pkgOpen.bytes.length === 24 && pkgOpen.bytes[0] === pkgBytes[1000], "开放区间到文件尾");
+const pkgSuffix = await rawCall(env0, "GET", PKG_PATH, { range: "bytes=-10" });
+expect(pkgSuffix.status === 206 && pkgSuffix.headers.get("content-range") === "bytes 1014-1023/1024" &&
+  pkgSuffix.bytes.length === 10 && pkgSuffix.bytes[0] === pkgBytes[1014], "后缀区间");
+const pkgClamp = await rawCall(env0, "GET", PKG_PATH, { range: "bytes=1000-99999" });
+expect(pkgClamp.status === 206 && pkgClamp.headers.get("content-range") === "bytes 1000-1023/1024" &&
+  pkgClamp.bytes.length === 24, "超长尾端夹到文件尾");
+const pkgBad = await rawCall(env0, "GET", PKG_PATH, { range: "bytes=2048-" });
+expect(pkgBad.status === 416 && pkgBad.headers.get("content-range") === "bytes */1024" &&
+  pkgBad.headers.get("content-length") === "0", "越界 Range 416");
+const pkgIfRangeOk = await rawCall(env0, "GET", PKG_PATH, { range: "bytes=0-9", "if-range": '"pkg-etag"' });
+expect(pkgIfRangeOk.status === 206 && pkgIfRangeOk.bytes.length === 10, "If-Range 一致走 206");
+const pkgIfRangeStale = await rawCall(env0, "GET", PKG_PATH, { range: "bytes=0-9", "if-range": '"old-etag"' });
+expect(pkgIfRangeStale.status === 200 && pkgIfRangeStale.bytes.length === 1024 &&
+  pkgIfRangeStale.headers.get("content-range") === null, "If-Range 过期回 200 整包");
+const pkgMulti = await rawCall(env0, "GET", PKG_PATH, { range: "bytes=0-1,4-5" });
+expect(pkgMulti.status === 200 && pkgMulti.bytes.length === 1024, "多区间忽略 Range 回 200 整包");
+const pkgHead = await rawCall(env0, "HEAD", PKG_PATH, { range: "bytes=0-9" });
+expect(pkgHead.status === 206 && pkgHead.bytes.length === 0 &&
+  pkgHead.headers.get("content-length") === "10" &&
+  pkgHead.headers.get("content-range") === "bytes 0-9/1024", "HEAD Range 206 无 body");
+const pkgHeadFull = await rawCall(env0, "HEAD", PKG_PATH);
+expect(pkgHeadFull.status === 200 && pkgHeadFull.bytes.length === 0 &&
+  pkgHeadFull.headers.get("content-length") === "1024", "HEAD 整包 200 无 body");
+const pkgMissing = await rawCall(env0, "GET", "/updates/packages/nope.zip");
+expect(pkgMissing.status === 404, "不存在的静态包 404");
+const pkgPut = await call(env0, "PUT", PKG_PATH, "{}", { authorization: `Bearer ${ADMIN}` });
+expect(pkgPut.status === 400, "管理员 PUT 但缺 uploadId/partNumber 400");
+const pkgPutAnon = await call(env0, "PUT", PKG_PATH, "{}");
+expect(pkgPutAnon.status === 403, "匿名写入静态包 403");
+const pkgPostAnon = await call(env0, "POST", PKG_PATH, undefined);
+expect(pkgPostAnon.status === 403, "匿名创建分块上传 403");
+const pkgBadKeyUpload = await call(env0, "POST", "/updates/packages/..%2fevil.zip", undefined, { authorization: `Bearer ${ADMIN}` });
+expect(pkgBadKeyUpload.status === 400 || pkgBadKeyUpload.status === 403, "越界包名拒绝上传");
+const upCreate = await call(env0, "POST", "/updates/packages/eratw-resources-upload.zip", undefined,
+  { authorization: `Bearer ${ADMIN}` });
+expect(upCreate.status === 201 && typeof upCreate.json.uploadId === "string", "创建分块上传 201");
+const uploadPath = "/updates/packages/eratw-resources-upload.zip";
+const putPart = async (n, bytes) => {
+  const res = await worker.fetch(new Request(`https://eratw-android.asia${uploadPath}?uploadId=${upCreate.json.uploadId}&partNumber=${n}`, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${ADMIN}` },
+    body: bytes,
+  }), env0);
+  return { status: res.status, json: JSON.parse(await res.text()) };
+};
+const partA = pkgBytes.slice(0, 600);
+const partB = pkgBytes.slice(600);
+const uploadedPart1 = await putPart(1, partA);
+const uploadedPart2 = await putPart(2, partB);
+expect(uploadedPart1.status === 200 && uploadedPart1.json.partNumber === 1 && uploadedPart1.json.etag === "etag-1",
+  "分块 1 上传 200");
+expect(uploadedPart2.status === 200 && uploadedPart2.json.partNumber === 2, "分块 2 上传 200");
+const badPartNumber = await call(env0, "PUT", `${uploadPath}?uploadId=${upCreate.json.uploadId}&partNumber=0`, "x",
+  { authorization: `Bearer ${ADMIN}` });
+expect(badPartNumber.status === 400, "非法 partNumber 400");
+const completeUpload = await call(env0, "POST", `${uploadPath}?uploadId=${upCreate.json.uploadId}`, {
+  parts: [uploadedPart2.json, uploadedPart1.json],
+}, { authorization: `Bearer ${ADMIN}` });
+expect(completeUpload.status === 200 && completeUpload.json.ok === true && completeUpload.json.size === 1024,
+  "分块乱序提交也能按 partNumber 合并");
+const uploadedRead = await rawCall(env0, "GET", uploadPath);
+expect(uploadedRead.status === 200 && uploadedRead.bytes.length === 1024 &&
+  uploadedRead.bytes.every((b, i) => b === pkgBytes[i]) &&
+  uploadedRead.headers.get("content-type") === "application/zip" &&
+  uploadedRead.headers.get("cache-control") === "public, max-age=31536000, immutable", "分块上传后可读回原字节");
+const badComplete = await call(env0, "POST", `${uploadPath}?uploadId=${upCreate.json.uploadId}`, { parts: [] },
+  { authorization: `Bearer ${ADMIN}` });
+expect(badComplete.status === 400, "空分块清单 400");
+bucket.store.set("packages/fake.txt", { body: "x", size: 1, httpMetadata: null, httpEtag: '"e"' });
+const pkgNoType = await rawCall(env0, "GET", "/updates/packages/fake.txt");
+expect(pkgNoType.status === 200 && pkgNoType.headers.get("content-type") === "application/octet-stream",
+  "缺 contentType 回退 octet-stream");
+
 const noAuthPut = await call(env0, "PUT", "/updates/catalog/latest.json", { revision: 99 });
 expect(noAuthPut.status === 403, "无令牌 PUT 清单 403");
 const wrongAuthPut = await call(env0, "PUT", "/updates/catalog/latest.json", { revision: 99 },
@@ -175,7 +341,6 @@ const putNoToken = await call(noTokenEnv, "PUT", "/updates/catalog/latest.json",
   { authorization: "Bearer anything" });
 expect(putNoToken.status === 503, "未配置发布令牌 503");
 
-// ---- 2. 口上标签：真实 SQLite D1 ----
 const d1 = makeD1();
 const env = makeEnv(d1, bucket);
 const tags = (tagIds) => call(env, "PUT", "/kojo/feedback/tags", {
@@ -214,7 +379,6 @@ const noDbRes = await call(noDb, "PUT", "/kojo/feedback/tags", {
 });
 expect(noDbRes.status === 503 && noDbRes.json.code === "feedback_unavailable", "无 D1 503 不崩");
 
-// ---- 3. 评价 + 审核 + Cron 快照 ----
 const REVIEW_ID = "11111111-1111-4111-8111-111111111111";
 const created = await call(env, "POST", "/kojo/feedback/reviews", {
   schemaVersion: 1, installId: INSTALL, targetKey: "kojo:9876351692",
@@ -246,7 +410,6 @@ await worker.scheduled({}, emptyEnv, {});
 expect(JSON.parse(emptyEnv.BUCKET.store.get("kojo/feedback.v1.json").body).targets &&
   Object.keys(JSON.parse(emptyEnv.BUCKET.store.get("kojo/feedback.v1.json").body).targets).length === 0, "空库快照可构建");
 
-// ---- 4. 删除/举报/文案归一化回归 ----
 const del = await call(env, "POST", `/kojo/feedback/reviews/${REVIEW_ID}/delete`, {
   schemaVersion: 1, installId: INSTALL, targetKey: "kojo:9876351692",
 });
