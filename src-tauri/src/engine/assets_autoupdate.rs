@@ -43,8 +43,8 @@ const POINTER_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// 大资源包不能用总超时：慢网下载几分钟很正常；只要持续有字节就不该中断。
 const PACKAGE_READ_TIMEOUT: Duration = Duration::from_secs(120);
-/// 国内网络镜像前缀（与 update 通道同一张表）；仅对 github 主机追加。
-const MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];
+/// 国内网络镜像前缀（与 update / 下载层共用同一张表）；仅对 github 主机追加。
+const MIRROR_PREFIXES: &[&str] = crate::engine::download::GITHUB_MIRROR_PREFIXES;
 
 /// `latest-web.json`：远端资源指针。`url` 为绝对 http(s) 地址或相对指针目录的路径。
 #[derive(Debug, Clone, Serialize, Deserialize)]

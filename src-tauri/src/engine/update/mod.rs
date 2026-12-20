@@ -52,8 +52,8 @@ const RELEASES_ATOM_URL: &str = "https://github.com/Poboking/baka-launcher/relea
 const DISCOVERED_TAG_CANDIDATES: usize = 3;
 /// 发布列表响应上限：Atom 含各 Release 正文的 HTML，2 MiB 对十余条发布绰绰有余。
 const MAX_RELEASE_FEED_BYTES: usize = 2 * 1024 * 1024;
-/// 境内镜像前缀表：拼在原始 URL 前；新增镜像只改这张表。
-const MIRROR_PREFIXES: &[&str] = &["https://ghfast.top/", "https://gh-proxy.com/"];
+/// 境内镜像前缀表：拼在原始 URL 前；与下载层共用同一张表，新增镜像只改那里。
+const MIRROR_PREFIXES: &[&str] = download::GITHUB_MIRROR_PREFIXES;
 /// 单源请求超时；多源竞速总预算。
 const SOURCE_TIMEOUT: Duration = Duration::from_secs(5);
 const RACE_BUDGET: Duration = Duration::from_secs(10);

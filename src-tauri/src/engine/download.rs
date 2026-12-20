@@ -22,6 +22,7 @@
 //!   网盘以 HTTP 200 JSON 形式返回的限流也按同一套限流策略处理；
 //! - 限流后逐级减半并发，仍限流则改为单流整包（一个请求），已落盘的段仍可续传；
 //! - GitLab 归档地址自动准备同 commit 的 API 归档镜像，codeload 自动准备 github.com 镜像；
+//! - GitHub Release 资产（自更新安装包、运行时包等）自动追加境内镜像前缀候选，直连不可达时兜底；
 //! - 206 缺少/伪造 `Content-Range` 或偏移不符时切换单流或清全部断点，绝不混拼新旧字节；
 //! - 单流或源忽略 Range 时沿用原有回归路径，不引入第二套下载实现。
 
@@ -54,6 +55,10 @@ const PROGRESS_INTERVAL_MS: u64 = 100;
 const PAYLOAD_PEEK_LIMIT: usize = 16 * 1024;
 /// 断点信封版本。0 = 旧版单流（只有一个 `.part`），2 = 分段。
 const META_SCHEMA: u32 = 2;
+/// 境内镜像前缀表（update 清单发现、前端资源热更共用这一张表，新增镜像只改这里）；
+/// 仅拼接在 GitHub 公开地址前，镜像返回的内容与原地址一致。
+pub(crate) const GITHUB_MIRROR_PREFIXES: &[&str] =
+    &["https://ghfast.top/", "https://gh-proxy.com/"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -648,7 +653,10 @@ async fn drain_body(
                 ));
             }
             let chunk = chunk.map_err(|err| {
-                AttemptFailure::transient(internal("下载中断").detail(err.to_string()))
+                AttemptFailure::transient(
+                    LauncherErrorDto::new(ErrorCode::SourceNetwork, "下载中断")
+                        .detail(err.to_string()),
+                )
             })?;
             let take = match remaining {
                 Some(rest) if (chunk.len() as u64) > rest => &chunk[..rest as usize],
@@ -677,7 +685,8 @@ async fn drain_body(
     if let Some(left) = remaining {
         if left > 0 {
             return Err(AttemptFailure::transient(
-                internal("下载中断").detail(format!("这一段还缺 {left} 字节")),
+                LauncherErrorDto::new(ErrorCode::SourceNetwork, "下载中断")
+                    .detail(format!("这一段还缺 {left} 字节")),
             ));
         }
     }
@@ -751,7 +760,7 @@ async fn fetch_segment(
     }
     let response = request.send().await.map_err(|err| {
         FetchError::Failure(AttemptFailure::transient(
-            internal("下载中断").detail(err.to_string()),
+            LauncherErrorDto::new(ErrorCode::SourceNetwork, "下载中断").detail(err.to_string()),
         ))
     })?;
     match response.status() {
@@ -1113,7 +1122,7 @@ async fn inspect_download_start(
         Ok(None) => return Ok(Vec::new()),
         Err(err) => {
             return Err(AttemptFailure::transient(
-                internal("下载中断").detail(err.to_string()),
+                LauncherErrorDto::new(ErrorCode::SourceNetwork, "下载中断").detail(err.to_string()),
             ))
         }
     };
@@ -1146,7 +1155,8 @@ async fn inspect_download_start(
             }
             Err(err) => {
                 return Err(AttemptFailure::transient(
-                    internal("下载中断").detail(err.to_string()),
+                    LauncherErrorDto::new(ErrorCode::SourceNetwork, "下载中断")
+                        .detail(err.to_string()),
                 ))
             }
         }
@@ -1377,7 +1387,12 @@ async fn download_inner(
         );
     }
     // 主地址 + 自动推导的等价镜像：归档 UI / API 限频口径可能不同，主地址彻底失败后换端点。
-    let candidates = download_candidates(url);
+    // 上一次断点落在哪个候选（如直连失败后已切到镜像下了半包），续传时优先它：
+    // 否则又一次从不可达的主地址撞起，还会因为换 URL 把镜像已下的分段清掉。
+    let candidates = order_candidates_by_origin(
+        download_candidates(url),
+        remembered_origin_url(dest).as_deref(),
+    );
     let mut last_error: Option<LauncherErrorDto> = None;
     // 同一 host 共享一个并发限流器：主地址被 429 挡住后，换同 host 的 API 镜像只会再撞同一
     // 个限流器，还会因为 URL 变了让下载器清掉断点。被限流的 host 记下来，后续同 host 候选直接跳过。
@@ -1570,7 +1585,68 @@ fn download_candidates(url: &str) -> Vec<String> {
             list.push(mirror);
         }
     }
+    for mirror in github_release_mirrors(url) {
+        if mirror != url && !list.contains(&mirror) {
+            list.push(mirror);
+        }
+    }
     list
+}
+
+/// 上一次尝试实际写入断点的候选地址（`.part.origin`）。
+fn remembered_origin_url(dest: &Path) -> Option<String> {
+    let part = dest.with_extension("part");
+    let bytes = std::fs::read(origin_path(&part)).ok()?;
+    serde_json::from_slice::<DownloadOrigin>(&bytes)
+        .ok()
+        .map(|origin| origin.url)
+}
+
+/// 续传优先：断点归属的候选排到最前；它已不在候选表里（清单换源）则维持原顺序。
+fn order_candidates_by_origin(candidates: Vec<String>, remembered: Option<&str>) -> Vec<String> {
+    let Some(position) =
+        remembered.and_then(|origin| candidates.iter().position(|candidate| candidate == origin))
+    else {
+        return candidates;
+    };
+    let mut ordered = candidates;
+    let hit = ordered.remove(position);
+    ordered.insert(0, hit);
+    ordered
+}
+
+/// GitHub Release 资产（`https://github.com/<owner>/<repo>/releases/download/...` 或
+/// `/releases/latest/download/...`）的境内镜像前缀候选：镜像代理同一个公开资产，
+/// 内容与原地址一致，验签仍在下载完成后照常进行。只认 Release 资产路径，
+/// 不把任意 github.com 页面拼成镜像地址。
+fn github_release_mirrors(url: &str) -> Vec<String> {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return Vec::new();
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || !parsed
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
+    {
+        return Vec::new();
+    }
+    let segments: Vec<&str> = parsed
+        .path_segments()
+        .map(|segments| segments.collect())
+        .unwrap_or_default();
+    let is_release_asset = segments.len() >= 5
+        && segments[2] == "releases"
+        && (segments[3] == "download"
+            || (segments[3] == "latest" && segments.get(4) == Some(&"download")));
+    if !is_release_asset {
+        return Vec::new();
+    }
+    GITHUB_MIRROR_PREFIXES
+        .iter()
+        .map(|prefix| format!("{prefix}{url}"))
+        .collect()
 }
 
 /// GitLab 仓库归档的 UI 地址 → 同项目同 ref 的 API 归档地址：
@@ -1770,7 +1846,9 @@ async fn attempt_download(
         }
 
         let mut response = request.send().await.map_err(|err| {
-            AttemptFailure::transient(internal("下载失败").detail(err.to_string()))
+            AttemptFailure::transient(
+                LauncherErrorDto::new(ErrorCode::SourceNetwork, "下载失败").detail(err.to_string()),
+            )
         })?;
         let status = response.status();
         // reqwest 的 content_length() 在读过首块后会变成剩余长度，必须在窥探前记下完整长度。
@@ -2985,6 +3063,57 @@ mod tests {
         assert_eq!(
             download_candidates("https://gitgud.io/a%20b/-/archive/main/x.zip").len(),
             1
+        );
+    }
+
+    /// 风险：自更新安装包只走 github.com 直连——境内直连不可达时清单能查到、下载却永远失败。
+    #[test]
+    fn derives_mirrors_for_github_release_assets() {
+        let asset = "https://github.com/Poboking/baka-launcher/releases/download/v0.1.15/Baka.Launcher_0.1.15_x64-setup.exe";
+        assert_eq!(
+            download_candidates(asset),
+            vec![
+                asset.to_string(),
+                format!("https://ghfast.top/{asset}"),
+                format!("https://gh-proxy.com/{asset}"),
+            ]
+        );
+        let latest =
+            "https://github.com/Poboking/baka-launcher/releases/latest/download/latest.json";
+        assert_eq!(download_candidates(latest).len(), 3);
+        // 只认 Release 资产路径：仓库页、raw、非 https 都不拼镜像。
+        assert_eq!(
+            download_candidates("https://github.com/Poboking/baka-launcher").len(),
+            1
+        );
+        assert_eq!(
+            download_candidates("https://raw.githubusercontent.com/a/b/main/x.zip").len(),
+            1
+        );
+        assert_eq!(
+            download_candidates("http://github.com/a/b/releases/download/v1/x.exe").len(),
+            1
+        );
+    }
+
+    /// 风险：直连失败后镜像已下了半包，玩家点「继续下载」又先撞直连，换 URL 还会清掉镜像的断点。
+    #[test]
+    fn resume_prefers_remembered_origin_candidate() {
+        let direct = "https://github.com/a/b/releases/download/v1/x.exe".to_string();
+        let mirror = format!("https://gh-proxy.com/{direct}");
+        let candidates = vec![direct.clone(), mirror.clone()];
+        assert_eq!(
+            order_candidates_by_origin(candidates.clone(), Some(mirror.as_str())),
+            vec![mirror, direct]
+        );
+        // 没有断点、或断点来源已不在候选表（清单换源）：保持原顺序。
+        assert_eq!(
+            order_candidates_by_origin(candidates.clone(), None),
+            candidates
+        );
+        assert_eq!(
+            order_candidates_by_origin(candidates.clone(), Some("https://other/x.exe")),
+            candidates
         );
     }
 
