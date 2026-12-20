@@ -22,9 +22,14 @@
   <img src="https://img.shields.io/badge/TypeScript-7-2e6fe4?style=for-the-badge&amp;logo=typescript&amp;logoColor=white&amp;labelColor=0f2244" alt="TypeScript 7">
 </p>
 
-era 系ゲームのランチャー：公開されたリリースリンクを、起動可能・検証可能・ロールバック可能なローカルインスタンスに変える。
 
-初回リリースは eraTW + Emuera。アーキテクチャはマルチゲーム、クリエイティブワークショップ、外部ランタイムという最終形を前提に設計されている。ランチャーはエンジンを内蔵せず、インスタンス・検証・ロールバックのみを担う。
+</p>
+
+> **Era系ゲームランチャー**：160以上のEraゲームリソースを収録、ゲーム本体の自動更新、ネットディスクに散在する大量の口上リソースを統合。
+
+<p align="center">
+  ⭐ ついでにStarをポチっとお願いニャ～&nbsp;·&nbsp; <a href="https://github.com/Poboking/baka-launcher">いいニャ！</a>
+</p>
 
 ## ステータス
 
