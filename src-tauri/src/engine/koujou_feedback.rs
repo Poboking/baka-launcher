@@ -53,8 +53,6 @@ const WRITE_BASE_URL: &str = "https://eratw-android.asia/kojo/feedback";
 
 const BUNDLED_SCHEMA: &str = include_str!("../../data/feedback-schema.v1.json");
 
-/* ------------------------------- DTO（camelCase 契约） ------------------------------- */
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct FeedbackSchema {
@@ -168,8 +166,6 @@ pub struct FeedbackLocalReview {
 pub struct KoujouFeedbackReportDto {
     pub reported: bool,
 }
-
-/* ------------------------------- 持久化结构（schemaVersion:1） ------------------------------- */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -290,8 +286,6 @@ struct FeedbackCacheFile {
     snapshot: FeedbackSnapshot,
 }
 
-/* ------------------------------- 运行时（单 worker + 单快照闸） ------------------------------- */
-
 /// 反馈后台运行时：outbox 补发单 worker、快照刷新 single-flight、本机文件读改写锁。
 pub struct FeedbackRuntime {
     sync_guard: Arc<AtomicBool>,
@@ -335,8 +329,6 @@ impl Drop for SyncGuard {
         self.0.store(false, Ordering::Release);
     }
 }
-
-/* ------------------------------- 通用工具 ------------------------------- */
 
 fn internal(message: impl Into<String>) -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::Internal, message)
@@ -512,8 +504,6 @@ fn cache_is_fresh(cached_at: u64) -> bool {
     now.saturating_sub(cached) < u128::from(CACHE_TTL_MS)
 }
 
-/* ------------------------------- 身份 ------------------------------- */
-
 /// 读取或生成本机匿名 installId（32 字节随机的 64 位小写 hex）。只生成一次。
 /// 任何错误/日志都不得携带 installId。
 pub fn get_or_create_install_id(layout: &LauncherLayout) -> LauncherResult<String> {
@@ -538,8 +528,6 @@ pub fn get_or_create_install_id(layout: &LauncherLayout) -> LauncherResult<Strin
     store::write_json(&path, &file)?;
     Ok(install_id)
 }
-
-/* ------------------------------- 本机文件 ------------------------------- */
 
 fn load_local_file(layout: &LauncherLayout) -> FeedbackLocalFile {
     let path = layout.koujou_feedback_local_file();
@@ -699,8 +687,6 @@ fn commit_cache_file(
     Ok(true)
 }
 
-/* ------------------------------- 快照解析 ------------------------------- */
-
 fn validate_snapshot(snapshot: &FeedbackSnapshot) -> LauncherResult<()> {
     if snapshot.targets.len() > 500 {
         return Err(internal("反馈快照目标过多"));
@@ -838,8 +824,6 @@ impl Drop for RefreshGuard {
         self.0.store(false, Ordering::Release);
     }
 }
-
-/* ------------------------------- 输入校验 ------------------------------- */
 
 /// 目标键形状闸：`kojo:<id>` / `patch:<id>` / `link:<resourceId>:l<12hex>`。
 /// 只做结构校验（命令面不接受任意字符串拼路径/URL）；标签类目归属由词表判定。
@@ -989,8 +973,6 @@ fn normalize_reason(raw: &str) -> LauncherResult<String> {
     }
     Ok(reason)
 }
-
-/* ------------------------------- 合并与 DTO 组装 ------------------------------- */
 
 fn to_local_review_dto(record: &LocalReviewRecord) -> FeedbackLocalReview {
     FeedbackLocalReview {
@@ -1147,8 +1129,6 @@ fn build_load_dto(
     }
 }
 
-/* ------------------------------- 读侧入口 ------------------------------- */
-
 /// 加载反馈面板：词表 + 本机覆盖层 + 远端快照缓存；过期/无缓存时后台 single-flight 刷新。
 /// 任何网络失败都不阻塞返回，反馈与口上目录读取解耦。
 pub async fn load_for_ui(
@@ -1295,8 +1275,6 @@ fn converge_pending_reviews(
         let _ = save_local_file(layout, &local);
     }
 }
-
-/* ------------------------------- 写侧入口（先本地后队列） ------------------------------- */
 
 /// 快照 enabled:false（运维止血开关，§22.5）时写入口只读：不排队、不发请求，保留已有本地数据。
 /// 无缓存（尚未拉到快照）时乐观放行，避免首屏无缓存时误锁。
@@ -1814,8 +1792,6 @@ pub fn report_review(
     Ok(KoujouFeedbackReportDto { reported: true })
 }
 
-/* ------------------------------- outbox 后台补发 ------------------------------- */
-
 enum DeliverError {
     /// 可重试的非 2xx（5xx、408）或传输错误，走指数退避。
     Status,
@@ -2176,8 +2152,6 @@ impl FeedbackRuntime {
     }
 }
 
-/* ------------------------------- 测试 ------------------------------- */
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2290,7 +2264,6 @@ mod tests {
         assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(get_or_create_install_id(&layout).unwrap(), first);
 
-        // 损坏身份文件：隔离为 .corrupt 并重新生成，不崩。
         std::fs::write(layout.koujou_identity_file(), b"{broken").unwrap();
         let second = get_or_create_install_id(&layout).unwrap();
         assert_ne!(second, first);
@@ -2301,7 +2274,6 @@ mod tests {
             .count();
         assert_eq!(corrupt_count, 1);
 
-        // 写盘失败时错误 DTO 不得携带 installId。
         let blocked = tempfile::tempdir().unwrap();
         let blocked_layout = LauncherLayout::new(blocked.path());
         let id = get_or_create_install_id(&blocked_layout).unwrap();
@@ -2321,16 +2293,12 @@ mod tests {
 
         assert!(validate_tag_ids(&schema, "kojo:1", &["unknown".into()]).is_err());
         assert!(validate_tag_ids(&schema, "kojo:1", &["old_tag".into()]).is_err());
-        // 链接类目标签不能打到口上目标（跨类目）。
         assert!(validate_tag_ids(&schema, "kojo:1", &["valid".into()]).is_err());
-        // 口上标签不能打到链接目标。
         assert!(
             validate_tag_ids(&schema, "link:kojo:1:l0123456789ab", &["pure_love".into()]).is_err()
         );
-        // 超过 32 个上限。
         let too_many: Vec<String> = (0..17).map(|i| format!("pure_love{i}")).collect();
         assert!(validate_tag_ids(&schema, "kojo:1", &too_many).is_err());
-        // 同组 single 互斥。
         assert!(validate_tag_ids(&schema, "kojo:1", &["stable".into(), "buggy".into()]).is_err());
         assert!(validate_tag_ids(
             &schema,
@@ -2338,7 +2306,6 @@ mod tests {
             &["valid".into(), "dead".into()]
         )
         .is_err());
-        // 不同组的 single 不互斥（这里 quality 组只有一个，tone 是 multi）。
         assert!(
             validate_tag_ids(&schema, "kojo:1", &["stable".into(), "pure_love".into()]).is_ok()
         );
@@ -2371,7 +2338,6 @@ mod tests {
         assert!(normalize_review_body("看 HTTP://evil.example").is_err());
         assert!(normalize_review_body("<script>alert(1)</script>").is_err());
         assert!(normalize_review_body("a\u{0000}b").is_err());
-        // 正常多行纯文本通过。
         assert!(normalize_review_body("第一行\n第二行").is_ok());
     }
 
@@ -2381,7 +2347,6 @@ mod tests {
     fn submit_review_identity_mints_uuid_and_keeps_temp_id_as_event_key() {
         let local = FeedbackLocalFile::default();
 
-        // 非 UUID 客户端 id：规范 id 必须新 mint UUID，clientEventId 保留临时 id。
         match resolve_review_identity(Some("local-1797513956883-n2j5fh"), &local) {
             ReviewIdentity::Create {
                 review_id,
@@ -2393,7 +2358,6 @@ mod tests {
             ReviewIdentity::Existing(_) => panic!("空本机状态不应命中既有评价"),
         }
 
-        // 无客户端 id：clientEventId 回退为规范 UUID。
         match resolve_review_identity(None, &local) {
             ReviewIdentity::Create {
                 review_id,
@@ -2405,7 +2369,6 @@ mod tests {
             ReviewIdentity::Existing(_) => panic!("空本机状态不应命中既有评价"),
         }
 
-        // 同一 clientEventId 的创建队列仍在：幂等返回队列条目对应的评价，不重复建单。
         let mut queued = FeedbackLocalFile::default();
         let existing_id = "11111111-1111-4111-8111-111111111111".to_string();
         queued.reviews.insert(
@@ -2436,7 +2399,6 @@ mod tests {
             ReviewIdentity::Create { .. } => panic!("同事件队列应幂等命中"),
         }
 
-        // 客户端回传规范 UUID 且本机已有：直接幂等返回。
         match resolve_review_identity(Some(existing_id.as_str()), &queued) {
             ReviewIdentity::Existing(record) => assert_eq!(record.id, existing_id),
             ReviewIdentity::Create { .. } => panic!("已有 UUID 评价应幂等命中"),
@@ -2462,7 +2424,6 @@ mod tests {
         assert!(parse_snapshot(br#"{"schemaVersion":99,"targets":{}}"#).is_err());
         assert!(parse_snapshot(&vec![b'x'; MAX_SNAPSHOT_BYTES + 1]).is_err());
 
-        // 坏快照不覆盖磁盘上的好缓存。
         let cached = read_cache_file(&layout).unwrap();
         assert_eq!(cached.snapshot.vocab_version, 1);
         assert_eq!(
@@ -2531,9 +2492,7 @@ mod tests {
 
         let reloaded = load_local_file(&layout);
         let state = build_target_state("kojo:1", Some(&cache), &reloaded);
-        // 本机已选标签优先，不被远端计数标签替换。
         assert_eq!(state.selected_tag_ids, vec!["pure_love".to_string()]);
-        // 远端聚合计数与公开评价照常合并。
         assert_eq!(
             state.tags,
             vec![FeedbackTagCount {
@@ -2543,7 +2502,6 @@ mod tests {
         );
         assert_eq!(state.review_total, 2);
         assert_eq!(state.reviews.len(), 1);
-        // 本机待审评价始终在 localReviews 中。
         assert_eq!(state.local_reviews.len(), 1);
         assert_eq!(state.local_reviews[0].status, "pending");
     }
@@ -2600,11 +2558,9 @@ mod tests {
             },
         };
 
-        // 旧快照仍是旧正文：编辑待审不得被提升。
         converge_pending_reviews(&layout, &runtime, Some(&cache_with("旧正文")));
         assert_eq!(load_local_file(&layout).reviews[&rid].status, "pending");
 
-        // 快照正文与当前编辑一致（重新过审）：收敛为 published。
         converge_pending_reviews(&layout, &runtime, Some(&cache_with("编辑后正文")));
         assert_eq!(load_local_file(&layout).reviews[&rid].status, "published");
     }
@@ -2696,8 +2652,6 @@ mod tests {
         assert_eq!(schema.categories[0].tags[0].mode, "multi");
     }
 
-    /* ---------------- 鲁棒性审计回归（并发/状态机/缓存/输入闸/HTTP） ---------------- */
-
     fn make_snapshot(
         generated_at: Option<&str>,
         enabled: Option<bool>,
@@ -2784,7 +2738,6 @@ mod tests {
         assert_eq!(edit.kind, "review_edit");
         assert_eq!(edit.payload["reviewId"], rid);
 
-        // pending/published/deleted 幂等不重发、不复活 deleted。
         for status in ["pending", "published", "deleted"] {
             let rec = make_review(rid, "kojo:1", "b", status, true);
             assert!(plan_failed_retry(&rec, "b", "kojo:1", 100).is_none());
@@ -2816,7 +2769,6 @@ mod tests {
         let (dto, kick) = apply_delete_to_local(&mut local, rid, 100).unwrap();
         assert!(kick);
         assert_eq!(dto.status, "deleted");
-        // 残留的 create/edit/report 必须清空；唯一允许的是新补的 review_delete（它自身带 review_id）。
         assert!(local
             .outbox
             .iter()
@@ -2824,14 +2776,12 @@ mod tests {
         assert_eq!(local.outbox.len(), 1);
         assert_eq!(local.outbox[0].kind, "review_delete");
 
-        // 重复 delete 幂等：不新增条目、不 kick。
         let before = local.outbox.len();
         let (dto2, kick2) = apply_delete_to_local(&mut local, rid, 101).unwrap();
         assert!(!kick2);
         assert_eq!(dto2.status, "deleted");
         assert_eq!(local.outbox.len(), before);
 
-        // deleted 后 edit 被拒，且不产生队列条目。
         assert!(apply_edit_to_local(&mut local, rid, "复活正文", 102).is_err());
         assert_eq!(local.outbox.len(), before);
     }
@@ -2924,7 +2874,6 @@ mod tests {
         assert_eq!(state_deleted.reviews.len(), 1);
         assert_eq!(state_deleted.review_total, 1);
 
-        // published 且正文一致：正常返回，不扣减。
         let mut local_published = FeedbackLocalFile::default();
         local_published.reviews.insert(
             rid.to_string(),
@@ -2996,7 +2945,6 @@ mod tests {
                 .as_deref(),
             Some("2026-12-17T13:00:00Z")
         );
-        // 同代次允许刷新 cachedAt，generatedAt 不倒退。
         assert!(commit_cache_file(&layout, &snap("2026-12-17T13:00:00Z"), &io).unwrap());
     }
 
@@ -3184,7 +3132,6 @@ mod tests {
         apply_success(&mut local, &entry, 100);
         assert!(!local.tags["kojo:1"].dirty, "自定义标签不应阻止同步收敛");
 
-        // 服务端 4xx 拒绝（旧词表不认新预置 id）：本地选择保留且不再无限重排队。
         let mut rejected_local = FeedbackLocalFile::default();
         rejected_local.tags.insert(
             "kojo:1".to_string(),

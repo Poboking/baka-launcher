@@ -23,7 +23,6 @@ async function boot() {
     const { installMock } = await import('./dev/mock');
     installMock();
   }
-  // 首帧前加载目标语言字典：避免先闪一帧默认语言，也让懒加载视图首次执行即可读到当前语言。
   await initLocale();
 
   createRoot(document.getElementById('root')!).render(
@@ -47,7 +46,6 @@ async function boot() {
     requestAnimationFrame(() => {
       markStartup('raf2');
       markStartup('ready_invoke');
-      // 批次在 invoke 入参求值时采集，故只含发出前的标记；ack 不回采。
       void invoke('launcher_window_ready', {
         background: currentBackground(),
         perf: collectStartupPerf(),

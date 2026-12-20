@@ -4,8 +4,6 @@
 
 use super::*;
 
-/* ------------------------------- 备份 ------------------------------- */
-
 pub fn backups(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<Vec<SaveBackupDto>> {
     let layout = host.layout.clone();
     store::load_instance(&layout, instance_id)?;
@@ -373,8 +371,6 @@ pub(super) fn task_error(dto: TaskDto) -> LauncherErrorDto {
     })
 }
 
-/* ------------------------------- 恢复 ------------------------------- */
-
 /// 解一份备份到实例暂存并逐条核哈希（**恢复 / 导入共用的唯一解包路径**）。
 pub(super) fn extract_backup(
     zip_path: &Path,
@@ -518,10 +514,8 @@ pub fn restore(
             ));
         }
 
-        // [1] 停游戏（未运行则继续）；必须在自动备份之前，不能在游戏写档中途取快照
         content::ensure_stopped(host, instance_id)?;
 
-        // [2] 自动备份当前；当前本来就没有存档时不阻断恢复
         let auto_backup = if opts.backup_current.unwrap_or(true) {
             try_create_backup(
                 host,
@@ -534,7 +528,6 @@ pub fn restore(
             None
         };
 
-        // [3] 解包 + 逐条核哈希
         let limits = default_staging_limits()?;
         let stamp = format!(
             "{}-{:04}",
@@ -639,8 +632,6 @@ pub fn restore(
         Err(err) => Err(task_error(tasks::fail(host, task.dto, err))),
     }
 }
-
-/* ------------------------------- 删除备份 ------------------------------- */
 
 pub fn delete_backup(
     host: &Arc<LauncherHost>,

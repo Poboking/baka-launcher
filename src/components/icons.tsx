@@ -26,7 +26,6 @@ function Svg({ size = 18, className, children }: Props & { children: React.React
   );
 }
 
-/** 更新：向下箭头落进托盘（"取回一个新版本"）。 */
 export function IconUpdate(props: Props) {
   return (
     <Svg {...props}>
@@ -37,7 +36,6 @@ export function IconUpdate(props: Props) {
   );
 }
 
-/** 库：三层叠片，重心在下。 */
 export function IconLibrary(props: Props) {
   return (
     <Svg {...props}>
@@ -48,7 +46,6 @@ export function IconLibrary(props: Props) {
   );
 }
 
-/** 工坊：包裹。 */
 export function IconWorkshop(props: Props) {
   return (
     <Svg {...props}>
@@ -59,7 +56,6 @@ export function IconWorkshop(props: Props) {
   );
 }
 
-/** 任务：三行清单。 */
 export function IconTasks(props: Props) {
   return (
     <Svg {...props}>
@@ -69,7 +65,6 @@ export function IconTasks(props: Props) {
   );
 }
 
-/** 返回。 */
 export function IconBack(props: Props) {
   return (
     <Svg {...props}>
@@ -106,7 +101,6 @@ export function IconMoon(props: Props) {
   );
 }
 
-/** 午夜：半明半暗的圆。 */
 export function IconMoonNight(props: Props) {
   return (
     <Svg {...props}>
@@ -116,7 +110,6 @@ export function IconMoonNight(props: Props) {
   );
 }
 
-/** 跟随系统：显示器。 */
 export function IconMonitor(props: Props) {
   return (
     <Svg {...props}>
@@ -126,7 +119,6 @@ export function IconMonitor(props: Props) {
   );
 }
 
-/** 设置：齿轮。外圈六齿，内圈留一圈纸——18 px 上还能一眼读出"齿轮"而不是"太阳"。 */
 export function IconGear(props: Props) {
   return (
     <Svg {...props}>
@@ -138,7 +130,6 @@ export function IconGear(props: Props) {
   );
 }
 
-/** 选中：对勾。 */
 export function IconCheck(props: Props) {
   return (
     <Svg {...props}>
@@ -147,7 +138,6 @@ export function IconCheck(props: Props) {
   );
 }
 
-/** 详情：信息圆标（ⓘ）。 */
 export function IconInfo(props: Props) {
   return (
     <Svg {...props}>
@@ -158,7 +148,6 @@ export function IconInfo(props: Props) {
   );
 }
 
-/** 进入详情：右向折角。 */
 export function IconChevronRight(props: Props) {
   return (
     <Svg {...props}>
@@ -176,7 +165,6 @@ export function IconChevron(props: Props) {
   );
 }
 
-/** 云朵：网盘与登录型来源。 */
 export function IconCloud(props: Props) {
   return (
     <Svg {...props}>
@@ -185,7 +173,6 @@ export function IconCloud(props: Props) {
   );
 }
 
-/** 钥匙：需要登录的网盘。 */
 export function IconKey(props: Props) {
   return (
     <Svg {...props}>
@@ -196,7 +183,6 @@ export function IconKey(props: Props) {
   );
 }
 
-/** 链接：免登录直链/蓝奏解析。 */
 export function IconLink(props: Props) {
   return (
     <Svg {...props}>
@@ -206,7 +192,6 @@ export function IconLink(props: Props) {
   );
 }
 
-/** 下载：箭头落向底轨。 */
 export function IconDownload(props: Props) {
   return (
     <Svg {...props}>
@@ -217,7 +202,6 @@ export function IconDownload(props: Props) {
   );
 }
 
-/** 提醒：三角形感叹号，用于版本过旧与失败提示。 */
 export function IconAlert(props: Props) {
   return (
     <Svg {...props}>
@@ -228,7 +212,6 @@ export function IconAlert(props: Props) {
   );
 }
 
-/** 刷新：单圈回转箭头。 */
 export function IconRefresh(props: Props) {
   return (
     <Svg {...props}>
@@ -238,7 +221,6 @@ export function IconRefresh(props: Props) {
   );
 }
 
-/** 关闭/取消：叉。 */
 export function IconClose(props: Props) {
   return (
     <Svg {...props}>
@@ -246,8 +228,6 @@ export function IconClose(props: Props) {
     </Svg>
   );
 }
-
-/* --------------------------- 项目与联系 --------------------------- */
 
 /**
  * 项目地址：一只猫头。
@@ -306,8 +286,6 @@ export function IconStar({ filled = false, ...props }: Props & { filled?: boolea
   );
 }
 
-/* ------------------------------ 窗口按钮 ------------------------------ */
-
 /**
  * 标题栏按钮的图形按 Windows 的几何画：10 格、方形端帽、1.15 描边。
  *
@@ -365,7 +343,6 @@ export function IconWinClose() {
   );
 }
 
-/** 进全屏：四角往外张。 */
 export function IconFullscreen(props: Props) {
   return (
     <Svg size={14} {...props}>
@@ -377,7 +354,6 @@ export function IconFullscreen(props: Props) {
   );
 }
 
-/** 退全屏：四角往回收。 */
 export function IconFullscreenExit(props: Props) {
   return (
     <Svg size={14} {...props}>

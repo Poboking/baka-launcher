@@ -11,10 +11,8 @@
  * 按下时的回应交给按钮自己的按下态。
  */
 
-/** 抓不到位图时的替身动画：让整页朝任务栏塌缩一小段。 */
 const FALLBACK_CLASS = 'baka-genie-collapse';
 
-/** 替身动画的收尾监听是否已经挂上（重复最小化时不要叠加监听器）。 */
 let collapseArmed = false;
 
 /**
@@ -49,7 +47,6 @@ export async function collapseMinimize(): Promise<void> {
   window.addEventListener('resize', clear);
 }
 
-/** 替身动画与回来的淡入样式（只注射一次）。 */
 function ensureStyle(): void {
   if (document.getElementById('baka-genie-style')) return;
   const style = document.createElement('style');

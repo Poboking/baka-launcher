@@ -56,7 +56,6 @@ function PlaytimePanel({
         if (seq === loadSeq.current) setFailed(true);
       });
     return () => {
-      // 展开状态/实例变化后，旧回包（包括重试发出的请求）都作废。
       loadSeq.current += 1;
     };
   }, [open, item.id, revision]);

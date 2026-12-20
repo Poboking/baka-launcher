@@ -31,7 +31,6 @@ const ADDONS = [
 
 type Resource = {
   name: string;
-  /** 资源作者：平台 + 昵称，展示时分开渲染成醒目徽标。 */
   platform: string;
   author: string;
   size: string;
@@ -48,7 +47,6 @@ type Resource = {
   tags: string[];
 };
 
-/** 口上资源夹具：字段覆盖简介/推荐/适用版本/失效/避雷/玩法标签/有效行数/已整合。 */
 const RESOURCES: Resource[] = [
   {
     name: '灵梦 口上扩充',
@@ -140,7 +138,6 @@ const RESOURCES: Resource[] = [
   },
 ];
 
-/** 演示顺序：已安装、已整合、已失效放在首屏，方便一屏看全各状态标签。 */
 const ORDERED_RESOURCES = [
   RESOURCES[0],
   RESOURCES[3],
@@ -150,7 +147,6 @@ const ORDERED_RESOURCES = [
   RESOURCES[4],
 ];
 
-/* 真实抓取会有几十条口上资源：用确定性夹具补齐到 48 条，专门压分页与筛选/排序的边界。 */
 const EXTRA_CHARACTERS = [
   '帕秋莉', '蕾米莉亚', '八云紫', '八云蓝', '橙', '爱丽丝', '铃仙', '因幡帝',
   '上白泽慧音', '藤原妹红', '米斯蒂娅', '莉格露', '露米娅', '琪露诺', '大妖精', '小恶魔',
@@ -269,7 +265,6 @@ function LibraryBackdrop() {
   );
 }
 
-/** 方案 A：在线安装清单内嵌「口上资源」多选 + 来源切换。 */
 function SchemeA() {
   return (
     <Shell route="library" title="库">
@@ -370,7 +365,6 @@ function SchemeA() {
   );
 }
 
-/** 方案 B：在线安装改为两步，第 2 步附加上口上资源（可跳过）。 */
 function SchemeB() {
   return (
     <Shell route="library" title="库">
@@ -453,7 +447,6 @@ function GridViewIcon() {
   );
 }
 
-/** 作者徽标：头像首字 + 平台 + 昵称，给整理和搬运口上的同好留一个干净的署名位。 */
 function AuthorTag({ item }: { item: Resource }) {
   return (
     <span className="proto-author" title={`来自 ${item.platform} · ${item.author}`}>
@@ -465,7 +458,6 @@ function AuthorTag({ item }: { item: Resource }) {
   );
 }
 
-/** 状态标签只出现一次：启用状态、整合提示、网盘失效互不重复。 */
 function StateFlags({ item }: { item: Resource }) {
   return (
     <>
@@ -796,7 +788,6 @@ function GameAccordion({
   const prevOpen = useRef(open);
   const restoreFocus = useRef(false);
 
-  // 展开后把条目头部拉回视口内；从面板里触发的收起，在提交后再把焦点还给触发按钮。
   useEffect(() => {
     if (prevOpen.current === open) return;
     prevOpen.current = open;
@@ -990,7 +981,6 @@ function DetailContentPack() {
   );
 }
 
-/** 方案 C：口上资源从实例详情抽到库页，点开实例条目就地展开统计与口上管理。 */
 function SchemeC() {
   const [view, setView] = useState<'library' | 'detail'>(viewParam === 'detail' ? 'detail' : 'library');
   const [expanded, setExpanded] = useState<string | null>('eratw');

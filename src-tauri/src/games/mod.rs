@@ -101,7 +101,6 @@ impl GameCatalog for BuiltinGames {
     }
 }
 
-/// 组合根注入用：当前构建里唯一的游戏注册表。
 pub fn registry() -> Arc<dyn GameCatalog> {
     Arc::new(BuiltinGames)
 }

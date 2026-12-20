@@ -1,11 +1,8 @@
-//! 存档导入：预检计划与两阶段落盘。
 
 use super::backup::{
     extract_backup, rollback_writes, task_error, try_create_backup, write_backup_files,
 };
 use super::*;
-
-/* ------------------------------- 导入 ------------------------------- */
 
 /// `launcher_save_import`：解到暂存 + 预检 + 做一份可回滚备份（**不写存档根**）。
 pub fn plan_import(
@@ -182,7 +179,6 @@ fn find_import_plan(
     }
 }
 
-/// 决议：`skip` 不动，`overwrite` 才写；`replace` 在存档面没有对象 ⇒ 拒。
 fn import_skips(
     plan: &StoredImportPlan,
     resolutions: Option<Vec<SaveResolutionDto>>,
@@ -224,7 +220,6 @@ fn import_skips(
     Ok(skips)
 }
 
-/// `launcher_save_apply_import`：把预检过的存档写回（计划一次性消费）。
 pub fn apply_import(
     host: &Arc<LauncherHost>,
     plan_id: &str,

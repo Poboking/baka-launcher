@@ -194,7 +194,6 @@ export default function ContentPanel({
   };
 
   const ordered = packs ? [...packs].sort((a, b) => a.order - b.order) : [];
-  // 计数来自列表；「检查冲突」只在列表已经报出问题时才需要展开细节。
   const issueTotal = packs?.reduce((sum, pack) => sum + pack.issueCount, 0) ?? 0;
 
   // 只有从工坊装的包才在锁里；手装的包没有来源可写，也就不编。

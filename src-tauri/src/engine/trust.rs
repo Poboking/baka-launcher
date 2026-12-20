@@ -141,8 +141,6 @@ pub fn verify_trust(expected: Option<&StoredTrust>, actual: &FileDigest) -> Laun
     Ok(())
 }
 
-/* --------------------- 启动路径：廉价决策 + 后台重算 --------------------- */
-
 /// 启动当场对 exe 登记的处置：只做不读文件内容的廉价比较。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExeTrustDecision {
@@ -165,10 +163,10 @@ pub fn launch_trust_decision(instance: &StoredInstance, exe: &Path) -> ExeTrustD
         return ExeTrustDecision::Recheck;
     };
     let Some(trust) = instance.executable_trust.as_ref() else {
-        return ExeTrustDecision::Recheck; // 旧实例未登记
+        return ExeTrustDecision::Recheck;
     };
     if trust.size != meta.len() {
-        return ExeTrustDecision::Recheck; // 廉价 size 漂移
+        return ExeTrustDecision::Recheck;
     }
     ExeTrustDecision::Keep
 }
@@ -363,7 +361,6 @@ mod tests {
         );
         assert!(loaded.executable.sha256.is_none());
 
-        // 迁移幂等：同一旧值跑两次 migrate 结果一致。
         let raw = serde_json::to_value(&manifest).unwrap();
         let once = crate::core::schema::migrate_instance(raw.clone()).unwrap();
         let twice = crate::core::schema::migrate_instance(once.clone()).unwrap();
@@ -418,10 +415,8 @@ mod tests {
         let resolved = crate::engine::process::resolve_executable(&instance, &game_root).unwrap();
         assert_eq!(resolved, exe);
 
-        // 玩家换 mod：新内容长度不同。
         std::fs::write(&exe, b"new-exe-content-changed-size").unwrap();
 
-        // 启动路径的廉价决策：漂移 → 后台；决策本身绝不写盘。
         assert_eq!(
             launch_trust_decision(&instance, &exe),
             ExeTrustDecision::Recheck
@@ -433,14 +428,12 @@ mod tests {
             "启动当场不得覆盖登记"
         );
 
-        // 去重闸：同一实例在途时第二次占用失败（只排一次）。
         assert!(host.try_begin_exe_recheck(id));
         assert!(!host.try_begin_exe_recheck(id));
         host.end_exe_recheck(id);
         assert!(host.try_begin_exe_recheck(id));
         host.end_exe_recheck(id);
 
-        // 后台 worker 本体（等价于阻塞池任务体）：重算并写回。
         recheck_exe_trust(&host, id);
         let repaired = store::load_instance(&layout, id).unwrap();
         let new_digest = sha256_file(&exe).unwrap();
@@ -453,7 +446,6 @@ mod tests {
             Some(new_digest.sha256.as_str())
         );
 
-        // exe 缺失：worker 记为未知，保留既有登记，不 panic、不删除。
         let unknown_id = "unknown-1";
         layout.ensure_instance_dirs(unknown_id).unwrap();
         let missing_root = dir.join("missing-root");
@@ -525,11 +517,9 @@ mod tests {
         )
         .unwrap();
 
-        // 模拟 inject_silent 已把内置引擎放进游戏根（生产为 overlay 写域；此处用 shared 根验合并逻辑）。
         let injected = game_root.join("Emuera.exe");
         std::fs::write(&injected, b"bundled-engine-bytes-different-size").unwrap();
 
-        // 补引擎落盘：新相对路径 + 清空参数；启动计数保留，旧信任瞬时保留（交给后台重算覆盖）。
         persist_injected_executable(&host, id, "Emuera.exe", &[]).unwrap();
         let persisted = store::load_instance(&layout, id).unwrap();
         assert_eq!(persisted.executable.relative_path, "Emuera.exe");
@@ -541,7 +531,6 @@ mod tests {
             "落盘瞬间保留旧信任，由后台重算覆盖"
         );
 
-        // 后台 worker 从新路径解析并登记新引擎哈希（修复前会因旧路径缺失而跳过）。
         recheck_exe_trust(&host, id);
         let converged = store::load_instance(&layout, id).unwrap();
         let new_digest = sha256_file(&injected).unwrap();

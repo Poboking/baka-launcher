@@ -9,7 +9,6 @@ pub mod window;
 
 use crate::engine;
 
-/// 生产环境的发射器（`tauri::AppHandle` 是 `Send + Sync` 且可克隆）。
 pub fn app_emitter(app: tauri::AppHandle) -> engine::EmitFn {
     use tauri::Emitter;
     std::sync::Arc::new(move |event: &str, payload: serde_json::Value| {

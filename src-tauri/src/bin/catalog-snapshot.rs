@@ -100,7 +100,6 @@ fn write_dist(out: &Path, built: &BuiltSnapshot) -> Result<(), String> {
         .map_err(|err| format!("序列化 manifest 失败：{err}"))?;
     manifest_bytes.push(b'\n');
     atomic_write(&out.join("v1/manifest.json"), &manifest_bytes)?;
-    // latest.json 在本地产物里也放最后写；发布脚本会按同样顺序上传并在最后推指针。
     atomic_write(&out.join("latest.json"), &built.pointer_bytes)?;
     Ok(())
 }

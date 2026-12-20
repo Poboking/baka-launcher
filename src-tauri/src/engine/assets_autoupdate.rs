@@ -90,8 +90,6 @@ pub enum CheckOutcome {
     Failed,
 }
 
-/* ------------------------------- 入口与调度 ------------------------------- */
-
 /// 窗口可交互后调用：把一次检查丢进后台 Io 通道，立即返回，绝不阻塞首帧 / show。
 ///
 /// 进程内 `AtomicBool` 防重复受理（`launcher_window_ready` 理论上只触发一次，防御重复）；
@@ -150,8 +148,6 @@ fn pointer_url() -> String {
         Err(_) => DEFAULT_POINTER_URL.to_string(),
     }
 }
-
-/* ------------------------------- 核心检查 ------------------------------- */
 
 /// 跑一次完整检查。`now_ms` 注入便于测试；生产传当前 Unix 毫秒。
 pub async fn run_check(
@@ -379,8 +375,6 @@ pub async fn run_check(
     );
     CheckOutcome::Applied
 }
-
-/* ------------------------------- 网络 ------------------------------- */
 
 async fn fetch_pointer(
     client: &reqwest::Client,
@@ -641,8 +635,6 @@ fn version_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
     Some(std::cmp::Ordering::Equal)
 }
 
-/* ------------------------------- 持久化台账 ------------------------------- */
-
 fn state_path(assets_dir: &Path) -> PathBuf {
     assets_dir.join(STATE_FILE)
 }
@@ -767,13 +759,11 @@ mod tests {
         assert_eq!(persisted.last_checked_at, 1_000_000);
         assert_eq!(requests.load(Ordering::SeqCst), 2, "指针 + 包各一次");
 
-        // TTL 内：完全不联网。
         let outcome =
             tauri::async_runtime::block_on(run_check(root.path(), &client, 1_001_000, &url));
         assert_eq!(outcome, CheckOutcome::SkippedFresh);
         assert_eq!(requests.load(Ordering::SeqCst), 2);
 
-        // 过 TTL 但远端同版本：只拉指针，不重复下载包。
         let outcome = tauri::async_runtime::block_on(run_check(
             root.path(),
             &client,
@@ -824,7 +814,6 @@ mod tests {
         assert!(!assets_dir.join("2.0.0").exists());
         assert_no_temp_leftover(&assets_dir);
 
-        // 半截下载：服务器声明更大 Content-Length 但只发一半。
         let pointer2 = serde_json::json!({
             "schemaVersion": 1,
             "version": "3.0.0",
@@ -858,15 +847,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let assets_dir = root.path().join(assets::ASSETS_DIR);
 
-        // 文件缺失：无台账 → None。
         assert_eq!(pending_version(root.path(), Some("1.0.0"), None), None);
 
         std::fs::create_dir_all(&assets_dir).unwrap();
-        // JSON 损坏：None，不 panic。
         std::fs::write(assets_dir.join(STATE_FILE), b"{not json").unwrap();
         assert_eq!(pending_version(root.path(), Some("1.0.0"), None), None);
 
-        // 未知 schema：load_state 按默认态兜底 → None。
         std::fs::write(
             assets_dir.join(STATE_FILE),
             serde_json::json!({

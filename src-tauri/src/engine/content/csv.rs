@@ -89,7 +89,6 @@ pub(super) fn compose_csv(
     Ok(merge_rows(&base, &additions))
 }
 
-/// 重建 / 诊断用：按当前所有启用包重算一个合并目标。
 pub(crate) fn compose_csv_for_path(
     layout: &LauncherLayout,
     instance_id: &str,
@@ -125,7 +124,6 @@ fn line_ending(bytes: &[u8]) -> Option<&'static [u8]> {
     None
 }
 
-/// 物理行切分：`\r\n` 与 `\n` 都认，去掉行尾 `\r`，丢弃空行。
 fn rows(bytes: &[u8]) -> Vec<&[u8]> {
     bytes
         .split(|byte| *byte == b'\n')

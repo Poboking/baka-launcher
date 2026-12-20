@@ -168,7 +168,9 @@ data/
 src-tauri/src/
   core/        # 纯领域：model、manifest、hash、catalog 解析、schema、迁移
   engine/      # I/O：下载、安装、overlay、启动、校验、快照、任务
+    fetch/     # 传输门面：File → download.rs（HTTP）；Repo → gix（git）；上层不再认识传输细节
     content/   # 内容包：model / state / plan / apply / manage
+    workshop/  # 工坊：源 / 索引验签 / 解析 / 安装 / 更新检查（运输走 engine::fetch）
   host/        # Tauri commands、state、events，只做适配
     commands/  # catalog / instance / process / content / saves
   platform/    # Job Object、长路径、卷检测、硬链接、窗口探测
@@ -421,8 +423,9 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 ### 10.2 索引与来源
 
 - **一个源 = 一个信任锚**：`{ id, name, kind, location, publicKey }` 存在 `launcher/workshop/sources.json`（原子写）。公钥添加一次，之后这个源的索引与包都自动校验，不逐包弹信任框。
-- 源类型：`dir`（`<dir>/index.json` + `<dir>/index.sig`，离线自建源的标准形态）、`https`（`<url>` 与 `<url>.sig`）、`git`（`https://…git`，浅克隆到 `cache/<source>/git/` 再读同一对文件）。三种源之后共用同一条验签链路，换传输层不放宽任何一条：索引字节原样验签、签名者必须等于源 id。
-- git 源**不引 libgit2**：为一个隔几天同步一次的功能在安装包里背 libgit2 + TLS 栈不划算。要求本机有 `git`，缺了就 `LAUNCHER_SOURCE_NOT_APPROVED`（"本机没有可用的 Git"）——不代装、不伪造成功。地址只认 `https://`（`ssh://`/`git@` 会在后台卡在密钥提示上）；命令带 `GIT_TERMINAL_PROMPT=0`、180 s 超时、stderr 边读边收（管道写满会死锁）。
+- 源类型：`dir`（`<dir>/index.json` + `<dir>/index.sig`，离线自建源的标准形态）、`https`（`<url>` 与 `<url>.sig`）、`git`（`https://…git`，浅克隆到 `cache/<source>/git/` 再读同一对文件）。三种源之后共用同一条验签链路，换传输层不放宽任何一条：索引字节原样验签、签名者必须等于源 id。取数分派只有一处：`engine/workshop/index.rs::snapshot`——前台同步（`launcher_workshop_sync`）与后台更新检查（`updates_check::refresh_source`）共用这条链路，不再各自 match 源类型。
+- **运输层 `engine::fetch`**（与 `engine::download` 同级）：`FetchSpec::File` → `http` 适配器（复用 `engine/download.rs` 的分段 / 续传 / SHA-1），`FetchSpec::Repo` → `git`（内置 **gix**，不要求本机装 git、不调 `git` 子进程、不引 libgit2）。三条不变量：写落点由调用方给（只写 `dest`，不拼布局路径，不认识工坊/实例）；不验签（信任判定归调用方 `index::accept`）；阻塞函数（必须在阻塞上下文调用）。`core::fetch::HttpsRepo` 是仓库地址闸（只认 `https://`，拒空白/控制字符/`-` 开头），工坊源校验与传输层共用。全仓只有 `engine/fetch/git.rs` 一个文件 `use gix`，gix 类型不出该模块。
+- git 源实现口径（`engine/fetch/git.rs`）：gix 特性裁剪为 `blocking-network-client + blocking-http-transport-reqwest + max-performance + worktree-mutation + sha1`（`rust-version = 1.95`）；`open::Options::isolated()` 不读本机 git 配置/环境变量（`insteadOf`、credential helper、`core.sshCommand` 进不来），凭据一律回 `None`（需要认证直接失败，绝不弹提示）；HTTP 传输的 reqwest 客户端走 `engine::http::with_system_proxy_blocking`，与下载器同一套代理解析（环境 → 系统手动代理 → PAC/WPAD → 直连），传输选项每次连接显式下发，不依赖 git 配置。同步策略（可证明的自愈）：缓存没有 `.git` 或 `origin` 不是目标地址（源被改过 / 上次克隆死在半路）→ 清空缓存后 `depth=1` 浅克隆；`origin` 一致 → `depth=1` 增量 fetch + 把当前分支移到远端 HEAD + 整树重建工作区（先清空工作区再检出，等价 `reset --hard`）；增量半路失败（非取消）自动清空重克隆一次，仍失败才报错。每次同步 180 s 上限、可取消（50 ms 观察线程置 `interrupt` 交给 gix）；同一 `dest` 并发同步串行化（等待，不失败）。
 - 索引 `index.json`：`{ schemaVersion, source, generatedAt, packages[] }`；每条包只带装它需要的东西（id/version/kind/gameId/downloadUrl/sha256/size/loadOrder/requires/conflicts）。签名覆盖索引字节原样；验签通过后必须 `index.source == 源 id`（跨源替换直接拒）。
 - 缓存：`launcher/workshop/cache/<source>/{index.json,index.sig}`，先写签名再写索引（避免"新索引 + 旧签名"错配）。启动不读，进工坊视图才懒加载；源删掉缓存一起清。
 - **陈旧索引守卫**：远端源（`https` / `git`）的缓存索引文件 mtime 就是"上一次成功同步"，超过 7 天即视为过期——工坊在装包前置直接拒（`LAUNCHER_WORKSHOP_INDEX_STALE`，可重试），界面在列表上方先说一句"已 N 天没有同步成功"。本地 `dir` 源没有"同步"这回事，不设上限。判据用缓存 mtime 而不是 `sources.json` 的 `lastSyncAt`：同步失败时两者都停在原地，但只有盘上那份是安装真正读的东西。
@@ -549,6 +552,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 | 常驻内存 | ≤200 MB；空闲 CPU <0.5% |
 
 - **自更新只查不装**（2026-12-11 裁定）：首帧之后 90 s 静默查一次、24 小时最多一次、失败静默；查到新版本只点一颗红点，下载与安装仍要玩家点。冷启动路径本身依旧零网络——"不联网"约束的是到窗口可交互的启动段，不是启动之后永远不碰网。
+- **工坊 git 源（gix）**：live 冒烟（`live_git_transport_clones_then_refreshes`，`#[ignore]`，2026-12-20，走 Clash 7890）——`octocat/Hello-World.git` 首次浅克隆 + 第二次增量同步 + 换仓到 `git-fixtures/basic.git` 重建，三步合计 8.0 s。包体增量未单独称重（未跑 release 构建对比），只记：gix 与下载器共用同一份 reqwest 0.13.5（`cargo tree` 确认无第二份 HTTP 栈）。
 
 测量：`BAKA_PERF=1` 启动分段（Rust `[perf] rust` 与前端 `[perf] fe` 行经既有 stderr 输出，`tools/perf-startup.mjs` 采集墙钟与 IPC）；criterion 基准；`tools/perf.ps1` 冷启动 20 次取 P50/P95。预算不设 CI 门禁，按发布前读数验收。
 

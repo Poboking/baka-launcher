@@ -10,7 +10,6 @@ export const copy = new Proxy({} as MainCopy, {
   },
 });
 
-/** `启动 {count} 次` → `启动 3 次`。缺变量时保留占位符，便于导出时发现。 */
 export function f(template: string, vars: Record<string, string | number>): string {
   return template.replace(/\{(\w+)\}/g, (whole, key: string) =>
     key in vars ? String(vars[key]) : whole,
@@ -65,7 +64,6 @@ export function kindText(kind: string): string {
   return kind in copy.kind ? copy.kind[kind as keyof typeof copy.kind] : kind;
 }
 
-/** 任务的一行说明：优先用稳定的 `messageKey`，没有就用 kind 标签。 */
 export function taskLine(task: {
   kind: string;
   progress?: { messageKey?: string } | null;

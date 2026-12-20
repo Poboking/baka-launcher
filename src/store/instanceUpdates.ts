@@ -72,14 +72,12 @@ export function applySingleCheck(instanceId: string, dto: UpdateCheckDto) {
   applyItem(update);
 }
 
-/** 发起批量检查：命令先回任务快照，立刻落任务 store，按钮不等事件到达。 */
 export async function startInstanceCheckAll(force = true): Promise<TaskDto> {
   const task = await catalogApi.checkAllUpdates(force);
   upsertTask(task);
   return task;
 }
 
-/** 列表行只订阅自己那一片结论；没变就是同一个对象引用，不重渲染整页。 */
 export function useInstanceUpdate(instanceId: string): InstanceUpdateDto | undefined {
   return useSyncExternalStore(
     store.subscribe,
@@ -89,7 +87,6 @@ export function useInstanceUpdate(instanceId: string): InstanceUpdateDto | undef
 
 let wired = false;
 
-/** 库页 / 详情页挂载时调用一次：先挂事件监听；批量命令返回与任务中心照常工作。 */
 export function initInstanceUpdates() {
   if (wired) return;
   wired = true;

@@ -37,7 +37,6 @@ pub fn io_pool() -> &'static ThreadPool {
     })
 }
 
-/// 硬链接、目录遍历与元数据采集专用池。
 pub fn bulk_pool() -> &'static ThreadPool {
     static POOL: OnceLock<ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {

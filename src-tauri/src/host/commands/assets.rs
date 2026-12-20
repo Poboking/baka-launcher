@@ -21,7 +21,6 @@ pub async fn launcher_assets_state(
     let root = host.layout.root().to_path_buf();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let mut dto = assets::state(&root);
-        // 台账只读、fail-safe；启动快照来自本进程 setup 时的 resolve_active。
         dto.pending_version = assets_autoupdate::pending_version(
             &root,
             dto.current_version.as_deref(),

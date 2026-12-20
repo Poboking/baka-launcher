@@ -117,8 +117,6 @@ const POWERSHELL = (() => {
   return fs.existsSync(absolute) ? absolute : 'powershell.exe';
 })();
 
-/* ------------------------------- 工具函数 ------------------------------- */
-
 function median(xs) {
   const a = [...xs].sort((x, y) => x - y);
   if (!a.length) return null;
@@ -236,8 +234,6 @@ function collectConditions() {
     dataRootGuard: DATA_ROOT_GUARD ? DATA_ROOT_EXPECTED : 'disabled',
   };
 }
-
-/* ------------------------------- 采样逻辑 ------------------------------- */
 
 /** 持久 PowerShell 轮询主窗口可见；Node 收到 VISIBLE 行的墙钟时间即窗口可见时刻。 */
 function startWindowVisiblePoller(pid) {
@@ -472,8 +468,6 @@ async function runOnce(index, port) {
     fs.closeSync(logFd);
   }
 }
-
-/* ------------------------------- 报告输出 ------------------------------- */
 
 function mdTable(headers, rows) {
   const line = (cells) => `| ${cells.join(' | ')} |`;

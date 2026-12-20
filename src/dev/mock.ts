@@ -244,8 +244,6 @@ function mockSessions() {
 
 let koujouResources = createKoujouFixtures();
 
-/* --------------------------- 口上反馈内存态（P9-4） --------------------------- */
-
 interface MockFeedbackLocal {
   selectedTagIds: string[];
   reviews: KoujouFeedbackLocalReview[];
@@ -328,8 +326,6 @@ function findLocalReview(reviewId: string): KoujouFeedbackLocalReview | undefine
 /** 假宿主：移除任务会同时出现在 `instance_remove` 的返回值和下一次 `task_list` 里，
  *  与真宿主的行为一致（命令返回的快照 + 任务表里的同一条）。 */
 let removeTask: Record<string, unknown> | null = null;
-
-/* ----------------- P9 口上安装 / 助手门控 mock 状态机 ----------------- */
 
 type MockTask = Record<string, any>;
 

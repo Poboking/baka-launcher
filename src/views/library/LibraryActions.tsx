@@ -21,7 +21,6 @@ import {
 } from '../../store/launcher';
 import InstallDialog from './InstallDialog';
 
-/** 宿主新版探测结果多带 `rootRelativePath`；旧宿主没有这个字段，按可选处理。 */
 type ProbedCandidate = CandidateExecutable & { rootRelativePath?: string };
 
 export default function LibraryActions({ variant }: { variant: 'header' | 'empty' }) {

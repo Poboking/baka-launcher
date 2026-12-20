@@ -6,8 +6,6 @@ use crate::engine::catalog;
 use crate::engine::era_games;
 use crate::engine::origin;
 
-/* ------------------------------- 目录清单 ------------------------------- */
-
 /// `launcher_catalog_touhou`：东方向 wiki 清单。
 ///
 /// TTL + stale-while-revalidate：缓存新鲜零网络立即返回；过期先返回旧列表并后台静默刷新；
@@ -269,8 +267,6 @@ pub async fn launcher_task_retry(state: HostState<'_>, task_id: String) -> Launc
     ))
 }
 
-/* ------------------------------- 选择对话框 ------------------------------- */
-
 /// `launcher_pick_source_root`：原生目录对话框 + **同一命令内**登记来源根批准表。
 #[tauri::command]
 pub async fn launcher_pick_source_root(
@@ -370,7 +366,6 @@ pub async fn launcher_pick_write_root(
             )
             .detail(declared.display().to_string()));
         }
-        // 规范化后必须落在声明根内（组件级，不是字符串前缀）
         paths::assert_inside_existing(&declared, &path)?;
         paths::assert_not_reparse(&path)?;
         store::approve_write_root(&host.layout, &instance.id, &root_id, &path, &now())?;

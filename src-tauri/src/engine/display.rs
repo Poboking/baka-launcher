@@ -118,7 +118,6 @@ pub struct DisplayDto {
     pub font_installed: Option<bool>,
     /// 缺字体时会被换成的那个（本机可用的等宽字体里排第一档的）。
     pub font_fallback: Option<String>,
-    /// `font/Saitamaar.ttf` 在不在。
     pub aa_font: bool,
     /// 窗口超出本机工作区时会被夹到的尺寸；不越界就是 `None`。
     pub fitted_window: Option<WindowSize>,
@@ -126,12 +125,10 @@ pub struct DisplayDto {
     pub maximized: bool,
     /// 按当前屏幕工作区算出的自适应窗口尺寸；拿不到屏幕时 `None`。
     pub adaptive_window: Option<WindowSize>,
-    /// 当前配置对应的模式：自适应 / 全屏 / 自定义。
     pub window_mode: WindowMode,
     pub window_locks: WindowLocks,
 }
 
-/// 读到的四个值（写回时只碰有变化的键）。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub font: Option<String>,
@@ -571,7 +568,6 @@ mod tests {
             width: 1800,
             height: 973,
         });
-        // 1920×1000 屏（已扣任务栏）、100% 缩放：宽够、高不够（973 + 48 > 1000）。
         let work = Some(WindowSize {
             width: 1920,
             height: 1000,
@@ -580,12 +576,10 @@ mod tests {
         assert_eq!(fitted.width, 1800);
         assert_eq!(fitted.height, 1000 - WINDOW_MARGIN);
 
-        // 同一块屏、150% 缩放：逻辑可用区域缩到 1280×666，宽高都得夹。
         let fitted = fit_window(window, work, 1.5).expect("缩放后要夹");
         assert_eq!(fitted.width, 1280 - WINDOW_MARGIN);
         assert_eq!(fitted.height, 666 - WINDOW_MARGIN);
 
-        // 小机器上也别夹成不能玩：下限兜住。
         let tiny = Some(WindowSize {
             width: 640,
             height: 480,
@@ -642,7 +636,6 @@ mod tests {
         assert_eq!(dto.font_installed, Some(false));
         assert_eq!(dto.font_fallback.as_deref(), Some("黑体"));
 
-        // 空字体表：放弃判定，不能报「没装」。
         let dto = report(&dir, &[], None, 1.0);
         assert_eq!(dto.font_installed, None);
 

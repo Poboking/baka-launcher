@@ -298,11 +298,9 @@ function InstanceRow({
             >
               {item.name}
             </button>
-            {/* 就绪是常态，不值得一行字；只有偏离常态（在跑/失败/准备中）才报。 */}
             {state !== 'ready' && (
               <span className={`inst-state ${stateTone(state)}`}>{stateText(state)}</span>
             )}
-            {/* 可更新只在有结论时亮一颗点；latest 不吵，unknown 是「推不出来」，不当错误标红。 */}
             {update?.state === 'update_available' && (
               <span className="inst-state is-update" data-tip={copy.library.updateAvailableTip}>
                 {copy.library.updateAvailable}
@@ -313,7 +311,6 @@ function InstanceRow({
           <div className="inst-meta">
             {/* gameRoot 的最后一段就是内部的 overlay 目录名，不该上界面：显示来源目录。 */}
             {item.sourceRoot && <span>{lastSegment(item.sourceRoot)}</span>}
-            {/* 「启动 0 次」和「从未启动」说的是同一件事，只留一句。 */}
             {item.launchCount > 0 ? (
               <span>{f(copy.library.launchCount, { count: item.launchCount })}</span>
             ) : (
@@ -324,7 +321,6 @@ function InstanceRow({
             {running && status?.startedAt ? (
               <RunningElapsed startedAt={status.startedAt} pid={status.pid} />
             ) : (
-              // 「从未启动」旁边再挂一个「上次启动」会自相矛盾；只信次数，时间只在真跑过时才有意义。
               item.launchCount > 0 &&
               item.lastLaunchedAt && (
                 <span>
@@ -447,7 +443,6 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<'recent' | 'name'>('recent');
 
-  // 批量检查的逐实例结论由事件推进 store；库页是首屏，挂载即挂监听。
   useEffect(() => {
     initInstanceUpdates();
   }, []);
@@ -474,13 +469,11 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     }
     return list;
   }, [items, query, sort]);
-  // 进库默认全部折叠，只露游戏条目；展开由玩家自己点，保持单开手风琴。
   const [expanded, setExpanded] = useState<string | null>(null);
   const handleToggle = useCallback(
     (id: string) => setExpanded((value) => (value === id ? null : id)),
     [],
   );
-  // 条目被搜索/删除移出列表时收起，避免清空搜索后又突然弹开旧面板。
   useEffect(() => {
     if (expanded && !shown.some((item) => item.id === expanded)) setExpanded(null);
   }, [expanded, shown]);
@@ -489,7 +482,6 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
     <div className="view">
       <header className="view-head">
         <span className="view-sub">{f(copy.library.count, { count: items.length })}</span>
-        {/* 空库时头部操作与空态身体的主操作重复（两颗「在线安装」）；空态身体已给全入口，头部只在有实例时出现。 */}
         {items.length > 0 && (
           <div className="view-head-actions">
             <BatchCheckButton />
@@ -509,7 +501,6 @@ export default function LibraryView({ onOpen }: { onOpen: (id: string) => void }
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={(event) => {
-                // Esc 只清搜索，不冒泡成「返回上一级」。
                 if (event.key === 'Escape' && query) {
                   event.preventDefault();
                   event.stopPropagation();

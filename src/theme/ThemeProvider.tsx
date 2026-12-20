@@ -22,12 +22,9 @@ import { centerOf, runWithReveal } from './reveal';
 import { syncWindowBackground } from '../desktop/window-appearance';
 
 type ThemeContextValue = {
-  /** 用户的选择，可能是 system */
   pref: ThemePref;
-  /** 实际生效的主题，永远是一个具体主题 */
   theme: ThemeId;
   setPref: (pref: ThemePref) => void;
-  /** 选中某一档；传被点的元素，新主题就从那里铺开 */
   select: (pref: ThemePref, origin?: Element | null) => void;
 };
 
@@ -47,15 +44,10 @@ function readPref(): ThemePref {
   }
 }
 
-/**
- * 主题提供者：全应用只有这里改 `data-theme`。
- * 组件不关心当前是哪个主题，只消费语义 token。
- */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [pref, setPref] = useState<ThemePref>(readPref);
   const [system, setSystem] = useState<ThemeId>(systemTheme);
 
-  // 跟随系统时，系统外观变化要立刻反映，不必重启。
   useEffect(() => {
     if (pref !== 'system') return;
     const query = matchMedia('(prefers-color-scheme: light)');
@@ -69,7 +61,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.setAttribute(THEME_ATTR, theme);
-    // WebView 之外的窗口底色（标题栏边缘、尚未绘制的区域）跟着主题走。
     void syncWindowBackground();
   }, [theme]);
 

@@ -663,9 +663,6 @@ export interface KoujouCatalog {
   stale: boolean;
 }
 
-
-/* ------------------------------ 口上反馈（P9-4） ------------------------------ */
-
 /** 反馈词表标签定义；`mode` 决定同组内单选/多选样式，`retired` 下线后不再渲染。 */
 export interface KoujouFeedbackTagDef {
   id: string;
@@ -784,8 +781,6 @@ export interface LaunchProfile {
   warnings: string[];
 }
 
-/* -------------------------------- 工坊 -------------------------------- */
-
 /** `launcher_workshop_sources`：一个源 = 一把公钥 + 一个索引地址。 */
 export interface WorkshopSource {
   id: string;
@@ -876,8 +871,6 @@ export interface PlatformCaps {
   driveSelection: boolean;
 }
 
-/* ------------------------------ 窗口外框 ------------------------------ */
-
 /**
  * 无边框窗口的形态。前端只拿它决定画"最大化"还是"还原"、要不要收起标题栏，
  * 不拿它推断任何业务状态。
@@ -916,8 +909,6 @@ export interface GenieMeta {
  * - `skipped` 没接管，调用方必须补一次普通最小化。
  */
 export type GenieOutcome = 'played' | 'handled' | 'skipped';
-
-/* ------------------------------ 显示设置 ------------------------------ */
 
 export interface WindowSize {
   width: number;
@@ -970,8 +961,6 @@ export interface DisplayFixDto {
   display: DisplayDto;
   fixed: string[];
 }
-
-/* ------------------------------ 检查更新 ------------------------------ */
 
 /**
  * 实例相对清单的版本结论。

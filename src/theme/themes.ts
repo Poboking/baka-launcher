@@ -6,7 +6,6 @@
  */
 export const THEMES = ['ice', 'midnight', 'dark', 'dracula', 'sepia', 'celadon'] as const;
 
-/** 出厂的两个默认：白纸给白天，幽蓝给夜里。系统跟随就只在这两个之间翻。 */
 export const DEFAULT_THEMES = ['ice', 'midnight'] as const;
 
 export type ThemeId = (typeof THEMES)[number];

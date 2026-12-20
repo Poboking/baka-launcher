@@ -52,9 +52,6 @@ pub use backup::prune_backups;
 pub use backup::{backup, backups, delete_backup, restore, snapshot_before_launch};
 pub use import::{apply_import, plan_import};
 
-/* ------------------------------- 常量 ------------------------------- */
-
-/// 备份元数据的结构版本。
 pub const SAVE_SCHEMA_VERSION: u32 = 1;
 /// 用户配额：`manual` / `auto` 备份最多保留多少份（§11.2 的 20 份）。
 pub const DEFAULT_SAVE_BACKUP_KEEP: usize = 20;
@@ -71,8 +68,6 @@ const SAFETY_REASONS: [&str; 2] = ["pre-restore", "pre-plugin"];
 /// 启动前快照：最近多少份 + 最近多少个自然日各留一份。
 pub const PRELAUNCH_KEEP: usize = 10;
 pub const PRELAUNCH_DAILY_KEEP: usize = 7;
-
-/* ------------------------------- DTO ------------------------------- */
 
 /// `SaveEntry`（`path` 相对对应 saveRoot）。
 #[derive(Debug, Clone, Serialize)]
@@ -126,7 +121,6 @@ pub struct SourceAdoptDto {
     pub backup_id: Option<String>,
 }
 
-/// `SaveBackup`。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaveBackupDto {
@@ -190,8 +184,6 @@ pub struct SaveResolutionDto {
     pub action: String,
 }
 
-/* ------------------------------- 落盘文档 ------------------------------- */
-
 /// `backups/saves/{backupId}.json`：备份的元数据（ZIP 里放不下的东西都在这里）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -230,11 +222,8 @@ struct StoredImportPlan {
     files: Vec<BackupFileEntry>,
 }
 
-/* ------------------------------- 小工具 ------------------------------- */
-
 fn new_plan_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    // 与内容包计划（`plan-c-`）分前缀，见 `content::new_plan_id`
     format!(
         "plan-s-{}-{}",
         super::session_stamp().to_lowercase(),
@@ -534,8 +523,6 @@ fn write_zip(dest: &Path, entries: &[(String, PathBuf)]) -> LauncherResult<u64> 
     }
 }
 
-/* ------------------------------- 列表 ------------------------------- */
-
 pub fn list(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<SaveListingDto> {
     list_paged(host, instance_id, None, None)
 }
@@ -605,8 +592,6 @@ pub fn list_paged(
         total_bytes,
     })
 }
-
-/* --------------------------- 源目录存档 --------------------------- */
 
 /// 源目录里、按实例声明的存档根收集到的文件（源根必须已批准）。
 ///
@@ -757,8 +742,6 @@ pub fn adopt_source_saves(
     })
 }
 
-/* ------------------------------- 导出 ------------------------------- */
-
 /// 导出（落点由原生对话框给；`dest` 是对话框返回值，这里只写、不再当参数传回来）。
 pub fn export_to(
     host: &Arc<LauncherHost>,
@@ -787,7 +770,6 @@ pub fn export_to(
     Ok(())
 }
 
-/// 导出用的建议文件名（只是建议，用户可以在对话框里改）。
 pub fn suggested_export_name(host: &Arc<LauncherHost>, instance_id: &str) -> String {
     let name = store::load_instance(&host.layout, instance_id)
         .map(|instance| instance.name)
@@ -808,8 +790,6 @@ pub fn suggested_export_name(host: &Arc<LauncherHost>, instance_id: &str) -> Str
         super::session_stamp().to_lowercase()
     )
 }
-
-/* ------------------------------- 测试辅助 ------------------------------- */
 
 /// 测试用：给实例登记一个存档根（只写清单，不碰批准表）。
 #[cfg(test)]

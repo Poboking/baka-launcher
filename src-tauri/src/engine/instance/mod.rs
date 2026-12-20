@@ -123,8 +123,6 @@ pub(crate) fn register_overlay_instance(
     Ok((instance, base_id, skip))
 }
 
-/* ------------------------------- 复制实例 ------------------------------- */
-
 /// 复制一份 overlay 实例要用的两个根：只读基座文件、源实例自己的 overlay。
 pub(crate) struct DuplicateSpec {
     pub base_files: PathBuf,
@@ -356,24 +354,20 @@ mod tests {
         std::fs::create_dir_all(source_overlay.join("ERB")).unwrap();
         std::fs::create_dir_all(new_overlay.join("ERB")).unwrap();
 
-        // 基座原文件；副本物化后同路径是指向它的硬链。
         let base_file = base.join("ERB/ALTER.ERB");
         std::fs::write(&base_file, b"BASE-ORIGINAL").unwrap();
         let new_target = new_overlay.join("ERB/ALTER.ERB");
         std::fs::hard_link(&base_file, &new_target).unwrap();
 
-        // 源实例里该文件是被内容包替换的独立版本（长度不同，必进复制分支）。
         let source_file = source_overlay.join("ERB/ALTER.ERB");
         std::fs::write(&source_file, b"OWN-PAYLOAD-LONGER-CONTENT").unwrap();
 
         copy_own_files(&source_overlay, &new_overlay).expect("复制实例自有文件");
 
-        // 副本拿到源实例内容。
         assert_eq!(
             std::fs::read(&new_target).unwrap(),
             b"OWN-PAYLOAD-LONGER-CONTENT"
         );
-        // 基座必须原样：覆盖前已 unlink，写入落在新 inode，没有写穿共享基座。
         assert_eq!(std::fs::read(&base_file).unwrap(), b"BASE-ORIGINAL");
     }
 }

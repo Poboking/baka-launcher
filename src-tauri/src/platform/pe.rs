@@ -393,25 +393,20 @@ mod tests {
         bytes[0..2].copy_from_slice(b"MZ");
         bytes[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
         bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
-        // COFF：machine / section count / optional size
         bytes[0x84..0x86].copy_from_slice(&0x014Cu16.to_le_bytes());
         bytes[0x86..0x88].copy_from_slice(&1u16.to_le_bytes());
         bytes[0x94..0x96].copy_from_slice(&224u16.to_le_bytes());
-        // PE32 optional header
         let optional = 0x98usize;
         bytes[optional..optional + 2].copy_from_slice(&MAGIC_PE32.to_le_bytes());
         bytes[optional + 92..optional + 96].copy_from_slice(&16u32.to_le_bytes());
-        // Import directory entry（data directory 下标 1）
         let import_entry = optional + 96 + 8;
         bytes[import_entry..import_entry + 4].copy_from_slice(&0x1010u32.to_le_bytes());
         bytes[import_entry + 4..import_entry + 8].copy_from_slice(&40u32.to_le_bytes());
-        // 一个节：RVA 0x1000 -> 文件偏移 0x400
         let section = optional + 224;
         bytes[section + 8..section + 12].copy_from_slice(&0x1000u32.to_le_bytes());
         bytes[section + 12..section + 16].copy_from_slice(&0x1000u32.to_le_bytes());
         bytes[section + 16..section + 20].copy_from_slice(&0x200u32.to_le_bytes());
         bytes[section + 20..section + 24].copy_from_slice(&0x400u32.to_le_bytes());
-        // IMAGE_IMPORT_DESCRIPTOR.Name -> RVA 0x1030（偏移 0x430）
         bytes[0x410 + 12..0x410 + 16].copy_from_slice(&0x1030u32.to_le_bytes());
         let name = import_name.as_bytes();
         bytes[0x430..0x430 + name.len()].copy_from_slice(name);
@@ -428,7 +423,6 @@ mod tests {
         assert!(imports_dll(&exe, "HOSTFXR.DLL"));
         assert!(needs_core_runtime(&exe));
 
-        // 只有字符串、没有导入表也没有 runtimeconfig：自包含单文件，不能算框架依赖。
         let self_contained = dir.join("self.exe");
         std::fs::write(&self_contained, b"MZ self-contained hostfxr.dll").unwrap();
         assert!(!needs_core_runtime(&self_contained));

@@ -6,8 +6,6 @@ use serde_json::{json, Value};
 
 use super::*;
 
-/* ------------------------------- 卸载 / 启停 / 排序 ------------------------------- */
-
 /// 反向依赖：清单里声明依赖 `target_id` 的其他已装包 id。
 /// `enabled_only` 时只算当前启用的包（停用守卫用）；卸载守卫看全部已装包。
 fn dependents_of(packs: &[InstalledPack], target_id: &str, enabled_only: bool) -> Vec<String> {
@@ -316,7 +314,6 @@ pub fn set_enabled(
         format!("停用 {pack_id}")
     };
     let mut txn = transaction::Transaction::begin(host, &instance, "content-toggle", &label)?;
-    // 契约 `TaskKind` 只有 `content-toggle` 这一档（启用 / 停用共用一个类别）
     let task = tasks::begin(host, Some(instance_id), "content-toggle");
     let cancel = task.cancel.clone();
     let outcome = (|| -> LauncherResult<Value> {
@@ -402,7 +399,6 @@ pub fn set_enabled(
             .detail(payload.display().to_string()));
         }
         if enabled {
-            // 重放：payload → 目标根（先快照，写坏了按快照回滚）
             let mut record = OpRecord {
                 pack_id: pack_id.to_string(),
                 pack_dir_existed: true,
@@ -499,7 +495,6 @@ pub fn set_enabled(
         } else {
             let (removed, notes) = withdraw_files(&layout, &instance, pack_id, &ownership, None)?;
             if removed == 0 && !notes.is_empty() {
-                // 一个都没撤下来：状态照改，但把原因如实带出去
                 let _ = notes;
             }
         }

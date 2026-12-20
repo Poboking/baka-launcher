@@ -140,7 +140,6 @@ function resolvePackage(opts, sourceVersion) {
   return { absPath: join(dir, zips[0]), assetName: zips[0] };
 }
 
-// 校验包存在、非空、是 zip、文件名版本与真源一致；任一不过即 exit 1，不产出坏指针。
 function validatePackage(absPath, assetName, sourceVersion) {
   let stat;
   try {
@@ -202,7 +201,6 @@ function buildPointer({ version, tag, assetName, sha256 }) {
   };
 }
 
-// 校验最终落盘/上传文档（带缩进）的字节数，与客户端收到的原始响应字节同一口径。
 function assertPointerSize(document) {
   const bytes = Buffer.byteLength(document, 'utf8');
   if (bytes > MAX_POINTER_BYTES) {

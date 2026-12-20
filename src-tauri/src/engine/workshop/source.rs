@@ -116,7 +116,7 @@ fn location_problem(kind: &str, location: &str) -> Option<String> {
             }
             None
         }
-        "git" => match super::git::checkout_url(location) {
+        "git" => match crate::core::fetch::HttpsRepo::parse(location) {
             Ok(_) => None,
             Err(err) => Some(err.message),
         },
@@ -216,7 +216,6 @@ pub(crate) fn mark_synced(
     write_doc(layout, &doc)
 }
 
-/// 单个源的公钥（装包时限定"必须是这个源签的"）。
 pub(crate) fn keys_of(layout: &LauncherLayout, source_id: &str) -> LauncherResult<Vec<TrustedKey>> {
     let doc = read_doc(layout)?;
     match doc.sources.iter().find(|source| source.id == source_id) {

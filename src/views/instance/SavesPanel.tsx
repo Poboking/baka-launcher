@@ -181,7 +181,6 @@ export default function SavesPanel({
   };
 
   const entries = listing?.entries ?? [];
-  // 工具栏汇总用后端分页前的 totalBytes；当前页条目只用于渲染列表。
   const totalBytes =
     listing?.totalBytes ?? entries.reduce((sum, entry) => sum + entry.bytes, 0);
   return (

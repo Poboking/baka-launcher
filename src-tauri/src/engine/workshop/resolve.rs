@@ -23,8 +23,6 @@ const LOCK_FILE: &str = "content.lock.json";
 /// 回溯节点上限：正常包图远小于这个数；超了说明图病态，直接拒而不是挂住 UI。
 const MAX_NODES: usize = 4096;
 
-/* ------------------------------- 版本 ------------------------------- */
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Version {
     pub major: u64,
@@ -79,7 +77,6 @@ impl PartialOrd for Version {
     }
 }
 
-/// 一条要求（AND 链里的一段）。
 #[derive(Debug, Clone)]
 enum Clause {
     Any,
@@ -171,8 +168,6 @@ impl VersionReq {
     }
 }
 
-/* ------------------------------- 锁文件 ------------------------------- */
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LockPackageDto {
@@ -247,8 +242,6 @@ pub(crate) fn write_lock(
     std::fs::write(&tmp, &bytes).map_err(|err| io_failure("写入内容锁", &tmp, &err))?;
     std::fs::rename(&tmp, &path).map_err(|err| io_failure("替换内容锁", &path, &err))
 }
-
-/* ------------------------------- 解析 ------------------------------- */
 
 fn fail(message: &str, detail: String) -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::PluginDependency, message).detail(detail)
@@ -569,7 +562,6 @@ mod tests {
         assert!(err.message.contains("循环依赖"), "{}", err.message);
     }
 
-    /// 版本序：预发布低于正式版；`~` 只收同主次。
     #[test]
     fn version_ordering_and_ranges() {
         let beta = Version::parse("1.0.0-beta").unwrap();

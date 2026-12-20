@@ -111,7 +111,6 @@ fn parse_entries(response: &Value) -> LauncherResult<Vec<RemoteEntry>> {
         })
 }
 
-/// 把 MEGA 链接内容下载到 `dest`（暂存路径）。失败或取消时不留下 `dest`。
 pub fn materialize(
     layout: &LauncherLayout,
     source: &SourceRef,
@@ -159,7 +158,6 @@ pub fn materialize(
     Err(last_error.unwrap_or_else(|| crate::core::error::internal("MEGA 下载失败")))
 }
 
-/// 用指定出口跑完一次 `list → choose_entry → fetch`；失败时不留下暂存文件。
 fn materialize_via_route(
     layout: &LauncherLayout,
     source: &SourceRef,

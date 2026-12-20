@@ -30,11 +30,6 @@ use tauri::{AppHandle, Manager};
 use crate::platform::overlay::Surface;
 use crate::platform::{screen, window as raw};
 
-/// 基础时长（ms）。
-///
-/// 曾取 440 + 最多 90、再加 110 淡出 —— 一次最小化固定 596 ms，比系统原生
-/// 神灯（~250 ms）慢一倍多，点下去像在看慢动作。现在整体压到 300 ms 出头：
-/// 视觉上仍是"被吸进任务栏"，但不像等一段动画。
 const DURATION_BASE_MS: f32 = 240.0;
 /// 走远路时追加的上限（ms）：位移越大给的时间越多，否则远处的窗口会"瞬间被吸走"。
 const DURATION_EXTRA_MS: f32 = 50.0;
@@ -100,10 +95,8 @@ struct Flight {
     /// 落点：dock 内边沿的中心。
     anchor_x: f32,
     anchor_y: f32,
-    /// 落点小团尺寸。
     blob_w: f32,
     blob_h: f32,
-    /// 这一段的时长（ms）。
     duration: f32,
 }
 

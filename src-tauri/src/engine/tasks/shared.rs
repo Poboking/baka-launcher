@@ -99,7 +99,6 @@ where
     }
 }
 
-/// 起一个"把 `source` 抄进 `dest`"的任务。`dest` 只由 `paths::LauncherLayout` 拼。
 pub(crate) fn cleanup_install_staging(host: &LauncherHost, path: Option<&Path>) {
     let Some(path) = path else {
         return;
@@ -193,5 +192,3 @@ pub(crate) fn rollback_instance(host: &LauncherHost, instance_id: &str) {
     }
     host.emit_instance_change("removed", instance_id);
 }
-
-/* ═══════════════════════ 同步任务（内容包 / 存档，L3b） ═══════════════════════ */

@@ -29,10 +29,7 @@ import { copy, f, kindText } from '../copy';
 import { markStartup } from '../lib/startup-perf';
 import { notify } from './notice';
 
-/** 各面板（日志/存档/工坊）都要发同一种提示，统一从 store 出去，别各自 import notice。 */
 export { notify } from './notice';
-
-/* -------------------------------- 工具 -------------------------------- */
 
 function toError(raw: unknown): LauncherError {
   if (typeof raw === 'object' && raw !== null) {
@@ -61,8 +58,6 @@ function createStore<T>(initial: T) {
     },
   };
 }
-
-/* -------------------------------- 库 -------------------------------- */
 
 interface LibraryState {
   items: InstanceSummary[];
@@ -103,7 +98,6 @@ async function pullLibrary() {
     const items = await libraryApi.list();
     if (lastSeq === mark) applyLibrary(items);
   } catch {
-    // 拉取失败不弹错：下一次事件或聚焦会对回来。
   }
 }
 
@@ -157,8 +151,6 @@ export function useInstanceName(instanceId: string | null): string | undefined {
   );
 }
 
-/* -------------------------------- 进程 -------------------------------- */
-
 interface ProcessState {
   byId: Record<string, ProcessStatus>;
 }
@@ -175,7 +167,6 @@ export async function refreshProcesses() {
   try {
     applyProcesses(await processApi.list());
   } catch {
-    // 进程读数拿不到不弹错：实例卡会退回到持久化 state。
   }
 }
 
@@ -201,8 +192,6 @@ export function useAnyRunning() {
     ),
   );
 }
-
-/* -------------------------------- 任务 -------------------------------- */
 
 interface TaskState {
   all: TaskDto[];
@@ -233,7 +222,6 @@ export async function refreshTasks() {
   try {
     applyTasks(await taskApi.list());
   } catch {
-    // 同上：任务表读不到只影响任务中心，不影响库。
   }
 }
 
@@ -294,8 +282,6 @@ function announceTask(task: TaskDto) {
   else if (task.state === 'failed') notify('fail', f(copy.notice.failed, { kind }));
   else notify('info', f(copy.notice.cancelled, { kind }));
 }
-
-/* -------------------------------- 清单 -------------------------------- */
 
 interface CatalogState {
   page: CatalogPage | null;
@@ -371,8 +357,6 @@ export async function refreshCatalog(force = false): Promise<void> {
   }
 }
 
-/* ------------------------------- 同步协议 ------------------------------- */
-/** 已处理的最高事件序号；快照把它抬到水位。 */
 let lastSeq = 0;
 /** 快照落地前，事件先排队——它们一定比快照新。 */
 let synced = false;
@@ -386,7 +370,6 @@ function applySnapshot(snap: LauncherSnapshot) {
   lastSeq = Math.max(lastSeq, snap.seq);
 }
 
-/** 拉一次完整快照：启动、重载、窗口聚焦都用它对齐。 */
 export async function resync() {
   try {
     applySnapshot(await snapshotApi.get());
@@ -403,8 +386,6 @@ function acceptEvent(seq: unknown, apply: () => void) {
   if (synced) apply();
   else buffered.push(apply);
 }
-
-/* -------------------------------- 事件桥 -------------------------------- */
 
 interface SeqPayload {
   seq?: number;

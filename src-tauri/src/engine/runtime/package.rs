@@ -50,9 +50,7 @@ const OFFICIAL_RUNTIME_PACKAGES: &[(&str, &str, &str, &str)] = &[(
 
 /// 包内条目上限（防 zip 炸弹的第一道闸；运行时包不可能有这么多文件）。
 const MAX_ENTRIES: usize = 4096;
-/// 解压后总字节上限。
 const MAX_UNPACKED: u64 = 512 * 1024 * 1024;
-/// 单条目上限。
 const MAX_ENTRY: u64 = 256 * 1024 * 1024;
 /// 公钥登记表（`runtime/trust.json`），一次添加长期有效。
 const TRUST_FILE: &str = "trust.json";
@@ -60,8 +58,6 @@ const TRUST_FILE: &str = "trust.json";
 const TRUST_SCHEMA_VERSION: u32 = 1;
 const STAGING_PREFIX: &str = ".staging-";
 const INSTALL_FILE: &str = "install.json";
-
-/* ------------------------------- DTO ------------------------------- */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -137,8 +133,6 @@ pub struct InstalledRuntimeDto {
     pub source_sha256: String,
 }
 
-/* ------------------------------- 信任表 ------------------------------- */
-
 fn trust_path(layout: &paths::LauncherLayout) -> PathBuf {
     layout.runtime_dir().join(TRUST_FILE)
 }
@@ -188,8 +182,6 @@ pub fn add_trusted_key(
     store::write_json(&trust_path(layout), &doc)?;
     Ok(added)
 }
-
-/* ------------------------------- 验签 ------------------------------- */
 
 struct Candidate {
     bytes: Vec<u8>,
@@ -504,8 +496,6 @@ pub fn verify_archive(
     Ok((package, signer))
 }
 
-/* ------------------------------- 安装 ------------------------------- */
-
 fn runtime_root(
     layout: &paths::LauncherLayout,
     id: &str,
@@ -625,8 +615,6 @@ pub fn install(
     })?;
     probe(layout, &package.id, &package.version)
 }
-
-/* ------------------------------- 读盘 ------------------------------- */
 
 fn read_package(dir: &Path) -> Option<RuntimePackage> {
     let bytes = std::fs::read(dir.join(MANIFEST_NAME)).ok()?;
@@ -996,7 +984,6 @@ mod tests {
     }
 
     fn signing_key() -> SigningKey {
-        // 固定种子：测试不需要随机，也不需要真随机数源。
         SigningKey::from_bytes(&[7u8; 32])
     }
 
@@ -1067,7 +1054,6 @@ mod tests {
         assert!(dto.path.ends_with("kotera\\0.4.2") || dto.path.ends_with("kotera/0.4.2"));
         assert_eq!(list(&layout).len(), 1);
 
-        // 幂等：再装一次不报错、也不产生第二份。
         install(&layout, &archive).expect("重复安装是幂等");
         assert_eq!(list(&layout).len(), 1);
 

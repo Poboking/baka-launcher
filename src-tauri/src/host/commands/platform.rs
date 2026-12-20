@@ -7,9 +7,6 @@
 use super::*;
 use crate::platform::caps::PlatformCaps;
 
-/// `launcher_platform_caps`：宿主能力位。
-///
-/// 无参数、无副作用、可缓存：前端在窗口聚焦时取一次就够，不做轮询。
 #[tauri::command]
 pub async fn launcher_platform_caps() -> LauncherResult<PlatformCaps> {
     Ok(crate::platform::caps::current())

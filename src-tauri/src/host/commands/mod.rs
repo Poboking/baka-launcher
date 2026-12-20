@@ -92,9 +92,6 @@ where
         .map_err(|err| internal(format!("{op} 宿主线程池失败")).detail(err.to_string()))?
 }
 
-/* ------------------------------- DTO ------------------------------- */
-
-// 实例的投影与请求形状住在引擎侧：应用服务与测试都用同一份，宿主只做转发。
 pub use crate::engine::instance::{instance_summary_dto, InstanceDto, InstanceSummaryDto};
 
 #[derive(Debug, Clone, Serialize)]
@@ -260,8 +257,6 @@ fn owned_usage_by_link_count(root: &Path) -> DiskUsageDto {
         files: files.load(Ordering::Relaxed),
     }
 }
-
-/* ------------------------------- 工具 ------------------------------- */
 
 fn now() -> String {
     iso_now()

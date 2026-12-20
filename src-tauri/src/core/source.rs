@@ -15,7 +15,6 @@ pub const SOURCE_SCHEMA_VERSION: u32 = 1;
 const MAX_URL_LEN: usize = 4096;
 const MAX_TOKEN_LEN: usize = 64;
 
-/// 来源类型：公开直链 / 网盘 / MEGA。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SourceKind {
@@ -83,7 +82,6 @@ pub fn canonical_netdisk_provider(raw: &str) -> Option<&'static str> {
     }
 }
 
-/// 获取模式（只由来源种类决定，不单独持久化）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceAccess {
     Resolve,
@@ -265,7 +263,6 @@ pub fn redacted_url(raw: &str) -> String {
     parsed.to_string()
 }
 
-/// 上游列出的一个文件/目录条目。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RemoteEntry {

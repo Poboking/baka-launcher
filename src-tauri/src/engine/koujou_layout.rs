@@ -39,8 +39,6 @@ pub(crate) struct LayoutPlan {
     pub skipped: usize,
 }
 
-/* ------------------------------ 通用小工具 ------------------------------ */
-
 fn is_cjk(c: char) -> bool {
     matches!(
         c as u32,
@@ -680,8 +678,6 @@ fn parse_leading_id_allow_pure(seg: &str) -> Option<u32> {
     Some(id)
 }
 
-/* ------------------------------ 角色目录索引 ------------------------------ */
-
 #[derive(Debug, Clone)]
 struct CharDir {
     name: String,
@@ -926,8 +922,6 @@ impl CharacterIndex {
     }
 }
 
-/* ------------------------------ 现有口上索引 ------------------------------ */
-
 #[derive(Debug, Clone)]
 struct ExistingFile {
     rel: String,
@@ -1062,8 +1056,6 @@ fn scan_existing_file(path: &Path, rel: &str) -> Option<ExistingFile> {
     })
 }
 
-/* ------------------------------ 归档文件解析 ------------------------------ */
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FileKind {
     Script,
@@ -1173,8 +1165,6 @@ fn split_rel(rel: &str) -> (Vec<String>, &str) {
     (parts.into_iter().map(str::to_string).collect(), name)
 }
 
-/* ------------------------------ 单元预处理结果 ------------------------------ */
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct UnitPreference {
     version: Vec<u32>,
@@ -1263,8 +1253,6 @@ fn significant_overlap(a_len: usize, b_len: usize, overlap: usize) -> bool {
     let min = a_len.min(b_len);
     overlap >= 2 && (overlap == min || (overlap >= 3 && overlap * 2 >= min))
 }
-
-/* ------------------------------ 主流程 ------------------------------ */
 
 pub(crate) fn plan_layout(
     files: &[(String, PathBuf)],
@@ -1805,7 +1793,6 @@ pub(crate) fn plan_layout(
                     || entries[idx].functions == entries[kept].functions)
             });
             if duplicate_rel || duplicate_func {
-                // 未进入 planned 的脚本在收尾时统一计入 skipped。
             } else {
                 accepted_for_unit.push(idx);
             }
@@ -1892,7 +1879,6 @@ pub(crate) fn plan_layout(
             }
         }
 
-        // 写入脚本目标。
         for (idx, relative) in target_paths {
             let target_rel = format!("{base_prefix}/{}", sanitize_rel(&relative));
             if planned_keys.insert(target_rel.to_lowercase()) {

@@ -229,23 +229,7 @@ fn installed_source_ids(layout: &LauncherLayout) -> LauncherResult<Vec<String>> 
 
 /// 刷新单个源的签名索引：传输层复用工坊同步同一条链路，验签红线不放宽。
 async fn refresh_source(layout: &LauncherLayout, source: &WorkshopSourceDto) -> LauncherResult<()> {
-    let (bytes, signature) = match source.kind.as_str() {
-        "dir" => index::read_dir_source(&source.location)?,
-        "https" => {
-            let client = crate::engine::install::client()?;
-            index::fetch_https(&client, &source.location).await?
-        }
-        "git" => {
-            let layout = layout.clone();
-            let source = source.clone();
-            tauri::async_runtime::spawn_blocking(move || super::git::sync(&layout, &source))
-                .await
-                .map_err(|err| internal("工坊源同步线程失败").detail(err.to_string()))??
-        }
-        other => {
-            return Err(internal("不支持的工坊源类型").detail(other.to_string()));
-        }
-    };
+    let (bytes, signature) = index::snapshot(layout, source).await?;
     // 先验签再解析再落缓存：与 `launcher_workshop_sync` 完全一致。
     let parsed = index::accept(layout, source, &bytes, &signature)?;
     source::mark_synced(
@@ -401,7 +385,6 @@ mod tests {
     /// 风险：TTL 边界/force 判错会让每次进工坊都全量联网，或过期结论永不重试。
     #[test]
     fn ttl_fresh_skips_refresh_force_and_missing_bypass() {
-        // 基值要大于 TTL（6h = 21_600_000ms），否则构造过期时间戳会下溢。
         let now = 10_000_000_000u128;
         let fresh = state_at((now - 1000) as u64, vec![]);
         assert!(!should_refresh(Some(&fresh), false, now), "TTL 内零网络");
@@ -436,7 +419,6 @@ mod tests {
         assert_eq!(on_disk.updates.len(), 1);
         assert_eq!(on_disk.updates[0].package_id, "pkg-a");
 
-        // 没有旧结论时落一份空 stale 信封，而不是报错或编造更新。
         let empty = persist_failure(&layout, None, 5_000).unwrap();
         assert!(empty.stale && empty.updates.is_empty() && empty.checked_at == 5_000);
 
@@ -453,7 +435,6 @@ mod tests {
         let equal = classify_versions("p", "1.1.0", "1.1.0");
         assert_eq!(equal.status, STATUS_LATEST);
 
-        // 本地版本比索引新（本地源/预发布）也算最新，不谎报。
         let newer_installed = classify_versions("p", "2.0.0", "1.0.0");
         assert_eq!(newer_installed.status, STATUS_LATEST);
 

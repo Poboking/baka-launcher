@@ -205,7 +205,6 @@ mod tests {
     #[test]
     fn higher_priority_goes_first() {
         let order: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
-        // 占住 Install 闸（上限 1）：先跑一条长任务，等它真的拿到位子。
         let occupied = Arc::new(AtomicUsize::new(0));
         let release = Arc::new((Mutex::new(false), Condvar::new()));
 
@@ -233,7 +232,6 @@ mod tests {
             })
             .expect("进闸");
         };
-        // 后台先到，用户可见后到；放行顺序必须与到达顺序相反的选择相反。
         push("background", order.clone());
         std::thread::sleep(Duration::from_millis(60));
         submit(Lane::Install, Priority::UserVisible, {

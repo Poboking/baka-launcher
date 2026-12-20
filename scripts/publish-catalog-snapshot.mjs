@@ -343,7 +343,7 @@ async function main() {
 
   const dist = readDist(opts);
   const publicBase = opts.publicBase.endsWith('/') ? opts.publicBase : `${opts.publicBase}/`;
-  if (!publicBase.startsWith('https://')) throw new Error(`--public-base 必须是 https 地址：${opts.publicBase}`);
+  if (!publicBase.startsWith('https:
   const keyPrefix = opts.keyPrefix.endsWith('/') ? opts.keyPrefix : `${opts.keyPrefix}/`;
 
   console.log(

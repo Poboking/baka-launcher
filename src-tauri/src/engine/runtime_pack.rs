@@ -10,9 +10,6 @@
 //! **引擎从哪来**（2026-12-15 修正）：只用「通用 Emuera」——本家 1.824 系的
 //! `Emuera1824+v24`（.NET Framework 4.x / x86 / 单文件 744 KB），随安装包一起走，
 //! 编译期 `include_bytes!` 进二进制，装到 `runtime/` 后硬链接进游戏根，全程零网络。
-//! 曾经的实现从 `era-games-zh/touhou/eratw-sub-modding` 的 main 分支拉
-//! `Emuera_skiaV18.0_x64.exe` —— 那是蛇版自己魔改、只适用于蛇版 eratw 的引擎，
-//! 却当成"通用引擎"注入了所有缺引擎的游戏。
 //!
 //! 三条不变量：作者自带的壳**原样留着**（只决定启动目标，不删文件）；
 //! 缓存只读（注入是硬链接 + 目标先 unlink，永不写穿到缓存）；
@@ -110,9 +107,6 @@ const FONTS: &[FontFile] = &[FontFile {
 
 /// 通用引擎。**空 url = 随安装包内置**：字节在 [`BUNDLED_ENGINE`] 里，落盘前按 sha1 校验。
 ///
-/// 这里曾经是 `Emuera_skiaV18.0_x64.exe` 的 gitgud raw 地址（蛇版魔改、x64、.NET 6 框架依赖），
-/// 于是所有缺引擎的游戏都被换成了蛇版引擎。改成内置 v24 后：零网络、口径统一、
-/// 不再依赖任何一个具体游戏仓库的 main 分支。
 const FILES: &[EngineFile] = &[EngineFile {
     name: ENGINE_EXE,
     url: "",
@@ -419,8 +413,6 @@ async fn fetch_remote_bytes(
     Ok(bytes)
 }
 
-/* --------------------- 节流状态 / 来源 / 触发编排 --------------------- */
-
 /// 刷新节流状态文件：只记上次成功刷新时间。失败不推进 `lastRefreshAt`，TTL 不被失败重置。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -625,8 +617,6 @@ pub fn refresh_if_due(
         }
     }
 }
-
-/* --------------------- 玩家可见状态（只读投影） --------------------- */
 
 /// `launcher_runtime_pack_state` 的返回：引擎/字体当前版本、可更新判定、上次检查与信任锚。
 ///

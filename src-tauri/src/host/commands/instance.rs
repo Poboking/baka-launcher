@@ -16,8 +16,6 @@ use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-/* ------------------------------- 实例 ------------------------------- */
-
 #[tauri::command]
 pub async fn launcher_instance_list(
     state: HostState<'_>,
@@ -506,8 +504,6 @@ pub async fn launcher_instance_open_folder(
     })
     .await
 }
-
-/* --------------------- 本体来源回填与批量检查（缺陷 ⑭） --------------------- */
 
 /// 手动指定实例本体来源（清单条目 id 或 http(s) 链接），写入 `confidence = manual`。
 /// 手动来源优先级最高，后续推断与批量检查都不会覆盖它。

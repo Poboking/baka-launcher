@@ -66,7 +66,6 @@ fn windows_families() -> Vec<String> {
                 out.push(text);
             }
         }
-        // 1 = 继续枚举；0 会提前终止。
         1
     }
 
@@ -80,7 +79,6 @@ fn windows_families() -> Vec<String> {
             lfCharSet: DEFAULT_CHARSET,
             ..Default::default()
         };
-        // lfFaceName 留空 = 枚举全部族，每族只报一次。
         EnumFontFamiliesExW(
             dc,
             &spec,

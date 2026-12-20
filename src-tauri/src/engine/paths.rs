@@ -802,10 +802,8 @@ mod sweep_tests {
             "verbatim UNC 归一后仍是 UNC，别把前缀当盘符拆掉"
         );
 
-        // 普通盘符路径与相对路径都不受影响。
         assert!(!is_network_path(Path::new(r"D:\Game\eratw")));
         assert!(!is_network_path(Path::new("game")));
-        // 没有盘符的 verbatim 形态（卷 GUID）不硬拆。
         assert_eq!(
             strip_verbatim(Path::new(r"\\?\Volume{9f2c}\game")),
             PathBuf::from(r"\\?\Volume{9f2c}\game")
@@ -846,9 +844,7 @@ mod sweep_tests {
             path_has_prefix(verbatim, Path::new(r"D:\BakaLauncher\instances\a\overlay")),
             "根在外层用 canonical 形态时，内层 DOS 形态也要认得出"
         );
-        // 大小写仍是 Windows 口径，不因归一而变。
         assert!(path_has_prefix(Path::new(r"d:\bakalauncher"), verbatim));
-        // 域外路径不能被"归一"洗进来。
         assert!(!path_has_prefix(dos, Path::new(r"\\?\E:\BakaLauncher\a")));
         assert!(!path_has_prefix(dos, Path::new(r"\\?\D:\BakaLauncher2")));
     }

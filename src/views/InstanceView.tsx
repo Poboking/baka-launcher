@@ -74,14 +74,12 @@ export default function InstanceView({
   onOpen: (id: string) => void;
 }) {
   const { items, loaded } = useLibrary();
-  // 平台能力位：只用来决定入口出不出现，不参与任何业务判断。
   const caps = usePlatformCaps();
   const item = items.find((entry) => entry.id === instanceId);
   const status = useProcess(instanceId);
   const { all } = useTasks();
 
   const [tab, setTab] = useState<Tab>(() => {
-    // 开发期直开某一页签：四个面板各有各的排版，改版时要一屏一屏看。
     if (!import.meta.env.DEV) return 'overview';
     const target = new URLSearchParams(location.search).get('tab');
     return target && (TABS as string[]).includes(target) ? (target as Tab) : 'overview';
@@ -90,7 +88,6 @@ export default function InstanceView({
   const [verify, setVerify] = useState<VerifyResult | null>(null);
   const [verifyBusy, setVerifyBusy] = useState<'quick' | 'deep' | null>(null);
   const [verifyMs, setVerifyMs] = useState<number | null>(null);
-  /** 校验进行中的秒数：几千个文件要跑好一阵，按钮转不动字就等于卡死。 */
   const [verifyTick, setVerifyTick] = useState(0);
   const [bases, setBases] = useState<BaseVersion[] | null>(null);
   const [usage, setUsage] = useState<DiskUsage | null>(null);
@@ -100,27 +97,20 @@ export default function InstanceView({
    */
   const [display, setDisplay] = useState<DisplayDto | null>(null);
   const [displayFixing, setDisplayFixing] = useState(false);
-  /** 上一次修复动了哪几样：空数组 = 修了但没有可改的项。 */
   const [displayFixed, setDisplayFixed] = useState<string[] | null>(null);
-  /** 正在保存的窗口模式；`null` = 没有保存请求在飞。 */
   const [displayWindowBusy, setDisplayWindowBusy] = useState<
     'adaptive' | 'fullscreen' | null
   >(null);
   const [displayWindowSaved, setDisplayWindowSaved] = useState(false);
-  /** 检查更新的结论：`null` = 还没查过。 */
   const [updateCheck, setUpdateCheck] = useState<UpdateCheckDto | null>(null);
   const [updateChecking, setUpdateChecking] = useState(false);
-  /** 指定来源内联表单：输入、保存中。 */
   const [sourceEditing, setSourceEditing] = useState(false);
   const [sourceDraft, setSourceDraft] = useState('');
   const [sourceBusy, setSourceBusy] = useState(false);
-  /** 刷新清单动作进行中（refresh-catalog）。 */
   const [catalogBusy, setCatalogBusy] = useState(false);
-  /** 更新汇报面板：只对有登记来源的条目出现（蛇版），其余条目不给死入口。 */
   const [reportOpen, setReportOpen] = useState(false);
   const [reportSources, setReportSources] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
-  /** 哪个长操作在跑：按钮上要写清楚，别让界面看起来像卡死。 */
   const [pending, setPending] = useState<'restore' | 'duplicate' | null>(null);
   /** 详情请求的代次：旧的 `get` 回包晚到不能覆盖新结果。 */
   const loadSeq = useRef(0);
@@ -133,7 +123,6 @@ export default function InstanceView({
   const revision = `${item?.updatedAt ?? ''}|${status?.state ?? ''}|${status?.startedAt ?? ''}|${all.find((task) => task.instanceId === instanceId)?.endedAt ?? ''}`;
   const state = status?.state ?? item?.state ?? 'idle';
   const running = state === 'running' || state === 'starting' || state === 'stopping';
-  /** 该实例身上正在跑的任务：复制 / 修复 / 移除都用它画进度，不再各自埋一颗灰按钮。 */
   const activeTask = useTaskFor(instanceId);
   const removing = activeTask?.kind === 'instance-remove';
   // 校验在读整棵树：这时候另有任务在写同一批文件，读出来的"缺失"全是假的。
@@ -152,7 +141,6 @@ export default function InstanceView({
     if (loaded && !item) onBack();
   }, [loaded, item, onBack]);
 
-  /** 实例已经不在了就别再发请求：那只会刷出一屏「实例不存在」。 */
   const gone = loaded && !item;
 
   // unknown 的稳定码映射成玩家话；映射不到就照原样显示码，不吞信息。
@@ -176,7 +164,6 @@ export default function InstanceView({
       if (seq === loadSeq.current) setInspection(next);
     } catch (raw) {
       if (seq !== loadSeq.current) return;
-      // 竞态下实例已被删除：不弹错误面，`gone` 副作用会把详情页退回库。
       if (isInstanceNotFound(raw)) return;
       reportFrom(raw);
     }
@@ -186,13 +173,10 @@ export default function InstanceView({
     void load();
   }, [load, revision]);
 
-  // 直开详情页（开发期路由）时库页未挂载，这里也确保批量事件监听已挂上；幂等。
   useEffect(() => {
     initInstanceUpdates();
   }, []);
 
-  // 哪些条目有更新汇报是静态事实（一次 IPC），失败就当没有：这是可选入口，
-  // 拿不到来源列表不该在详情页上炸一条错误。
   useEffect(() => {
     let alive = true;
     void changelogApi
@@ -236,8 +220,6 @@ export default function InstanceView({
     };
   }, [instanceId, revision, gone]);
 
-  // 显示设置跟着实例与任务走：修复、装包、换版本都会改 `emuera.config`。
-  // 与占用同理：它读一次配置文件就够，不该在首帧上和「详情」并肩排队。
   useEffect(() => {
     if (gone) return;
     let alive = true;
@@ -249,7 +231,6 @@ export default function InstanceView({
           if (alive) setDisplay(value);
         })
         .catch(() => {
-          // 读不到就不亮面板：显示设置不是必须项，不能因此把概览页变成错误面。
           if (alive) setDisplay(null);
         });
     };
@@ -265,14 +246,11 @@ export default function InstanceView({
     };
   }, [instanceId, revision, gone]);
 
-  // 修复回执只在当前这一版显示配置上成立：任务结束 / 进程退出 / 换实例后都不再可信。
   useEffect(() => {
     setDisplayFixed(null);
     setDisplayWindowSaved(false);
   }, [instanceId, revision]);
 
-  // 校验结论只对校验那一刻的文件树成立：换实例、任务结束、退出后都作废，
-  // 否则修好了还挂着旧的「有 N 处不一致」和一颗修不完的按钮。
   useEffect(() => {
     verifyToken.current += 1;
     setVerify(null);
@@ -334,9 +312,7 @@ export default function InstanceView({
       // 显式入口就该联网那一侧：玩家点「检查更新」是要真结论，不是再读一遍本地缓存。
       const result = await catalogApi.checkUpdate(instanceId, true);
       setUpdateCheck(result);
-      // 新的结论没有可看的条目时，旧汇报面板不能留在屏上等下次弹出来。
       if (!result.entryId) setReportOpen(false);
-      // 同步进库页列表投影：返回列表时这一行的更新点不必等下一次批量检查。
       applySingleCheck(instanceId, result);
     } catch (raw) {
       reportFrom(raw);
@@ -345,7 +321,6 @@ export default function InstanceView({
     }
   };
 
-  /** 手动指定来源（清单条目 id 或链接）：成功后立刻重跑本实例检查，结论当场刷新。 */
   const submitOrigin = async () => {
     if (sourceBusy || updateChecking) return;
     const source = sourceDraft.trim();
@@ -363,7 +338,6 @@ export default function InstanceView({
     }
   };
 
-  /** 刷新清单后重查：`refresh-catalog` 动作的落地。 */
   const refreshCatalogAndCheck = async () => {
     setCatalogBusy(true);
     try {
@@ -394,7 +368,6 @@ export default function InstanceView({
     }
   };
 
-  /** 切换窗口模式：写对应引擎的配置，返回值就是写盘后的新读数。 */
   const changeWindowMode = async (mode: 'adaptive' | 'fullscreen') => {
     if (!display || display.windowMode === mode) return;
     if (busy || running || fileBusy || displayFixing || displayWindowBusy) return;
@@ -455,7 +428,6 @@ export default function InstanceView({
       if (!(await ask.confirm(copy.confirm.restore))) return;
       await libraryApi.restoreLast(instanceId);
       await Promise.all([refreshLibrary(), refreshTasks(), load()]);
-      // 恢复不是任务，没有终态事件替它报信：这里自己说一声，否则玩家只看到按钮恢复原样。
       notify('ok', copy.notice.restored);
     } catch (raw) {
       reportFrom(raw);
@@ -472,7 +444,6 @@ export default function InstanceView({
       const created = await libraryApi.duplicate(instanceId);
       await Promise.all([refreshLibrary(), refreshTasks()]);
       notify('ok', f(detailCopy.duplicated, { name: created.instance.name }));
-      // 副本就是玩家这一下做出来的东西：直接带他过去，别让他在库里逐行找。
       onOpen(created.instance.id);
     } catch (raw) {
       reportFrom(raw);
@@ -539,10 +510,8 @@ export default function InstanceView({
     if (!item) return;
     if (!(await ask.confirm(f(detailCopy.removeConfirm, { name: item.name }), { danger: true })))
       return;
-    // 命令返回前任务还没落进 store：本地的 busy 挡住这一小段时间里的重复点击。
     setBusy(true);
     try {
-      // 跑着的任务先掐掉：它可能正握着这个实例的目录（复制/修复）。
       const active = all.find(
         (task) =>
           task.instanceId === instanceId &&
@@ -550,8 +519,6 @@ export default function InstanceView({
           task.cancellable,
       );
       if (active) await taskApi.cancel(active.id);
-      // 移除本身也是一条任务：它有 done/total，界面靠 `activeTask` 画进度，
-      // 结束后由事件桥弹一条回执，实例从库里消失时上面的副作用会把页面退回库。
       const task = await libraryApi.remove(instanceId, true);
       // 命令已经带回了任务快照，先落进 store：事件可能比这一次返回晚到，
       // 中间那几十毫秒里没有 activeTask，玩家点完还是看不到任何变化。
@@ -612,7 +579,6 @@ export default function InstanceView({
 
   return (
     <div className="view">
-      {/* 头像卡：实例自己是谁、跑没跑、能不能开——三件事一屏给全，下面是分区的细节。 */}
       <header className="hero" style={{ '--tone': toneOf(item) } as CSSProperties}>
         <span className="hero-mark" aria-hidden="true">
           {Array.from(item.name)[0] ?? 'ば'}
@@ -739,7 +705,6 @@ export default function InstanceView({
               </ul>
             )}
 
-            {/* 数字先于文字：占用、启动次数、上次启动/退出，一眼看完，不用读句子。 */}
             <div className="stats">
               <div className="tile">
                 <span className="tile-label">{detailCopy.section.disk}</span>
@@ -777,13 +742,10 @@ export default function InstanceView({
               </div>
             </div>
 
-            {/* 显示：字体/字号/行高与窗口读数、按引擎区分的窗口模式，
-                都是"看着不对但不会报错"的一类故障，所以判定和动作都摆进面板。 */}
             {display && (
               <section className="panel">
                 <div className="panel-head">
                   <h2 className="panel-title">{detailCopy.display.title}</h2>
-                  {/* 修复只针对 Emuera 的 `emuera.config`；别的引擎没有这些项，也不该出现这个按钮。 */}
                   {display.engine === 'emuera' && display.configPresent && (
                     <div className="panel-actions">
                       <button
@@ -958,7 +920,6 @@ export default function InstanceView({
               </section>
             )}
 
-            {/* 校验：结论、问题清单、两个入口放同一块，别让结论和按钮隔半屏。 */}
             <section className="panel">
               <div className="panel-head">
                 <h2 className="panel-title">{detailCopy.section.verify}</h2>
@@ -1064,7 +1025,6 @@ export default function InstanceView({
               )}
             </section>
 
-            {/* 位置：路径与程序哈希是排障用的，堆在这里比塞进四行表格好读。 */}
             <section className="panel">
               <div className="panel-head">
                 <h2 className="panel-title">{detailCopy.section.paths}</h2>
@@ -1092,8 +1052,6 @@ export default function InstanceView({
                     <span className="mono muted">{shortHash(inspection.executable.sha256, 12)}</span>
                   )}
                 </div>
-                {/* 程序身份是这一页最该被看见的安全事实：变了要说，没登记也要说。
-                    以前只有宿主在 warnings 里提一句，而 warnings 里还混着状态复述。 */}
                 {inspection && (
                   <div className="fact-line">
                     <span className="muted">{detailCopy.section.executable}</span>
@@ -1119,7 +1077,6 @@ export default function InstanceView({
               </div>
             </section>
 
-            {/* 来源：只在玩家点「检查更新」时联网 —— 后台静默拉清单是另一种轮询。 */}
             <section className="panel">
               <div className="panel-head">
                 <h2 className="panel-title">{detailCopy.origin.title}</h2>
@@ -1168,7 +1125,6 @@ export default function InstanceView({
                       {updateCheck.state === 'unknown' && (
                         <span className="muted">{originReasonText ?? detailCopy.origin.unknown}</span>
                       )}
-                      {/* 推断出来的来源要标出来，不能让玩家把它当确定结论。 */}
                       {updateCheck.inferred && (
                         <span className="muted">{detailCopy.origin.inferred}</span>
                       )}
@@ -1178,8 +1134,6 @@ export default function InstanceView({
                         <span className="muted">{detailCopy.origin.inferredHint}</span>
                       </div>
                     )}
-                    {/* 更新汇报只在有登记来源的条目上出现：一份读不到日志的入口，
-                        点下去只会得到一句「没有更新汇报」，不如不给。 */}
                     {updateCheck.entryId && reportSources.includes(updateCheck.entryId) && (
                       <div className="row panel-row">
                         <button className="button compact ghost" onClick={() => setReportOpen(true)}>
@@ -1277,7 +1231,6 @@ export default function InstanceView({
               </div>
             </section>
 
-            {/* 维护：会动实例内容或版本的动作挪到一起，删除留在最后一位。 */}
             <section className="panel">
               <div className="panel-head">
                 <h2 className="panel-title">{detailCopy.section.maintenance}</h2>

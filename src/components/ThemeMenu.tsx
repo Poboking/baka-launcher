@@ -1,14 +1,3 @@
-/**
- * 外观菜单：点一下图标，摊开一张纸列出席位。
- *
- * 以前那个按钮是**轮换**：点一下换一个主题，图标跟着换成雪片 / 月亮 / 半月。
- * 三套主题里两套都是深的，图标却画着两个月亮，玩家分不出"深墨"和"午夜"——
- * 更糟的是想回到上一套得再点三下，且不知道自己刚才点到哪。轮换是给三格以内的
- * 开关用的；六套配色只能是菜单。
- *
- * 每一行的色块**就是那套主题的真颜色**（嵌套 `data-theme` 让 token 自己算），
- * 不是另抄一份色值——加主题时这里一行都不用改。
- */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { IconCheck } from './icons';
 import { copy } from '../copy';
@@ -21,7 +10,6 @@ import {
 } from '../theme/themes';
 import { useTheme } from '../theme/ThemeProvider';
 
-/** 主题色块：纸底 + 强调色一角。颜色全部来自 tokens，不在组件里写 hex。 */
 export function ThemeSwatch({ id }: { id: ThemeId }) {
   return (
     <span className="theme-swatch" data-theme={id} aria-hidden="true">

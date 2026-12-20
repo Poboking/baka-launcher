@@ -27,7 +27,6 @@ export default function Notices({ onOpenWorkshop }: { onOpenWorkshop?: () => voi
   // 关闭只在本次会话抑制同一条结论（按 checkedAt 区分）；新检查拿到更新的 checkedAt 后可再出现。
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
 
-  // 启动只读宿主落盘结论并挂完成事件；不主动发起检查（冷启动零网络）。
   useEffect(() => {
     initWorkshopUpdates();
   }, []);

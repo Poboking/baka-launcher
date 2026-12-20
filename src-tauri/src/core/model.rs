@@ -29,7 +29,6 @@ impl RuntimeRef {
     }
 }
 
-/// 内容包引用：只记录锁定身份，不存包体或安装状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentPackageRef {
@@ -38,7 +37,6 @@ pub struct ContentPackageRef {
     pub hash: String,
 }
 
-/// `content.lock.json` 的实例内副本。P0 只建立空锁定；包解析在 P5。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContentLock {

@@ -56,7 +56,6 @@ pub async fn launcher_koujou_install(
     .await
 }
 
-/// `launcher_koujou_manual`：只下载并把压缩包/解压目录保留到实例手动安装目录，不改游戏文件。
 #[tauri::command]
 pub async fn launcher_koujou_manual(
     state: HostState<'_>,
@@ -71,7 +70,6 @@ pub async fn launcher_koujou_manual(
     .await
 }
 
-/// `launcher_koujou_open_manual`：打开该资源对应的手动安装目录（没有则创建）。
 #[tauri::command]
 pub async fn launcher_koujou_open_manual(
     app: tauri::AppHandle,

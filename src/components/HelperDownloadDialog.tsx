@@ -74,7 +74,6 @@ function HelperRow({ item }: { item: HelperDownload }) {
 export default function HelperDownloadDialog() {
   const { open, items } = useHelperDownloads();
 
-  // 打开时对一次宿主快照：事件负责增量，命令负责补齐（比如重开设置页前就在跑的下载）。
   useEffect(() => {
     if (!open) return;
     void refreshHelperDownloads().catch(() => {});

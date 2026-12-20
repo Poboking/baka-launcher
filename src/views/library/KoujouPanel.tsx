@@ -136,8 +136,6 @@ function characterMeta(item: KoujouResource): { text: string; full: string } | n
   return raw ? { text: f(copy.detailMeta, { character: raw }), full: raw } : null;
 }
 
-/* ------------------------------ 反馈纯函数 ------------------------------ */
-
 function buildLinkTargetKey(resourceId: string, linkId: string): string {
   return `link:${resourceId}:${linkId}`;
 }
@@ -159,7 +157,6 @@ function createClientReviewId(): string {
     try {
       return crypto.randomUUID();
     } catch {
-      // 某些非安全上下文 randomUUID 抛错，走兜底。
     }
   }
   return `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
@@ -314,8 +311,6 @@ function ProviderPill({ provider, kind }: { provider: string; kind?: string }) {
     </span>
   );
 }
-
-/* ------------------------------ 资源卡片 ------------------------------ */
 
 const ResourceCard = memo(function ResourceCard({
   item,
@@ -489,8 +484,6 @@ const ResourceCard = memo(function ResourceCard({
   );
 });
 
-/* ------------------------------ 打标签弹窗 ------------------------------ */
-
 interface TagPickerDialogProps {
   itemName: string;
   targetKey: string;
@@ -621,7 +614,6 @@ function TagPickerDialog({
       await onSave(targetKey, selected);
       onClose();
     } catch {
-      // 面板已回滚乐观选择；弹窗保留当前勾选，玩家可直接重试。
       setError(feedbackCopy.saveFailed);
       setSaving(false);
     }
@@ -780,8 +772,6 @@ function TagPickerDialog({
   );
 }
 
-/* ------------------------------ 写评价 / 修改评价弹窗 ------------------------------ */
-
 interface ReviewDialogProps {
   title: string;
   subject: string;
@@ -820,7 +810,6 @@ function ReviewDialog({
       await onSave(body.trim());
       onClose();
     } catch {
-      // 面板已处理乐观项/回滚；保留输入正文，玩家可直接重试。
       setError(copy.saveFailed);
       setSaving(false);
     }
@@ -878,8 +867,6 @@ function ReviewDialog({
   );
 }
 
-/* ------------------------------ 链接状态投票（行内轻量单选） ------------------------------ */
-
 function LinkVote({
   targetKey,
   target,
@@ -931,7 +918,6 @@ function LinkVote({
     try {
       await onToggleTag(targetKey, tag);
     } catch {
-      // 面板已回滚到请求前选择；这里只负责提示，不阻塞继续点击。
       setError(copy.tagFailed);
     } finally {
       setPending(false);
@@ -1089,8 +1075,6 @@ function LinkRow({
   );
 }
 
-/* ------------------------------ 评价区（只读列表 + 动作入口） ------------------------------ */
-
 interface ReviewSectionProps {
   targetKey: string;
   target: KoujouFeedbackTargetState | undefined;
@@ -1183,7 +1167,6 @@ function ReviewSection({
       await onDelete(reviewId);
       setConfirmDeleteId(null);
     } catch {
-      // 面板已把评价恢复到请求前状态；确认条保留，可再次删除。
       setActionError(copy.deleteRolledBack);
     } finally {
       setBusyId(null);
@@ -1195,7 +1178,6 @@ function ReviewSection({
     setBusyId(review.id);
     setActionError(null);
     try {
-      // 面板先把乐观项恢复 pending、清 failCount；失败再标 failed。
       await onRetry(targetKey, review.body, review.id);
     } catch {
       setActionError(copy.retryFailed);
@@ -1384,8 +1366,6 @@ function ReviewSection({
     </div>
   );
 }
-
-/* ------------------------------ 资源详情（只读阅读页） ------------------------------ */
 
 /** 口上安装任务的内联状态：进度 / 取消 / 失败重试 / 完成态。卡片与详情共用。 */
 export function KoujouTaskStatus({
@@ -1899,8 +1879,6 @@ function ResourceDetail({
   );
 }
 
-/* ------------------------------ 口上面板 ------------------------------ */
-
 type ReviewDialogState =
   | { itemId: string; mode: 'create' }
   | { itemId: string; mode: 'edit'; review: KoujouFeedbackLocalReview };
@@ -2020,12 +1998,10 @@ function KoujouPanel({
     if (!open) return;
     void load(false);
     return () => {
-      // 关闭或换实例后，晚到的旧回包不能再写进当前面板。
       loadSeq.current += 1;
     };
   }, [open, load]);
 
-  // 后台刷新完成后宿主发事件，面板只重读本地结果；前台不轮询。
   useEffect(() => {
     if (!open) return;
     let disposed = false;
@@ -2175,7 +2151,6 @@ function KoujouPanel({
       });
   }, [resources, deferredQuery, filter, sort]);
 
-  // 搜索 / 筛选 / 排序变化：清掉待执行的加载计时器，回到第一批并滚回顶部。
   useEffect(() => {
     if (loadTimer.current !== null) {
       window.clearTimeout(loadTimer.current);
@@ -2199,7 +2174,6 @@ function KoujouPanel({
     setLoadingMore(true);
     loadTimer.current = window.setTimeout(() => {
       loadTimer.current = null;
-      // 追加卡片是低优先级更新：滚动和现有卡片的悬停反馈不被这一批渲染卡住。
       startTransition(() => {
         setLoadedCount((count) => Math.min(visibleLenRef.current, count + BATCH_SIZE));
         setLoadingMore(false);
@@ -2242,8 +2216,6 @@ function KoujouPanel({
     setQuery('');
     setFilter('all');
   }, []);
-
-  /* ------------------------------ 口上下载安装 ------------------------------ */
 
   const doKoujouInstall = useCallback(
     async (resource: KoujouResource, indices: number[]) => {
@@ -2452,8 +2424,6 @@ function KoujouPanel({
       });
   }, [open, tasks, instanceId, replayKoujouTask]);
 
-  /* ------------------------------ 反馈状态与写操作 ------------------------------ */
-
   const feedbackTargetMap = useMemo(() => {
     const map = new Map<string, KoujouFeedbackTargetState>();
     feedback?.targets.forEach((target) => map.set(target.targetKey, target));
@@ -2465,7 +2435,6 @@ function KoujouPanel({
     [feedback],
   );
 
-  // 卡片底部只读标签计数：按 n 降序、只取词表内有 label 的标签，无数据不占位；组件内再做溢出省略。
   const cardTopTags = useMemo(() => {
     const map = new Map<string, CardTopTag[]>();
     resources.forEach((resource) => {
@@ -2696,7 +2665,6 @@ function KoujouPanel({
         setFeedback((prev) => (prev ? replaceLocalReviewById(prev, saved) : prev));
       } catch {
         if (editSeqRef.current.get(reviewId) !== seq) return;
-        // 失败回滚旧正文与旧状态，弹窗保留输入并提示。
         setFeedback((prev) =>
           prev
             ? restoreLocalReview(prev, reviewId, {
@@ -2740,7 +2708,6 @@ function KoujouPanel({
         setFeedback((prev) => (prev ? replaceLocalReviewById(prev, saved) : prev));
       } catch {
         if (deleteSeqRef.current.get(reviewId) !== seq) return;
-        // 删除失败恢复到请求前状态，确认条保留以便重试。
         setFeedback((prev) =>
           prev
             ? restoreLocalReview(prev, reviewId, {
@@ -2776,7 +2743,6 @@ function KoujouPanel({
     ? f(copy.sourceMeta, { source: sourceLabel, time: formatTime(generatedAt) })
     : sourceLabel;
 
-  // 口上资源只对蛇版 eraTW 开放：其它游戏在任何加载/失败态都不出现界面。
   if (!supported) return null;
 
   if (!loaded && !failed) {

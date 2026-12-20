@@ -11,7 +11,6 @@ interface TipState {
   key: string;
 }
 
-/** 出现延迟：鼠标扫过工具栏时不该一路弹气泡。 */
 const SHOW_DELAY = 320;
 
 /**

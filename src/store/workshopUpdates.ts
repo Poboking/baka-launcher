@@ -26,7 +26,6 @@ export interface WorkshopUpdatesState {
   updates: WorkshopPackageUpdate[];
 }
 
-/** 玩家已读的检查结论：与更新红点 seenVersion 同思路，按 checkedAt 判定是否重点。 */
 const SEEN_KEY = 'baka.workshop.seen';
 
 export interface WorkshopSeen {
@@ -113,7 +112,6 @@ export function useWorkshopUpdates(): WorkshopUpdatesState | null {
   return useSyncExternalStore(store.subscribe, () => store.get().state);
 }
 
-/** 通知面只认可更新包数；unknown/latest 不进计数。 */
 export function workshopUpdateCount(state: WorkshopUpdatesState | null): number {
   return state?.updates.filter((update) => update.status === 'update_available').length ?? 0;
 }
@@ -132,7 +130,6 @@ export function selectWorkshopDot(
   return true;
 }
 
-/** 玩家在工坊页确认已知悉：把当前结论的 count/checkedAt 落 localStorage，红点灭。 */
 export function markWorkshopUpdatesSeen(): void {
   const { state } = store.get();
   if (!state || workshopUpdateCount(state) === 0) return;
@@ -148,7 +145,6 @@ export function markWorkshopUpdatesSeen(): void {
   store.set({ ...store.get(), seen });
 }
 
-/** rail 红点订阅：只回布尔，结论/已读变化才重渲染。 */
 export function useWorkshopUpdateDot(): boolean {
   const snapshot = useSyncExternalStore(store.subscribe, () => store.get());
   return selectWorkshopDot(snapshot.state, snapshot.seen);

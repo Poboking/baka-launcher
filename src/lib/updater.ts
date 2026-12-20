@@ -17,8 +17,6 @@ import { useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 
-/* --------------------------------- 类型 --------------------------------- */
-
 /** 与 `src-tauri/src/core/error.rs` 的 `LauncherErrorDto` 同形。 */
 export interface UpdateError {
   code?: string;
@@ -28,7 +26,6 @@ export interface UpdateError {
 
 export type UpdateCheckPhase = 'current' | 'available' | 'blocked';
 
-/** `launcher_update_check` 返回。 */
 export interface UpdateCheckResult {
   phase: UpdateCheckPhase;
   currentVersion: string;
@@ -40,7 +37,6 @@ export interface UpdateCheckResult {
 
 export type UpdateRuntimePhase = 'idle' | 'downloading' | 'verifying' | 'ready' | 'failed';
 
-/** `launcher_update_state` 返回与 `baka:update` 事件 payload 同形。 */
 export interface UpdateState {
   phase: UpdateRuntimePhase;
   version?: string;
@@ -53,8 +49,6 @@ export interface UpdateState {
   error?: UpdateError;
 }
 
-/* -------------------------------- 常量 -------------------------------- */
-
 /** 静默检查的起始延迟：首帧之后再动手，冷启动路径不碰网络。 */
 export const SILENT_CHECK_DELAY_MS = 90_000;
 /** 静默检查的最小间隔；只约束后台静默检查，手动检查不受限。 */
@@ -62,8 +56,6 @@ const SILENT_CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
 const LAST_CHECK_KEY = 'baka.update.lastCheckAt';
 /** 玩家已看过的版本号：看过即消，出现更高版本才再亮红点。 */
 const SEEN_VERSION_KEY = 'baka.update.seenVersion';
-
-/* -------------------------------- 工具 -------------------------------- */
 
 /** 浏览器预览（`?mock=1`）里没有 IPC，界面据此把入口藏掉。 */
 export function updateSupported(): boolean {
@@ -91,14 +83,9 @@ function readSeenVersion(): string | null {
   }
 }
 
-/* ------------------------------ 外部 store ------------------------------ */
-
 export interface UpdateStoreSnapshot {
-  /** 宿主持有的下载 / 待装 / 失败状态（事件 + state 命令投影）。 */
   runtime: UpdateState | null;
-  /** 最近一次检查结论。 */
   check: UpdateCheckResult | null;
-  /** 已看过的版本号（持久化）。 */
   seenVersion: string | null;
   /** 已发起安装、安装器正在接管进程：面板进入收尾态，不再给重启按钮。 */
   installing: boolean;
@@ -125,12 +112,9 @@ function subscribe(listener: () => void) {
   };
 }
 
-/** 订阅更新状态；组件只取自己需要的切片，状态变化才重渲染。 */
 export function useUpdateStore(): UpdateStoreSnapshot {
   return useSyncExternalStore(subscribe, () => snapshot);
 }
-
-/* ----------------------------- 事件订阅 ----------------------------- */
 
 let listenerReady: Promise<void> | null = null;
 let lastEventAt = 0;
@@ -156,8 +140,6 @@ function ensureListener(): Promise<void> | null {
   return listenerReady;
 }
 
-/* ------------------------------ 状态恢复 ------------------------------ */
-
 /**
  * 拉一次宿主权威状态（启动 / 打开面板时）。
  * 拉取期间若已收到事件，以事件为准，不用旧快照覆盖实时进度。
@@ -172,12 +154,9 @@ export async function refreshUpdateState(): Promise<UpdateState | null> {
     setSnapshot({ runtime: state });
     return state;
   } catch {
-    // 宿主命令尚未注册（旧装配 / 浏览器回路）：保持空态，面板内检查会给出失败面。
     return null;
   }
 }
-
-/* -------------------------------- 检查 -------------------------------- */
 
 /**
  * 手动 / 静默检查。`force=true` 由宿主绕过自身缓存与限频；
@@ -229,8 +208,6 @@ export async function checkInBackground(): Promise<UpdateCheckResult | null> {
     return null;
   }
 }
-
-/* ------------------------------ 下载/安装 ------------------------------ */
 
 /** 开始或继续下载（宿主断点续传）；进度与终态走 `baka:update` 事件。 */
 export async function downloadUpdate(): Promise<UpdateState> {
@@ -285,8 +262,6 @@ export async function rollbackUpdate(): Promise<UpdateState> {
   return state;
 }
 
-/* -------------------------------- 红点 -------------------------------- */
-
 /** 当前候选版本：下载/待装状态优先，其次最近一次检查。 */
 export function selectUpdateVersion(snapshot: UpdateStoreSnapshot): string | null {
   return snapshot.runtime?.version ?? snapshot.check?.version ?? null;
@@ -311,7 +286,6 @@ export function markUpdateSeen(version?: string): void {
   try {
     window.localStorage.setItem(SEEN_VERSION_KEY, target);
   } catch {
-    // 存不下只影响跨重启记忆，本次会话仍消点。
   }
   setSnapshot({ seenVersion: target });
 }

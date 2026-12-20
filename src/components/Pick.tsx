@@ -41,7 +41,6 @@ export default function Pick({
 
   const openList = (atEnd = false) => {
     setOpen(true);
-    // 展开后再定位：列表还没挂载时拿不到它的高度。
     requestAnimationFrame(() => {
       const list = items();
       const selected = list.findIndex((item) => item.getAttribute('aria-selected') === 'true');

@@ -8,8 +8,6 @@ use serde_json::Value;
 
 use super::*;
 
-/* ------------------------------- 常量 ------------------------------- */
-
 /// 计划 / 状态 / ownership 的结构版本（升高 = 旧版应用必须拒读，不静默迁移）。
 pub const CONTENT_SCHEMA_VERSION: u32 = 1;
 /// 计划有效期：预检与确认之间不持有实例锁，只能靠时间界（§10.1「关键不变量」）。
@@ -28,8 +26,6 @@ pub(super) const EXTERNAL_SIGNATURE_FILE: &str = "baka.package.sig";
 /// 计划里列出的「包内多余条目」上限（全列会把 UI 打满）。
 pub(super) const MAX_LISTED_EXTRAS: usize = 5;
 
-/* ------------------------------- DTO ------------------------------- */
-
 /// `ContentFileRef`（计划、ownership、冲突决议共用这一形状）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,7 +34,6 @@ pub struct FileRefDto {
     pub path: String,
 }
 
-/// 清单里的一条文件（`ContentFileEntry`）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ManifestFileDto {
@@ -145,7 +140,6 @@ pub struct ContentPlanDto {
     pub expires_at: String,
 }
 
-/// 逐条决议（`ConflictResolution`）。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ResolutionDto {
@@ -154,14 +148,12 @@ pub struct ResolutionDto {
     pub action: String,
 }
 
-/// `launcher_content_plan` 的可选第二参数（TS 侧 `{ limits }`）。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PlanOptionsDto {
     pub limits: Option<StagingLimits>,
 }
 
-/// `InstalledContent`（契约 §6.6）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstalledContentDto {
@@ -197,8 +189,6 @@ pub struct DiagnosisDto {
     pub issues: Vec<IssueDto>,
 }
 
-/* ------------------------------- 落盘文档 ------------------------------- */
-
 /// `content/{packId}/ownership.json`：**本包写进游戏根的文件清单**（唯一删改凭据）。
 ///
 /// 只有根 id + 相对路径：绝不存绝对路径（实例换 appData、游戏目录搬家都不该让它失效）。
@@ -226,7 +216,6 @@ pub struct OwnedFile {
     pub merge: bool,
 }
 
-/// `content/{packId}/state.json`：启停、顺序、安装时刻（UI 与清理策略读它）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PackStateDoc {
@@ -290,8 +279,6 @@ pub struct ContentRootSpecDto {
     pub merge_mode: Option<String>,
 }
 
-/* ------------------------------- 单飞闸 ------------------------------- */
-
 /// 每实例单飞（§10.1「同一实例同时只允许一个内容/插件变更任务」）。
 ///
 /// 键 = 作用域字符串（`content:{instanceId}` / `save:{instanceId}:{op}`）；占位失败**就是**
@@ -328,8 +315,6 @@ pub(crate) fn flight_enter(
         key: key.to_string(),
     })
 }
-
-/* ------------------------------- 时钟 ------------------------------- */
 
 /// ISO-8601（UTC，秒精度，`Z` 结尾）→ Unix 毫秒。只认宿主自己写的形态。
 pub(crate) fn parse_iso_ms(text: &str) -> Option<u128> {
@@ -368,8 +353,6 @@ pub(super) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
 }
-
-/* ------------------------------- 小工具 ------------------------------- */
 
 pub(super) fn new_plan_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);

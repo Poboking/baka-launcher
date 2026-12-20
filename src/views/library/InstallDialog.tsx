@@ -1,13 +1,3 @@
-/**
- * 在线安装：**先给一张可挑选的清单，再开任务**。
- *
- * 之前点一下按钮就直接挑死一条 eraTW 条目、静默排队，界面上什么都不变——玩家看不见
- * 「在下载」，只能去任务页猜。这里的顺序反过来：
- *
- *   取清单 → 选游戏 → 选版本（同名的多条就是版本）→ 开始 → 就在这张纸上看着它下完。
- *
- * 关掉对话框不等于取消：任务照跑，「任务」图标上的红点会一直亮到它结束。
- */
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { catalog, changelog as changelogApi, sources, tasks as taskApi } from '../../api/client';
@@ -29,12 +19,9 @@ import {
 } from '../../store/launcher';
 import ChangelogDialog from './ChangelogDialog';
 
-/** 安装渠道：发布树，或跟着开发分支。 */
 type Channel = 'stable' | 'dev';
 
-/** 更新日期筛选：全部 / 近一年 / 近三个月（按今天倒推）。 */
 type DateRange = 'all' | 'year' | 'quarter';
-/** 排序：最近更新优先（缺日期的排最后）或按名称。 */
 type SortKey = 'updated' | 'name';
 
 const DATE_RANGES: readonly DateRange[] = ['all', 'year', 'quarter'];
@@ -111,8 +98,6 @@ function group(entries: CatalogEntry[]): Group[] {
   return [...byName].map(([name, list]) => ({ name, entries: list }));
 }
 
-/** 语言：一个形状固定的胶囊，只有左边那颗点换色。文字在「已汉化」附近才有意义，
- *  所以不做成按钮、也不加图标 —— 它只是让人在长清单里一眼扫到「能不能直接玩」。 */
 function LangPill({ lang }: { lang?: CatalogLang | null }) {
   if (!lang) return null;
   return (
@@ -134,12 +119,6 @@ function sharedLang(entries: { lang?: CatalogLang | null }[]): CatalogLang | nul
   return entries.every((entry) => (entry.lang ?? null) === first) ? first : null;
 }
 
-/**
- * 已失效：上游把下载地址删了（404 / 410）。
- *
- * 这是清单里唯一一个「点了也没用」的标签，所以用危险色、并且只在这一行挂提示：
- * 提示里写清是哪一次请求死掉的，玩家才信这不是启动器自己的锅。
- */
 function DeadPill({ reason }: { reason?: string | null }) {
   return (
     <span className="dead-pill" data-tip={reason || copy.install.dead.hint}>
@@ -148,7 +127,6 @@ function DeadPill({ reason }: { reason?: string | null }) {
   );
 }
 
-/** 一条来源的展示名：MEGA 直接写名字，登录型网盘查文案表。 */
 function sourceProviderText(source: CatalogSource): string {
   if (source.kind === 'mega') return 'MEGA';
   const providers = copy.netdisk.providers as Record<string, string>;
@@ -161,7 +139,6 @@ function sourceProviders(entry: CatalogEntry): string[] {
   return [...seen];
 }
 
-/** 网盘来源：只有真正走网盘的条目才挂，纯直链条目不挂。 */
 function NetdiskPill({ entry }: { entry: CatalogEntry }) {
   if (!(entry.sources ?? []).some((source) => source.kind !== 'http')) return null;
   const providers = sourceProviders(entry);
@@ -185,8 +162,6 @@ function Bar({ percent }: { percent: number | null }) {
   );
 }
 
-/** 一行的副标题：作者 / 体积 / 更新日期，有哪样说哪样。
- *  多版本时体积是各档并列（`938 MB / 319 MB`）：玩家先要知道自己要点下多大的东西。 */
 function meta(entry: CatalogEntry, size: string): string {
   const day = entry.updatedAt?.slice(0, 10);
   return [entry.author, size, day && f(copy.install.updated, { time: day })]
@@ -194,8 +169,6 @@ function meta(entry: CatalogEntry, size: string): string {
     .join(' · ');
 }
 
-/** 变体行只比差异：作者与日期组行已经说过一遍，这里再说就是两行一样的字。
- *  「代码 + 全量素材」是玩家真正要做的决定 —— 两个包都要下，缺一个都开不了。 */
 function variantMeta(entry: CatalogEntry): string {
   const packs = (entry.parts?.length
     ? entry.parts.map((part) => part.label)
@@ -234,14 +207,11 @@ function useClampedOverflow(text: string) {
   return { ref, clipped };
 }
 
-/** 变体的名字：有 version 用 version；没有就把文件名退化成去掉 .zip 的样子。
- *  玩家在「选哪个」这一刻看的是人话，不是仓库里的打包名。 */
 function variantLabel(entry: CatalogEntry): string {
   if (entry.version) return entry.version;
   return (entry.fileName ?? entry.id).replace(/\.zip$/i, '');
 }
 
-/** 一张条目卡：选择按钮与展开按钮是卡片内并列的两个原生按钮，不嵌套也不出框。 */
 function InstallItem({
   item,
   picked,
@@ -268,7 +238,6 @@ function InstallItem({
   const descId = useId();
   const chosen = item.entries.some((candidate) => candidate.id === picked);
   const installed = item.entries.some((candidate) => installedIds.has(candidate.id));
-  // 组行的简介跟着所选变体说话：没挑就是这个组里的第一个版本。
   const lead = item.entries.find((candidate) => candidate.id === picked) ?? item.entries[0];
   const text = lead.description?.trim() ?? '';
   const { ref: descRef, clipped } = useClampedOverflow(text);
@@ -278,8 +247,6 @@ function InstallItem({
       <div
         className={[
           'install-card',
-          // 单选组：整张卡就是决定，涂黑。
-          // 多版组：涂黑留给真正被挑中的那一片，这张卡只染淡底。
           chosen ? (item.entries.length === 1 ? 'is-chosen' : 'is-group') : '',
           recommended ? 'is-recommended' : '',
         ]
@@ -296,8 +263,6 @@ function InstallItem({
                 {copy.install.recommendPill}
               </span>
             )}
-            {/* 多版之间语言可能不同（蛇版只代码、别的仓带立绘），这时
-                组头不表态 —— 标签的意义是「这行能不能直接玩」，说错更坏。 */}
             <LangPill lang={sharedLang(item.entries)} />
             {item.entries.length === 1 && <NetdiskPill entry={lead} />}
             {/* 组里每一档都失效了才在组头标一次；部分失效留给变体行说，
@@ -401,11 +366,9 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   /** 已自动弹过助手门控的失败任务，避免事件重放重复弹窗。 */
   const gatedTaskRef = useRef<Set<string>>(new Set());
-  /** 简介展开到哪个条目。跟着选中走：换一条就该重新收起。 */
   const [brief, setBrief] = useState<string | null>(null);
   /** 渠道：只对带 `dev` 的条目有效；换条目会跟着回落到稳定版（见下）。 */
   const [channel, setChannel] = useState<Channel>('stable');
-  /** 更新汇报面板：只在有登记来源的条目上出现。 */
   const [reportOpen, setReportOpen] = useState(false);
   const [reportSources, setReportSources] = useState<string[]>([]);
 
@@ -432,8 +395,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     [instances],
   );
 
-  // 打开对话框就读一次共享 store：宿主侧有内置种子/缓存会立即返回，Stale/Seed 由宿主自动排后台刷新。
-  // 实例摘要一并刷新，保证「已安装」标签按当前库状态显示。
   useEffect(() => {
     void refreshCatalog(false);
     void refreshLibrary();
@@ -452,7 +413,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     return () => window.clearTimeout(timer);
   }, [loading, page]);
 
-  // 有更新汇报的条目是静态事实：一次 IPC 拿全，失败就当没有（这是可选入口）。
   useEffect(() => {
     let alive = true;
     void changelogApi
@@ -466,7 +426,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     };
   }, []);
 
-  // 装成了就让库页对回来：对话框自己不给「启动」，那条路归实例卡。
   const settled = task?.state === 'succeeded';
   useEffect(() => {
     if (settled) void refreshLibrary();
@@ -504,7 +463,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     return list;
   }, [groups, query, range, sort]);
 
-  /** 换日期档位只清掉已被筛掉的选中项；仍在列表里的选中保持不动（不清空玩家的选择）。 */
   const changeRange = (next: DateRange) => {
     if (next === range) return;
     setRange(next);
@@ -525,7 +483,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     if (openGroup && !shown.some((item) => item.name === openGroup)) setOpenGroup(null);
   }, [shown, openGroup]);
 
-  /** 筛到空列表时的一键退路：回到完整清单，而不是逼玩家自己逐个拨回去。 */
   const clearFilters = () => {
     setQuery('');
     setRange('all');
@@ -617,7 +574,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     return null;
   }, [groups, picked]);
 
-  /** 这一条有没有开发通道。没有就是没有，不拿「稳定版」冒充一个选项。 */
   const dev = entry?.dev ?? null;
   const canReport = entry !== null && reportSources.includes(entry.id);
   /** 已失效：上游把包删了。按钮直接封死——重试是死路，界面不该再劝他按一次。 */
@@ -635,7 +591,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
       setOpenGroup(null);
       return;
     }
-    // 多版本只展开、不收起：收起会让刚挑好的那一行凭空消失，玩家会以为选丢了。
     setOpenGroup(item.name);
     if (!item.entries.some((candidate) => candidate.id === picked)) {
       setPicked(item.entries[0].id);
@@ -656,7 +611,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  /** 真正入队在线安装；门控就绪后由弹窗续跑也走这里（外层已持 busyRef）。 */
   const runInstall = async () => {
     if (!entry) return;
     try {
@@ -674,7 +628,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
       setTaskId(task.id);
       await refreshTasks();
     } catch (raw) {
-      // 清单还在，留在这一页：换个条目/重试比把玩家踢回一张空白清单更有用。
       reportFrom(raw);
     }
   };
@@ -703,12 +656,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
       }
     });
 
-  /**
-   * 失败原地重来：宿主按当时存下的意图重新排一条，不用玩家回去重挑一遍条目。
-   *
-   * 只有意图不在了（上一版留下的账、或清单里这条真没了）才退回清单 —— 那时候
-   * 直接失败也没意义，重挑一个版本往往就过了。
-   */
   /** 直接重放失败任务（后端按原 intent 重排）。 */
   const doRetry = async (id: string) => {
     try {
@@ -722,7 +669,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
     }
   };
 
-  /** 失败原地重试：先过助手门控（网盘助手错误码），就绪后自动 retry。 */
   const retryTask = () =>
     withBusy(async () => {
       if (!taskId) return;
@@ -745,7 +691,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
       await doRetry(taskId);
     });
 
-  // 任务运行中才因助手错误失败：自动弹门控，助手就绪后自动 retry（每任务只弹一次）。
   useEffect(() => {
     if (!task || task.state !== 'failed' || !task.error || !entry) return;
     if (!HELPER_ERROR_CODES.has(task.error.code ?? '')) return;
@@ -866,7 +811,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                 </button>
               ))}
             </div>
-            {/* 筛选生效时把「现在看到多少 / 一共多少」摆在明面上：列表变短不等于玩家能确定筛掉了什么。 */}
             {narrowed && page && (
               <span className="install-count" aria-live="polite">
                 {f(copy.install.shownCount, { shown: shown.length, total: groups.length })}
@@ -927,7 +871,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
               )}
             </div>
           )}
-          {/* 一行名字长得像标题，不像选项：先说一句"选一个"，否则玩家只会盯着灰掉的开始键。 */}
           {page && shown.length > 0 && !entry && (
             <p className="install-note">{copy.install.pickHint}</p>
           )}
@@ -975,8 +918,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
           </ul>
           {more && <div ref={sentinel} className="install-sentinel" aria-hidden="true" />}
 
-          {/* 渠道：只有真的另开了一条开发分支的条目才出现。
-              没有开发通道而摆两个按钮，就是给玩家一个假选择。 */}
           {entry && dev && (
             <div className="channel-pick">
               <div className="channel-head">
@@ -1084,7 +1025,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             </span>
             {active && percent !== null && <span className="mono">{percent}%</span>}
           </div>
-          {/* 失败原因必须落在这张纸上：让玩家为了看一句 reason 再去任务页翻，是白跑一趟。 */}
           {task?.state === 'failed' && task.error && (
             <>
               <p className="row-error">{errorHeadline(task.error)}</p>
@@ -1114,8 +1054,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                 onClick={() => {
                   if (task?.intent) void retryTask();
                   else {
-                    // 没有意图可重放（上一版留下的账）：回到清单重挑，
-                    // 同一个条目的临时故障，重试一次往往就过了。
                     setTaskId(null);
                     void refreshCatalog(false);
                   }
@@ -1132,8 +1070,6 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
           </div>
         </div>
       )}
-    {/* 汇报面板：底部主动作是把渠道切到开发版，不是立刻开装 ——
-          玩家看完「改了什么」之后还要在安装页确认一次，别让一次点击跨两层。 */}
       {reportOpen && entry && (
         <ChangelogDialog
           entryId={entry.id}

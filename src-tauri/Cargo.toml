@@ -4,7 +4,8 @@ version = "0.1.14"
 description = "Baka Launcher host"
 authors = ["Poboking"]
 edition = "2021"
-rust-version = "1.77"
+# gix 0.91 要求 rustc >= 1.95（edition 2024）
+rust-version = "1.95"
 # 两个 bin（baka-launcher / pack-assets）并存时 tauri-cli 无法自行判断主二进制，
 # 缺 default-run 会让 `pnpm tauri build` 在编译前直接失败。
 default-run = "baka-launcher"
@@ -67,6 +68,16 @@ ed25519-dalek = "2.1"
 hex = "0.4"
 tauri-plugin-process = "2"
 minisign-verify = "0.3.2"
+# 工坊 git 源内置抓取（engine/fetch/git.rs 是全仓唯一 use gix 处）。
+# 锁精确版本：gix 仍处 0.x，小版本会 break API；升级必须重跑工坊同步的 live 冒烟。
+# 特性裁剪：HTTP 走 reqwest + rustls（与现有网络栈同源），不要 curl/native-tls/openssh。
+gix = { version = "=0.91.0", default-features = false, features = [
+    "blocking-network-client",
+    "blocking-http-transport-reqwest-rust-tls",
+    "max-performance",
+    "worktree-mutation",
+    "sha1",
+] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }

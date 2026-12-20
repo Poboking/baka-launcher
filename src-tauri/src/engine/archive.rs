@@ -16,11 +16,8 @@ use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
-/// 解压条目数硬顶。
 const MARKET_HARD_MAX_ENTRIES: usize = 200_000;
-/// 解压嵌套深度硬顶。
 const MARKET_HARD_MAX_DEPTH: usize = 64;
-/// 解压总字节硬顶（512 MiB）。
 const MARKET_HARD_MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
 
 /// 解压：三个限额逐一夹进硬顶（炸弹闸不许被调用方解除）。
@@ -37,8 +34,6 @@ pub(crate) fn cap_staging_limits(limits: StagingLimits) -> StagingLimits {
 // 暂存名字符集：小写字母数字与 `.` `_` `-`，长度与后缀由**共享表**给，且不能是纯点名。
 // 这两个数**过去是本层私藏的两个 `const`**（TS 侧 `zip.ts` 另有一份同值字面量，"同一套规则"
 // 只有注释担保）；现在本层读的就是表里那一段 —— 表漂一字节即红，见下面 `zip_roundtrip_contract`。
-
-/* ---------------- 共享表体：命名闸与限额天花板的唯一真相 ---------------- */
 
 /// 表体 = `packages/plugin-api/fixtures/zip-roundtrip/contract.json`（**编译期内嵌**，
 /// 不是运行期可丢的外部文件；形态照本宿主的 `decode-probe-policy.json`，W12 ENC-SRC）。
@@ -153,8 +148,6 @@ pub(crate) fn zip_roundtrip_contract() -> Result<&'static ZipRoundtripContract, 
 /// unix 文件类型位（zip 的 `external_attr` 高 16 位）。
 const S_IFMT: u32 = 0o170000;
 const S_IFREG: u32 = 0o100000;
-
-/* --------------------- 容器原语（往返契约的读侧） --------------------- */
 
 /// ZIP 2.0 的四处签名（字面口径与写侧 `plugin-api/src/zip.ts` 同一张表）。
 const SIG_LOCAL: u32 = 0x0403_4b50;
@@ -685,7 +678,6 @@ pub(crate) fn entry_type_problem(is_symlink: bool, unix_mode: Option<u32>) -> Op
     }
 }
 
-/* ------------------------ 中央目录条目数预检（F7） ------------------------ */
 //
 // `ZipArchive::new` **先把整个中央目录解析进内存**（zip-4.6.1 `read.rs:691` 按 EOCD 声明的
 // 条目数逐条建 `ZipFileData`），之后 `extract_into` 才拿 `archive.len()` 去比限额。
@@ -825,8 +817,6 @@ pub(crate) fn declared_entries_problem(
         _ => None,
     }
 }
-
-/* ---------------------------- 解压（限流闸） ---------------------------- */
 
 /// 解 `<staging_dir>/<staging_name>` 到 `<staging_dir>/<target_name>/`（全程留在暂存子树）。
 ///

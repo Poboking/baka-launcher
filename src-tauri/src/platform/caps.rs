@@ -13,19 +13,15 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlatformCaps {
-    /// 能从实例目录起一个子进程（桌面三平台）。
     pub process_launch: bool,
     /// 有进程内承载器：加载运行时库 + 画面面 + 输入转发，三件套齐了才为真。
     pub inprocess_host: bool,
     /// 文件系统支持硬链接：overlay 零拷贝的前提；为假时物化退化为复制。
     pub hardlink: bool,
-    /// 能在系统文件管理器里定位一个文件。
     pub reveal_in_folder: bool,
-    /// 有原生目录 / 文件选择框。
     pub native_dialog: bool,
     /// 能给窗口摆位置（移动端没有窗口几何）。
     pub window_geometry: bool,
-    /// 有多盘概念，可以替玩家选数据根（只有 Windows 桌面有意义）。
     pub drive_selection: bool,
 }
 

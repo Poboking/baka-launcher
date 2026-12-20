@@ -62,8 +62,6 @@ const MAX_UPDATE_MANIFEST_BYTES: usize = 1024 * 1024;
 /// 下载进度事件节流（约 10 Hz）。
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
 
-/* ------------------------------- DTO ------------------------------- */
-
 /// `launcher_update_check` 返回；phase 取值 current / available / blocked。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,8 +116,6 @@ impl Default for UpdateStateDto {
         }
     }
 }
-
-/* ------------------------------- 管理器 ------------------------------- */
 
 struct Inner {
     state: UpdateStateDto,
@@ -333,8 +329,6 @@ impl UpdateManager {
         }
     }
 
-    /* ------------------------------- 检查 ------------------------------- */
-
     pub async fn check(
         &self,
         force: bool,
@@ -491,8 +485,6 @@ impl UpdateManager {
             error: None,
         })
     }
-
-    /* ------------------------------- 下载 ------------------------------- */
 
     /// 开始 / 继续下载；已在下载或已 ready 时幂等返回当前状态。
     pub fn start_download(self: &Arc<Self>) -> LauncherResult<UpdateStateDto> {
@@ -819,8 +811,6 @@ impl UpdateManager {
         self.snapshot()
     }
 
-    /* ------------------------------- 跳过 ------------------------------- */
-
     pub fn skip(&self, version: String) -> LauncherResult<UpdateStateDto> {
         if !valid_version_token(&version) {
             return Err(internal("版本号形状非法").detail(version));
@@ -852,8 +842,6 @@ impl UpdateManager {
         self.emit_state();
         Ok(self.snapshot())
     }
-
-    /* ------------------------------- 安装 / 回滚 ------------------------------- */
 
     /// 安装前闸门：有 live 实例（running/starting/stopping）或系统里有外部游戏进程
     /// 命中已登记 exe 路径时一律拒绝，返回稳定码。绝不在有游戏进程时退出 / 杀进程。
@@ -926,8 +914,6 @@ impl UpdateManager {
         Ok(path)
     }
 }
-
-/* ------------------------------- 纯函数 / 辅助 ------------------------------- */
 
 /// live 实例数：running / starting / stopping 都算（starting/stopping 随时会变成 running）。
 pub fn live_instance_count(statuses: &[ProcessStatusDto]) -> usize {
@@ -1431,7 +1417,6 @@ mod tests {
                 pid: 1001,
                 image_path: PathBuf::from(r"D:\games\eraTW\overlay\eraTW.exe"),
             },
-            // 不相关进程。
             RunningProcess {
                 pid: 1002,
                 image_path: PathBuf::from(r"C:\Windows\System32\notepad.exe"),
@@ -1658,7 +1643,6 @@ mod tests {
         let mut store = UpdateStoreData::fresh();
         store.manifest = Some(manifest_for_test("0.2.0", Some(100)));
 
-        // 待安装包 0.2.0：已验签、文件在盘、版本高于当前，但它是清单目标，必须排除。
         let pending_dir = layout.update_version_dir("0.2.0").unwrap();
         std::fs::create_dir_all(&pending_dir).unwrap();
         std::fs::write(pending_dir.join("setup-0.2.0.exe"), b"pending").unwrap();
@@ -1673,7 +1657,6 @@ mod tests {
             },
         );
 
-        // 真正的历史版本 0.1.5。
         let old_dir = layout.update_version_dir("0.1.5").unwrap();
         std::fs::create_dir_all(&old_dir).unwrap();
         std::fs::write(old_dir.join("setup-0.1.5.exe"), b"old").unwrap();
@@ -1693,7 +1676,6 @@ mod tests {
         assert_eq!(selected.0, "0.1.5", "待装包 0.2.0 不得成为回滚目标");
         assert!(compute_can_rollback(&layout, &store, "0.1.6"));
 
-        // 只剩待装包、没有历史版时不得判定可回滚：这正是旧实现误判的场景。
         let mut only_pending = store.clone();
         only_pending.archived.remove("0.1.5");
         assert!(select_rollback_candidate(&layout, &only_pending, "0.1.6").is_none());
@@ -1742,7 +1724,6 @@ mod tests {
         assert_eq!(snap.percent, Some(100));
         assert_eq!(snap.total, Some(13));
         assert_eq!(snap.received, 13);
-        // 待装包是本次升级目标，不得同时被当成回滚候选。
         assert!(!snap.can_rollback);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1785,7 +1766,6 @@ mod tests {
         manager.set_current_version("0.1.6");
         assert_eq!(manager.snapshot().phase, "ready");
 
-        // 归档文件在盘外被删（玩家清理 / 杀软），再次对齐必须退出 ready。
         std::fs::remove_file(&file).unwrap();
         manager.set_current_version("0.1.6");
         let snap = manager.snapshot();

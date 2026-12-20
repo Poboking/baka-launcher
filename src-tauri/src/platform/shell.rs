@@ -29,7 +29,6 @@ mod tests {
     #[test]
     fn rejects_unc_and_device_paths() {
         assert!(unc_path_problem(r"\\server\share\game").is_some());
-        // 设备命名空间（无盘符）归一后仍是 `\\?\`，仍要拒。
         assert!(unc_path_problem(r"\\?\GLOBALROOT\Device\HarddiskVolume1").is_some());
         assert!(unc_path_problem(r"\\?\UNC\server\share\game").is_some());
         assert!(unc_path_problem(r"C:\game").is_none());

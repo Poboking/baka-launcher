@@ -6,12 +6,6 @@ function Block({ className }: { className: string }) {
   return <span className={`skeleton-block ${className}`} aria-hidden="true" />;
 }
 
-/**
- * 视图/代码分割的占位。
- *
- * 首屏不转圈、不闪空白：给库和详情一个静态骨架，尺寸贴近真实内容，
- * 数据一到就替换，不靠「加载中」四个字撑住一整屏。
- */
 export default function Loading({ variant = 'plain' }: { variant?: Variant }) {
   if (variant === 'library') {
     return (

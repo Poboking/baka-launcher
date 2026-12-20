@@ -347,14 +347,12 @@ fn shared_roots() -> Vec<PathBuf> {
     roots
 }
 
-/// 一个 `shared` 目录里有没有可用的框架版本。
 fn shared_runtime_present(shared: &Path) -> bool {
     ["Microsoft.WindowsDesktop.App", "Microsoft.NETCore.App"]
         .iter()
         .any(|framework| any_version(&shared.join(framework)))
 }
 
-/// 目录里有任意一个版本子目录 = 装过。空目录或只有文件不算。
 fn any_version(dir: &Path) -> bool {
     std::fs::read_dir(dir)
         .map(|entries| {

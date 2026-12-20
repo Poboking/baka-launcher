@@ -49,12 +49,6 @@ function kindLabel(kind: string): string {
   return kind;
 }
 
-/**
- * 加一个签名源。
- *
- * 提交键在信息不全时是灰的，但灰键不会说话：下面那行提示当场列出"还差什么"、
- * 公钥形状不对就直接说形状——不让玩家对着一个按不动的按钮猜。
- */
 function SourceForm({
   onDone,
   onCancel,
@@ -286,7 +280,6 @@ function PackageRow({
             {copy.actions.uninstall}
           </button>
         )}
-        {/* 已经是最新就不放一颗永远按不动的「安装」：那颗灰键只会制造疑问。 */}
         {canInstall && !(installed && !update) && (
           <button
             className="button tiny"
@@ -367,7 +360,6 @@ export default function WorkshopView({
   const [installed, setInstalled] = useState<InstalledContent[]>([]);
   const [updates, setUpdates] = useState<WorkshopUpdate[]>([]);
   const [busy, setBusy] = useState<Busy>(null);
-  // 索引里可能上千个包：先画 60 行，玩家要更多再给他。200 行一次铺满只在拖慢首帧。
   const [visible, setVisible] = useState(VISIBLE_STEP);
   const ask = useAsk();
 
@@ -387,8 +379,6 @@ export default function WorkshopView({
     targetProcess?.state === 'stopping';
 
   const active = sources.find((source) => source.id === activeId) ?? sources[0];
-  // 实例清单被改（装完包/卸完包）就是「已安装」该重取的信号；
-  // 任务终态只刷库，不刷这里的药丸，切页才会变——那正是这条要治的病。
   const revision = instances.find((item) => item.id === instanceId)?.updatedAt ?? '';
   const { all: tasks } = useTasks();
   /**
@@ -459,8 +449,6 @@ export default function WorkshopView({
   }, []);
 
   useEffect(() => {
-    // 选中的实例被删掉时，`instanceId` 会停在一个已经不存在的 id 上；下拉框却按
-    // `options[0]` 显示，看起来选着 A，实际把包装向一个死 id。跟着库一起纠正。
     if (instances.length === 0) {
       if (instanceId) setInstanceId('');
       return;
@@ -491,7 +479,6 @@ export default function WorkshopView({
       setUpdates(nextUpdates);
     } catch (raw) {
       if (seq !== installedSeq.current) return;
-      // 实例/源切换后旧结论不能继续挂在新的目标上。
       setInstalled([]);
       setUpdates([]);
       reportFrom(raw);
@@ -511,12 +498,9 @@ export default function WorkshopView({
     async (sourceId: string, text: string) => {
       if (!sourceId) return;
       const seq = ++searchSeq.current;
-      // 搜索不抢别人手里的锁：安装/同步还在这时候按一下搜索，一收工就把 `busy`
-      // 清成 null，安装键又亮起来——同一包能被排两次。
       setBusy((current) => (current === null ? 'search' : current));
       try {
         const found = await shopApi.search(sourceId, text);
-        // 已经被更新的一次覆盖：这条结果属于上一个关键词，落到屏幕上就是错的结果。
         if (seq !== searchSeq.current) return;
         rememberPackages(sourceId, found);
         packagesSourceRef.current = sourceId;
@@ -536,9 +520,6 @@ export default function WorkshopView({
     setVisible(VISIBLE_STEP);
   }, [packages]);
 
-  // 边打边出结果：索引在本地，让玩家先回车再看结果没有任何理由。
-  // 切源、清空、改关键词都走这一条；回车在提交处踩掉防抖，立刻查。
-  // 切源不防抖：那次不是"打字"，玩家盯着的是空列表，多等 180 ms 纯属迟钝。
   const lastSource = useRef('');
   useEffect(() => {
     if (!active) {
@@ -550,7 +531,6 @@ export default function WorkshopView({
     }
     const delay = lastSource.current === active.id ? SEARCH_DEBOUNCE_MS : 0;
     lastSource.current = active.id;
-    // 切源先把列表换成新源的缓存/空态；不能沿用上一个源的包，否则搜索失败时会一直挂错源。
     if (packagesSourceRef.current !== active.id) {
       packagesSourceRef.current = active.id;
       setPackages(paint.packages.get(active.id) ?? null);
@@ -562,7 +542,6 @@ export default function WorkshopView({
     );
     return () => {
       window.clearTimeout(searchTimer.current);
-      // 防抖窗口或卸载时立刻作废在途查询：旧关键词的回包不能盖住当前界面。
       searchSeq.current += 1;
     };
   }, [active, query, runSearch]);
@@ -581,7 +560,6 @@ export default function WorkshopView({
             ? {
                 ...source,
                 packageCount: index.packages.length,
-                // 同步成功就地消掉"索引已过期"那句：否则要重开页面才更新。
                 lastSyncAt: new Date().toISOString(),
               }
             : source,
@@ -597,8 +575,6 @@ export default function WorkshopView({
     }
   };
 
-  // 根错误面「打开工坊」：落到工坊页后预选目标实例/源/搜索词；应用完即清，
-  // 避免离开再回来时旧意图覆盖玩家手动选择。
   useEffect(() => {
     if (!intent) return;
     if (intent.instanceId) setInstanceId(intent.instanceId);
@@ -610,7 +586,6 @@ export default function WorkshopView({
     onIntentConsumed?.(intent.nonce);
   }, [intent, onIntentConsumed]);
 
-  // 根错误面「重新检查」：工坊页内重跑当前源同步，与头栏「同步」走同一个 handler。
   const syncRef = useRef<() => void>(() => {});
   syncRef.current = () => {
     void sync();
@@ -666,7 +641,6 @@ export default function WorkshopView({
     }
   };
 
-  // 只更新「当前源里确实有的」那些包：别的源的包得回到它自己的源去更新。
   const updatableIds = useMemo(
     () =>
       updates
@@ -790,7 +764,6 @@ export default function WorkshopView({
               {f(copy.workshop.updateAll, { count: updatableIds.length })}
             </button>
           )}
-          {/* 一个屏幕只有一个主操作：没有源时主操作在空态里，头栏不再重复一遍。 */}
           {sources.length > 0 && (
             <button className="button ghost" onClick={() => setAdding((open) => !open)}>
               {copy.workshop.addSource}
@@ -895,7 +868,6 @@ export default function WorkshopView({
           role="search"
           onSubmit={(event) => {
             event.preventDefault();
-            // 回车是"现在就要"：踩掉防抖那颗，别再让它在 180 ms 后补一枪。
             window.clearTimeout(searchTimer.current);
             void runSearch(active.id, query);
           }}
@@ -928,7 +900,6 @@ export default function WorkshopView({
           <button className="button tiny" type="submit" disabled={busy !== null}>
             {copy.workshop.search}
           </button>
-          {/* 结果条数用 live 区播报：搜索是异步的，键盘/读屏玩家需要一个"结果变了"的信号。 */}
           {packages !== null && (
             <span className="found" aria-live="polite">
               {f(copy.workshop.found, { count: packages.length })}
@@ -1006,7 +977,6 @@ export default function WorkshopView({
 
       {active && (
         <div className="view-sub muted">
-          {/* 玩家认得源名；目录名只是我们内部的落点。 */}
           {active.name}
           {active.packageCount != null
             ? ` · ${f(copy.workshop.packageCount, { count: active.packageCount })}`

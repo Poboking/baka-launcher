@@ -36,7 +36,6 @@ impl BaseSource {
         }
     }
 
-    /// 在线安装的来源标签：渠道 + commit 一起记，缺一个都不算「知道自己是哪一版」。
     pub fn catalog(url: Option<String>, channel: &str, sha: Option<String>) -> Self {
         Self {
             kind: "catalog".to_string(),
@@ -80,7 +79,6 @@ impl BaseInstall {
         }
     }
 
-    /// 清单身份形如 `blake3:<tree>`；空字符串表示尚未建立清单。
     pub fn with_identity(mut self, identity: impl Into<String>) -> Self {
         self.identity = identity.into();
         self

@@ -34,7 +34,6 @@ export function conflictKindText(kind: string): string {
     : kind;
 }
 
-/** 备份来源：手动 / 自动 / 恢复前 / 装包前 / 启动前。 */
 export function backupReasonText(reason: string): string {
   const key = reason.replace(/-([a-z])/g, (_, char: string) => char.toUpperCase());
   return key in detailCopy.backupReason

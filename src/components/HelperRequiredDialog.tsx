@@ -30,7 +30,6 @@ export default function HelperRequiredDialog() {
   const target = gate.helperId ? items.find((item) => item.id === gate.helperId) ?? null : null;
   const requirement = gate.requirements.find((item) => item.id === gate.helperId) ?? null;
 
-  // 开窗时拉一次权威状态（事件可能在弹窗挂载前就到了）。
   useEffect(() => {
     if (gate.open) {
       finishingRef.current = false;

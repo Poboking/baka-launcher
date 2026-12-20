@@ -9,9 +9,7 @@ type Mode = 'confirm' | 'prompt';
 interface Options {
   /** 破坏性动作：确认键换成红纸，眼睛先于手指看到"这一下不可逆"。 */
   danger?: boolean;
-  /** 输入框上限；不传按 60。 */
   maxLength?: number;
-  /** 输入不能是空白（默认 true）。 */
   required?: boolean;
 }
 
@@ -23,9 +21,7 @@ type Pending = Options & {
 };
 
 export type Ask = {
-  /** 确认：确定返回 true，取消（或 Esc / 点遮罩）返回 false。 */
   confirm: (text: string, options?: Options) => Promise<boolean>;
-  /** 输入：确定返回文本，取消返回 null。 */
   prompt: (text: string, initial?: string, options?: Options) => Promise<string | null>;
   node: ReactElement | null;
 };

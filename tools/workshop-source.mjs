@@ -21,15 +21,11 @@ const sourceId = 'era-community';
 const packId = 'extra-voices';
 const packVersion = '1.2.0';
 
-/* ------------------------------- ed25519 ------------------------------- */
-
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
 const spki = publicKey.export({ format: 'der', type: 'spki' });
 const rawPublic = spki.subarray(spki.length - 32);
 const publicHex = rawPublic.toString('hex');
 const signHex = (bytes) => sign(null, bytes, privateKey).toString('hex');
-
-/* --------------------------------- ZIP --------------------------------- */
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -105,8 +101,6 @@ function storedZip(entries) {
   end.writeUInt16LE(0, 20);
   return Buffer.concat([...locals, centralBytes, end]);
 }
-
-/* -------------------------------- 内容 -------------------------------- */
 
 const payloadName = 'erb/EXTRA/KOUJOU.ERB';
 const payload = '@SYSTEM_TITLE\nPRINTL 「追加口上」样例\nPRINTL 这只包只用来验证工坊链路。\n';

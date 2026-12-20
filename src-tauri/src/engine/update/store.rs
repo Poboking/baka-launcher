@@ -159,8 +159,6 @@ pub fn manifest_cache_fresh(data: &UpdateStoreData, now_ms: u128) -> bool {
     }
 }
 
-/* ----------------------------- 残留归档回收 ----------------------------- */
-
 /// 纯规划：只读枚举 `updates/` 直接子项，按台账算出应删清单，不做任何写删。
 ///
 /// 只认 `updates/` 这一层（版本目录是直接子目录；下载半包在版本目录内或顶层 `*.part`）：
@@ -359,7 +357,6 @@ mod tests {
         let err = load(&layout).expect_err("未来版本必须拒绝");
         assert_eq!(err.code.as_str(), ErrorCode::SchemaUnsupported.as_str());
 
-        // 即使内存是当前空态，save 也不得覆盖盘上的未来文件。
         let save_err = save(&layout, &UpdateStoreData::fresh()).expect_err("降级写回必须拒绝");
         assert_eq!(
             save_err.code.as_str(),
@@ -405,12 +402,10 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(updates.join("0.2.0")).unwrap();
         std::fs::write(updates.join("0.2.0").join("setup.exe"), b"verified").unwrap();
-        // 未验签入台账、但属于中断可续传的活动版本：必须保留，不能当残留删掉。
         std::fs::create_dir_all(updates.join("0.3.0")).unwrap();
         std::fs::write(updates.join("0.3.0").join("setup.exe"), b"resumable").unwrap();
         std::fs::write(updates.join("orphan.part"), b"half-download").unwrap();
         std::fs::write(layout.update_state_file(), b"{}").unwrap();
-        // updates/ 之外的写域一律不碰。
         for outside in ["runtime", "overlay", "saves"] {
             let dir = layout.root().join(outside);
             std::fs::create_dir_all(&dir).unwrap();
@@ -429,7 +424,6 @@ mod tests {
             },
         );
 
-        // 纯规划：清单只含未登记目录与孤儿半包，不碰盘；登记版本与活动版本都不在清单里。
         let planned = plan_orphan_archive_cleanup(&updates, &archived, Some("0.3.0"));
         assert!(planned.iter().any(|p| p == &updates.join("0.1.1")));
         assert!(planned.iter().any(|p| p == &updates.join("orphan.part")));
@@ -450,7 +444,6 @@ mod tests {
             assert!(layout.root().join(outside).join("keep.txt").is_file());
         }
 
-        // 幂等：再跑一次无项可删，登记版本、活动版本与状态文件仍在。
         assert_eq!(
             cleanup_orphan_archives(&layout, &archived, Some("0.3.0")),
             0
@@ -478,7 +471,6 @@ mod tests {
         ] {
             std::fs::write(updates.join(name), b"x").unwrap();
         }
-        // 非断点文件不能误删。
         std::fs::write(updates.join("setup.part.keep"), b"keep").unwrap();
         std::fs::write(updates.join("setup.part.sx"), b"keep").unwrap();
 

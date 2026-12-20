@@ -4,6 +4,7 @@
 
 pub mod base;
 pub mod error;
+pub mod fetch;
 pub mod manifest;
 pub mod model;
 pub mod parallel;

@@ -6,12 +6,6 @@
  *   · 一张整屏 canvas + 一条共享时钟，**没东西在动就停 rAF、把画布摘掉**；
  *   · "两色 + 一根线"的画法，以及"靠缩小离场、不靠淡出"这条。
  *
- * 形只有两个，都是东方的语汇：
- *   `petal`  散开的樱瓣
- *   `word`   拟声字（**Baka 自己的词**，写在 `copy.fx.start`）
- *
- * 删掉的：冲击星（一天按十几次，每次白闪一下太吵，而且盖住「启动」二字）、
- * 魔法阵（西式神秘学符号，不是东方 Project 的语汇，铺满半屏还抢注意力）。
  *
  * 三条纪律照抄上游（这是他们踩出来的，不是审美偏好）：
  *   ① **两个色 + 一根线**：每块形都是亮面、暗面、描边各一层，没有渐变、没有模糊；
@@ -90,8 +84,6 @@ function palette(): Palette {
     petalDeep: read('--fx-petal-deep', '#f0a0ba'),
   };
 }
-
-/* ------------------------------ 层与时钟 ------------------------------ */
 
 let canvas: HTMLCanvasElement | null = null;
 let ctx: CanvasRenderingContext2D | null = null;
@@ -217,15 +209,8 @@ export function onFrame(fn: (dt: number) => void): () => void {
   };
 }
 
-/* ------------------------------ 形 ------------------------------ */
-
 let pal: Palette = palette();
 
-/**
- * 一片花瓣：上沿带一个缺口、下沿收成圆肩——樱瓣和"粉色胶囊"的区别全在那个缺口上，
- * 6 像素的尺寸也认得出。两色各一层（深的在外、浅的在内缩一点），不描边：
- * 那么小的形描一圈线只会糊成一团。
- */
 function petalShape(): Path2D {
   const p = new Path2D();
   p.moveTo(0, -0.86);
@@ -375,8 +360,6 @@ function word(
     ctx.drawImage(sprite.src, -sprite.w / 2, -sprite.h / 2, sprite.w, sprite.h);
   });
 }
-
-/* ------------------------------ 对外 ------------------------------ */
 
 /** 元素中心点，屏外返回 null。 */
 function visibleCenter(el: HTMLElement | null): { x: number; y: number; w: number; h: number } | null {

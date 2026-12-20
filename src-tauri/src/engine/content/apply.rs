@@ -7,8 +7,6 @@ use serde_json::{json, Value};
 
 use super::*;
 
-/* ------------------------------- 应用 ------------------------------- */
-
 /// `planId` 是唯一寻址方式（契约里 `apply` 没有 `instanceId`）⇒ 按实例扫暂存目录找它。
 /// 找到多份 = 库不自洽，如实报错（不猜"最新那一个"）。
 fn find_plan(
@@ -389,7 +387,6 @@ fn run_apply(
     record.op_dir = Some(op_dir.clone());
 
     let result = (|| -> Result<Vec<OwnedFile>, RunError> {
-        // ── 快照：先在 backups/ 里把"将被覆盖的"存好，再动游戏根 ──
         for file in &stored.staged {
             let key = ref_key(&file.root_id, &file.path);
             if skipped.contains(&key) {
@@ -488,7 +485,6 @@ fn run_apply(
             }
         }
 
-        // ── 写入：读包内字节 → 临时 + rename（同时落 payload 副本，供启停重放） ──
         let mut written: Vec<OwnedFile> = Vec::new();
         for file in &stored.staged {
             let key = ref_key(&file.root_id, &file.path);
@@ -598,7 +594,6 @@ fn run_apply(
         }
     };
 
-    // ── 提交：pack.json / ownership / state / 归属转移（最后一步写，失败也能整块收回） ──
     let commit = (|| -> Result<(), RunError> {
         let manifest_snapshot = std::fs::read(unpacked.join(MANIFEST_FILE))
             .map_err(|e| io_failure("读取清单快照", &unpacked.join(MANIFEST_FILE), &e))?;
@@ -650,7 +645,6 @@ fn run_apply(
         };
         store::write_json(&pack_dir.join(paths::PACK_STATE_FILE), &state)?;
 
-        // 归属转移：`replace` 决定的那条路径从原包 ownership 里摘掉（它已经归我们了）
         for (other, file) in &record.transfers {
             let Some(mut doc) = load_ownership(layout, instance_id, other)? else {
                 continue;

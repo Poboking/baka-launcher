@@ -75,8 +75,6 @@ fn parse_hex_rgb(value: &str) -> Option<[u8; 4]> {
     Some(rgba)
 }
 
-/* --------------------------- 无边框窗口的动作面 --------------------------- */
-
 /// 窗口动作。前端自绘的标题栏按钮与 F11/Esc 快捷键都只发这一条。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -21,9 +21,7 @@ pub struct RuntimePackage {
     pub schema_version: u32,
     pub id: String,
     pub version: String,
-    /// `jar`（要 JDK）或 `exe`（自带二进制）。
     pub kind: String,
-    /// 入口文件，相对包根。
     pub entry: String,
     /// 参数模板；`entry` 未出现在这里时由驱动补在最前面。
     #[serde(default)]
@@ -53,7 +51,6 @@ pub struct RuntimeRequires {
 }
 
 impl RuntimePackage {
-    /// 入口在包内的相对路径（清单口径，posix 分隔）。
     pub fn entry_relative(&self) -> &str {
         &self.entry
     }
@@ -70,7 +67,6 @@ impl RuntimePackage {
         }
     }
 
-    /// `id@version`：装到盘上的目录名与驱动 id 都从这里来。
     pub fn tag(&self) -> String {
         format!("{}@{}", self.id, self.version)
     }
@@ -101,7 +97,6 @@ mod tests {
         let package: RuntimePackage = serde_json::from_str(raw).expect("旧清单必须能读");
         assert!(package.capabilities.native_mods);
         assert!(package.capabilities.compiled_cache);
-        // 新增位按缺省补齐，不是解析失败。
         assert!(!package.capabilities.input_forwarding);
         assert!(!package.capabilities.save_write_set);
         assert!(!package.capabilities.native_window);

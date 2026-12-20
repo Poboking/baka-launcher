@@ -30,8 +30,6 @@ pub async fn launcher_game_probe(
     .await
 }
 
-/// `launcher_game_define({ gameId })`：返回游戏定义；未知 or 定义坏掉都是错误，不给默认值。
-/// 只读内存里的定义，不涉及磁盘。
 #[tauri::command]
 pub async fn launcher_game_define(
     state: State<'_, std::sync::Arc<LauncherHost>>,

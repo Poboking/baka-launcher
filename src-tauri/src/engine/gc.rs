@@ -259,7 +259,6 @@ mod tests {
         let files_staging = base.join("files.staging");
         std::fs::create_dir_all(&files_staging).unwrap();
 
-        // 阈值 0：所有已存在目录都算过期。
         let removed = gc_stale(&layout, Duration::ZERO).unwrap();
         assert_eq!(removed, 4);
         assert!(!stale_install.exists());

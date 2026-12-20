@@ -11,7 +11,6 @@ use serde::Serialize;
 use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::download;
 
-/// 项目仓库页面。与 `SettingsView.tsx` 的 `REPO` 是同一个地址。
 const REPO_PAGE_URL: &str = "https://github.com/Poboking/baka-launcher";
 /// 页面实测约 250 KB；2 MiB 留足模板改版余量，又不至于把被劫持的响应整包读进内存。
 const MAX_REPO_PAGE_BYTES: usize = 2 * 1024 * 1024;
@@ -72,7 +71,6 @@ mod tests {
         let html = r#"{"watcherCount":9,"sidebar":{"stargazerCount":1234,"forksCount":3}}"#;
         assert_eq!(parse_stargazer_count(html), Some(1234));
         assert_eq!(parse_stargazer_count("{\"stargazerCount\": 42 }"), Some(42));
-        // 缺字段 / 字段值为 null / 溢出都不能硬凑一个数字出来。
         assert_eq!(parse_stargazer_count(r#"{"watcherCount":9}"#), None);
         assert_eq!(parse_stargazer_count(r#""stargazerCount":null"#), None);
         assert_eq!(

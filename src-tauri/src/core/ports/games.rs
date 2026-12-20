@@ -18,7 +18,6 @@ pub struct GameCandidate {
     pub recommended: bool,
 }
 
-/// 定义里声明的已知可执行体。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KnownExecutable {
@@ -28,7 +27,6 @@ pub struct KnownExecutable {
     pub recommended: bool,
 }
 
-/// 建实例所需的全部静态信息（不含探测结果）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameDefinitionView {
@@ -51,10 +49,8 @@ pub struct GameDefinitionView {
 
 /// 游戏注册表：定义由组合根登记，调用方按 id 取。
 pub trait GameCatalog: Send + Sync {
-    /// 列出目录里的可启动候选。
     fn probe(&self, dir: &str) -> Result<Vec<GameCandidate>, String>;
 
-    /// 取游戏定义；未知 id 是错误，不给默认值。
     fn definition(&self, id: &str) -> Result<GameDefinitionView, String>;
 
     /// 安装流水线装完运行时后回调：把该目录里的专用驱动登记进引擎注册表。

@@ -3,8 +3,6 @@
 use super::*;
 use crate::engine::process;
 
-/* ------------------------------- 进程 ------------------------------- */
-
 #[tauri::command]
 pub async fn launcher_start(
     state: HostState<'_>,
@@ -67,8 +65,6 @@ pub fn launcher_app_show(app: tauri::AppHandle) {
     }
 }
 
-/* ------------------------------- 日志 ------------------------------- */
-
 #[tauri::command]
 pub async fn launcher_log_tail(
     state: HostState<'_>,
@@ -107,7 +103,6 @@ pub async fn launcher_log_read(
     .await
 }
 
-/// `launcher_log_game`：游戏自己写在游戏目录里的那份日志（eratw 的 `emuera.log`）。
 #[tauri::command]
 pub async fn launcher_log_game(
     state: HostState<'_>,
@@ -120,7 +115,6 @@ pub async fn launcher_log_game(
     .await
 }
 
-/// `launcher_log_export`：原生保存对话框 + **同一命令内写盘**（唯一"写到域外"的通道）。
 #[tauri::command]
 pub async fn launcher_log_export(
     state: HostState<'_>,
@@ -162,8 +156,6 @@ pub async fn launcher_log_export(
     })
     .await
 }
-
-/* ------------------------------- 任务 ------------------------------- */
 
 #[tauri::command]
 pub async fn launcher_task_list(state: HostState<'_>) -> LauncherResult<Vec<TaskDto>> {

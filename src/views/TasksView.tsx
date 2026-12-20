@@ -35,7 +35,6 @@ function Duration({ task }: { task: TaskDto }) {
   if (Number.isNaN(started)) return null;
   const end = task.endedAt ? Date.parse(task.endedAt) : now;
   const ms = end - started;
-  // 一秒以内不值得占一格：装包这种任务开始和结束挨得很近。
   if (!Number.isFinite(ms) || ms < 1000) return null;
   return <span className="mono">{formatElapsed(ms)}</span>;
 }

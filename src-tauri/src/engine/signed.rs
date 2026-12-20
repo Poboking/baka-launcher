@@ -11,7 +11,6 @@ use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 pub(crate) const ED25519_SIGNATURE_LEN: usize = 64;
 pub(crate) const ED25519_PUBLIC_KEY_LEN: usize = 32;
 
-/// 一只可参与验签的公钥。`id` 只用于回执"是哪个发布者签的"。
 pub(crate) struct TrustedKey {
     id: String,
     key: ed25519_dalek::VerifyingKey,
@@ -37,7 +36,6 @@ pub(crate) fn decode_signature(text: &str) -> LauncherResult<ed25519_dalek::Sign
     signature_from_bytes(&bytes)
 }
 
-/// 原始签名字节 → 签名（运行时包在内存里已经是 `Vec<u8>`，不必绕一趟十六进制）。
 pub(crate) fn signature_from_bytes(bytes: &[u8]) -> LauncherResult<ed25519_dalek::Signature> {
     let array = <[u8; ED25519_SIGNATURE_LEN]>::try_from(bytes).map_err(|_| {
         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "签名长度不是 64 字节")

@@ -110,8 +110,6 @@ fn check_cancel(cancel: Option<&AtomicBool>) -> LauncherResult<()> {
     }
 }
 
-/* ------------------------------- 格式嗅探 ------------------------------- */
-
 fn has_zip_magic(head: &[u8]) -> bool {
     head.starts_with(b"PK\x03\x04")
         || head.starts_with(b"PK\x05\x06")
@@ -269,8 +267,6 @@ fn is_candidate_archive_file(path: &Path) -> bool {
     base64_looks_like_archive(path)
 }
 
-/* ------------------------------- 相对路径闸 ------------------------------- */
-
 fn safe_relative_str(raw: &str, is_dir: bool, max_depth: usize) -> LauncherResult<PathBuf> {
     if raw.contains('\0') {
         return Err(invalid("安装包路径非法", raw));
@@ -335,8 +331,6 @@ fn relative_to_target(target: &Path, relative: &Path) -> LauncherResult<PathBuf>
     Ok(target.join(relative))
 }
 
-/* ------------------------------- 写入与限额 ------------------------------- */
-
 fn copy_limited<R: Read>(
     input: &mut R,
     out_path: &Path,
@@ -366,8 +360,6 @@ fn copy_limited<R: Read>(
     }
     Ok(written)
 }
-
-/* ------------------------------- ZIP ------------------------------- */
 
 fn extract_zip_once(
     archive_path: &Path,
@@ -465,8 +457,6 @@ fn map_zip_read_error(err: io::Error, had_password: bool) -> LauncherErrorDto {
         invalid("安装包无法解压", format!("zip: {err}"))
     }
 }
-
-/* ------------------------------- 7z ------------------------------- */
 
 fn map_sevenz_error(err: sevenz_rust::Error) -> LauncherErrorDto {
     match err {
@@ -584,8 +574,6 @@ fn extract_sevenz_once(
     Ok(())
 }
 
-/* ------------------------------- RAR ------------------------------- */
-
 fn extract_rar_once(
     archive_path: &Path,
     target: &Path,
@@ -668,8 +656,6 @@ fn extract_rar_once(
         _ => Err(invalid("安装包无法解压", "rar 解压被中止")),
     }
 }
-
-/* ------------------------------- TAR / 压缩流 ------------------------------- */
 
 struct ChainReader<R> {
     head: io::Cursor<Vec<u8>>,
@@ -826,8 +812,6 @@ fn extract_tar_file(
     extract_tar_stream(BufReader::new(file), target, budget, cancel)
 }
 
-/* ------------------------------- 加密回退与临时文件 ------------------------------- */
-
 fn password_candidates(passwords: &[String]) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = Vec::new();
     for password in passwords {
@@ -958,7 +942,6 @@ fn clean_temp_key(path: &Path) -> String {
     digest.to_hex()[..12].to_string()
 }
 
-/// 把 base64 文本/分卷整理成单个可嗅探的临时文件。
 fn materialize_archive(
     archive_path: &Path,
     work_dir: &Path,
@@ -1017,8 +1000,6 @@ fn extract_detected_into(
         }
     }
 }
-
-/* ------------------------------- 嵌套包装识别 ------------------------------- */
 
 fn folder_has_game_markers(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1151,7 +1132,6 @@ fn unique_extract_dir(parent: &Path, archive: &Path) -> PathBuf {
     candidate
 }
 
-/// 删除已成功展开的压缩包及其分卷，避免分卷/压缩包残留在游戏根旁。
 fn remove_extracted_archive_family(archive: &Path) {
     let _ = std::fs::remove_file(archive);
     let Some(name) = archive
@@ -1385,7 +1365,6 @@ pub fn extract_into(
     result
 }
 
-/// 只读取并校验一个归档的条目路径/大小预算（用于单测与格式探针）。
 #[cfg(test)]
 fn validate_entry_path_for_test(raw: &str, is_dir: bool, depth: usize) -> LauncherResult<PathBuf> {
     safe_relative_str(raw, is_dir, depth)

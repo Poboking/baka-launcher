@@ -17,7 +17,6 @@ use std::fs::{File, OpenOptions};
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::LauncherLayout;
 
-/// 锁文件名。以 `.` 开头，且不参与任何清单/校验。
 const LEASE_FILE: &str = ".metadata-use.lock";
 
 /// 共享租约：活到 drop 为止。锁由文件句柄持有，句柄一关就释放，不需要显式解锁。

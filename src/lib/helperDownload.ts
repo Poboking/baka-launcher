@@ -196,7 +196,6 @@ async function startDownloads(helperId?: string): Promise<void> {
   }
 }
 
-/** 只下载指定助手（门控弹窗 / 设置页单张卡片用）；进度仍走全局 `baka:helper-download` 事件。 */
 export function downloadHelper(helperId: string): Promise<void> {
   ensureWired();
   return startDownloads(helperId);

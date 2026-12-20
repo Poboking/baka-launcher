@@ -64,12 +64,10 @@ function getSnapshot() {
   return state;
 }
 
-/** 弹窗组件订阅门控状态。 */
 export function useHelperGate(): HelperGateState {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
-/** 打开门控：登记需求与就绪后的续跑动作。 */
 export function openHelperGate(
   requirements: HelperRequirement[],
   resume: (() => void | Promise<void>) | null,
@@ -88,7 +86,6 @@ export function openHelperGate(
   });
 }
 
-/** 用户取消 / 关闭：丢弃续跑动作，下次点安装重新走门控。 */
 export function cancelHelperGate(): void {
   setState({ ...CLOSED, version: state.version + 1 });
 }
@@ -97,7 +94,6 @@ export function setHelperGatePhase(phase: HelperGatePhase, error?: LauncherError
   setState({ phase, ...(error !== undefined ? { error } : {}) });
 }
 
-/** 助手就绪：取出续跑动作、关窗，再执行（只执行一次）。版本不匹配时忽略旧回调。 */
 export async function completeHelperGate(expectedVersion?: number): Promise<void> {
   if (expectedVersion !== undefined && expectedVersion !== state.version) return;
   const resume = state.resume;

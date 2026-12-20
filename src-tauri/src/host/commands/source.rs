@@ -36,7 +36,6 @@ pub async fn launcher_source_connect(
     .await
 }
 
-/// 两个来源助手的当前下载状态（纯本地读，不触网）。
 #[tauri::command]
 pub async fn launcher_source_helpers_state(
     state: HostState<'_>,
@@ -58,7 +57,6 @@ pub async fn launcher_source_helpers_download(
     source::start_helper_downloads(&host.layout, emit, helper_id.as_deref())
 }
 
-/// 取消正在下载的助手；`helperId` 仍是白名单，只接受 mega/yunx。
 #[tauri::command]
 pub async fn launcher_source_helpers_cancel(
     state: HostState<'_>,

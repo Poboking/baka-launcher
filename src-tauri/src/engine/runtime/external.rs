@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 
 pub struct ExternalRuntimeDriver {
     package: RuntimePackage,
-    /// `launcher/runtime/<id>/<version>/`
     root: PathBuf,
 }
 

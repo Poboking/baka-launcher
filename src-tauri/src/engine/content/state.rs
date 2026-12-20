@@ -3,8 +3,6 @@ use std::sync::Arc;
 
 use super::*;
 
-/* ------------------------------- 读已装 ------------------------------- */
-
 pub(super) struct InstalledPack {
     pub(super) pack_id: String,
     pub(super) manifest: Option<PackManifestDto>,
@@ -221,8 +219,6 @@ pub(super) fn owners_for(
     }
     owners
 }
-
-/* ------------------------------- 列表 / 诊断 ------------------------------- */
 
 pub(super) fn file_present(
     layout: &LauncherLayout,

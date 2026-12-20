@@ -19,8 +19,6 @@ use super::view::{
 };
 use super::{discard_duplicate, finish_duplicate, register_duplicate, register_overlay_instance};
 
-/* ------------------------------- 新建 ------------------------------- */
-
 /// 建实例：shared / copy 走清单登记，overlay 交给 `register_overlay_instance`。
 pub fn create_instance(
     host: &Arc<LauncherHost>,
@@ -208,8 +206,6 @@ fn create_overlay_instance(
     })
 }
 
-/* ------------------------------- 修改 ------------------------------- */
-
 pub fn update_instance(
     host: &Arc<LauncherHost>,
     instance_id: &str,
@@ -283,8 +279,6 @@ pub fn update_instance(
     host.emit_instance_change("updated", instance_id);
     instance_dto(&layout, &instance)
 }
-
-/* ------------------------------- 移除 ------------------------------- */
 
 /// 三条硬顺序：先停进程 → 再删文件 → 最后摘索引。
 #[cfg(test)]
@@ -377,7 +371,6 @@ pub fn remove_instance_with_progress(
             }
         }
     }
-    // 删文件成功之后才摘索引：反过来做失败时会把实例变成"没人认领的目录"
     {
         let _guard = host.manifest_io.lock().unwrap_or_else(|e| e.into_inner());
         let mut registry = store::load_registry(&layout)?;
@@ -498,8 +491,6 @@ pub fn prune_trash(layout: &crate::engine::paths::LauncherLayout) {
         }
     }
 }
-
-/* ------------------------------- 复制 ------------------------------- */
 
 pub fn duplicate_instance(
     host: &Arc<LauncherHost>,
@@ -632,8 +623,6 @@ pub fn duplicate_instance_task(
         task: Some(task),
     })
 }
-
-/* ------------------------------- 校验 ------------------------------- */
 
 pub fn verify_instance(host: &LauncherHost, instance_id: &str) -> LauncherResult<VerifyDto> {
     verify_instance_mode(host, instance_id, false)

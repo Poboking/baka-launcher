@@ -65,7 +65,6 @@ function subscribe(fn: () => void): () => void {
   };
 }
 
-/** 快照的**对象身份**只在真改过时变——`useSyncExternalStore` 靠它判断要不要重渲染。 */
 function snapshot(): MotionPrefs {
   return prefs;
 }

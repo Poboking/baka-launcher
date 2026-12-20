@@ -340,6 +340,94 @@ pub(crate) async fn fetch_https(
     Ok((body, signature))
 }
 
+/// 按源类型取「`index.json` + `index.sig`」这一对字节：不验签、不改 `sources.json`。
+///
+/// dir / https / git 三种源的**唯一分派点**：前台同步与后台更新检查共用这一条链路。
+/// git 的运输归 `engine::fetch`（gix），这里只决定"取哪对文件、worktree 落在哪"。
+pub(crate) async fn snapshot(
+    layout: &LauncherLayout,
+    source: &WorkshopSourceDto,
+) -> LauncherResult<(Vec<u8>, String)> {
+    match source.kind.as_str() {
+        "dir" => read_dir_source(&source.location),
+        "https" => {
+            let client = crate::engine::install::client()?;
+            fetch_https(&client, &source.location).await
+        }
+        "git" => {
+            let layout = layout.clone();
+            let source = source.clone();
+            tauri::async_runtime::spawn_blocking(move || git_snapshot(&layout, &source))
+                .await
+                .map_err(|err| internal("工坊源同步线程失败").detail(err.to_string()))?
+        }
+        other => Err(
+            LauncherErrorDto::new(ErrorCode::SourceNotApproved, "这个源类型暂不支持同步")
+                .detail(other.to_string()),
+        ),
+    }
+}
+
+fn git_snapshot(
+    layout: &LauncherLayout,
+    source: &WorkshopSourceDto,
+) -> LauncherResult<(Vec<u8>, String)> {
+    let dest = super::cache::worktree_dir(layout, &source.id)?;
+    let spec = crate::engine::fetch::FetchSpec::Repo(crate::engine::fetch::RepoFetch {
+        repo: crate::core::fetch::HttpsRepo::parse(&source.location)?,
+        depth: std::num::NonZeroU32::new(1).expect("1 非零"),
+    });
+    let report = crate::engine::fetch::fetch(
+        &spec,
+        &dest,
+        &std::sync::atomic::AtomicBool::new(false),
+        &|_| {},
+    )?;
+    crate::blog!(
+        "[workshop] git 源已同步：{} bytes={} rev={}",
+        source.id,
+        report.bytes,
+        report.revision.as_deref().unwrap_or("?")
+    );
+    read_worktree_pair(&dest)
+}
+
+/// 从 git 源的 worktree 读索引：只认普通文件（仓库里指向仓库外的符号链接不该被读进内存），带上限。
+fn read_worktree_pair(dir: &Path) -> LauncherResult<(Vec<u8>, String)> {
+    let index_path = dir.join(INDEX_FILE);
+    let sig_path = dir.join(INDEX_SIGNATURE_FILE);
+    for path in [&index_path, &sig_path] {
+        match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            _ => {
+                return Err(
+                    LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "git 仓库里没有索引")
+                        .detail(format!("缺少 {}（或它不是普通文件）", path.display())),
+                )
+            }
+        }
+    }
+    if let Ok(meta) = std::fs::metadata(&index_path) {
+        if meta.len() as usize > MAX_INDEX_BYTES {
+            return Err(
+                LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
+                    .detail(format!("{} 字节", meta.len())),
+            );
+        }
+    }
+    let bytes =
+        std::fs::read(&index_path).map_err(|err| io_failure("读取索引", &index_path, &err))?;
+    if bytes.len() > MAX_INDEX_BYTES {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "工坊索引过大")
+                .detail(format!("{} 字节", bytes.len())),
+        );
+    }
+    let signature = std::fs::read_to_string(&sig_path)
+        .map_err(|err| io_failure("读取索引签名", &sig_path, &err))?;
+    Ok((bytes, signature))
+}
+
 async fn http_text(client: &reqwest::Client, url: &str, limit: usize) -> LauncherResult<Vec<u8>> {
     // 流式累计上限：Content-Length 预检 + 逐块累计，超限在接收过程中中止，不先整包缓冲。
     match crate::engine::download::read_bounded_bytes(
@@ -478,7 +566,6 @@ mod tests {
             .expect("有缓存");
         assert_eq!(first.packages.len(), 1);
 
-        // 同步拿到新索引：多了一个包、签名也换了，缓存必须跟着换。
         let mut doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let mut extra = doc["packages"][0].clone();
         extra["id"] = serde_json::Value::String("era-second-mod".to_string());

@@ -44,7 +44,6 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // WebView2 的 profile/cache 跟着数据根走；窗口配置里 `create:false`，这里手动建。
     let webview_cache = resolved.layout.root().join("webview");
 
-    // 内置运行时驱动先登记：实例声明 runtimeId 时才有驱动可查。
     games::register_drivers();
 
     let host = engine::LauncherHost::with_layout(
@@ -53,7 +52,6 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         games::registry(),
         platform::job::containment(),
     );
-    // 当前版本只从包信息取，不写死常量；自更新状态机据此比较与判定回滚。
     let current_version = app.package_info().version.to_string();
     host.update.set_current_version(&current_version);
     host.layout
@@ -62,13 +60,10 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     if let Err(err) = host.recover_interrupted() {
         crate::blog!("[setup] 收口未完成实例失败：{}", err.message);
     }
-    // 已安装的第三方运行时也在这里登记：实例声明 runtimeId 时才找得到驱动。
     engine::runtime::package::register_installed(&host.layout);
-    // 专用驱动（EraElectron 不吃 argv，靠 cwd/game 启动）覆盖通用外部运行时驱动。
     games::register_installed_drivers(&host.layout);
     // 前端资源热更：启动期解析生效版本；指针/目录/清单/签名任何异常都回落内嵌 dist。
     let active_assets = engine::assets::resolve_active(&host.layout.root());
-    // 登记本次进程实际加载的版本：后台热更成功后，命令面据此判断「待重启生效」。
     host.set_boot_assets_version(active_assets.version.clone());
     if !app.manage(host) {
         crate::blog!("[setup] 启动器宿主重复登记");

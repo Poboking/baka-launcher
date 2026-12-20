@@ -30,15 +30,10 @@ function calm(): boolean {
   }
 }
 
-/** 首帧内联值：旋钮不该在挂载那一刻从左滑到右。 */
 export function knobAt(on: boolean): string {
   return `translateX(${(on ? 1 : 0) * TRAVEL}px)`;
 }
 
-/**
- * `on` 的初始位置直接落在终点——否则设置页一挂载，四颗旋钮会齐刷刷滑一遍；
- * 只有之后的变化才走弹簧。
- */
 export function useKnobSpring(on: boolean): RefObject<HTMLSpanElement | null> {
   const node = useRef<HTMLSpanElement | null>(null);
   const spring = useRef<SpringValue<number> | null>(null);

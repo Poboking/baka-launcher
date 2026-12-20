@@ -22,6 +22,7 @@ pub mod display;
 pub mod download;
 pub mod era_games;
 pub mod execprobe;
+pub(crate) mod fetch;
 pub mod font_fallback;
 pub mod game_archive;
 pub mod gc;
@@ -77,8 +78,6 @@ use crate::core::error::LauncherResult;
 use crate::core::ports::games::GameCatalog;
 use crate::core::ports::process::ContainmentFactory;
 
-/* ------------------------------- 事件 ------------------------------- */
-
 pub const EVENT_PROCESS: &str = "baka:launcher-process";
 pub const EVENT_LOG: &str = "baka:launcher-log";
 pub const EVENT_TASK: &str = "baka:launcher-task";
@@ -105,9 +104,6 @@ pub const EVENT_HELPER_DOWNLOAD: &str = "baka:helper-download";
 /// `launcher_process_list` / `launcher_log_read` 重新对齐）。
 pub type EmitFn = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
-/* ------------------------------- 时钟 ------------------------------- */
-
-/// 当前 Unix 毫秒。
 pub(crate) fn unix_ms() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -186,8 +182,6 @@ pub(crate) fn new_instance_id() -> String {
     )
 }
 
-/* ------------------------------- 宿主状态 ------------------------------- */
-
 /// 命令层共享的宿主状态（`Arc` 交给 Tauri `manage`，线程各自克隆）。
 pub struct LauncherHost {
     pub layout: LauncherLayout,
@@ -199,7 +193,6 @@ pub struct LauncherHost {
     pub(crate) launching: Mutex<HashSet<String>>,
     /// 每个实例的"最近一次状态快照"（退出后 `process_status` 仍要有读数）。
     pub(crate) last: Mutex<HashMap<String, ProcessStatusDto>>,
-    /// 后台任务（P0：只有实例复制 / 复制实例两类）。
     pub(crate) tasks: Mutex<BTreeMap<String, TaskSlot>>,
     /// 清单读-改-写的串行闸：启动次数、退出记录会从不同线程写同一份 `instance.json`。
     pub(crate) manifest_io: Mutex<()>,
@@ -230,7 +223,6 @@ pub struct LauncherHost {
 }
 
 impl LauncherHost {
-    /// 测试与老布局用：`<appData>/launcher` 既是配置根也是数据根。
     #[cfg(test)]
     pub fn new(
         app_data_dir: &std::path::Path,
@@ -271,7 +263,6 @@ impl LauncherHost {
         })
     }
 
-    /// 启动期登记本次进程实际加载的前端资源版本（只写一次，重复登记忽略）。
     pub(crate) fn set_boot_assets_version(&self, version: Option<String>) {
         let _ = self.boot_assets_version.set(version);
     }

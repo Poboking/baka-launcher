@@ -11,10 +11,15 @@ use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 #[cfg(test)]
 const ARCHIVE_NAME: &str = "package.zip";
 
-/// 下载/安装共用的 HTTP 客户端（rustls 进程内 provider 只安一次）。
+/// rustls 进程内 provider 只安一次。所有自己建 TLS 使用方（下载器、git 传输）先调它。
 #[allow(deprecated)] // rustls 0.23 的 provider 安装入口尚未有稳定替代；与 catalog 同源。
-pub fn client() -> LauncherResult<reqwest::Client> {
+pub(crate) fn ensure_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// 下载/安装共用的 HTTP 客户端。
+pub fn client() -> LauncherResult<reqwest::Client> {
+    ensure_tls_provider();
     let builder = reqwest::Client::builder()
         .user_agent("baka-launcher/0.1 (+https://github.com/Poboking/baka-launcher)")
         // 死连接别挂着等：连不上 15 秒、数据流停摆 120 秒才失败。不能用总超时——
@@ -680,7 +685,6 @@ mod tests {
         std::fs::create_dir_all(newer.join("ERB")).unwrap();
         std::fs::write(newer.join("Emuera_x64.exe"), b"x").unwrap();
         std::fs::write(newer.join("ERB").join("a.erb"), b"x").unwrap();
-        // 模拟器目录单独存在，不能被选成根。
         let emu = wrapper.join("Emuera模拟器");
         std::fs::create_dir_all(&emu).unwrap();
         std::fs::write(emu.join("Emuera_x64.exe"), b"x").unwrap();
@@ -688,7 +692,6 @@ mod tests {
         let picked = resolve_extracted_root(&base, Some("eraTW 蛇版 4.981")).unwrap();
         assert_eq!(picked, newer);
 
-        // 只有一个候选且被多层空壳包着时，直接剥到候选。
         let nested = base.join("only");
         let deep = nested.join("a").join("b").join("era_game");
         std::fs::create_dir_all(deep.join("game").join("csv")).unwrap();
@@ -724,7 +727,6 @@ mod tests {
         let wrapped = ensure_prefix_root(flat, &staged, "game").unwrap();
         assert!(wrapped.join("game").join("csv").join("a.csv").is_file());
 
-        // 已经是 game/ 封套的包不重复套一层。
         let already = base.join("already");
         std::fs::create_dir_all(already.join("game").join("ere")).unwrap();
         let keep = ensure_prefix_root(already.clone(), &base.join("staging2"), "game").unwrap();

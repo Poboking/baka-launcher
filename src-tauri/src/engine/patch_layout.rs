@@ -51,8 +51,6 @@ pub(crate) struct PatchRequest<'a> {
     pub instance_label: &'a str,
 }
 
-/* ------------------------------ 目录逻辑 ------------------------------ */
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Logical {
     Erb,
@@ -412,8 +410,6 @@ fn is_ignored_variant_segment(segment: &str) -> bool {
     )
 }
 
-/* ------------------------------ 文本解析 ------------------------------ */
-
 fn extract_functions(text: &str) -> BTreeSet<String> {
     let mut set = BTreeSet::new();
     for line in text.lines() {
@@ -460,8 +456,6 @@ fn extract_functions_from_bytes(bytes: &[u8]) -> BTreeSet<String> {
 fn basename_lower(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_lowercase()
 }
-
-/* ------------------------------ 归档解析 ------------------------------ */
 
 #[derive(Debug, Clone)]
 struct ArchiveFile {
@@ -644,8 +638,6 @@ fn analyze_file(rel: &str, path: &Path) -> Option<ArchiveFile> {
         inner_start,
     })
 }
-
-/* ------------------------------ 既有游戏索引 ------------------------------ */
 
 #[derive(Debug, Clone)]
 struct RootTarget {
@@ -851,8 +843,6 @@ impl BaseIndex {
         None
     }
 }
-
-/* ------------------------------ 版本线索 ------------------------------ */
 
 const OLD_MARKERS: &[&str] = &[
     "旧版",
@@ -1167,8 +1157,6 @@ fn has_variant_marker(prefix: &str) -> bool {
         || has_short_version_number(&lower)
 }
 
-/* ------------------------------ 候选文件 ------------------------------ */
-
 #[derive(Debug, Clone)]
 struct Candidate {
     logical: Option<Logical>,
@@ -1354,8 +1342,6 @@ fn root_override_reason(
     }
     None
 }
-
-/* ------------------------------ 主流程 ------------------------------ */
 
 pub(crate) fn plan_patch_layout(
     files: &[(String, PathBuf)],
@@ -1867,8 +1853,6 @@ impl BaseIndex {
     }
 }
 
-/* ------------------------------ ERB 解析 ------------------------------ */
-
 struct ResolvedScript {
     cand: Candidate,
     target: String,
@@ -2073,8 +2057,6 @@ fn resolve_erb(
     Ok(out)
 }
 
-/* ------------------------------ 其余根 / 素材解析 ------------------------------ */
-
 fn resolve_assets(
     cands: Vec<Candidate>,
     base: &BaseIndex,
@@ -2147,8 +2129,6 @@ fn resolve_assets(
         })
         .collect())
 }
-
-/* ------------------------------ 测试 ------------------------------ */
 
 #[cfg(test)]
 mod tests {
@@ -2338,7 +2318,6 @@ mod tests {
             PatchPlan::Manual { reason } => panic!("应选出蛇版，实际手动：{reason}"),
         }
 
-        // 元数据没写适用版本时不猜。
         let files = vec![
             fx.archive_file("蛇版2/ERB/y.ERB", b"@Y\n;snake\n"),
             fx.archive_file("原版2/ERB/y.ERB", b"@Y\n;orig\n"),

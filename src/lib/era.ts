@@ -72,7 +72,6 @@ export function eraRequest(
   };
 }
 
-/** 目录里只有一个候选时用它；多候选由 UI 让玩家选。 */
 export function recommendedCandidate(def: GameDefinition) {
   return def.executables.find((item) => item.recommended) ?? def.executables[0] ?? null;
 }

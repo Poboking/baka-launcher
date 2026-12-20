@@ -266,7 +266,6 @@ mod tests {
             "顶满屏幕的尺寸要丢掉，回落到默认窗口"
         );
 
-        // 差一点点没顶满（比如 2560 宽的屏上记了 2520）仍算真窗口，不能误杀。
         let nearly = WindowGeometry {
             width: 2380.0,
             height: 1320.0,
@@ -311,7 +310,6 @@ mod tests {
             "x=-99999 要整窗进屏：{far_left:?}"
         );
 
-        // 只露 160px 的"半屏外"也必须整窗收回，不能沿用 128px 阈值放行。
         let partial = converge(WindowGeometry { x: 2400.0, ..base }, &[monitor]).unwrap();
         assert!(
             partial.x >= monitor.x && partial.x + partial.width <= monitor.x + monitor.width,
@@ -406,25 +404,20 @@ mod tests {
     /// 风险：损坏 JSON / 缺字段 / 未来 schema 版本都不能 panic，且要能区分原因留日志。
     #[test]
     fn parse_geometry_handles_corrupt_missing_and_unknown_schema() {
-        // 旧文件没有 schemaVersion：按 v1 正常解析（迁移幂等）。
         let legacy = br#"{"width":1084.0,"height":751.0,"x":150.0,"y":120.0,"maximized":false}"#;
         assert!(parse_geometry(legacy).is_ok());
 
-        // 当前版本带 schemaVersion。
         let current = br#"{"schemaVersion":1,"width":1084.0,"height":751.0,"x":150.0,"y":120.0,"maximized":true}"#;
         assert!(parse_geometry(current).is_ok());
 
-        // 非法 JSON。
         assert_eq!(
             parse_geometry(b"{not json"),
             Err(GeometryError::InvalidJson)
         );
-        // 字段缺失。
         assert_eq!(
             parse_geometry(br#"{"width":1084.0}"#),
             Err(GeometryError::MissingFields)
         );
-        // 未来版本：不猜字段含义，回默认。
         assert_eq!(
             parse_geometry(
                 br#"{"schemaVersion":99,"width":1084.0,"height":751.0,"x":0.0,"y":0.0,"maximized":false}"#

@@ -63,14 +63,10 @@ import type {
 
 const call = invoke;
 
-/* ------------------------------ 状态快照 ------------------------------ */
-
 export const snapshot = {
   /** 权威状态一次拿全；事件按 `seq` 追平，快照是恢复的唯一依据。 */
   get: () => call<LauncherSnapshot>('launcher_snapshot'),
 };
-
-/* --------------------------------- 库 --------------------------------- */
 
 export const library = {
   list: () => call<InstanceSummary[]>('launcher_instance_list'),
@@ -119,16 +115,12 @@ export const library = {
     call<DisplayDto>('launcher_instance_window_set', { instanceId, mode }),
 };
 
-/* ----------------------- 系统运行时（.NET 等） ----------------------- */
-
 export const runtime = {
   /** 打开下载页。只认白名单 id，不接受任意 URL。 */
   download: (
     which: 'dotnet-desktop' | 'dotnet-framework35' | 'dotnet-framework4',
   ) => call<void>('launcher_runtime_download', { which }),
 };
-
-/* --------------------------- 内置运行时包（引擎/字体） --------------------------- */
 
 export const runtimePack = {
   /** 本地只读状态：当前版本、可更新判定、上次检查、信任锚。不联网。 */
@@ -137,8 +129,6 @@ export const runtimePack = {
   refresh: (force = true) =>
     call<RuntimePackState>('launcher_runtime_pack_refresh', { force }),
 };
-
-/* --------------------------- 网盘与来源助手 --------------------------- */
 
 export const sources = {
   /** 登录网盘状态 + 助手是否可用（不联网；有登录组件时短暂拉起进程查状态）。 */
@@ -168,8 +158,6 @@ export const sources = {
   }) => call<HelperRequirements>('launcher_source_helper_requirements', { request: req }),
 };
 
-/* --------------------------- 前端资源热更（界面包） --------------------------- */
-
 export const assets = {
   /** 本地只读状态：当前版本与「已下载待重启生效」版本。不联网、不触发写。 */
   state: () => call<AssetsState>('launcher_assets_state'),
@@ -178,8 +166,6 @@ export const assets = {
   /** 交换当前与上一版指针；无可回滚版本时后端返回错误，由面板就地渲染。 */
   rollback: () => call<AssetsState>('launcher_assets_rollback'),
 };
-
-/* --------------------------- 本地运行时包（签名归档） --------------------------- */
 
 export const localRuntime = {
   /** 已安装运行时摘要（id/版本/大小/来源/可用性）。 */
@@ -196,8 +182,6 @@ export const localRuntime = {
     call<TrustedRuntimeKey>('launcher_runtime_add_key', { publicKey }),
 };
 
-/* -------------------------------- 进程 -------------------------------- */
-
 export const process = {
   list: () => call<ProcessStatus[]>('launcher_process_list'),
   status: (instanceId: string) => call<ProcessStatus>('launcher_process_status', { instanceId }),
@@ -209,8 +193,6 @@ export const process = {
   ready: () => call<void>('launcher_app_show'),
 };
 
-/* --------------------------------- 任务 --------------------------------- */
-
 export const tasks = {
   list: () => call<TaskDto[]>('launcher_task_list'),
   cancel: (taskId: string) => call<void>('launcher_task_cancel', { taskId }),
@@ -220,8 +202,6 @@ export const tasks = {
   /** 摘掉一条终态任务（单行关闭）；运行中的任务后端拒绝。 */
   dismiss: (taskId: string) => call<void>('launcher_task_dismiss', { taskId }),
 };
-
-/* -------------------------------- 内容包 -------------------------------- */
 
 export const content = {
   list: (instanceId: string) =>
@@ -238,8 +218,6 @@ export const content = {
     call<void>('launcher_content_set_order', { instanceId, packIds }),
   diagnose: (instanceId: string) => call<Diagnosis>('launcher_content_diagnose', { instanceId }),
 };
-
-/* --------------------------------- 存档 --------------------------------- */
 
 export const saves = {
   list: (instanceId: string, offset = 0, limit = 200) =>
@@ -264,8 +242,6 @@ export const saves = {
     call<string | null>('launcher_save_export', { instanceId, req: {} }),
 };
 
-/* --------------------------------- 日志 --------------------------------- */
-
 export const logs = {
   sessions: (instanceId: string) =>
     call<LogSession[]>('launcher_log_sessions', { instanceId }),
@@ -285,8 +261,6 @@ export const logs = {
       includeDiagnostics: false,
     }),
 };
-
-/* ------------------------------- 口上资源 ------------------------------- */
 
 export const koujou = {
   list: (instanceId: string, force = false) =>
@@ -354,9 +328,6 @@ export const koujou = {
     }),
 };
 
-
-/* --------------------------------- 目录 --------------------------------- */
-
 export const pick = {
   sourceRoot: (title: string) =>
     call<string | null>('launcher_pick_source_root', { title }),
@@ -403,8 +374,6 @@ export const changelog = {
     call<Changelog>('launcher_changelog_entry', { entryId, instanceId, force }),
 };
 
-/* -------------------------------- 数据目录 ------------------------------- */
-
 export const storage = {
   /** 首屏元数据：O(1)，不扫盘；根路径/标记/恢复结论。 */
   meta: () => call<StorageMeta>('launcher_storage_meta'),
@@ -414,8 +383,6 @@ export const storage = {
   /** 原生目录对话框在命令内部；返回 null = 用户取消，否则是已入队的迁移任务。 */
   migrate: () => call<TaskDto | null>('launcher_storage_migrate'),
 };
-
-/* --------------------------------- 工坊 --------------------------------- */
 
 export const workshop = {
   sources: () => call<WorkshopSource[]>('launcher_workshop_sources'),
@@ -458,8 +425,6 @@ export const workshop = {
     call<WorkshopLock | null>('launcher_workshop_lock', { instanceId }),
 };
 
-/* ------------------------------ 窗口外框 ------------------------------ */
-
 export const frame = {
   state: () => call<WindowState>('launcher_window_state'),
   /** 动作本身回目标形态（Win32 异步生效，回读会拿到旧值）。 */
@@ -481,14 +446,10 @@ export const frame = {
   genieAbandon: () => call<void>('launcher_genie_abandon'),
 };
 
-/* ------------------------------ 关于页数据 ------------------------------ */
-
 export const about = {
   /** 项目仓库当前 Star 数。只读远端页面，失败由调用方静默降级，不弹错误。 */
   stars: () => call<RepoStars>('launcher_repo_stars'),
 };
-
-/* ------------------------------ 宿主能力 ------------------------------ */
 
 /** 宿主能力位：一次取回、进程内缓存，不做轮询（能力位在一次会话里不会变）。 */
 export const platformApi = {

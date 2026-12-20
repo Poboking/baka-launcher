@@ -272,7 +272,6 @@ mod imp {
                 fired_clone.store(true, Ordering::SeqCst);
             });
 
-            // 模拟第二进程：重复 acquire 走 Secondary 分支并 SetEvent。
             let second = acquire_named(&mutex, &event);
             assert!(matches!(second, Decision::Secondary));
 
@@ -293,7 +292,6 @@ mod imp {
                 Decision::Secondary => panic!("首次获取必须是 Primary"),
             };
             let old_mutex = SendHandle(old.mutex);
-            // 模拟旧实例在 200ms 后随进程退出释放互斥体句柄。
             std::thread::spawn(move || {
                 let handle = old_mutex;
                 std::thread::sleep(Duration::from_millis(200));
@@ -317,7 +315,6 @@ mod imp {
                 Decision::Primary(channel) => channel,
                 Decision::Secondary => panic!("首次获取必须是 Primary"),
             };
-            // 持有者在测试期间不释放；restart 等待 300ms 后必须回退 Secondary，不挂起。
             let started = Instant::now();
             let decision = acquire_named_inner(&mutex, &event, true, Duration::from_millis(300));
             assert!(

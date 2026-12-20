@@ -44,14 +44,11 @@ pub enum ErrorCode {
     PlatformUnsupported,
     /// 工坊索引超过保鲜期：远端源连着没同步成功，缓存里的清单已经不配当安装依据。
     ///
-    /// 2026-12-11 新增：契约里原先没有"索引过期"这一档，但它和 `SOURCE_NOT_APPROVED`
     /// （地址/公钥不成立）不是一回事，混用会让玩家看到"目录不可用"这种答非所问的话。
     /// 码必须与 `src/copy/zh-CN.json` 的 `errors` 同步出现。
     WorkshopIndexStale,
     /// 清单里已经没有这条游戏（条目下线、或清单换版后 id 变了）。
     ///
-    /// 2026-12-14 新增：安装失败后按意图重试时，这一档原先借 `ARCHIVE_INVALID`，
-    /// 玩家看到"安装包无效"会去怀疑下载，实际是他的清单里没有这条可装了。
     CatalogMissing,
     /// 清单条目的下载地址已经不存在（HTTP 404 / 410）。
     ///
@@ -84,7 +81,6 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    /// 契约字面量（`LAUNCHER_*`）。
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InstanceNotFound => "LAUNCHER_INSTANCE_NOT_FOUND",
@@ -208,7 +204,6 @@ impl ErrorCode {
     }
 }
 
-/// 宿主 → 前端（与 `LauncherError` 同形）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherErrorDto {

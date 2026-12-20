@@ -48,7 +48,6 @@ pub(crate) fn enabled() -> bool {
     })
 }
 
-/// 记一个 Rust 启动分段点；关闭时直接返回（一次原子读，无分配）。
 #[inline]
 pub(crate) fn mark(name: &'static str) {
     if !enabled() {
@@ -61,7 +60,6 @@ pub(crate) fn mark(name: &'static str) {
     crate::blog!("[perf] rust {name} t_ms={t_ms:.3}");
 }
 
-/// 输出前端首帧分段；关闭时连字段都不读（命令层在调用前已判断）。
 pub(crate) fn log_frontend(payload: &FrontendPerfPayload) {
     if !enabled() {
         return;

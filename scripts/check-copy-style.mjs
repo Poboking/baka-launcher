@@ -28,24 +28,23 @@ const COPY_SOURCES = [
   { label: 'zh-CN.library.json', file: join(root, 'src', 'copy', 'zh-CN.library.json') },
 ];
 
-// ---- 规则 1：内部概念泄漏 -------------------------------------------------
 // 拉丁标识符按词边界匹配（大小写不敏感）。只收玩家永远不需要的领域 / 实现词；
 // 玩家熟知的格式名（ZIP/TAR）、协议名（HTTPS/Git）、运行时名（Emuera/.NET）、
 // 产品名（Baka Launcher/GitHub）不列入——它们出现在文案里是正常的。
 const INTERNAL_LATIN = [
-  'overlay',       // AGENTS §7：UI 不出现 overlay
-  'schemaVersion', // 持久化字段，玩家无感
-  'baseInstall',   // 领域类型 BaseInstall
-  'contentLock',   // 领域类型 ContentLock
-  'runtimeRef',    // 领域类型 RuntimeRef
-  'transaction',   // 领域类型 Transaction
-  'snapshot',      // 领域类型 Snapshot
-  'staging',       // 暂存目录实现细节
-  'hardlink',      // 硬链接实现细节
-  'blake3',        // 哈希算法实现细节
-  'minisign',      // 签名实现细节
-  'ed25519',       // 签名算法实现细节
-  'schema',        // 数据版本概念（schemaVersion 的词根，单独出现也拦）
+  'overlay',
+  'schemaVersion',
+  'baseInstall',
+  'contentLock',
+  'runtimeRef',
+  'transaction',
+  'snapshot',
+  'staging',
+  'hardlink',
+  'blake3',
+  'minisign',
+  'ed25519',
+  'schema',
 ];
 
 // 中文内部词：与上面拉丁词对应的玩家文案泄漏，或 AGENTS / DESIGN 点名的中文术语。
@@ -60,7 +59,6 @@ const INTERNAL_ZH = ['事务', '指针', '硬链接', '基座', '快照'];
 //  - 暂存：staging 的中文直译，但当前 zh-CN.json 无命中，且「临时」语义可接受，不扩大清单。
 //  - SHA-256 / PID / HTTPS / Git / Emuera / .NET：玩家可见的标准名或运行时名，不是内部概念。
 
-// ---- 规则 2：说教 / 冗长句式 -----------------------------------------------
 // 只收明确的厂商说教套话；不拦单个「请」字（「请先关闭后再更新」是正常动作指引）。
 const PREACH_PHRASES = [
   '请注意',
@@ -73,9 +71,8 @@ const PREACH_PHRASES = [
   '禁止',
 ];
 
-// ---- 规则 3：长度上限 ------------------------------------------------------
-const BODY_MAX = 60; // 正文 / 说明：超过即视为把整段说明塞进一条文案
-const TITLE_MAX = 20; // 标题 / 标签 / 名称类键：超过即视为标题里写句子
+const BODY_MAX = 60;
+const TITLE_MAX = 20;
 const TITLE_KEY_RE = /^(title|label|name|tagline|heading|tab|chip)$/i;
 
 // 显式豁免：确需超长的卡片说明，在这里列 key 前缀（如 'workshop.global'）并注明原因。
@@ -111,8 +108,6 @@ function isInternalExempt(key) {
   );
 }
 
-// 纯函数：对一份 copy 对象跑全部规则，返回 failures[{key,rule,text}]。
-// 主流程与 --self-test 共用，保证自检覆盖的就是线上口径。
 export function collectFailures(copy) {
   const failures = [];
   const latinRe = new RegExp(`\\b(?:${INTERNAL_LATIN.join('|')})\\b`, 'i');
@@ -193,7 +188,6 @@ async function main() {
   );
 }
 
-// ---- 最小自检：违规样本必须被拦，合法样本必须放行 --------------------------
 function runSelfTest() {
   const bad = {
     a: { leak: '这是 overlay 目录，别碰' },

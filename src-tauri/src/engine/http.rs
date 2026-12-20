@@ -6,8 +6,19 @@
 
 /// 给任意 `reqwest::ClientBuilder` 挂上统一的出口解析（含环境代理 / 系统代理 / PAC）。
 pub fn with_system_proxy(builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-    builder.no_proxy().proxy(reqwest::Proxy::custom(|url| {
+    builder.no_proxy().proxy(custom_proxy())
+}
+
+/// 同口径的阻塞版：gix 的 reqwest 后端用 `reqwest::blocking::ClientBuilder`。
+pub(crate) fn with_system_proxy_blocking(
+    builder: reqwest::blocking::ClientBuilder,
+) -> reqwest::blocking::ClientBuilder {
+    builder.no_proxy().proxy(custom_proxy())
+}
+
+fn custom_proxy() -> reqwest::Proxy {
+    reqwest::Proxy::custom(|url| {
         crate::platform::proxy::proxy_url_for(url.as_str())
             .and_then(|raw| reqwest::Url::parse(&raw).ok())
-    }))
+    })
 }

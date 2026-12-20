@@ -160,7 +160,6 @@ pub struct EraGamesCatalogDto {
     pub supported: bool,
     pub games: Vec<EraGameDto>,
     pub generated_at: String,
-    /// `bundled` / `cache` / `remote`
     pub source: String,
     pub stale: bool,
     pub counts: EraGamesCountsDto,
@@ -514,7 +513,6 @@ fn catalog_entry_from_game(game: &EraGameDto) -> Option<CatalogEntryDto> {
     })
 }
 
-/// 把网盘游戏条目并入在线安装清单（按 id 去重，不覆盖已有条目）。
 pub fn merge_into_catalog_page(layout: &LauncherLayout, page: &mut CatalogPageDto) {
     let Some(catalog) = local_catalog(layout) else {
         return;
@@ -530,7 +528,6 @@ pub fn merge_into_catalog_page(layout: &LauncherLayout, page: &mut CatalogPageDt
     }
 }
 
-/// 供安装阶段读取网盘条目的解压密码（目录内）；未知条目返回 `None`。
 pub fn unpack_password_for_catalog_id(layout: &LauncherLayout, entry_id: &str) -> Option<String> {
     let catalog = local_catalog(layout)?;
     catalog

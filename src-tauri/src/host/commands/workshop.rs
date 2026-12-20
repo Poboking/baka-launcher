@@ -15,7 +15,7 @@ use crate::engine::workshop::resolve::{self, ContentLockDto};
 use crate::engine::workshop::search;
 use crate::engine::workshop::source::{self, WorkshopSourceDto};
 use crate::engine::workshop::updates_check;
-use crate::engine::{content, install as net, tasks::TaskDto, LauncherHost};
+use crate::engine::{content, tasks::TaskDto, LauncherHost};
 
 use super::block;
 
@@ -68,11 +68,8 @@ pub async fn launcher_workshop_source_remove(
     .await
 }
 
-/// 同步一个源：`dir` 直接读盘；`https` 取索引 + 签名；`git` 浅克隆后读同一对文件。
-/// 三者都**先验签再解析**，缓存落点与签名要求完全一致。
-///
-/// 网络跳与 git 子进程都在 `block` 里（git 会阻塞几十秒，不能占 tokio 工作线程）；
-/// 只有 https 的下载本身留在 async 段。
+/// 同步一个源：取「索引 + 签名」这一对交给 `index::snapshot`（dir 读盘 / https 下载 / git 浅克隆），
+/// 再在 `block` 里**先验签、后解析**并落缓存。三种源走完全同一条验收链路。
 #[tauri::command]
 pub async fn launcher_workshop_sync(
     state: HostState<'_>,
@@ -80,28 +77,7 @@ pub async fn launcher_workshop_sync(
 ) -> LauncherResult<WorkshopIndexDto> {
     let host = state.inner().clone();
     let source = source::get(&host.layout, &source_id)?;
-    let (bytes, signature) = match source.kind.as_str() {
-        "dir" => index::read_dir_source(&source.location)?,
-        "https" => {
-            let client = net::client()?;
-            index::fetch_https(&client, &source.location).await?
-        }
-        "git" => {
-            let layout = host.layout.clone();
-            let source_clone = source.clone();
-            block("launcher_workshop_sync", move || {
-                crate::engine::workshop::git::sync(&layout, &source_clone)
-            })
-            .await?
-        }
-        other => {
-            return Err(crate::core::error::LauncherErrorDto::new(
-                crate::core::error::ErrorCode::SourceNotApproved,
-                "这个源类型暂不支持同步",
-            )
-            .detail(other.to_string()))
-        }
-    };
+    let (bytes, signature) = index::snapshot(&host.layout, &source).await?;
     let host_worker = host.clone();
     block("launcher_workshop_sync", move || {
         let parsed = index::accept(&host_worker.layout, &source, &bytes, &signature)?;
@@ -116,7 +92,6 @@ pub async fn launcher_workshop_sync(
     .await
 }
 
-/// 搜索：只读缓存（离线可用），不做网络、不碰磁盘上的包。
 #[tauri::command]
 pub async fn launcher_workshop_search(
     state: HostState<'_>,
@@ -173,7 +148,6 @@ pub async fn launcher_workshop_package(
     .await
 }
 
-/// 装：解析（依赖/冲突/版本）在返回任务前做完；任务里只搬字节。
 #[tauri::command]
 pub async fn launcher_workshop_install(
     state: HostState<'_>,
@@ -188,7 +162,6 @@ pub async fn launcher_workshop_install(
     .await
 }
 
-/// 卸载：走内容链路的 ownership（只删这个包写过的文件），再把它从锁里摘掉。
 #[tauri::command]
 pub async fn launcher_workshop_uninstall(
     state: HostState<'_>,
@@ -208,7 +181,6 @@ pub async fn launcher_workshop_uninstall(
     .await
 }
 
-/// 更新检查：锁里的版本 vs 索引最高版（不动磁盘，只给差异）。
 #[tauri::command]
 pub async fn launcher_workshop_updates(
     state: HostState<'_>,
@@ -226,7 +198,6 @@ pub async fn launcher_workshop_updates(
     .await
 }
 
-/// 读实例的内容锁：这是"装了什么"的唯一真相，来源与签名者也在这里。
 #[tauri::command]
 pub async fn launcher_workshop_lock(
     state: HostState<'_>,
@@ -257,7 +228,6 @@ pub async fn launcher_workshop_update_check(
     updates_check::check_all(&host.layout, force.unwrap_or(false), Some(emit)).await
 }
 
-/// 已持久化的工坊更新结论：启动零网络回显，不触发任何检查或联网。
 #[tauri::command]
 pub async fn launcher_workshop_update_state(
     state: HostState<'_>,
@@ -269,6 +239,5 @@ pub async fn launcher_workshop_update_state(
     .await
 }
 
-/// 给前端读的安装回执形状（命令结果就在 `TaskDto.result` 里，这里只为了类型对齐）。
 #[allow(dead_code)]
 pub(crate) type WorkshopInstallResult = WorkshopInstallReportDto;

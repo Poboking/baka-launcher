@@ -62,8 +62,6 @@ pub(crate) use model::*;
 pub(crate) use plan::*;
 pub(crate) use state::*;
 
-/* ------------------------------- 测试辅助 ------------------------------- */
-
 /// 测试用的最小实例（只写 `instance.json` + 注册表，不碰真游戏目录）。
 #[cfg(test)]
 pub(crate) fn install_test_instance(

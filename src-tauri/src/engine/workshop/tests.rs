@@ -97,7 +97,6 @@ fn setup() -> Fixture {
     std::fs::create_dir_all(&dir).expect("临时目录");
     let host = crate::engine::content_tests::test_host(&dir.join("app"));
 
-    // 源：索引 + 签名 + 包
     let source_dir = dir.join("source");
     std::fs::create_dir_all(&source_dir).expect("源目录");
     build_pack(
@@ -213,7 +212,6 @@ fn signed_package_installs_into_overlay_and_writes_lock() {
     let fixture = setup();
     let layout = fixture.host.layout.clone();
 
-    // 1. 源 + 同步（命令行同一条路径：read_dir_source → accept → mark_synced）
     source::add(
         &layout,
         SOURCE_ID,
@@ -230,7 +228,6 @@ fn signed_package_installs_into_overlay_and_writes_lock() {
     let parsed = index::accept(&layout, &source_dto, &bytes, &signature).expect("索引过闸");
     assert_eq!(parsed.packages.len(), 1);
 
-    // 2. 实例：overlay + 内容根 erb → ERB
     let game = fixture.dir.join("base");
     std::fs::create_dir_all(game.join("ERB")).expect("基座目录");
     content::install_test_instance(
@@ -244,7 +241,6 @@ fn signed_package_installs_into_overlay_and_writes_lock() {
     let overlay = layout.overlay_dir("inst-shop").expect("overlay");
     std::fs::create_dir_all(overlay.join("ERB")).expect("overlay ERB");
 
-    // 3. 装：返回任务，等它收口
     let task = install::enqueue_install(
         &fixture.host,
         "inst-shop",
@@ -255,7 +251,6 @@ fn signed_package_installs_into_overlay_and_writes_lock() {
     let done = wait_task(&fixture.host, &task.id);
     assert_eq!(done.state, "succeeded", "{:?}", done.error);
 
-    // 4. 盘上事实
     let landed = overlay.join("ERB").join("EXTRA").join("KOUJOU.ERB");
     assert_eq!(
         std::fs::read_to_string(&landed).expect("载荷落 overlay"),
@@ -275,7 +270,6 @@ fn signed_package_installs_into_overlay_and_writes_lock() {
     assert_eq!(lock.packages[0].source_id, SOURCE_ID);
     assert_eq!(lock.packages[0].signer, SOURCE_ID);
 
-    // 5. 更新检查：同版本不算更新
     let updates = install::updates(&layout, "inst-shop", &parsed.packages).expect("查更新");
     assert!(updates.is_empty());
 }
@@ -324,7 +318,6 @@ fn partial_failure_keeps_finished_packages_and_reports_them() {
     let done = wait_task(&fixture.host, &task.id);
     assert_eq!(done.state, "failed", "{:?}", done.result);
 
-    // 第一个包真的落盘了。
     assert!(
         overlay
             .join("ERB")
@@ -333,14 +326,12 @@ fn partial_failure_keeps_finished_packages_and_reports_them() {
             .exists(),
         "先装好的包不该被半途失败抹掉"
     );
-    // 锁只记装完的那个，第二个不许多出来。
     let lock = super::resolve::read_lock(&layout, "inst-part")
         .expect("读锁")
         .expect("半途失败也要落锁");
     assert_eq!(lock.packages.len(), 1);
     assert_eq!(lock.packages[0].id, PACK_ID);
 
-    // 任务要交代进度：装了几个、卡在哪个。
     let result = done.result.expect("半途失败必须带部分进度");
     assert_eq!(result["installed"][0]["id"], PACK_ID);
     assert_eq!(result["failed"]["id"], PACK_B);
@@ -441,7 +432,6 @@ fn deleted_source_recomputes_unknown_instead_of_keeping_stale_update() {
     let done = wait_task(&fixture.host, &task.id);
     assert_eq!(done.state, "succeeded", "{:?}", done.error);
 
-    // 上一次检查留下的「1.0.0 → 1.2.0 可更新」旧结论。
     let old_state = json!({
         "schemaVersion": 1,
         "checkedAt": 123_456u64,
@@ -459,7 +449,6 @@ fn deleted_source_recomputes_unknown_instead_of_keeping_stale_update() {
     )
     .expect("写旧结论");
 
-    // 玩家删除源（已装内容不受影响，锁里仍记着 sourceId）。
     source::remove(&layout, SOURCE_ID).expect("删源");
 
     let state =
@@ -475,7 +464,6 @@ fn deleted_source_recomputes_unknown_instead_of_keeping_stale_update() {
     );
     assert_eq!(state.updates[0].reason.as_deref(), Some("source_missing"));
 
-    // 落盘结论同步刷新：前端红点只认 update_available，清空后不应再亮。
     let on_disk = super::updates_check::state(&layout)
         .expect("读盘")
         .expect("有结论");

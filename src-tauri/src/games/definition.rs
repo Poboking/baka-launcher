@@ -17,8 +17,6 @@ use crate::engine::paths;
 /// 内容包类型白名单（P5-0 冻结前的宽松集合，与 `src/lib/era.ts` 的声明同源）。
 pub const KNOWN_PACK_KINDS: [&str; 6] = ["script", "mod", "patch", "data", "resource", "plugin"];
 
-/* ------------------------------- 形状 ------------------------------- */
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameDefinition {
@@ -57,7 +55,6 @@ pub struct InstallRule {
 pub struct ExecutableRule {
     pub prefix: String,
     pub suffix: String,
-    /// 候选 id 前缀（`eratw-lazyloading-x64` 的 `eratw`）。
     #[serde(default)]
     pub id_prefix: String,
     #[serde(default)]
@@ -123,8 +120,6 @@ pub struct CatalogRule {
     pub entry_id: String,
 }
 
-/* ------------------------------- 注册表 ------------------------------- */
-
 /// 内嵌定义表。新增游戏只加一行（`include_str!` 编译期校验文件存在）。
 const EMBEDDED: &[(&str, &str)] = &[
     ("eratw", include_str!("eratw.json")),
@@ -173,8 +168,6 @@ pub fn get(id: &str) -> Result<&'static GameDefinition, String> {
         .get(id)
         .ok_or_else(|| format!("未知的游戏定义：{id}"))
 }
-
-/* ------------------------------- 自检 ------------------------------- */
 
 fn valid_token(raw: &str) -> bool {
     let mut chars = raw.chars();

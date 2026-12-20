@@ -22,7 +22,7 @@ use super::verify::{self, PackageGate};
 use crate::core::error::{internal, io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::{self, LauncherLayout};
 use crate::engine::tasks::{self, TaskDto, TaskProgressDto};
-use crate::engine::{content, download, install, sched, store, trust, LauncherHost};
+use crate::engine::{content, sched, store, trust, LauncherHost};
 
 const DOWNLOADS_DIR: &str = "downloads";
 
@@ -43,7 +43,6 @@ pub(crate) struct InstalledPackReportDto {
     pub version: String,
     pub files: usize,
     pub bytes: u64,
-    /// 签这个包的源公钥 id（回执上"谁签的"）。
     pub signer: String,
 }
 
@@ -501,18 +500,16 @@ fn obtain_with_url(
             std::fs::copy(&from, &dest).map_err(|err| io_failure("复制本地工坊包", &from, &err))?;
         }
         ("https", true) | ("git", true) => {
-            let client = install::client()?;
-            tauri::async_runtime::block_on(download::download(
-                &client,
-                url,
-                &dest,
-                None,
-                cancel,
-                &|_, _| {},
-            ))?;
+            let spec = crate::engine::fetch::FetchSpec::File(crate::engine::fetch::FileFetch {
+                url: url.to_string(),
+                headers: Vec::new(),
+                expected_sha1: None,
+                segments: None,
+            });
+            crate::engine::fetch::fetch(&spec, &dest, cancel, &|_| {})?;
         }
         ("git", false) => {
-            let workdir = super::git::workdir(layout, &source.id)?;
+            let workdir = super::cache::worktree_dir(layout, &source.id)?;
             let relative = paths::normalize_relative(url)?;
             let from = paths::resolve_relative(&workdir, &relative)?;
             std::fs::copy(&from, &dest)
@@ -654,7 +651,6 @@ mod tests {
         assert!(stale.retryable, "重新同步一次就能继续装");
         assert!(stale.message.contains("过期"), "{}", stale.message);
 
-        // 本地目录源没有"同步"这回事：作者的盘就是真相，年龄不设上限。
         let dir = index_freshness("dir", Some(Duration::from_secs(365 * 24 * 60 * 60)));
         assert!(dir.is_none(), "本地源不该按年龄拦");
     }
@@ -699,7 +695,6 @@ mod tests {
             "{reason}"
         );
 
-        // 同 id 升级（锁里是旧版自己）不算冲突。
         let resolved_upgrade = vec![entry("w63-x", "1.1.0", 1)];
         let installed_same = vec![entry("w63-x", "1.0.0", 1)];
         assert!(

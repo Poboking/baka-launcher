@@ -212,8 +212,6 @@ pub struct MigrationReportDto {
     pub entries: u32,
 }
 
-/* ------------------------------- 根解析 ------------------------------- */
-
 pub fn resolve(config_root: &Path) -> LauncherResult<ResolvedRoot> {
     std::fs::create_dir_all(config_root)
         .map_err(|err| io_failure("创建配置目录", config_root, &err))?;
@@ -379,8 +377,6 @@ fn same_path(left: &Path, right: &Path) -> bool {
     paths::path_has_prefix(left, right) && paths::path_has_prefix(right, left)
 }
 
-/* ------------------------------- 盘点 ------------------------------- */
-
 pub fn state(layout: &LauncherLayout) -> StorageStateDto {
     // 指针只有几十字节，读它比缓存失效漏判便宜：玩家改过盘但数据根本身没变时，
     // 也要让「自动选择」提示立刻消失。
@@ -510,8 +506,6 @@ pub(crate) fn scan_bytes(root: &Path) -> (u64, u64) {
 fn is_on_system_drive(path: &Path) -> bool {
     crate::platform::fs::is_on_system_drive(path)
 }
-
-/* ------------------------------- 迁移 ------------------------------- */
 
 /// 迁移前闸：没有实例在跑、没有别的任务在排队/执行。
 ///
@@ -903,8 +897,6 @@ fn copy_tree(from: &Path, to: &Path, on_bytes: &mut dyn FnMut(u64)) -> LauncherR
     }
     Ok(())
 }
-
-/* ------------------------------- 清理 ------------------------------- */
 
 /// 清掉「没人认领」的实例目录、无主事务目录、过期暂存与多余回收站。
 ///

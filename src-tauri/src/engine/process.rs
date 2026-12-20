@@ -46,7 +46,6 @@ const KILL_SETTLE_TIMEOUT_MS: u64 = 3_000;
 /// 等监视线程落退出记录 / 清锁的上限（收尾，不属于优雅期）。
 const MONITOR_SETTLE_TIMEOUT_MS: u64 = 3_000;
 
-/// 进程读数（`ProcessStatus` 同形）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessStatusDto {
@@ -84,7 +83,6 @@ pub struct StopFlag {
     pub forced: AtomicBool,
 }
 
-/// 内存里的"正在运行"记录。
 pub struct RunningProc {
     pub pid: u32,
     pub session_id: String,
@@ -93,8 +91,6 @@ pub struct RunningProc {
     pub job: Arc<dyn ProcessContainment>,
     pub stop: Arc<StopFlag>,
 }
-
-/* ------------------------- 平台原语（Windows 真实现） ------------------------- */
 
 use crate::platform::process as sys;
 
@@ -115,8 +111,6 @@ fn platform_gate() -> LauncherResult<()> {
         Err(platform_unsupported("进程托管"))
     }
 }
-
-/* ------------------------------- 启动参数 ------------------------------- */
 
 /// 宿主白名单：`env_clear` 后**只**给这几位（都是子进程自己跑起来的最低需要）。
 /// 实例显式声明的 `env` 在此之上追加（用户 / adapter 的选择，写进 `instance.json`）。
@@ -247,8 +241,6 @@ pub fn resolve_executable_in(game_root: &Path, relative: &str) -> LauncherResult
     paths::assert_inside_existing(game_root, &target)?;
     Ok(target)
 }
-
-/* ------------------------------- 启动 ------------------------------- */
 
 struct Spawned {
     child: Child,
@@ -1134,8 +1126,6 @@ pub fn dotnet_missing_error(missing: crate::platform::dotnet::MissingRuntime) ->
     };
     LauncherErrorDto::new(ErrorCode::DotnetMissing, message).detail(detail)
 }
-
-/* ------------------------------- 停止 / 查询 ------------------------------- */
 
 /// 优雅期 = 命令层传下来的 `timeoutMs` 钳进 [0, 30 s]，缺省 5 s。
 ///

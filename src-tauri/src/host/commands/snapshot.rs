@@ -15,7 +15,6 @@ use crate::engine::process;
 pub struct SnapshotDto {
     /// 本快照的单调序号；前端只接受 `seq` 大于它的事件。
     pub seq: u64,
-    /// 实例摘要（§3 列表只回摘要）；完整实例走 launcher_instance_get。
     pub instances: Vec<InstanceSummaryDto>,
     pub processes: Vec<ProcessStatusDto>,
     pub tasks: Vec<TaskDto>,

@@ -56,7 +56,6 @@ export function useNow(active = true): number {
   return now;
 }
 
-/** `startedAt` → 已运行毫秒；坏值给 0，界面会显示 `0:00` 而不是 `NaN`。 */
 export function elapsedSince(startedAt: string | null | undefined, now: number): number {
   if (!startedAt) return 0;
   const started = Date.parse(startedAt);

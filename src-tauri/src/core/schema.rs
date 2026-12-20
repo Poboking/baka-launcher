@@ -7,11 +7,8 @@ use std::fmt;
 
 use serde_json::{json, Map, Value};
 
-/// 注册表、批准表、运行锁共用的结构版本。
 pub const SCHEMA_VERSION: u32 = 2;
-/// 实例清单的结构版本（与注册表独立演进）。
 pub const INSTANCE_SCHEMA_VERSION: u32 = 2;
-/// 基座清单的结构版本。
 pub const BASE_SCHEMA_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

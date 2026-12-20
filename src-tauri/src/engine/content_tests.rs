@@ -20,8 +20,6 @@ use crate::core::error::ErrorCode;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-/* ------------------------------- 夹具 ------------------------------- */
-
 pub(super) struct TestDir {
     path: PathBuf,
 }
@@ -202,8 +200,6 @@ fn apply_ok(
     content::apply(host, plan_id, resolutions).expect("应用必须成功")
 }
 
-/* ------------------------------- 预检 ------------------------------- */
-
 #[test]
 fn plan_only_touches_staging_and_reports_expiry() {
     let dir = TestDir::new("plan-staging");
@@ -219,7 +215,6 @@ fn plan_only_touches_staging_and_reports_expiry() {
         content::parse_iso_ms(&plan.expires_at).expect("过期时刻") > super::unix_ms(),
         "计划必须带未来的 expiresAt"
     );
-    // 计划只落暂存，**游戏根一个字节都不写**
     assert!(
         !game.join("data").join("a.txt").exists(),
         "预检不得写游戏根"
@@ -329,7 +324,6 @@ fn plan_reports_base_file_conflict_and_apply_needs_decision() {
         "{}",
         err.message
     );
-    // 拒绝之后什么都没写
     assert_eq!(
         std::fs::read(game.join("data").join("a.txt")).expect("基础文件还在"),
         b"base"
@@ -379,8 +373,6 @@ fn overlay_instance_accepts_content_and_never_writes_base() {
     );
 }
 
-/* ------------------------------- 应用 ------------------------------- */
-
 #[test]
 fn apply_writes_files_ownership_and_state() {
     let dir = TestDir::new("apply-ok");
@@ -422,7 +414,6 @@ fn apply_writes_files_ownership_and_state() {
     assert_eq!(ownership.files[0].sha256, trust::sha256_bytes(b"hello"));
     assert!(!ownership.files[0].written_at.is_empty(), "要记写入时刻");
 
-    // 暂存被消费掉
     assert!(!host
         .layout
         .staging_plan_dir("inst-apply", &plan.plan_id)
@@ -582,7 +573,6 @@ fn apply_rejects_expired_plan() {
     let archive = make_pack(&dir, "demo.exp", &[("data", "a.txt", b"hello")]);
     let plan = content::plan(&host, "inst-exp", &archive.to_string_lossy(), None).expect("预检");
 
-    // 把计划的过期时刻改到过去（模拟"用户确认拖了很久"）
     let path = host
         .layout
         .staging_plan_dir("inst-exp", &plan.plan_id)
@@ -689,7 +679,6 @@ fn failed_apply_rolls_back_earlier_files() {
         .expect("包目录")
         .join("ownership.json")
         .exists());
-    // 回滚台账也要收干净：包目录与当次快照都不该留下空壳
     assert!(
         !host
             .layout
@@ -737,7 +726,6 @@ fn original_snapshot_is_never_overwritten_by_upgrade() {
         .join("a.txt");
     assert_eq!(std::fs::read(&original).expect("原始快照"), b"v0-base");
 
-    // 升级：同一个包 id，新内容
     let v2 = make_pack_named(
         &dir,
         "demo.up-2.zip",
@@ -758,7 +746,6 @@ fn original_snapshot_is_never_overwritten_by_upgrade() {
         std::fs::read(game.join("data").join("a.txt")).expect("升级后内容"),
         b"v2"
     );
-    // 当次快照（每次操作一份，按时间戳排序）：最后一次里应是升级前的内容（不是原始内容）
     let mut ops: Vec<PathBuf> = std::fs::read_dir(
         host.layout
             .pack_backups_dir("inst-up", "demo.up")
@@ -837,7 +824,6 @@ fn same_path_in_two_packs_is_other_pack_conflict() {
         Some("pack.a")
     );
 
-    // skip：A 的文件不许被碰
     apply_ok(
         &host,
         &plan_b.plan_id,
@@ -907,7 +893,6 @@ fn replace_transfers_ownership_from_other_pack() {
     .expect("B 的 ownership");
     assert_eq!(ownership_b.files.len(), 1);
 
-    // 现在卸载 A 不许删掉 B 的文件
     content::uninstall(&host, "inst-replace", "pack.a", None).expect("卸载 A");
     assert!(
         host.layout
@@ -920,8 +905,6 @@ fn replace_transfers_ownership_from_other_pack() {
     );
 }
 
-/* ------------------------------- 卸载 / 启停 ------------------------------- */
-
 #[test]
 fn uninstall_restores_base_file_and_keeps_other_packs() {
     let dir = TestDir::new("uninstall");
@@ -930,7 +913,6 @@ fn uninstall_restores_base_file_and_keeps_other_packs() {
     std::fs::create_dir_all(game.join("data")).expect("目录");
     std::fs::write(game.join("data").join("base.txt"), b"original-base").expect("基础文件");
     std::fs::write(game.join("data").join("keep.txt"), b"other-pack").expect("别的包的文件");
-    // 让 keep.txt 归 pack.b
     let b = make_pack_named(
         &dir,
         "b.zip",
@@ -1116,8 +1098,6 @@ fn diagnose_reports_missing_file_and_hash_mismatch() {
     );
 }
 
-/* ------------------------------- shared 实例 ------------------------------- */
-
 #[test]
 fn shared_instance_without_approval_is_rejected() {
     let dir = TestDir::new("shared-unapproved");
@@ -1226,7 +1206,6 @@ fn plan_rejects_manifest_file_missing_from_archive() {
         "sha256": trust::sha256_bytes(b"x"),
         "size": 1
     })];
-    // 包里只有 pack.json，载荷缺条目
     let archive = make_pack_with(&dir, "demo.missing", manifest_entries, &[]);
     let err = content::plan(&host, "inst-missing", &archive.to_string_lossy(), None)
         .expect_err("清单与包不一致必须拒");
@@ -1264,8 +1243,6 @@ fn plan_rejects_tampered_payload() {
         err.message
     );
 }
-
-/* ------------------------------- 依赖 / 冲突契约 ------------------------------- */
 
 /// 造一只带 requires/conflicts 的包（版本与载荷固定，便于断言版本约束）。
 fn make_dep_pack(
@@ -1343,7 +1320,6 @@ fn content_missing_dependency_with_wildcard_blocks_apply() {
     let dir = TestDir::new("dep-missing-wildcard");
     let host = test_host(dir.path());
     copy_instance(&host, &dir, "inst-depmiss");
-    // 不安装 depmiss-b；A 以任意版本依赖它。
     let app = make_dep_pack(&dir, "depmiss-a", "1.0.0", &[("depmiss-b", "*")], &[]);
     let plan = content::plan(&host, "inst-depmiss", &app.to_string_lossy(), None).expect("预检");
     assert!(

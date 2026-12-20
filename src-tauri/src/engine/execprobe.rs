@@ -9,7 +9,6 @@
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
-/// 在解开的安装目录里找出该作为启动目标的可执行体（相对游戏根，`/` 分隔）。
 pub trait ExecutableProbe: Send + Sync {
     fn probe(&self, root: &Path) -> Option<String>;
 }
@@ -23,7 +22,6 @@ pub fn register(probe: Arc<dyn ExecutableProbe>) {
     }
 }
 
-/// 问当前登记的实现。`engine` 侧唯一入口。
 pub fn probe(root: &Path) -> Option<String> {
     PROBE.get().and_then(|probe| probe.probe(root))
 }

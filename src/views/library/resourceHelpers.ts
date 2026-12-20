@@ -70,7 +70,6 @@ export function linkSupport(link: KoujouLink): LinkSupport {
   return 'unsupported';
 }
 
-/** 网盘游戏链接对应的来源助手 id；直链/蓝奏/外部链接恒为 null，绝不查助手。 */
 export function helperIdForLink(link: KoujouLink): 'yunx' | 'mega' | null {
   if (linkSupport(link) !== 'helper') return null;
   const key = `${link.kind ?? ''} ${link.provider ?? ''}`.toLowerCase();

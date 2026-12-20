@@ -492,8 +492,6 @@ pub fn statuses(layout: &LauncherLayout) -> Vec<HelperStatusDto> {
     HELPERS.iter().map(|id| status_of(layout, id)).collect()
 }
 
-/* ------------------------------ 内置下载 ------------------------------ */
-
 /// 官方助手包的内置下载地址；只认固定表，表外 id（含内置的 mega）一律 `None`。
 pub fn official_url(id: &str) -> Option<String> {
     OFFICIAL_HELPERS
@@ -1079,7 +1077,6 @@ mod tests {
             MEGA_BUILTIN_BYTES.len() as u64
         );
         assert!(status_of(&layout, MEGA_HELPER).available);
-        // 不联网的 yunx 仍按缺失处理。
         assert!(!status_of(&layout, YUNX_HELPER).available);
         assert!(official_url(YUNX_HELPER).is_some());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1118,7 +1115,6 @@ mod tests {
             "{}",
             err.code
         );
-        // mega 已随主包内置：状态可用，且安装记录必须仍是内置那份；未签名包不能顶掉它。
         assert!(status_of(&layout, MEGA_HELPER).available);
         assert_eq!(
             read_install(&layout, MEGA_HELPER).map(|doc| doc.signer),
@@ -1313,7 +1309,6 @@ mod tests {
         std::fs::remove_file(root.join(SIGNATURE_NAME)).unwrap();
         assert!(status_of(&layout, YUNX_HELPER).available);
 
-        // MEGA 原生助手不依赖这套 JRE 检查，始终随主包内置可用。
         assert!(status_of(&layout, MEGA_HELPER).available);
         let _ = std::fs::remove_dir_all(&dir);
     }

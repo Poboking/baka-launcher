@@ -13,7 +13,6 @@ type Applied = { color: string; done: Promise<void> };
 
 let applied: Applied | null = null;
 
-/** 当前主题底色；读不到合法值就返回 null（宿主保留配置里的颜色）。 */
 export function currentBackground(): string | null {
   const value = getComputedStyle(document.documentElement)
     .getPropertyValue('--color-background')
@@ -21,7 +20,6 @@ export function currentBackground(): string | null {
   return /^#[0-9a-f]{6}$/i.test(value) ? value : null;
 }
 
-/** 主题切换后同步窗口底色；同一颜色只发一次，在途请求复用同一个 promise。 */
 export function syncWindowBackground(): Promise<void> {
   if (!('__TAURI_INTERNALS__' in window)) {
     return Promise.resolve();

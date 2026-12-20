@@ -11,7 +11,6 @@
 
 use std::path::Path;
 
-/// `emuera.config` 里 `FONT NAME:` 的键。
 const FONT_KEY: &str = "FONT NAME:";
 
 /// 常见字体族的别名：同一套字，中文系统报中文名，英文系统报英文名。
@@ -64,7 +63,6 @@ pub fn ensure(overlay_root: &Path) -> Option<String> {
     Some(replacement)
 }
 
-/// 从 config 文本里取 `FONT NAME:` 的值。
 fn font_name(text: &str) -> Option<String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for line in text.lines() {
@@ -93,7 +91,6 @@ pub(super) fn pick_font(configured: &str, installed: &[String]) -> Option<String
         .map(|name| name.to_string())
 }
 
-/// 这个名字在不在字体表里 —— 连同族的别名一起认。
 pub(super) fn available(name: &str, installed: &[String]) -> bool {
     let want = normalize(name);
     installed.iter().any(|family| {

@@ -3,8 +3,6 @@
 use super::*;
 use crate::engine::content;
 
-/* ------------------------------- 内容包 ------------------------------- */
-
 /// `launcher_pick_archive`：原生文件对话框，**只选不读不写**（§7.2）。
 ///
 /// 返回的路径随后作为 `archivePath` 传给 `content_plan` / `save_import`——那是"输入件"，
@@ -49,9 +47,6 @@ pub async fn launcher_content_list(
     .await
 }
 
-/* ------------------------------- 内容 ------------------------------- */
-
-/// `launcher_content_plan({ instanceId, archivePath, opts })`：解到暂存 + 出计划，**不写游戏根**。
 #[tauri::command]
 pub async fn launcher_content_plan(
     state: HostState<'_>,
@@ -80,7 +75,6 @@ pub async fn launcher_content_apply(
     .await
 }
 
-/// `launcher_content_uninstall`：`files` = TS 侧算出的「本包独占」快照；ownership 仍是权威。
 #[tauri::command]
 pub async fn launcher_content_uninstall(
     state: HostState<'_>,

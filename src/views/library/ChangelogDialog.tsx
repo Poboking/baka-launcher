@@ -1,20 +1,3 @@
-/**
- * 更新汇报：把开发分支上的改动摊成一页人能读的东西。
- *
- * 两个入口共用这一张纸：
- * - 安装页（还没装）：看「我要是装了开发版，会拿到什么」；
- * - 实例页（装过了）：看「我落后几条」，`behind` 由宿主拿已装 commit 算。
- *
- * 迭代口径（尼尔森十条里真正管用的那几条）：
- * - **先说结论，再列明细**：落后几条在前，改动列表在后；列表按类型分组，不按时间。
- * - **默认只给「新的」**：装过开发版时默认只看落后段，全部提交要自己点开 ——
- *   40 条里 38 条是旧的，把它们一起铺出来等于把 2 条真信息埋掉。
- * - **维护性提交不占位**：docs/chore 只报一个计数，玩家真正关心的是「改了哪些行为」。
- * - **状态永远可见**：拉取时给骨架，重拉时保留上一页并只说「正在更新」——
- *   把已有内容清成一句"正在读取"，等于让玩家以为刚才看的东西没了。
- * - **每条都能点开**：玩家不信摘要时，一步就能到上游提交页自己看。
- * - **失败可重试**：错误行旁边就是重试键，不用关掉面板再点进来。
- */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { changelog as changelogApi } from '../../api/client';
@@ -41,10 +24,6 @@ function relativeDay(day: string, today: string): string {
   return day.slice(5);
 }
 
-/**
- * 一行改动：类型已经在分组标题上说过一遍，这里只留 scope、正文和日期。
- * 整行是一个按钮 —— 玩家不信摘要时，一步就能到上游提交页。
- */
 function Row({ item, today }: { item: ChangelogItem; today: string }) {
   return (
     <li className="changelog-row">
@@ -63,7 +42,6 @@ function Row({ item, today }: { item: ChangelogItem; today: string }) {
   );
 }
 
-/** 加载骨架：三行等宽条，形状与真列表一致，免得内容到位时整页跳一下。 */
 function Skeleton() {
   return (
     <div className="changelog-groups" aria-hidden="true">
@@ -177,7 +155,6 @@ export default function ChangelogDialog({
         </div>
       )}
 
-      {/* 首屏没有旧内容时才占位：有旧内容就让旧内容站着，重拉只在工具条上说一句。 */}
       {loading && !report && <Skeleton />}
 
       {failure && (
@@ -191,8 +168,6 @@ export default function ChangelogDialog({
 
       {report && (
         <>
-          {/* 先说结论：装过开发版就给「落后几条」；装的是发布版就说明两条线不可比；
-              没装过就说「下面是最近的改动」。 */}
           <p className="changelog-verdict">
             {report.installedSha === null ? (
               <span className="muted">{copy.changelog.never}</span>
@@ -212,7 +187,6 @@ export default function ChangelogDialog({
             )}
           </p>
 
-          {/* 区间开关：只在真有"新增段"时出现。没有选择的地方不给开关。 */}
           {canNarrow && (
             <div className="changelog-toolbar">
               <div className="segmented">

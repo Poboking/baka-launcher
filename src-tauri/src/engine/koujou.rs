@@ -123,7 +123,6 @@ pub struct KoujouCatalogDto {
     pub supported: bool,
     pub resources: Vec<KoujouResourceDto>,
     pub generated_at: String,
-    /// `bundled` / `cache` / `remote`
     pub source: String,
     pub stale: bool,
 }

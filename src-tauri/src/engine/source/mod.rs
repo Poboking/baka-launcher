@@ -94,8 +94,6 @@ pub fn cancel_helper_download(
     helpers::cancel_download(layout, emit, id)
 }
 
-/* --------------------------- 助手门控（按来源能力） --------------------------- */
-
 /// 这个来源是否依赖外部助手；直链与蓝奏云原生解析不需要任何助手。
 ///
 /// 未知网盘 provider 返回 `NetdiskUnsupported`，调用方不得据此弹「安装助手」。
@@ -433,29 +431,24 @@ mod helper_gate_tests {
         );
         let mega = source(SourceKind::Mega, "mega", "https://mega.nz/file/abc");
 
-        // 本机缺 yunx 时，直链/蓝奏云都必须不弹助手门。
         assert_eq!(required_helper_for(&http).unwrap(), None);
         assert_eq!(required_helper_for(&lanzou).unwrap(), None);
         let direct = helper_requirements_for_sources(&layout, &[http.clone()]).unwrap();
         assert!(!direct.requires_helper && !direct.needs_install && direct.requirements.is_empty());
 
-        // 百度网盘需要 yunx，缺助手时必须报 needs_install。
         let baidu_req = helper_requirements_for_sources(&layout, &[baidu.clone()]).unwrap();
         assert!(baidu_req.requires_helper && baidu_req.needs_install);
         assert_eq!(baidu_req.requirements[0].id, helpers::YUNX_HELPER);
         assert_eq!(baidu_req.requirements[0].state, "missing");
 
-        // 只要选中的候选里有一条免助手的（蓝奏云/直链替代），整组按直链走，不弹窗。
         let mixed = helper_requirements_for_sources(&layout, &[baidu, lanzou]).unwrap();
         assert!(!mixed.requires_helper && !mixed.needs_install);
 
-        // MEGA 助手是内置的，应判 ready，不弹窗。
         let mega_req = helper_requirements_for_sources(&layout, &[mega]).unwrap();
         assert!(mega_req.requires_helper);
         assert!(!mega_req.needs_install, "内置助手应已就绪：{mega_req:?}");
         assert_eq!(mega_req.requirements[0].state, "ready");
 
-        // 未知网盘不能伪装成「需要助手」，必须给出不支持错误。
         let unknown = source(SourceKind::Netdisk, "139yun", "https://yun.139.com/x");
         assert_eq!(
             required_helper_for(&unknown).unwrap_err().code,
@@ -486,12 +479,10 @@ mod helper_gate_tests {
         let req = helper_requirements_for_entry(&layout, &entry).unwrap();
         assert!(!req.requires_helper && !req.needs_install && req.requirements.is_empty());
 
-        // 免助手候选真失败、任务回退到网盘候选时：运行期门控必须能问到 yunx，并据此续跑。
         let fallback = helper_requirements_for_entry_with_mode(&layout, &entry, true).unwrap();
         assert!(fallback.requires_helper && fallback.needs_install);
         assert_eq!(fallback.requirements[0].id, helpers::YUNX_HELPER);
 
-        // 纯直链条目即使走回退模式也不能冒出任何助手需求。
         let pure_direct: crate::engine::catalog::CatalogEntryDto =
             serde_json::from_value(serde_json::json!({
                 "id": "manual",

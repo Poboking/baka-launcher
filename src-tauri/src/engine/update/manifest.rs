@@ -203,7 +203,6 @@ mod tests {
         assert_eq!(key, "windows-x86_64-nsis");
         assert_eq!(platform.url, "https://example.com/setup.exe");
 
-        // 精确规范键存在时永远优先：线上 v0.1.1 两键同 URL，发布脚本校验的就是这个键。
         let with_base: UpdateManifest = serde_json::from_value(serde_json::json!({
             "version": "0.2.0",
             "platforms": {
@@ -233,7 +232,6 @@ mod tests {
         let second = cohort_bucket("machine-id", "0.2.0");
         assert_eq!(first, second);
         assert!(first < 100);
-        // 不同版本桶位应可不同（不锁具体值，只锁确定性与范围）。
         let _ = cohort_bucket("machine-id", "0.3.0");
     }
 
@@ -241,27 +239,20 @@ mod tests {
     #[test]
     fn decide_applies_rollout_blocked_min_and_skip() {
         let mut m = manifest("0.2.0");
-        // 全量灰度 + 无门槛：新版本可提示。
         assert_eq!(decide(&m, "0.1.5", "c", None), OfferDecision::Available);
-        // 旧版本不提示。
         assert_eq!(decide(&m, "0.2.0", "c", None), OfferDecision::Current);
-        // 跳过版本不提示。
         assert_eq!(
             decide(&m, "0.1.5", "c", Some("0.2.0")),
             OfferDecision::Current
         );
-        // 撤回名单命中：blocked。
         m.blocked_versions = vec!["0.2.0".to_string()];
         assert_eq!(decide(&m, "0.1.5", "c", None), OfferDecision::Blocked);
         m.blocked_versions.clear();
-        // 低于最低版本：blocked（不能直接跳）。
         m.min_version = Some("0.2.0".to_string());
         assert_eq!(decide(&m, "0.1.5", "c", None), OfferDecision::Blocked);
         m.min_version = None;
-        // 灰度 0%：任何 cohort 都不进。
         m.rollout_percent = Some(0);
         assert_eq!(decide(&m, "0.1.5", "c", None), OfferDecision::Blocked);
-        // 灰度 100%：全量。
         m.rollout_percent = Some(100);
         assert_eq!(decide(&m, "0.1.5", "c", None), OfferDecision::Available);
     }

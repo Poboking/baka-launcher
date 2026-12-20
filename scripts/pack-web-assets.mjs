@@ -164,7 +164,6 @@ function walkFiles(dir, root, acc) {
       const rel = relative(root, abs).split(sep).join('/');
       acc.push({ rel, abs });
     }
-    // 符号链接/其它类型不跟随，避免把 dist 外文件带进包。
   }
 }
 
@@ -193,7 +192,7 @@ function check(opts) {
 
   for (const file of files) {
     const { rel, abs } = file;
-    if (rel === MANIFEST_FILE || rel === SIGNATURE_FILE) continue; // dist 残留同名文件不进包
+    if (rel === MANIFEST_FILE || rel === SIGNATURE_FILE) continue;
     const pathError = validateRelativePath(rel);
     if (pathError) { problems.push(`${pathError}（${rel}）`); continue; }
     const ext = forbiddenExtension(rel);

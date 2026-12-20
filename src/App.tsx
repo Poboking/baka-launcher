@@ -5,10 +5,6 @@
  * 双击最大化、三个按钮、F11 全屏都得自己接。窗口形态只信宿主回的
  * `{maximized, fullscreen}`，CSS 按这两个布尔值收边——样式仍然只有一份。
  *
- * 布局照搬成熟启动器的骨架：左边只放图标（导航是肌肉记忆，不是阅读材料），
- * 页面标题提到顶栏——那是眼睛最先落到的地方，也让内容区不再被标题吃掉一行。
- * 路由不引库：四个视图靠一个联合类型切换；实例详情与任务中心代码分割，
- * 首屏只加载库（主包预算 ≤250 KB raw）。
  */
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { MouseEvent as ReactMouseEvent } from 'react';
@@ -75,7 +71,6 @@ const InstanceView = lazy(() => import('./views/InstanceView'));
 const TasksView = lazy(() => import('./views/TasksView'));
 const WorkshopView = lazy(() => import('./views/WorkshopView'));
 const SettingsView = lazy(() => import('./views/SettingsView'));
-// 更新面板只在玩家点开时才加载：不点的人一个字节都不付。
 const UpdateDialog = lazy(() => import('./components/UpdateDialog'));
 
 export type Route =
@@ -103,8 +98,6 @@ export function ErrorNotice({
   // （跳工坊并预选实例，去补装依赖或处理冲突包）。其余错误码不挂动作——不知道该让
   // 玩家干什么时，挂一个"重试"只是安慰。
   const dotnet = error.code === 'LAUNCHER_DOTNET_MISSING';
-  // 宿主 message 里的「缺少 .NET Framework 3.5 / Framework 运行时」分别走对应安装页；
-  // 其余缺 .NET 走 .NET 下载页。主行仍只按错误码取本地文案（缺 3.5 / Framework 时更精确）。
   const dotnetMessage = error.message ?? '';
   const framework35 = dotnet && dotnetMessage.includes('3.5');
   const framework4 = dotnet && !framework35 && dotnetMessage.includes('Framework');
@@ -166,13 +159,6 @@ export function ErrorNotice({
   );
 }
 
-/**
- * 外观按钮的图形：两张斜叠的卡片——一张纸、一张这套配色的强调色。
- *
- * 以前画的是雪片/月亮/半月，和三套主题对不上（两套深色都是月亮，分不清）。
- * 第一版做了三张票（墨/纸/强调），22px 下三张各自只露一条边，糊成一坨；
- * 两张刚好：一眼是"纸 + 颜色"，墨由边框和硬投影承担。跟随系统时两张各自属于那套主题。
- */
 function ThemeFan({ themes, accent = true }: { themes: ThemeId[]; accent?: boolean }) {
   return (
     <span className="theme-fan" aria-hidden="true">
@@ -197,10 +183,8 @@ function ThemeGlyph({ pref, theme }: { pref: 'system' | ThemeId; theme: ThemeId 
 }
 
 export default function App() {
-  // 订阅界面语言：切换时壳层重渲染，当前视图通过 key 重挂载，连同 memo 组件一起读到新字典。
   const locale = useLocale();
   const [route, setRoute] = useState<Route>(() => {
-    // 开发期直开某个视图：改版时每一屏都要亲眼看一遍，别靠手点。
     if (!import.meta.env.DEV) return { kind: 'library' };
     const target = new URLSearchParams(location.search).get('route');
     if (target === 'tasks' || target === 'workshop' || target === 'settings') {
@@ -218,13 +202,10 @@ export default function App() {
   // 以前这里订阅的是整份 `items` 与 `tasks`，于是每次进度事件（10 Hz）都换新引用，
   // 图标栏、标题栏和**当前整页**跟着重渲染一遍——装包时切页发顿，根因在这里。
   const instanceName = useInstanceName(route.kind === 'instance' ? route.id : null);
-  // 后台的助手下载也是进行中的任务：任务角标与提示必须一并算上，否则关掉下载框后没处找。
   const working = useActiveTaskCount() + useActiveHelperDownloadCount();
-  // 更新红点与宿主状态：红点按「未看过的版本号」持久化，下载/待装状态由宿主持有。
   const updateStore = useUpdateStore();
   const updateDot = selectUpdateDot(updateStore);
   const updateVersion = selectUpdateVersion(updateStore);
-  // 工坊 rail 红点：订阅全局更新结论，已读状态在 store 内持久化（进工坊不自动灭）。
   const workshopState = useWorkshopUpdates();
   const workshopCount = workshopUpdateCount(workshopState);
   const workshopDot = useWorkshopUpdateDot();
@@ -265,7 +246,6 @@ export default function App() {
     [routeKey],
   );
 
-  // 根错误面动作 → 工坊页：open 带实例预选跳转；recheck 让已挂载的工坊页重跑当前源同步。
   const [workshopIntent, setWorkshopIntent] = useState<WorkshopIntent | null>(null);
   const [workshopRecheck, setWorkshopRecheck] = useState(0);
   const openWorkshop = useCallback(
@@ -377,7 +357,6 @@ export default function App() {
     };
   }, []);
 
-  // 启动先恢复宿主持有的更新状态（待装 / 下载进度 / 跳过版本），纯本地 IPC。
   useEffect(() => {
     if (!updateSupported()) return;
     void refreshUpdateState();
@@ -433,7 +412,6 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  // 宿主拦下了关窗：有游戏在跑。问一句再关——关启动器会连带结束它们。
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     let alive = true;
@@ -449,9 +427,7 @@ export default function App() {
           }
         });
       } catch {
-        // 事件插件没注册/宿主没这条通道：关窗就退回宿主的默认行为，不该抛到控制台。
       }
-      // 组件已经卸载才拿到解绑函数：当场解掉，别留一条挂在全局的监听。
       if (!alive) unlisten?.();
     })();
     return () => {
@@ -501,8 +477,6 @@ export default function App() {
             ? copy.nav.settings
             : copy.nav.library;
 
-  // 顶栏只报"正在干活"的任务数：结束了的不值得占一行全局位置。
-
   /**
    * 拖动窗口自己接，**不用 `data-tauri-drag-region`**。
    *
@@ -516,7 +490,6 @@ export default function App() {
       if (event.button !== 0) return;
       const target = event.target as HTMLElement;
       if (target.closest('button, a, input, select, textarea, [data-no-drag]')) return;
-      // 双击标题栏 = 最大化/还原，和系统窗口同一条肌肉记忆。
       if (event.detail >= 2) {
         frameAct('toggle_maximize');
         return;
@@ -582,7 +555,6 @@ export default function App() {
           className={[
             'rail-item',
             route.kind === 'tasks' ? 'is-active' : '',
-            // 红点只报"有活在跑"：不然玩家点了在线安装、关掉那张纸，就再也找不到自己刚下的东西。
             working > 0 && route.kind !== 'tasks' ? 'has-dot' : '',
           ]
             .filter(Boolean)
@@ -610,7 +582,6 @@ export default function App() {
               aria-label={copy.update.check}
               onClick={() => {
                 setUpdateOpen(true);
-                // 点开即视为看过当前候选版本；面板内查到更高版本时会再标记。
                 markUpdateSeen();
               }}
             >
@@ -647,8 +618,6 @@ export default function App() {
       </nav>
 
       <div className="body">
-        {/* 无边框窗口的标题栏：按在空白处拖动、双击最大化，见 `onDragHandle`。
-            不用宿主的 `data-tauri-drag-region`——那套注入脚本会把按钮的点击一起吃掉。 */}
         <header className="topbar" onMouseDown={onDragHandle}>
           {route.kind === 'instance' && (
             <button
@@ -791,8 +760,6 @@ export default function App() {
       <Notices onOpenWorkshop={() => navigate({ kind: 'workshop' })} />
       {askNode}
       {themeAnchor && <ThemeMenu anchor={themeAnchor} onClose={closeThemeMenu} />}
-      {/* 两个系统组件的替身：浏览器自带的 title 气泡与 Windows 右键菜单。
-          都挂在根上、都只有一个节点，靠 fixed 定位，不属于任何视图。 */}
       <TooltipLayer />
       <HelperDownloadDialog />
       <HelperRequiredDialog />

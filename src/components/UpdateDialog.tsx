@@ -69,7 +69,6 @@ export default function UpdateDialog({ onClose }: Props) {
     };
   }, []);
 
-  // 面板展示过的版本即视为已读：红点消失，出现更高版本才再亮。
   useEffect(() => {
     if (candidate) markUpdateSeen(candidate);
   }, [candidate]);
@@ -275,7 +274,6 @@ export default function UpdateDialog({ onClose }: Props) {
         </>
       );
     }
-    // checking / current：仅关闭；宿主支持回滚时给一个次级入口。
     return (
       <>
         {runtime?.canRollback && (

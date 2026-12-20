@@ -147,7 +147,6 @@ export default function LogsPanel({
     setLive(snapshot);
   }, [snapshot, selected, stream]);
 
-  // 实时日志：只认当前实例 / 当前会话 / 当前流，超出 192 KB 丢头部。
   useEffect(() => {
     let dropped = false;
     let unlisten: (() => void) | null = null;
@@ -192,7 +191,6 @@ export default function LogsPanel({
     }
   }, [activePage, stream, live.length]);
 
-  // 跟着新内容走到底——只在玩家本来就在底部时。
   useEffect(() => {
     const node = bodyRef.current;
     if (node && stick) node.scrollTop = node.scrollHeight;

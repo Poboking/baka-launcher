@@ -31,7 +31,6 @@ const ARM_TTL_MS = 1200;
 
 let armTimer = 0;
 
-/** 按下（不是松开）时调用。 */
 export function primeMinimize(): void {
   if (!frameSupported() || !motionOn('genie')) return;
   window.clearTimeout(armTimer);

@@ -74,7 +74,6 @@ impl SearchIndex {
         None
     }
 
-    /// 在已加载的索引上搜索；`query` 为空 = 全列（按加载顺序）。
     pub(crate) fn search(
         &self,
         packages: &[IndexPackageDto],
@@ -144,7 +143,6 @@ pub(crate) fn search(
     index.search(packages, query, game_id, kind, limit)
 }
 
-/// 装之前才需要的那一条（详情页用；同 id 取最高版本）。
 pub(crate) fn find<'a>(
     packages: &'a [IndexPackageDto],
     id: &str,

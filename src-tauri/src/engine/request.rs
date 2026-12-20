@@ -36,7 +36,6 @@ pub struct CreateInstanceRequest {
     pub notes: Option<String>,
 }
 
-/// `LaunchExecutable`（`sha256` 从 JS 传进来也不收：本结构体没有这个字段）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExecutableInputDto {

@@ -48,8 +48,6 @@ fn write_save(root: &std::path::Path, name: &str, bytes: &[u8]) {
     std::fs::write(&path, bytes).expect("写存档");
 }
 
-/* ------------------------------- 列表 / 备份 ------------------------------- */
-
 #[test]
 fn save_list_reports_entries_and_approval() {
     let dir = TestDir::new("save-list");
@@ -102,7 +100,6 @@ fn save_list_paged_clamps_and_reports_total() {
     assert_eq!(clamped.entries.len(), 5);
     assert!(!clamped.has_more);
 
-    // 不分页入口（内部/测试）仍返回全部。
     let all = saves::list(&host, "inst-page").expect("全量");
     assert_eq!(all.entries.len(), 5);
     assert_eq!(all.total, 5);
@@ -315,7 +312,6 @@ fn backup_retention_keeps_newest_and_spares_safety_backups() {
     for _ in 0..3 {
         saves::backup(&host, "inst-keep", SaveBackupRequestDto::default()).expect("手动备份");
     }
-    // 一份安全回退点（不占配额）
     saves::restore(
         &host,
         "inst-keep",
@@ -339,8 +335,6 @@ fn backup_retention_keeps_newest_and_spares_safety_backups() {
         "安全回退点永不自动删"
     );
 }
-
-/* ------------------------------- 导入 / 导出 ------------------------------- */
 
 fn make_save_import(dir: &TestDir, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
     let entries: Vec<(String, Vec<u8>)> = files
@@ -377,7 +371,6 @@ fn import_is_two_phase() {
         b"imported"
     );
 
-    // 计划一次性消费
     let err = saves::apply_import(&host, &plan.plan_id, None).expect_err("同一计划不能重放");
     assert_eq!(err.code, ErrorCode::Internal.as_str(), "{}", err.message);
 }
@@ -542,8 +535,6 @@ fn export_selection_must_be_relative_and_known() {
     assert_eq!(err.code, ErrorCode::PathEscape.as_str(), "{}", err.message);
 }
 
-/* ------------------------------- shared 实例 ------------------------------- */
-
 #[test]
 fn shared_save_root_requires_approval_before_write() {
     let dir = TestDir::new("save-shared");
@@ -566,7 +557,6 @@ fn shared_save_root_requires_approval_before_write() {
     .expect("存档根");
     std::fs::write(game_root.join("saves").join("slot1.bin"), b"v1").expect("存档");
 
-    // 备份只读 → 可以（落点在实例备份目录）
     let task = saves::backup(&host, "inst-shared-save", SaveBackupRequestDto::default())
         .expect("备份可做");
     let id = task
@@ -577,7 +567,6 @@ fn shared_save_root_requires_approval_before_write() {
         .expect("id")
         .to_string();
 
-    // 写回没有授权 → 拒（不静默跳过）
     let err = saves::restore(&host, "inst-shared-save", &id, Default::default())
         .expect_err("未授权写回必须拒");
     assert_eq!(
@@ -587,7 +576,6 @@ fn shared_save_root_requires_approval_before_write() {
         err.message
     );
 
-    // 授权后可以写回
     store::approve_write_root(
         &host.layout,
         "inst-shared-save",
@@ -605,7 +593,6 @@ fn shared_save_root_requires_approval_before_write() {
 
 #[test]
 fn save_tools_are_reachable_from_command_names() {
-    // 命令清单与 lib.rs 的注册表由 `tests.rs` 钉住；这里只确认本模块的八条名字都在清单里。
     for name in [
         "launcher_save_list",
         "launcher_save_backups",

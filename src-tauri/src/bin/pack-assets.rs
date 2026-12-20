@@ -317,7 +317,6 @@ fn execute(args: Args) -> Result<(), String> {
         return Ok(());
     }
 
-    // 写包模式：密钥与签名者必填。
     let key_hex = args
         .key
         .or_else(|| std::env::var("BAKA_ASSETS_SIGNING_KEY").ok())
@@ -338,7 +337,6 @@ fn execute(args: Args) -> Result<(), String> {
     let signing_key = SigningKey::from_bytes(&seed);
     let public_hex = hex::encode(signing_key.verifying_key().to_bytes());
 
-    // 逐文件 BLAKE3（与安装侧 blake3_of 同一实现），清单按 path 字节序排序。
     let mut packed: Vec<(ScannedFile, AssetFileEntry)> = Vec::new();
     for file in &report.files {
         let mut reader = fs::File::open(&file.abs)
@@ -346,7 +344,6 @@ fn execute(args: Args) -> Result<(), String> {
         let digest =
             blake3_of(&mut reader).map_err(|e| format!("计算 {} 的 BLAKE3 失败：{e}", file.rel))?;
         packed.push((
-            // 重新借用：file 是 &ScannedFile，clone 出 owned 副本供写 zip 阶段使用。
             ScannedFile {
                 rel: file.rel.clone(),
                 abs: file.abs.clone(),
@@ -369,7 +366,6 @@ fn execute(args: Args) -> Result<(), String> {
         tree_hash: tree_hash.clone(),
         files: entries,
     };
-    // 签名前先过客户端同款清单闸，保证产出的清单不会被安装侧拒。
     validate_manifest(&manifest).map_err(|e| {
         format!(
             "清单自检失败：{} {}",

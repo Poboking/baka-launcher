@@ -156,7 +156,6 @@ fn run_copy(
         return;
     }
 
-    // 复制完成 → 实例转 ready（清单 + 注册表 + 事件）
     let mark = host.with_manifest(|layout| {
         let mut instance = store::load_instance(layout, &instance_id)?;
         instance.state = "ready".to_string();

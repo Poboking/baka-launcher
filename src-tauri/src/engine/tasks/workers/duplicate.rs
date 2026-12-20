@@ -65,7 +65,6 @@ fn run_duplicate(
     });
     store_task(&host, dto.clone());
 
-    // 阶段推进：进度条不知道总文件数，所以只报「在做什么」，不报假百分比。
     let progress_host = host.clone();
     let progress_task = Arc::new(Mutex::new(dto.clone()));
     let phase = |key: &str, message: &str| {

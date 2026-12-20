@@ -34,7 +34,6 @@ export function mockLinkId(n: number, linkIndex: number): string {
   return `l${hash.toString(16).padStart(8, '0')}${tail}`;
 }
 
-/** 48 条确定性夹具：覆盖多链接、提取码、补丁分类和分页。 */
 export function createKoujouFixtures(): KoujouResource[] {
   return Array.from({ length: 48 }, (_, index) => {
     const n = index + 1;
@@ -74,8 +73,6 @@ export function createKoujouFixtures(): KoujouResource[] {
     };
   });
 }
-
-/* ------------------------------ 反馈夹具（P9-4） ------------------------------ */
 
 /** 对应 eratw-kojo-links 生成的 dist/feedback-schema.v1.json（camelCase 版本）。 */
 export const feedbackSchemaFixture: KoujouFeedbackSchema = {
@@ -193,21 +190,18 @@ export const feedbackSnapshotFixture: FeedbackSnapshotFixture = {
         },
       ],
     },
-    // 样本 6 人、失效占比 17%：只显示计数，不触发疑似失效提示。
     [`link:kojo:10000001:${mockLinkId(1, 0)}`]: {
       tags: [
         { id: 'valid', n: 5 },
         { id: 'dead', n: 1 },
       ],
     },
-    // 样本 7 人、失效占比约 71%：达到阈值，详情显示疑似失效提示，但不阻断打开。
     [`link:kojo:10000002:${mockLinkId(2, 0)}`]: {
       tags: [
         { id: 'valid', n: 2 },
         { id: 'dead', n: 5 },
       ],
     },
-    // 样本 3 人、失效占比 33%：未达 70%，不提示。
     [`link:kojo:10000001:${mockLinkId(1, 1)}`]: {
       tags: [
         { id: 'valid', n: 2 },

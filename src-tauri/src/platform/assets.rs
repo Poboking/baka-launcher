@@ -6,7 +6,6 @@
 //!
 //! 启动窗口要导航到热更入口时用本函数取 URL，宿主层不写平台分支。
 
-/// 热更资源协议的入口页 URL（`index.html`）。
 pub fn hot_assets_entry(scheme: &str) -> String {
     #[cfg(target_os = "windows")]
     {

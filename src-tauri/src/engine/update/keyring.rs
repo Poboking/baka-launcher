@@ -201,15 +201,12 @@ mod tests {
         let keyring = UpdateKeyring::from_keys(vec![("test".to_string(), verifying_key)]);
         assert!(keyring.verify(message, &signature_hex).is_ok());
 
-        // 内容被改：必须拒绝。
         assert!(keyring.verify(b"tampered-bytes", &signature_hex).is_err());
 
-        // 另一把钥签的：必须拒绝（不能"有一把钥在列表里就放行"）。
         let other_key = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]).verifying_key();
         let other_ring = UpdateKeyring::from_keys(vec![("other".to_string(), other_key)]);
         assert!(other_ring.verify(message, &signature_hex).is_err());
 
-        // 空 keyring：必须拒绝。
         assert!(UpdateKeyring::default()
             .verify(message, &signature_hex)
             .is_err());
@@ -267,7 +264,6 @@ mod tests {
         let keyring = UpdateKeyring::builtin();
         assert!(!keyring.keys.is_empty(), "内置公钥必须能解析");
 
-        // 真实包 + 真实签名必须通过。
         let signer = keyring
             .verify(&data, signature)
             .expect("真实发布包验签必须通过");
@@ -277,7 +273,6 @@ mod tests {
             signature.len()
         );
 
-        // 篡改末尾 1 字节必须失败（fail-closed，不能放行）。
         let mut tampered = data.clone();
         let last = tampered.len() - 1;
         tampered[last] ^= 0xFF;

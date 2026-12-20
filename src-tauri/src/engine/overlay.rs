@@ -597,7 +597,6 @@ mod tests {
         );
         assert_eq!(std::fs::read(&save).unwrap(), b"original", "内容不能丢");
 
-        // 游戏存档 = 原地覆盖写。拆开后基座那份不能变。
         std::fs::write(&save, b"player save").unwrap();
         assert_eq!(
             std::fs::read(base.join("sav").join("save00.sav")).unwrap(),
@@ -626,7 +625,6 @@ mod tests {
         let overlay = layout.overlay_dir("id-empty").unwrap();
         assert!(overlay.join("sav").is_dir(), "缺存档根目录");
 
-        // 第二次取回（已有空目录）不能报错。
         adopt_save_roots(&layout, "id-empty", src.path(), &roots).unwrap();
     }
 

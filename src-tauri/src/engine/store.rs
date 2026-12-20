@@ -29,8 +29,6 @@ pub use crate::core::base::BaseInstall;
 pub use crate::core::model::{ContentLock, RuntimeRef};
 pub use crate::core::schema::{BASE_SCHEMA_VERSION, INSTANCE_SCHEMA_VERSION, SCHEMA_VERSION};
 
-/* ------------------------------- 原子写 ------------------------------- */
-
 /// 原子写：同目录临时文件写完 → `sync_all` → rename 覆盖目标。
 ///
 /// 临时名、同卷落点交给 `tempfile`；Windows 上杀软/索引器偶发握着目标句柄，
@@ -104,8 +102,6 @@ pub fn write_json<T: Serialize>(path: &Path, value: &T) -> LauncherResult<()> {
         .map_err(|e| internal("序列化失败").detail(e.to_string()))?;
     atomic_write(path, &bytes)
 }
-
-/* ------------------------------- 注册表 ------------------------------- */
 
 /// 注册表里的索引条目：**派生缓存**，权威是每个实例目录里的 `instance.json`。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -201,8 +197,6 @@ impl Registry {
         }
     }
 }
-
-/* ------------------------------- 实例清单 ------------------------------- */
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -332,7 +326,6 @@ impl StoredInstance {
         layout.game_root(&self.id, &self.isolation, self.source_root.as_deref())
     }
 
-    /// 旧调用点只关心“是否声明了运行时 / 它的 id”，不复制 `runtimeId` 字段。
     pub fn runtime_id(&self) -> Option<&str> {
         self.runtime.as_ref().map(|runtime| runtime.id.as_str())
     }
@@ -521,8 +514,6 @@ pub fn load_all_instances(layout: &LauncherLayout) -> LauncherResult<Vec<StoredI
     Ok(out)
 }
 
-/* ------------------------------- 批准表 ------------------------------- */
-
 /// 来源根批准 + shared 写授权（粒度 = 实例 × rootId）。**只由原生对话框写入**。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -649,8 +640,6 @@ pub fn approved_write_root(
         .find(|entry| entry.instance_id == instance_id && entry.root_id == root_id)
         .map(|entry| PathBuf::from(&entry.path)))
 }
-
-/* ------------------------------- 运行锁 ------------------------------- */
 
 /// 实例目录内的 `running.lock`：内存表之外的第二道保险（跨宿主进程）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

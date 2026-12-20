@@ -40,8 +40,6 @@ pub struct KoujouInstallIntentDto {
     pub manual: bool,
 }
 
-/* --------------------------- 目录 / 链接映射 --------------------------- */
-
 pub fn catalog_for_install(layout: &LauncherLayout) -> LauncherResult<KoujouCatalogData> {
     if let Some(cached) = koujou::cached_catalog(layout) {
         return Ok(cached);
@@ -240,8 +238,6 @@ pub fn sources_for_selection(
 pub fn pack_id_for(resource_id: &str) -> String {
     format!("koujou-{}", resource_id.replace(':', "-"))
 }
-
-/* --------------------------- 合成标准内容包 --------------------------- */
 
 #[derive(Debug, Clone)]
 struct RootSpec {
@@ -880,7 +876,6 @@ fn collect_stale_cleanup(
             continue;
         };
         if !digest.sha256.eq_ignore_ascii_case(owned.sha256.trim()) {
-            // 玩家手改过就不碰。
             continue;
         }
         let backups = ctx.layout.pack_backups_dir(&instance.id, pack_id)?;
@@ -932,8 +927,6 @@ fn is_script_relative(path: &str) -> bool {
         || lower.ends_with(".emu")
         || lower.ends_with(".er")
 }
-
-/* --------------------------- 嵌套压缩包展开 --------------------------- */
 
 fn contains_koujou_script(dir: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -1032,8 +1025,6 @@ fn expand_nested_archives(
     }
     Ok(found)
 }
-
-/* --------------------------- 补丁展开 / 手动安装 --------------------------- */
 
 fn collect_patch_archives(dir: &Path, out: &mut Vec<PathBuf>, cap: usize) {
     if out.len() >= cap {
@@ -1315,8 +1306,6 @@ fn sync_patch_roots(host: &Arc<LauncherHost>, instance: &mut StoredInstance) -> 
     }
     Ok(())
 }
-
-/* ------------------------------ 任务执行 ------------------------------ */
 
 fn clear_part_files(staging: &Path) {
     let Ok(entries) = std::fs::read_dir(staging) else {

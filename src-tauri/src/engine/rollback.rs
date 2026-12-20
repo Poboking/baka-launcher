@@ -955,11 +955,9 @@ mod tests {
         overlay::materialize(&layout, &instance.id, &base_files).unwrap();
 
         let overlay = layout.overlay_dir(&instance.id).unwrap();
-        // 替换式篡改：先删 overlay 硬链入口再写独立文件，基座 inode 不变。
         let target = overlay.join("ERB").join("main.ERB");
         std::fs::remove_file(&target).unwrap();
         std::fs::write(&target, b"tampered-longer-bytes").unwrap();
-        // 清单外的玩家存档必须在定向修复后保留。
         std::fs::create_dir_all(overlay.join("sav")).unwrap();
         std::fs::write(overlay.join("sav").join("save.dat"), b"player-save").unwrap();
         let base_before = std::fs::read(base_files.join("ERB").join("main.ERB")).unwrap();
@@ -1029,7 +1027,6 @@ mod tests {
         overlay::materialize(&layout, &instance.id, &base_files).unwrap();
         let overlay = layout.overlay_dir(&instance.id).unwrap();
 
-        // 删掉基座里的 game.exe（overlay 硬链入口仍在，inode 存活）。
         std::fs::remove_file(base_files.join("game.exe")).unwrap();
 
         assert!(repair_overlay_drift(&test_host(app.path()), "inst-1").is_err());

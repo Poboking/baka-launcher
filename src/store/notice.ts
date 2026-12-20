@@ -23,7 +23,6 @@ interface NoticeState {
 
 const store = createNoticeStore();
 let seq = 0;
-/** 同一条文案连播时只留一条：重复点同一个按钮不该叠出一摞一样的条。 */
 const MIN_TIMEOUT_MS = 4500;
 const MAX_TIMEOUT_MS = 9000;
 /** 计时器按 id 存：鼠标停在纸条上时要把这一条的时间冻住，不能被别的条顶掉。 */
@@ -72,7 +71,6 @@ export function dismissNotice(id: number) {
   store.set({ items: store.get().items.filter((item) => item.id !== id) });
 }
 
-/** 玩家在读这条（悬停/键盘聚焦）：把自走计时停掉，读完再走。 */
 export function holdNotice(id: number) {
   const timer = timers.get(id);
   if (timer === undefined) return;
@@ -106,7 +104,6 @@ export function notify(tone: NoticeTone, text: string) {
     }
   }
   const id = ++seq;
-  // 最多摞三条：再多就盖住页面了，玩家也读不过来。
   const next = [...kept, { id, tone, text: trimmed }];
   const items = next.slice(-3);
   // 被挤出去的那条，连同它的计时器一起收走：留着的定时器到点会回调一个已不在列表里的 id，

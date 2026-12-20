@@ -742,7 +742,6 @@ mod tests {
     #[test]
     fn probe_descends_single_wrapper_directory() {
         let outer = temp_dir("wrapped");
-        // 两层包装：解压工具按压缩包名建一层，归档自身再带一层。
         let game = outer
             .join("eraTW4.981-261216")
             .join("eratw-sub-modding-712d4e1d");
@@ -750,7 +749,6 @@ mod tests {
         std::fs::write(game.join("Emuera_skiaV18.0.2_x64.exe"), b"MZ wrapper test").unwrap();
         let def = definition::get("eratw").expect("内置定义");
 
-        // 解压噪音（__MACOSX 目录、散落的说明文件）不能把唯一子目录判成"多目录"。
         std::fs::create_dir_all(outer.join("__MACOSX")).unwrap();
         std::fs::write(outer.join("README.txt"), b"readme").unwrap();
 
@@ -761,13 +759,11 @@ mod tests {
             "eraTW4.981-261216/eratw-sub-modding-712d4e1d/Emuera_skiaV18.0.2_x64.exe"
         );
 
-        // 多目录的父目录（下载夹/桌面）不猜：宁可报找不到，也不替玩家挑一个游戏。
         std::fs::create_dir_all(outer.join("另一个游戏")).unwrap();
         let ambiguous = probe_candidates_of(outer.to_str().unwrap(), def).expect("探测必须成功");
         assert!(ambiguous.is_empty(), "{ambiguous:?}");
         let _ = std::fs::remove_dir_all(&outer);
 
-        // 根层已有候选时不下探：子目录里就算还有一个 exe 也不改选。
         let direct = temp_dir("direct");
         std::fs::create_dir_all(direct.join("sub")).unwrap();
         std::fs::write(direct.join("Emuera_skiaV18.0_x64.exe"), b"MZ root").unwrap();
@@ -814,13 +810,11 @@ mod tests {
         std::fs::write(game.join("Emuera").join("Emuera_x64.exe"), b"MZ wrapped").unwrap();
         let def = definition::get("eratw").expect("内置定义");
 
-        // 点中游戏根本身：root 保持游戏根，exe 路径带上子目录。
         let picked = probe_candidates_of(game.to_str().unwrap(), def).expect("探测必须成功");
         assert_eq!(picked.len(), 1, "{picked:?}");
         assert_eq!(picked[0].relative_path, "Emuera/Emuera_x64.exe");
         assert_eq!(picked[0].root_relative_path, "");
 
-        // 点中外层包装：root 指向包装里的游戏根，exe 仍带游戏根内的子目录。
         let wrapped = probe_candidates_of(outer.to_str().unwrap(), def).expect("探测必须成功");
         assert_eq!(wrapped.len(), 1, "{wrapped:?}");
         assert_eq!(

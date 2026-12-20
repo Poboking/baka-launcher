@@ -5,11 +5,6 @@ interface State {
   error: Error | null;
 }
 
-/**
- * 渲染期兜底：任何未捕获异常都变成一句话 + 可折叠技术详情，而不是黑屏。
- *
- * 这一层只兜「视图崩了」；命令失败仍走 `store` 的错误面。
- */
 export default class ErrorBoundary extends Component<{ children: ReactNode }, State> {
   state: State = { error: null };
 

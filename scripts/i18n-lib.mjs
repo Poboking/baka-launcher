@@ -32,7 +32,6 @@ export function placeholders(text) {
   return [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
 }
 
-/** 校验三种语言键集合、占位符完全一致，且没有空文案；返回错误列表。 */
 export function validateLocales(dicts) {
   const errors = [];
   const base = LOCALES[0];

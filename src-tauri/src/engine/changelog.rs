@@ -69,14 +69,10 @@ pub struct ChangelogItemDto {
     pub sha: String,
     pub short: String,
     pub kind: String,
-    /// 提交信息里的 scope（`口上` / `job` …）。玩家看得出「改的是哪块」。
     pub scope: Option<String>,
-    /// 去掉类型前缀后的那句话。
     pub text: String,
-    /// 提交日期 `YYYY-MM-DD`。
     pub day: String,
     pub url: String,
-    /// 维护性提交（docs/chore/build/test）：不进列表，只计数。
     pub meta: bool,
 }
 
@@ -90,20 +86,15 @@ pub struct ChangelogDto {
     pub provider: String,
     pub repo: String,
     pub branch: String,
-    /// 仓库网页（玩家自己去看一眼的入口）。
     pub source_url: String,
     pub head_sha: Option<String>,
     pub head_day: Option<String>,
-    /// 这个实例装的是哪颗 commit；`None` = 没装过 / 来源记录里没有 commit。
     pub installed_sha: Option<String>,
     /// 这颗 commit 来自哪条渠道（`stable` / `dev`）。发布版与开发分支不是同一条线，
     /// 按提交序比「落后几条」在跨分支时没有意义 —— 界面据此换一句话说。
     pub installed_channel: Option<String>,
-    /// 已装 commit 之后的新提交条数；未装、或装的是发布版时为 0。
     pub behind: u32,
-    /// 已装 commit 不在最近这批里（太久没更新），`behind` 只能报下限。
     pub truncated: bool,
-    /// 被折叠的维护性提交条数。
     pub muted: u32,
     pub items: Vec<ChangelogItemDto>,
     pub fetched_at: String,
@@ -374,7 +365,6 @@ mod tests {
         assert_eq!(kind, "meta");
         assert_eq!(text, "更新版本号并补充说明");
 
-        // 中文标题里带冒号不能把前半句当类型。
         let (kind, scope, text) = split_title("bugfix：败者食尘的兼容性修复；对话补丁的确认强调");
         assert_eq!(kind, "other");
         assert!(scope.is_none());

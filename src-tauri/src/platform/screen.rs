@@ -418,14 +418,12 @@ mod imp {
         /// 左右各带 7 px 黑边、右/下还缺一截的错位图（真机上玩家看到的就是黑杠）。
         #[test]
         fn crop_visible_takes_the_dwm_inset_out_of_the_full_window() {
-            // 4×4 的"完整窗口"，每个像素低 16 位就是行号*10+列号，方便定位。
             let mut full = Vec::new();
             for row in 0..4_u32 {
                 for col in 0..4_u32 {
                     full.push(0xFF00_0000 | (row * 10 + col));
                 }
             }
-            // 模拟 1 px 的不可见边框：裁出中间 2×2。
             let cut = crop_visible(&full, 4, 4, 1, 1, (2, 2)).expect("应当裁得出 2×2");
             assert_eq!(cut.len(), 4);
             assert_eq!(cut[0] & 0xFF, 11, "左上角应是 (1,1)");

@@ -90,7 +90,6 @@ pub struct InstanceSummaryDto {
     pub name: String,
     pub adapter_id: String,
     pub game_id: String,
-    /// 来源条目 id：界面用它把实例对回在线安装清单里的同一条目。
     pub catalog_entry_id: Option<String>,
     pub supports_koujou: bool,
     pub state: String,

@@ -481,7 +481,6 @@ mod tests {
         let _ = std::fs::remove_file(archive);
     }
 
-    /// 正常包必须过闸，并且回执里带签名者与载荷字节数（UI 展示"谁签的、多重"）。
     #[test]
     fn good_package_passes_and_reports_signer() {
         let gate = PackageGate::default();

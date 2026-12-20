@@ -53,11 +53,9 @@ const rustFiles = await walk(rustDir);
 const rustText = await Promise.all(rustFiles.map((f) => readFile(f, 'utf8')));
 const allRust = rustText.join('\n');
 
-// 1. 权威 LAUNCHER_* 契约码（只认 core/error.rs 的 as_str 臂，避开注释里的反例）。
 const errorRs = await readFile(join(rustDir, 'core', 'error.rs'), 'utf8');
 const launcherCodes = uniq(collect(/"(LAUNCHER_[A-Z0-9_]+)"/g, errorRs));
 
-// 2. 手工 DTO 码：`code: "update.blocked_running"` 与 `.code("...")`。
 const manualCodes = uniq([
   ...collect(/\bcode\s*:\s*"([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)"/g, allRust),
   ...collect(/\.code\(\s*"([^"]+)"\s*\)/g, allRust),

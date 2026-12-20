@@ -9,7 +9,6 @@ use crate::engine::koujou_feedback::{
     KoujouFeedbackReportDto,
 };
 
-/// eraTW 实例支持口上反馈（含本地导入）；其余实例写命令报错，读命令返回 `supported:false`。
 async fn ensure_eratw(host: &Arc<LauncherHost>, instance_id: &str) -> LauncherResult<()> {
     let layout = host.layout.clone();
     let id = instance_id.to_string();

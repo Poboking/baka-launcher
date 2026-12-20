@@ -14,7 +14,6 @@ import { formatBytes } from '../lib/format';
 import { refreshTasks, reportFrom, useAnyRunning, useStorageMigrating, useTasks } from '../store/launcher';
 import { useAsk } from './Ask';
 
-/** 明细先摊这么多条：清理一次通常只有几项，摊满一屏反而看不清总数。 */
 const CLEAN_LIST_MAX = 12;
 
 export default function StorageBar() {
@@ -23,7 +22,6 @@ export default function StorageBar() {
   const [scanning, setScanning] = useState(false);
   const [busy, setBusy] = useState<'clean' | 'migrate' | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  /** 上一次清理的逐条回执：玩家要能核对"到底删了哪个目录"，而不是只有一个总字节数。 */
   const [cleaned, setCleaned] = useState<StorageClean | null>(null);
   /** 中断回滚横幅可被玩家手动收起；重新迁移或重启后复位。 */
   const [recoveryDismissed, setRecoveryDismissed] = useState(false);
@@ -41,7 +39,6 @@ export default function StorageBar() {
     migrateTask?.progress && migrateTask.progress.total > 0
       ? Math.min(99, Math.floor((migrateTask.progress.done / migrateTask.progress.total) * 100))
       : null;
-  // 上次迁移中途被杀、本次启动已自动搬回原根：给一句结果 + 重新迁移的动作。
   const recovery =
     meta?.recovery?.kind === 'rolledBack' && !recoveryDismissed ? meta.recovery : null;
 

@@ -48,10 +48,6 @@ const FOCUSABLE = [
 /**
  * 全站唯一的浮层壳：遮罩、Esc、点背板、焦点圈、焦点归还。
  *
- * 以前每张对话框各写一遍 `role="dialog" aria-modal`，于是只有确认框能按 Esc，
- * 版本列表、候选程序、内容包计划、存档导入这四张只能靠鼠标找那颗按钮——同一个
- * 界面里"浮层怎么退出"不该有四种答案。
- *
  * 三条纪律：
  * ① **Esc 只归最上面那一层**：宿主-backdrop 可以嵌套（计划框上再弹确认框），
  *    用栈判定，一次按键只关一层。
@@ -73,11 +69,9 @@ export default function Modal({
   variant?: Variant;
   wide?: boolean;
   className?: string;
-  /** 无障碍名：没有可见标题的浮层也得能被读出来。 */
   label?: string;
   /** 给了才可关（Esc / 点背板）；不给就是必须走完的流程。 */
   onClose?: () => void;
-  /** 卡片弹窗的果冻入场；只驱动 transform/opacity，减动效或设置关闭时自动跳过。 */
   jelly?: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);

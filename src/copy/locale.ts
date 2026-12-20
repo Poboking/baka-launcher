@@ -82,7 +82,6 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
-/** 当前语言字典；`initLocale()` 之前不应读取具体文案。 */
 export function getBundle(): LocaleBundle {
   if (!currentBundle) {
     throw new Error('locale is not initialized');
@@ -111,7 +110,6 @@ async function applyLocale(locale: Locale): Promise<void> {
   for (const listener of [...listeners]) listener();
 }
 
-/** 启动时调用：读取已保存语言并加载对应字典。加载失败时退回默认语言。 */
 export async function initLocale(): Promise<Locale> {
   const preferred = readPreferredLocale();
   try {
@@ -122,7 +120,6 @@ export async function initLocale(): Promise<Locale> {
   return currentLocale;
 }
 
-/** 切换并持久化界面语言；加载失败时保持原语言。 */
 export async function setLocale(locale: Locale): Promise<void> {
   if (!isLocale(locale)) return;
   if (currentBundle && locale === currentLocale) return;
@@ -134,7 +131,6 @@ export async function setLocale(locale: Locale): Promise<void> {
   }
 }
 
-/** 订阅当前语言；语言切换时订阅组件重新渲染。 */
 export function useLocale(): Locale {
   return useSyncExternalStore(
     subscribe,

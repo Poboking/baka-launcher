@@ -17,7 +17,6 @@ use super::block;
 
 type HostState<'a> = State<'a, Arc<LauncherHost>>;
 
-/// 当前生效引擎/字体版本、可更新判定、上次检查时间与信任锚状态。纯本地只读，不联网。
 #[tauri::command]
 pub async fn launcher_runtime_pack_state(
     state: HostState<'_>,

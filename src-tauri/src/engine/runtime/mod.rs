@@ -36,7 +36,6 @@ pub fn register(driver: Arc<dyn RuntimeDriver>) {
         .insert(id, driver);
 }
 
-/// 已登记的驱动 id（诊断与测试用）。
 pub fn registered_ids() -> Vec<String> {
     registry()
         .lock()

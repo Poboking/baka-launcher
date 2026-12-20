@@ -41,7 +41,6 @@ export function revealAllowed(): boolean {
   return true;
 }
 
-/** 元素中心。键盘触发没有鼠标点，返回 null，由调用方退到视口中心。 */
 export function centerOf(element: Element | null | undefined): RevealOrigin | null {
   try {
     if (!element) return null;
@@ -53,7 +52,6 @@ export function centerOf(element: Element | null | undefined): RevealOrigin | nu
   }
 }
 
-/** 圆环要盖满视口：取原点到最远那个角的距离（窗口尺寸变化不必另判）。 */
 function radiusToCorner(x: number, y: number): number {
   const w = window.innerWidth;
   const h = window.innerHeight;

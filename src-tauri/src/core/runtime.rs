@@ -39,13 +39,9 @@ impl RuntimePlan {
 /// 不承诺它是哪个平台的产物：`.so` / `.dylib` / framework 入口都由驱动解析。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InProcessSpec {
-    /// 运行根：引擎唯一允许读写的目录（等价于进程形态的 `cwd`）。
     pub data_root: PathBuf,
-    /// 已解析成绝对路径的运行时库。
     pub library: PathBuf,
-    /// 入口符号（C ABI）。缺省符号见 [`INPROCESS_ENTRY_SYMBOL`]。
     pub symbol: String,
-    /// 位置参数：占位符已在驱动侧展开，宿主不拼 shell、不做变量展开。
     pub args: Vec<String>,
 }
 
@@ -59,9 +55,7 @@ pub struct LaunchSpec {
     pub args: Vec<String>,
     pub cwd: PathBuf,
     pub env: BTreeMap<String, String>,
-    /// `auto` / `hidden`（窗口模式由实例声明，驱动不改写）。
     pub window_mode: String,
-    /// 进程树策略：Job Object 是否在句柄关闭时杀整棵树。
     pub kill_tree_on_close: bool,
 }
 
@@ -72,19 +66,12 @@ pub struct LaunchSpec {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RuntimeCapabilities {
-    /// 原生 Mod（不物化进 overlay，由运行时自己装载）。
     pub native_mods: bool,
-    /// 存档旁挂（不写游戏根的 `sav/`）。
     pub sidecar_saves: bool,
-    /// headless 屏幕表（`RT2SCREENS/1`）。
     pub display_list: bool,
-    /// 预编译缓存（`compiled/<runtimeId>/...`）。
     pub compiled_cache: bool,
-    /// 能接收宿主转发的输入（进程内形态必须有，否则只能黑屏跑）。
     pub input_forwarding: bool,
-    /// 每回合/退出时能声明写过的路径：决定存档快照是"整目录"还是"写集合"。
     pub save_write_set: bool,
-    /// 自带原生窗口；为假时宿主必须提供画面承载面。
     pub native_window: bool,
 }
 
@@ -92,13 +79,11 @@ pub struct RuntimeCapabilities {
 #[derive(Debug, Clone)]
 pub struct PrepareContext {
     pub instance_id: String,
-    /// 实例的运行根（overlay 物化后就是 `overlay/`）。
     pub game_root: PathBuf,
     pub executable_relative_path: String,
     pub executable_args: Vec<String>,
     pub executable_env: BTreeMap<String, String>,
     pub window_mode: String,
-    /// 已声明的存档根绝对路径（驱动只读，用来做可写预检）。
     pub save_roots: Vec<PathBuf>,
     pub content_roots: Vec<PathBuf>,
     pub runtime: Option<RuntimeRef>,
@@ -118,7 +103,6 @@ pub struct ProbeIssue {
 pub struct PrepareError {
     pub message: String,
     pub detail: Option<String>,
-    /// 玩家看到的稳定错误面；`None` = 由调用方填默认值。
     pub code: Option<ErrorCode>,
 }
 

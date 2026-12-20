@@ -195,7 +195,6 @@ mod tests {
             std::env::temp_dir().join(format!("baka-w69-longpath-{}-{nanos}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
 
-        // 用 std 建出总长度 > 260 的目录链（std 内部加 verbatim 前缀）。
         let mut dir = base.clone();
         let seg = "seg0123456789abcdef";
         while dir.to_string_lossy().len() + 1 + seg.len() + 8 < 280 {

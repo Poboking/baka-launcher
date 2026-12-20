@@ -1,16 +1,3 @@
-/**
- * 设置。两件事：外观、关于。
- *
- * 外观不放在"关于"里，也不藏进某个下拉——玩家要换口味，第一反应是找"设置"。
- * 每张卡片的底色/墨线/强调色**就是那套主题本身**（嵌套 `data-theme`），选之前
- * 就看得见，不需要先切过去试错。
- *
- * 关于卡是一张版权页：谁做的（贴纸头像、名字、作者）、代码在哪（仓库路径、入口）、
- * 这是第几版（版本号、检查更新）。作者与项目是两个不同的去处，就必须是两个不同的控件，
- * 且靠图形分开——两颗都写着 GitHub 的键等于让玩家猜。
- *
- * 群号点一下直接开会话（qq.com 的群邀请页），不复制——玩家点它是要进群，不是要背号码。
- */
 import { useEffect, useRef, useState } from 'react';
 import { runtimePack as runtimePackApi } from '../api/client';
 import type { RuntimePackState } from '../api/types';
@@ -50,7 +37,6 @@ function normalizePackError(raw: unknown): {
   return { message: String(raw) };
 }
 
-/** 开关顺序 = 玩家感觉得到的顺序：先是最费的那一下，再是常驻的那些。 */
 const MOTION_ROWS: { key: MotionKey; label: keyof typeof copy.settings }[] = [
   { key: 'genie', label: 'motionGenie' },
   { key: 'jelly', label: 'motionJelly' },
@@ -58,10 +44,6 @@ const MOTION_ROWS: { key: MotionKey; label: keyof typeof copy.settings }[] = [
   { key: 'chase', label: 'motionChase' },
 ];
 
-/**
- * 一行 = 一颗开关。单独成组件只为一件事：旋钮的弹簧要按行持有，
- * 塞进 map 里就只能按索引存 ref，删一行全错位。
- */
 function MotionRow({ on, label, onToggle }: { on: boolean; label: string; onToggle: () => void }) {
   const knob = useKnobSpring(on);
   return (
@@ -100,9 +82,7 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
       setLocaleBusy(false);
     }
   };
-  /** 折叠状态不落盘：每次进设置都从合起来开始。 */
   const [open, setOpen] = useState(false);
-  /** 折起来的那一段：高度由弹簧写，见 `effects/fold.ts`。 */
   const foldRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => foldHeight(foldRef.current, open), [open]);
 
@@ -123,7 +103,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
     };
   }, []);
 
-  /** 内置引擎/字体运行时包是机器级共享缓存，不属单个实例，状态面放在设置页。 */
   const [pack, setPack] = useState<RuntimePackState | null>(null);
   const [packBusy, setPackBusy] = useState(false);
   const [packError, setPackError] = useState<{
@@ -208,8 +187,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
               const active = pref === id;
               return (
                 <div key={id} className={active ? 'theme-cell is-active' : 'theme-cell'}>
-                  {/* 画框用**当前**主题的墨，里面那扇窗才是被选主题自己的纸：
-                      否则深色主题的 44% 白墨线会在浅色页面上变成一条发光的边。 */}
                   <button
                     type="button"
                     className="theme-card"
@@ -262,11 +239,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
         </div>
       </section>
 
-      {/*
-        动效：默认折起来。开屏三张卡里要是再摊开四条开关，这一页就成了"设置堆"——
-        玩家进来是要换外观、看版本，动效是少数人为省性能才翻的东西。
-        折叠头整行可点（不是只点那颗三角），这是"手到得了"的最小代价。
-      */}
       <section className="panel">
         <button
           type="button"
@@ -303,8 +275,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
         </div>
       </section>
 
-      {/* 运行环境：机器级共享的通用引擎与字符画字体。状态只读，刷新只拉清单；
-          引擎桶的实际下载仍走安装/启动的既有 ensure 路径。 */}
       <section className="panel">
         <div className="panel-head">
           <h2 className="panel-title">{copy.runtimePack.title}</h2>
@@ -378,7 +348,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
             <span className="author-meta">
               <span className="author-name">{copy.app.title}</span>
               <span className="author-path mono">{copy.settings.repoPath}</span>
-              {/* 作者是这行路径的一个属性，不是第二个去处：贴成标签，不占按钮的重量。 */}
               <button
                 type="button"
                 className="author-tag"
@@ -433,7 +402,6 @@ export default function SettingsView({ onCheckUpdate }: { onCheckUpdate: () => v
             </span>
           </div>
 
-          {/* 版权页的下沿：一条细线把"这是谁的东西"和"这是第几版"分开。 */}
           <div className="colophon-foot">
             {version && (
               <span className="colophon-version">

@@ -308,8 +308,6 @@ export async function evaluate(page, expression, { awaitPromise = true } = {}) {
   return result.value;
 }
 
-/* ------------------------------- 子命令 ------------------------------- */
-
 /** 这个端口能不能自己绑上（被僵尸占着的端口探测会假阴，只有 bind 才说真话）。 */
 function canListen(port) {
   return new Promise((resolve) => {
@@ -1377,8 +1375,6 @@ async function cmdReload() {
   });
 }
 
-/* --------------------------- dev 参数 / 场景 --------------------------- */
-
 /** 导航到一个 dev 参数组合并等真挂载（`?mock=1&…`）。 */
 async function openDev(session, flags) {
   const url = `http://localhost:${session.vitePort}/?${devQuery(flags)}`;
@@ -1638,8 +1634,6 @@ function fail(message) {
   console.error(message);
   return 1;
 }
-
-/* ------------------------------- 入口 ------------------------------- */
 
 const { _, flags } = argv();
 const [cmd, ...rest] = _;

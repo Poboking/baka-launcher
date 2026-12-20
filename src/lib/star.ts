@@ -34,7 +34,6 @@ function writeStarred(): void {
 export function useRepoStar(): {
   count: number | null;
   starred: boolean;
-  /** 点开仓库前调用：记下当前星数，作为这次点击是否生效的基线。 */
   arm: () => void;
 } {
   const [count, setCount] = useState<number | null>(null);

@@ -943,7 +943,6 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        // 模拟安装：覆盖 a.txt（基座链接）、新建 new.txt。
         store::atomic_write(&overlay.join("a.txt"), b"pack").unwrap();
         std::fs::write(overlay.join("new.txt"), b"pack").unwrap();
 
@@ -1080,7 +1079,6 @@ mod tests {
         std::fs::create_dir_all(overlay.join("sav")).unwrap();
         std::fs::write(overlay.join("sav").join("slot.bin"), b"player").unwrap();
 
-        // 模拟：根已经换回快照（快照目录已不存在），存档只留在 save-keep。
         std::fs::remove_dir_all(
             txn.dir
                 .join(paths::TRANSACTION_SNAPSHOT_SUBDIR)
@@ -1138,7 +1136,6 @@ mod tests {
         txn.commit(&layout).unwrap();
         let txn_id = txn.journal.id.clone();
 
-        // 模拟快照目录被删，但台账仍是 committed。
         std::fs::remove_dir_all(
             txn.dir
                 .join(paths::TRANSACTION_SNAPSHOT_SUBDIR)
@@ -1153,12 +1150,10 @@ mod tests {
             err.message
         );
 
-        // 预检在状态翻转之前：台账仍为 committed，可被再次尝试/展示。
         let journal = read_journal(&layout.transaction_dir("inst-1", &txn_id).unwrap())
             .unwrap()
             .unwrap();
         assert_eq!(journal.state, "committed");
-        // live 游戏根与实例清单都不得被这次失败的恢复改动。
         assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"switched");
         assert_eq!(
             store::load_instance(&layout, "inst-1")

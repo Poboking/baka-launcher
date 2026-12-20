@@ -347,7 +347,6 @@ export default function NetdiskPanel() {
         if (alive && seq === sourceSeq.current) setSourceLoading(false);
       }
     })();
-    // 宿主可能已有后台下载/失败终态；进页面补拉一次快照，不依赖事件从头来过。
     void refreshHelperDownloads().catch(() => {});
     return () => {
       alive = false;

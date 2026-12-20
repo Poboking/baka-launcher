@@ -1,9 +1,5 @@
 use super::super::*;
 
-/// 起一个「复制实例」/「装基座」的后台任务。
-///
-/// 参数多是因为它要把一次建基座所需的全部事实一次性交给工作线程：少一件，
-/// 工作线程就得回头去读实例或清单（那是在后台任务里做 IPC 决定）。
 #[allow(clippy::too_many_arguments)]
 pub fn enqueue_overlay(
     host: &Arc<LauncherHost>,

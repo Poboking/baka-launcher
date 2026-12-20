@@ -3,8 +3,6 @@
 use super::*;
 use crate::engine::saves;
 
-/* ------------------------------- 存档 ------------------------------- */
-
 #[tauri::command]
 pub async fn launcher_save_list(
     state: HostState<'_>,
@@ -44,7 +42,6 @@ pub async fn launcher_save_backup(
     .await
 }
 
-/// `launcher_save_adopt_source`：把源目录的存档搬进实例（先留 `pre-restore` 备份）。
 #[tauri::command]
 pub async fn launcher_save_adopt_source(
     state: HostState<'_>,
@@ -111,7 +108,6 @@ pub async fn launcher_save_apply_import(
     .await
 }
 
-/// `launcher_save_export`：原生保存对话框 + **同一命令内写 ZIP**（对话框即授权）。
 #[tauri::command]
 pub async fn launcher_save_export(
     state: HostState<'_>,

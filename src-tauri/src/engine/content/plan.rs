@@ -5,8 +5,6 @@ use std::sync::Arc;
 
 use super::*;
 
-/* ------------------------------- 预检 ------------------------------- */
-
 /// `launcher_content_plan`：只读预检（解到暂存，**不写游戏根**）。
 pub fn plan(
     host: &Arc<LauncherHost>,
@@ -325,7 +323,6 @@ fn build_plan(
                 });
             }
         } else if owner.as_deref() == Some(manifest.id.as_str()) {
-            // 自己的旧版本文件：升级覆盖，不算冲突
             overwrites.push(FileRefDto {
                 root_id: root_id.to_string(),
                 path: path.clone(),
@@ -614,24 +611,19 @@ mod tests {
     #[test]
     fn patch_csv_replaces_modified_rows_but_merges_new_rows() {
         let base = b"\xef\xbb\xbf;\xe6\x84\x9f\xe8\xa6\x9a\r\n0,A\r\n1,B\r\n2,C\r\n3,D\r\n";
-        // 修改既有键：整表替换
         assert!(patch_csv_replaces_bytes(
             base,
             b"0,A2\r\n1,B\r\n2,C\r\n3,D\r\n"
         ));
-        // 完整复制基座并追加：整表替换（同样保留全部基座行）
         assert!(patch_csv_replaces_bytes(
             base,
             b"0,A\r\n1,B\r\n2,C\r\n3,D\r\n4,E\r\n"
         ));
-        // 只含新增键的小增量：按行合并
         assert!(!patch_csv_replaces_bytes(base, b";add\r\n4,E\r\n5,F\r\n"));
-        // 全量重编号的新表：整表替换，旧行不能残留
         assert!(patch_csv_replaces_bytes(
             base,
             b"10,W\r\n11,X\r\n12,Y\r\n13,Z\r\n"
         ));
-        // 纯注释：不触发替换
         assert!(!patch_csv_replaces_bytes(base, b";only comment\r\n"));
     }
 }

@@ -9,23 +9,19 @@ use std::sync::Arc;
 
 use crate::core::error::LauncherResult;
 
-/// 平台进程句柄的不透明包装。只有适配器知道 `usize` 里装的是什么。
 #[derive(Debug, Clone, Copy)]
 pub struct NativeProcess(pub usize);
 
-/// 一棵进程树的容器。
 pub trait ProcessContainment: Send + Sync {
     /// 把刚创建（挂起态）的进程挂进容器。必须先于恢复线程执行。
     fn assign(&self, process: NativeProcess) -> LauncherResult<()>;
 
-    /// 结束容器里的所有进程；`code` 写进它们收到的退出码。
     fn terminate(&self, code: u32) -> LauncherResult<()>;
 
     /// 容器里还活着的进程数；`None` = 该平台查不出读数。
     fn process_count(&self) -> Option<u32>;
 }
 
-/// 每次启动新建一个容器。
 pub trait ContainmentFactory: Send + Sync {
     fn create(&self) -> LauncherResult<Arc<dyn ProcessContainment>>;
 }

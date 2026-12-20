@@ -18,15 +18,11 @@ use crate::engine::paths;
 use crate::engine::signed::{self, TrustedKey};
 use crate::engine::store;
 
-/// 数据根下的资源目录名。
 pub const ASSETS_DIR: &str = "webview-assets";
-/// 当前生效版本指针。
 pub const POINTER_FILE: &str = "current.json";
 /// 包内清单文件名（同时落进版本目录供启动期复核）。
 pub const MANIFEST_FILE: &str = "assets-manifest.json";
-/// 包内签名文件名。
 pub const SIGNATURE_FILE: &str = "assets-manifest.sig";
-/// 本机登记的资源包信任公钥清单。
 pub const TRUST_FILE: &str = "trusted-keys.json";
 /// 入口文件；缺失即视为该版本不可用。
 pub const ENTRY_FILE: &str = "index.html";
@@ -38,9 +34,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 /// 单文件解压上限；打包器扫描 dist 时复用同一阈值，避免产出必被拒的包。
 pub const MAX_ENTRY_BYTES: u64 = 64 * 1024 * 1024;
-/// 整包解压总字节上限。
 pub const MAX_UNPACKED_BYTES: u64 = 256 * 1024 * 1024;
-/// 包内条目数上限。
 pub const MAX_ENTRIES: usize = 10_000;
 
 /// 前端资源里绝不允许出现的可执行/脚本扩展名（`.js`/`.mjs` 是前端本体，允许）。
@@ -49,8 +43,6 @@ pub const FORBIDDEN_EXT: &[&str] = &[
     "exe", "dll", "sys", "com", "scr", "cpl", "msi", "msp", "mst", "bat", "cmd", "ps1", "psm1",
     "vbs", "vbe", "wsf", "wsh", "hta", "lnk", "url", "jar", "msix", "appx",
 ];
-
-/* ------------------------------- 持久化 DTO ------------------------------- */
 
 /// `current.json`：当前生效版本 + 上一版（回滚用）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,8 +123,6 @@ pub struct ActiveAssets {
     pub dir: Option<PathBuf>,
 }
 
-/* ------------------------------- 路径与指针 ------------------------------- */
-
 pub fn assets_root(data_root: &Path) -> PathBuf {
     data_root.join(ASSETS_DIR)
 }
@@ -184,8 +174,6 @@ pub fn load_trusted_keys(data_root: &Path) -> LauncherResult<Vec<TrustedKey>> {
         .filter_map(|key| TrustedKey::from_hex(&key.id, &key.public_key))
         .collect())
 }
-
-/* ------------------------------- 启动解析（红线） ------------------------------- */
 
 /// 解析当前应加载的资源来源。**永不返回 `Err`**：任何异常都回落内嵌。
 pub fn resolve_active(data_root: &Path) -> ActiveAssets {
@@ -268,8 +256,6 @@ pub fn state(data_root: &Path) -> AssetsState {
         pending_version: None,
     }
 }
-
-/* ------------------------------- 安装 / 回滚 ------------------------------- */
 
 /// 校验并安装本地已下载的签名资源包，通过后原子切换指针。
 pub fn install_package(
@@ -483,8 +469,6 @@ pub fn rollback(data_root: &Path) -> LauncherResult<AssetsState> {
     Ok(state(data_root))
 }
 
-/* ------------------------------- 协议文件解析 ------------------------------- */
-
 /// 把 `baka://` 请求路径映射到生效版本目录内的文件；任何逃逸/缺失都返回 `None`（404）。
 pub fn resolve_protocol_file(active_dir: &Path, uri_path: &str) -> Option<PathBuf> {
     let decoded = percent_decode(uri_path);
@@ -529,8 +513,6 @@ pub fn mime_for(path: &Path) -> &'static str {
         _ => "application/octet-stream",
     }
 }
-
-/* ------------------------------- 内部工具 ------------------------------- */
 
 fn invalid(message: &str) -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::ArchiveInvalid, message)
@@ -752,7 +734,6 @@ mod tests {
         write_trust_doc(root.path(), &pub_hex);
         let trusted = TrustedKey::from_hex("test", &pub_hex).unwrap();
 
-        // 好包 1.0.0
         let zip_path = root.path().join("assets-1.0.0.zip");
         build_signed_zip(
             &zip_path,
@@ -769,7 +750,6 @@ mod tests {
         assert_eq!(st.source, "hot");
         assert_eq!(st.active_version.as_deref(), Some("1.0.0"));
 
-        // 升级 1.1.0，旧版留作回滚
         let zip_path2 = root.path().join("assets-1.1.0.zip");
         build_signed_zip(
             &zip_path2,
@@ -785,7 +765,6 @@ mod tests {
         assert_eq!(rolled.current_version.as_deref(), Some("1.0.0"));
         assert_eq!(rolled.source, "hot");
 
-        // 坏签名：拒装且指针不动
         let bad_zip = root.path().join("bad.zip");
         build_signed_zip(&bad_zip, "2.0.0", &other, &[("index.html", b"x")], &[]);
         let err =
@@ -793,7 +772,6 @@ mod tests {
         assert_eq!(err.code, ErrorCode::TrustRequired.as_str());
         assert_eq!(state(root.path()).current_version.as_deref(), Some("1.0.0"));
 
-        // 带 exe：拒装
         let exe_zip = root.path().join("exe.zip");
         build_signed_zip(
             &exe_zip,
@@ -808,7 +786,6 @@ mod tests {
         assert!(!root.path().join(ASSETS_DIR).join("3.0.0").exists());
         assert_eq!(state(root.path()).current_version.as_deref(), Some("1.0.0"));
 
-        // 无历史可回滚：全新根
         let fresh = tempfile::tempdir().unwrap();
         write_trust_doc(fresh.path(), &pub_hex);
         let fresh_zip = fresh.path().join("a.zip");
@@ -908,13 +885,11 @@ mod tests {
         let keys = load_trusted_keys(root.path()).unwrap();
         assert_eq!(keys.len(), 1, "信任锚应解析出 1 把公钥");
 
-        // 正常包：install_package 内部已过 schema/treeHash/签名/扩展名/入口/哈希全闸。
         let report = install_package(root.path(), zip_path, &keys)
             .expect("签名资源包必须通过客户端安装校验");
         assert!(report.files > 0, "安装报告文件数应大于 0");
         assert!(!report.version.is_empty(), "安装报告应带版本");
 
-        // 契约点显式复核：清单 schema、treeHash、64 字节 raw 签名、入口、禁用扩展。
         let zip_file = std::fs::File::open(zip_path).unwrap();
         let mut archive = ZipArchive::new(zip_file).unwrap();
 
