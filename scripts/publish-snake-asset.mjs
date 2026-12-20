@@ -6,7 +6,8 @@
 // 上传到 Cloudflare R2 静态镜像，清单（src-tauri/src/engine/catalog.rs 的
 // SNAKE_STATIC_FULL_ASSETS）改成静态地址优先、GitGud 归档留作 mirrors 兜底。
 //
-// 用法（本机需要 Clash 代理；Node fetch 走代理还要 NODE_USE_ENV_PROXY=1）：
+// 用法（本机需要 Clash 代理：下载阶段调用 curl 并读取 HTTPS_PROXY/ALL_PROXY/HTTP_PROXY；
+// 若要让上传的 Node fetch 也走代理，再额外设 NODE_USE_ENV_PROXY=1；直连 Cloudflare 上传通常更快）：
 //   node scripts/publish-snake-asset.mjs \
 //     --project dominare/eratw-resources \
 //     --commit a5e29b504c8422a2b0e3724dfd6bb70db1c07089 \
@@ -18,7 +19,17 @@
 // 以 R2 分块上传（每块 ≤90 MB，免费 Worker 单请求体上限 100 MB）→ 回读校验大小与首段 Range →
 // 打印可直接贴进 catalog.rs 的 `(commit, sha1)` 常量行。
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+} from 'node:fs';
 import { mkdir, open, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -41,6 +52,7 @@ function parseArgs(argv) {
     cacheDir: path.join(tmpdir(), 'baka-snake-package'),
     tokenFile: '',
     base: DEFAULT_BASE,
+    downloadOnly: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -55,6 +67,7 @@ function parseArgs(argv) {
     else if (arg === '--cache-dir') opts.cacheDir = take();
     else if (arg === '--token-file') opts.tokenFile = take();
     else if (arg === '--base') opts.base = take();
+    else if (arg === '--download-only') opts.downloadOnly = true;
     else if (arg === '-h' || arg === '--help') opts.help = true;
     else throw new Error(`未知参数：${arg}`);
   }
@@ -64,7 +77,7 @@ function parseArgs(argv) {
 function usage() {
   return [
     '用法：node scripts/publish-snake-asset.mjs --commit <40位sha> [--project dominare/eratw-resources]',
-    '       [--file <本地 zip>] [--cache-dir <目录>] [--token-file <properties>] [--base <URL>]',
+    '       [--file <本地 zip>] [--cache-dir <目录>] [--token-file <properties>] [--base <URL>] [--download-only]',
   ].join('\n');
 }
 
@@ -108,10 +121,92 @@ function retryAfterMs(res, fallbackMs) {
 }
 
 /**
- * 单连接下载归档：断线/429 后用 Range 从已有字节续传；429 按 Retry-After 长退避，
+ * 下载入口：优先用系统 curl（经 Clash 代理稳定、自带 429 Retry-After 重试与断点续传）；
+ * Node fetch 经 HTTP 代理访问 GitGud 会返回 406，只在没有 curl 的环境兜底。
+ * 先写 `<file>.part`，完整结束后再原子改名，避免中断的半个文件被下次误当成品上传。
+ */
+async function downloadArchive(url, target) {
+  if (curlAvailable()) {
+    return downloadArchiveWithCurl(url, target);
+  }
+  const part = `${target}.part`;
+  await downloadArchiveWithFetch(url, part);
+  renameSync(part, target);
+  return target;
+}
+
+function curlAvailable() {
+  const probe = spawnSync('curl', ['--version'], { stdio: 'ignore' });
+  return probe.status === 0;
+}
+
+async function downloadArchiveWithCurl(url, target) {
+  const proxy =
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.ALL_PROXY ||
+    process.env.all_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy ||
+    '';
+  const part = `${target}.part`;
+  mkdirSync(path.dirname(target), { recursive: true });
+  console.error(`[publish] 用 curl 单连接下载（429/断线自动重试）：${url}`);
+  for (let attempt = 1; attempt <= 4; attempt += 1) {
+    const args = [
+      '--fail',
+      '--location',
+      '--silent',
+      '--show-error',
+      '--retry',
+      '30',
+      '--retry-delay',
+      '5',
+      '--retry-all-errors',
+      '--retry-max-time',
+      String(Math.floor(DOWNLOAD_WAIT_BUDGET_MS / 1000)),
+      '--connect-timeout',
+      '20',
+      '--max-time',
+      '1800',
+      '--create-dirs',
+      '--output',
+      part,
+    ];
+    if (proxy) args.push('--proxy', proxy);
+    if (existsSync(part)) args.push('--continue-at', '-');
+    args.push(url);
+    const result = spawnSync('curl', args, { stdio: ['ignore', 'inherit', 'inherit'] });
+    if (result.status === 0) {
+      renameSync(part, target);
+      console.error(`[publish] 下载完成：${statSync(target).size} 字节`);
+      return target;
+    }
+    if (result.status === 33) {
+      // 服务端不支持 Range（chunked 整包）：丢弃半截文件，从头下。
+      removeIfExists(part);
+      continue;
+    }
+    if (result.error) throw result.error;
+    console.error(`[publish] curl 退出码 ${result.status}（第 ${attempt}/4 次），保留断点重试`);
+    if (attempt < 4) await sleep(5000);
+  }
+  throw new Error('curl 下载多次失败；稍后重跑脚本会从断点继续');
+}
+
+function removeIfExists(file) {
+  try {
+    unlinkSync(file);
+  } catch {
+    // 文件本来就不存在
+  }
+}
+
+/**
+ * 单连接下载归档（无 curl 时的兜底）：断线/429 后用 Range 从已有字节续传；429 按 Retry-After 长退避，
  * 总等待预算 30 分钟。返回本地文件路径。
  */
-async function downloadArchive(url, file) {
+async function downloadArchiveWithFetch(url, file) {
   await mkdir(path.dirname(file), { recursive: true });
   const started = Date.now();
   let round = 0;
@@ -337,7 +432,7 @@ async function main() {
   if (!/^[0-9a-fA-F]{40}$/.test(opts.commit)) throw new Error('--commit 必须是 40 位十六进制 commit');
   const commit = opts.commit.toLowerCase();
   const repo = opts.project.split('/').filter(Boolean).pop();
-  const token = loadToken(opts);
+  const token = opts.downloadOnly ? '' : loadToken(opts);
   const localFile = opts.file
     ? path.resolve(opts.file)
     : path.join(opts.cacheDir, `${repo}-${commit}.zip`);
@@ -353,6 +448,14 @@ async function main() {
   if (!size) throw new Error('输入文件为空');
   const sha1 = await sha1File(file);
   console.error(`[publish] 大小 ${size} 字节，SHA-1 ${sha1}`);
+  if (opts.downloadOnly) {
+    console.log(`file  = ${file}`);
+    console.log(`size  = ${size}`);
+    console.log(`sha1  = ${sha1}`);
+    console.log('catalog.rs → SNAKE_STATIC_FULL_ASSETS：');
+    console.log(`    ("${commit}", "${sha1}"),`);
+    return;
+  }
 
   const key = `packages/${repo}-${commit}.zip`;
   const base = opts.base.replace(/\/+$/, '');
