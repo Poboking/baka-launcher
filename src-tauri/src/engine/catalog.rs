@@ -28,9 +28,12 @@ const CACHE_NAME: &str = "zh";
 /// 清单缓存有效期：过期后先把旧列表返回给玩家，后台静默刷新（stale-while-revalidate）。
 /// 6 小时：官方索引变动不频繁，既不让玩家长期看旧表，也避免每次打开都长时间联网等待。
 const CACHE_TTL_MS: u64 = 6 * 60 * 60 * 1000;
-/// 缓存文件信封版本（与清单内容 revision `CATALOG_REVISION` 正交）：持久化结构升级时 +1。
+/// 缓存文件信封版本（与清单内容 revision `CATALOG_REVISION` 正交）：持久化结构/内容契约升级时 +1。
+/// 读取端严格比对版本与契约字段，不匹配直接当无缓存处理（回退种子/前台上游），绝不猜着读旧结构。
 /// 旧裸 JSON 无此字段，按 legacy 迁移为「过期但可用」，绝不一升级就清空。
-const CACHE_SCHEMA_VERSION: u32 = 1;
+const CACHE_SCHEMA_VERSION: u32 = 2;
+/// 当前信封契约下 `page` 必须显式携带的字段：缺字段 = 旧契约缓存，不能按 `serde(default)` 当空值吞掉。
+const CACHE_REQUIRED_PAGE_KEYS: &[&str] = &["recommendations"];
 
 /// 打印文本的语言分类。`zh*` 三档是「汉化进度」，其余是原语种。
 ///
@@ -507,15 +510,30 @@ fn normalize_page_sources(page: &mut CatalogPageDto) {
 
 fn read_cache_entry(layout: &LauncherLayout) -> Option<CachedEntry> {
     let raw = std::fs::read(cache_path(layout)).ok()?;
-    let file: CacheFile = serde_json::from_slice(&raw).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    let file: CacheFile = serde_json::from_value(value.clone()).ok()?;
     let mut entry = match file {
-        CacheFile::Current(envelope) => CachedEntry {
-            cached: CachedCatalog {
-                page: envelope.page,
-                cached_at: envelope.cached_at,
-            },
-            snapshot_sha256: envelope.snapshot_sha256,
-        },
+        CacheFile::Current(envelope) => {
+            // 信封 schemaVersion 严格比对：旧契约缓存直接丢弃，不让 TTL 把它当成新鲜表挡住新数据。
+            if envelope.schema_version != CACHE_SCHEMA_VERSION {
+                return None;
+            }
+            // 契约字段必须显式存在：缺 `recommendations` 是旧快照/旧缓存，不能当「没有推荐」用。
+            let page_obj = value.get("page")?.as_object()?;
+            if CACHE_REQUIRED_PAGE_KEYS
+                .iter()
+                .any(|key| !page_obj.contains_key(*key))
+            {
+                return None;
+            }
+            CachedEntry {
+                cached: CachedCatalog {
+                    page: envelope.page,
+                    cached_at: envelope.cached_at,
+                },
+                snapshot_sha256: envelope.snapshot_sha256,
+            }
+        }
         // 旧缓存无版本号/写入时间：按迁移规则视为时间 0（过期但可用），不丢弃正文。
         CacheFile::Legacy(page) => CachedEntry {
             cached: CachedCatalog { page, cached_at: 0 },
@@ -1791,7 +1809,7 @@ fn catalog_view(page: CatalogPageDto, origin: &str, stale: bool) -> CatalogViewD
 
 /// 玩家打开清单界面的入口：TTL + stale-while-revalidate + 内置种子兜底。
 ///
-/// - 缓存新鲜：立即返回，零网络；
+/// - 缓存新鲜：立即返回，同时后台静默校验一次远端指针（变了就换表，失败不打扰界面）；
 /// - 缓存过期：立即返回旧数据，同时后台并发刷新，成功后静默替换缓存并发 `baka:catalog`；
 /// - 无缓存但种子可用：立即返回内置种子并后台刷新；
 /// - 无缓存且种子不可用，或 `force`：前台刷新（force 跳过 TTL，玩家明确要最新）。
@@ -1833,6 +1851,8 @@ async fn load_for_ui_unwrapped(
                 let refreshed = foreground_refresh(layout).await?;
                 return Ok(catalog_view(refreshed.page, refreshed.origin, false));
             };
+            // TTL 内也不把缓存当永久真相：后台轻量校验一次远端指针；失败静默（新鲜数据照常可用）。
+            spawn_background_refresh(layout.clone(), emit, in_flight, true);
             Ok(catalog_view(entry.cached.page, "cache", false))
         }
         LoadPlan::Stale => {
@@ -1841,7 +1861,7 @@ async fn load_for_ui_unwrapped(
                 return Ok(catalog_view(refreshed.page, refreshed.origin, false));
             };
             let stale = entry.cached.page.clone();
-            spawn_background_refresh(layout.clone(), emit, in_flight);
+            spawn_background_refresh(layout.clone(), emit, in_flight, false);
             Ok(catalog_view(stale, "cache", true))
         }
         LoadPlan::Seed => {
@@ -1849,7 +1869,7 @@ async fn load_for_ui_unwrapped(
                 let refreshed = foreground_refresh(layout).await?;
                 return Ok(catalog_view(refreshed.page, refreshed.origin, false));
             };
-            spawn_background_refresh(layout.clone(), emit, in_flight);
+            spawn_background_refresh(layout.clone(), emit, in_flight, false);
             Ok(catalog_view(seed_page, "bundled", true))
         }
         LoadPlan::Foreground => {
@@ -2071,10 +2091,12 @@ impl Drop for RefreshGuard {
 }
 
 /// 过期缓存/内置种子的后台静默刷新：同一时刻只放一个；成功/失败都经 [`settle_background_snapshot`] 落地。
+/// `quiet` 用于 TTL 内新鲜缓存的指针校验：失败与「远端未变」不打扰界面，只有真的换了表才通知。
 fn spawn_background_refresh(
     layout: LauncherLayout,
     emit: Option<EmitFn>,
     in_flight: Arc<AtomicBool>,
+    quiet: bool,
 ) {
     if in_flight
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -2086,15 +2108,17 @@ fn spawn_background_refresh(
         let _guard = RefreshGuard { in_flight };
         let known_sha = read_cache_entry(&layout).and_then(|entry| entry.snapshot_sha256);
         let result = fetch_remote_snapshot(known_sha.as_deref()).await;
-        settle_background_snapshot(&layout, &result, emit.as_ref());
+        settle_background_snapshot(&layout, &result, emit.as_ref(), quiet);
     });
 }
 
 /// 新后台刷新结果落地：内容变了替换缓存并报 changed=true；指针未变只刷新 cachedAt。
+/// `quiet`：远端未变或抓取失败时不发事件，避免 TTL 内校验在离线下反复提示失败、或把前端带成循环刷新。
 fn settle_background_snapshot(
     layout: &LauncherLayout,
     result: &LauncherResult<RefreshOutcome>,
     emit: Option<&EmitFn>,
+    quiet: bool,
 ) {
     let outcome: LauncherResult<(String, usize, bool)> = match result {
         Ok(RefreshOutcome::Updated { page, snapshot_sha }) => {
@@ -2116,6 +2140,14 @@ fn settle_background_snapshot(
         },
         Err(err) => Err(err.clone()),
     };
+    let quiet_silence = quiet
+        && match &outcome {
+            Ok((_, _, changed)) => !*changed,
+            Err(_) => true,
+        };
+    if quiet_silence {
+        return;
+    }
     let Some(emit) = emit else {
         return;
     };
@@ -3971,6 +4003,80 @@ mod tests {
         assert_eq!(rec.entry_id, "eratw-snake-full");
         assert!(!rec.note.trim().is_empty());
         assert!(seed.entries.iter().any(|entry| entry.id == rec.entry_id));
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    // 风险：信封 schemaVersion 不校验 / 缺 recommendations 被当空数组，旧契约缓存会在 TTL 内一直顶掉带特别推荐的新表。
+    #[test]
+    fn stale_contract_cache_envelopes_are_rejected() {
+        let layout = temp_layout("cache-contract");
+        ensure_root(&layout).unwrap();
+        std::fs::create_dir_all(cache_path(&layout).parent().unwrap()).unwrap();
+        let page = test_cached(0).page;
+
+        // 旧信封版本：直接丢弃。
+        let old_schema = serde_json::json!({
+            "schemaVersion": CACHE_SCHEMA_VERSION - 1,
+            "cachedAt": crate::engine::unix_ms(),
+            "page": page,
+        });
+        std::fs::write(cache_path(&layout), serde_json::to_vec(&old_schema).unwrap()).unwrap();
+        assert!(read_cache_entry(&layout).is_none());
+
+        // 版本对但 page 缺契约字段：同样丢弃，不按空推荐吞掉。
+        let mut page_without_recs = serde_json::to_value(&page).unwrap();
+        page_without_recs
+            .as_object_mut()
+            .unwrap()
+            .remove("recommendations");
+        let missing = serde_json::json!({
+            "schemaVersion": CACHE_SCHEMA_VERSION,
+            "cachedAt": crate::engine::unix_ms(),
+            "page": page_without_recs,
+        });
+        std::fs::write(cache_path(&layout), serde_json::to_vec(&missing).unwrap()).unwrap();
+        assert!(read_cache_entry(&layout).is_none());
+
+        // 当前契约：必须能读回。
+        write_cache(&layout, &page).unwrap();
+        assert!(read_cache_entry(&layout).is_some());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    // 风险：TTL 内新鲜缓存的后台指针校验若对未变/失败也发事件，离线下会反复报错或把前端带成刷新循环。
+    #[test]
+    fn quiet_fresh_verification_emits_only_on_real_change() {
+        let layout = temp_layout("quiet-refresh");
+        ensure_root(&layout).unwrap();
+        let page = test_cached(0).page;
+        write_cache_with_snapshot(&layout, &page, Some("a".repeat(64))).unwrap();
+        let events: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let emit: crate::engine::EmitFn =
+            Arc::new(move |_event, payload| sink.lock().unwrap().push(payload));
+
+        let err = LauncherErrorDto::new(ErrorCode::Internal, "离线");
+        settle_background_snapshot(&layout, &Err(err), Some(&emit), true);
+        assert!(events.lock().unwrap().is_empty(), "失败必须静默");
+
+        let unchanged = Ok(RefreshOutcome::Unchanged {
+            snapshot_sha: "a".repeat(64),
+        });
+        settle_background_snapshot(&layout, &unchanged, Some(&emit), true);
+        assert!(
+            events.lock().unwrap().is_empty(),
+            "远端未变不得触发前端重取"
+        );
+
+        let changed = Ok(RefreshOutcome::Updated {
+            page,
+            snapshot_sha: "b".repeat(64),
+        });
+        settle_background_snapshot(&layout, &changed, Some(&emit), true);
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0]["changed"], serde_json::json!(true));
         let _ = std::fs::remove_dir_all(layout.root());
     }
 }
