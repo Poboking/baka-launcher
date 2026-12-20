@@ -2598,13 +2598,12 @@ body {
   background: var(--color-surface);
   color: var(--color-text-primary);
   transition:
-    transform var(--dur-1) var(--ease-out),
     box-shadow var(--dur-1) var(--ease-out),
     background var(--dur-1) var(--ease-ui);
 }
 
+/* 列表容器会裁剪溢出内容；悬停时不再上移，避免首条卡片顶边框被裁掉。 */
 .install-card:hover {
-  transform: translateY(-1px);
   box-shadow: var(--shadow-hard);
   background: var(--color-accent-soft);
 }
