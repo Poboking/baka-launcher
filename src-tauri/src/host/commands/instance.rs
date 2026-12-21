@@ -361,6 +361,19 @@ pub async fn launcher_instance_display(
         let layout = host.layout.clone();
         let instance = store::load_instance(&layout, &instance_id)?;
         let root = instance.game_root(&layout)?;
+        // 自适应窗口默认开启：详情页打开时就把未选全屏的可写实例切到当前屏幕自适应
+        // （配置还不存在的首次启动不在这里造文件，留给启动前预检）。
+        let writable = matches!(instance.isolation.as_str(), "overlay" | "copy");
+        if writable && !host.running_map().contains_key(&instance_id) {
+            window::ensure_adaptive_default(
+                &root,
+                instance.runtime_id(),
+                screen_work_area(),
+                crate::platform::screen::system_scale(),
+                false,
+                false,
+            );
+        }
         Ok(read_display(&root, instance.runtime_id()))
     })
     .await

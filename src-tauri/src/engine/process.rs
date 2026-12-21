@@ -383,13 +383,28 @@ fn prepare_and_spawn(
                 err.message, working.id
             ),
         }
-        // 窗口尺寸：配置里写死的大窗口在小屏或高缩放下会有一部分落在屏幕外，
-        // 底部状态栏永远点不到。夹到工作区内，只写 overlay。
-        if let Some(fitted) = super::display::fit_root(&root) {
+        // 窗口：自适应窗口默认开启，每次启动按当前屏幕重算；玩家选了全屏或
+        // `csv/_fixed.config` 锁死时保持原状，锁死宽高则退回「夹进工作区」。
+        if let Some(size) =
+            super::window::ensure_adaptive_default_on_launch(&root, working.runtime_id())
+        {
             eprintln!(
-                "[launcher] 窗口超出工作区，已改为 {}×{}（instance={}）",
-                fitted.width, fitted.height, working.id
+                "[launcher] 窗口已适配当前屏幕：{}×{}（instance={}）",
+                size.width, size.height, working.id
             );
+        }
+    }
+    // EraUma / EraElectron 不走游戏根配置注入，但窗口同样默认自适应（配置不存在时不新建）。
+    if writable_game_root && !uses_game_root_config {
+        if let Ok(root) = working.game_root(&host.layout) {
+            if let Some(size) =
+                super::window::ensure_adaptive_default_on_launch(&root, working.runtime_id())
+            {
+                eprintln!(
+                    "[launcher] 窗口已适配当前屏幕：{}×{}（instance={}）",
+                    size.width, size.height, working.id
+                );
+            }
         }
     }
     let instance = &working;

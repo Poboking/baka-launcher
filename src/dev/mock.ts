@@ -15,6 +15,7 @@ import {
   feedbackSnapshotFixture,
 } from './koujouMock';
 import type {
+  DisplayDto,
   KoujouFeedbackLoadDto,
   KoujouFeedbackLocalReview,
   KoujouFeedbackSchema,
@@ -844,6 +845,37 @@ function retryDynamicTask(taskId: string): MockTask | null {
   return null;
 }
 
+/**
+ * 显示设置夹具：详情页的「窗口模式」开关（自适应窗口 / 全屏）依赖
+ * `launcher_instance_display`，mock 缺这条命令时整个显示面板都不会出现。
+ */
+const mockDisplays = new Map<string, DisplayDto>();
+const MOCK_ADAPTIVE_WINDOW = { width: 1552, height: 852 };
+
+function mockDisplayFor(instanceId: string): DisplayDto {
+  let display = mockDisplays.get(instanceId);
+  if (!display) {
+    display = {
+      engine: 'emuera',
+      configPresent: true,
+      font: '黑体',
+      fontSize: 18,
+      lineHeight: 18,
+      window: { width: MOCK_ADAPTIVE_WINDOW.width, height: MOCK_ADAPTIVE_WINDOW.height },
+      fontInstalled: true,
+      fontFallback: null,
+      aaFont: true,
+      fittedWindow: null,
+      maximized: false,
+      adaptiveWindow: { ...MOCK_ADAPTIVE_WINDOW },
+      windowMode: 'adaptive',
+      windowLocks: { width: false, height: false, maximize: false },
+    };
+    mockDisplays.set(instanceId, display);
+  }
+  return display;
+}
+
 const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
   launcher_instance_list: () => instances,
   launcher_instance_get: (args) => {
@@ -878,6 +910,33 @@ const handlers: Record<string, (args: Record<string, unknown>) => unknown> = {
     };
   },
   launcher_instance_usage: () => ({ bytes: 2411724, files: 41 }),
+  launcher_instance_display: (args) => ({ ...mockDisplayFor(String(args.instanceId)) }),
+  launcher_instance_display_fix: (args) => {
+    const display = mockDisplayFor(String(args.instanceId));
+    const fixed: string[] = [];
+    if (display.fittedWindow) {
+      display.window = { ...display.fittedWindow };
+      display.fittedWindow = null;
+      fixed.push('window');
+    }
+    return { display: { ...display }, fixed };
+  },
+  launcher_instance_window_set: (args) => {
+    const display = mockDisplayFor(String(args.instanceId));
+    const mode = String(args.mode);
+    if (mode === 'adaptive' && display.adaptiveWindow) {
+      display.window = { ...display.adaptiveWindow };
+      display.maximized = false;
+      display.fittedWindow = null;
+      display.windowMode = 'adaptive';
+    } else if (mode === 'fullscreen') {
+      display.maximized = true;
+      display.windowMode = 'fullscreen';
+    } else {
+      throw new Error(`未知的窗口模式：${mode}`);
+    }
+    return { ...display };
+  },
   /** 假宿主：返回一条跑到一半的移除任务，用来验进度条与实例消失后的自动退回。 */
   launcher_instance_remove: (args) => {
     removeTask = {

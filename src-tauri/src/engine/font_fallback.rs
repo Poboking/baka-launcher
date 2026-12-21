@@ -12,6 +12,7 @@
 use std::path::Path;
 
 const FONT_KEY: &str = "FONT NAME:";
+const FONT_KEY_JA: &str = "フォント名:";
 
 /// 常见字体族的别名：同一套字，中文系统报中文名，英文系统报英文名。
 ///
@@ -50,16 +51,16 @@ const FALLBACKS: &[&str] = &[
 /// 返回换成的字体名（宿主日志用）；不需要动或无从判断时返回 `None`。
 pub fn ensure(overlay_root: &Path) -> Option<String> {
     let path = overlay_root.join("emuera.config");
-    let text = std::fs::read_to_string(&path).ok()?;
-    let configured = font_name(&text)?;
+    let config = super::display::read_config_path(&path)?;
+    let configured = font_name(&config.text)?;
     let installed = crate::platform::fonts::families();
     // 查不到字体表 = 这个平台没有字体枚举，放弃判定，别拿猜测去改玩家配置。
     if installed.is_empty() {
         return None;
     }
     let replacement = pick_font(&configured, &installed)?;
-    let next = rewrite_font_name(&text, &replacement)?;
-    super::store::atomic_write(&path, next.as_bytes()).ok()?;
+    let next = rewrite_font_name(&config.text, &replacement)?;
+    super::display::write_config_path(&path, &next, config.encoding).ok()?;
     Some(replacement)
 }
 
@@ -67,10 +68,12 @@ fn font_name(text: &str) -> Option<String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for line in text.lines() {
         let line = line.trim_end_matches('\r');
-        if let Some(value) = line.strip_prefix(FONT_KEY) {
-            let value = value.trim();
-            if !value.is_empty() {
-                return Some(value.to_string());
+        for key in [FONT_KEY, FONT_KEY_JA] {
+            if let Some(value) = line.strip_prefix(key) {
+                let value = value.trim();
+                if !value.is_empty() {
+                    return Some(value.to_string());
+                }
             }
         }
     }
@@ -139,15 +142,22 @@ fn rewrite_font_name(text: &str, family: &str) -> Option<String> {
             },
         };
         if !seen {
-            if let Some(value) = line.strip_prefix(FONT_KEY) {
-                seen = true;
-                if value.trim() != family {
-                    out.push_str(FONT_KEY);
-                    out.push_str(family);
-                    out.push_str(ending);
-                    changed = true;
-                    continue;
+            for key in [FONT_KEY, FONT_KEY_JA] {
+                if let Some(value) = line.strip_prefix(key) {
+                    seen = true;
+                    if value.trim() != family {
+                        out.push_str(key);
+                        out.push_str(family);
+                        out.push_str(ending);
+                        changed = true;
+                    } else {
+                        out.push_str(segment);
+                    }
+                    break;
                 }
+            }
+            if seen {
+                continue;
             }
         }
         out.push_str(segment);
@@ -210,5 +220,16 @@ mod tests {
             rewrite_font_name("FONT SIZE:18\n", "宋体").is_none(),
             "没有这一行就不动"
         );
+    }
+
+    // 风险：日文老作用 `フォント名:` 而不是英文键，只认英文键会把「字体没装」当成无配置；
+    // 或者把日语键改写成英文键，留下重复键让 Emuera 读错一行。
+    #[test]
+    fn japanese_font_key_is_read_and_rewritten_without_duplicating() {
+        let text = "フォント名:ＭＳ ゴシック\r\nフォントサイズ:16\r\n";
+        assert_eq!(font_name(text).as_deref(), Some("ＭＳ ゴシック"));
+        let out = rewrite_font_name(text, "SimSun").expect("应当改写");
+        assert_eq!(out, "フォント名:SimSun\r\nフォントサイズ:16\r\n");
+        assert!(rewrite_font_name("フォント名:SimSun\n", "SimSun").is_none());
     }
 }

@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use encoding_rs::{Encoding, GB18030, SHIFT_JIS, UTF_16BE, UTF_16LE, UTF_8};
 use serde::{Deserialize, Serialize};
 
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
@@ -21,8 +22,148 @@ const WINDOW_WIDTH_KEY: &str = "WINDOW WIDTH:";
 const WINDOW_HEIGHT_KEY: &str = "WINDOW HEIGHT:";
 const MAXIMIZE_KEY: &str = "MAXIMIZE WINDOW ON STARTUP:";
 
-/// Emuera 同时认日语与英语配置键（老游戏多半是日语键）；匹配时两套都要认，
-/// 改写时保留原行的键名，不能把玩家的日语配置悄悄换成英文或追加一份重复键。
+/// 解码后的配置文本与它原来的编码。
+///
+/// 老游戏的 `emuera.config` 不一定是 UTF-8：日文作品常见 Shift-JIS，中文老作可能是 GBK。
+/// 直接 `read_to_string` 读到非法字节就返回 `None`，界面会把「文件明明在」误报成
+/// 「没有配置文件」，自适应/全屏入口整个消失；强行按 UTF-8 写回还会把原文件改坏。
+pub(super) struct ConfigText {
+    pub text: String,
+    pub encoding: &'static Encoding,
+}
+
+/// 用来在 Shift-JIS 与 GB18030 都能严格解码时判定谁才是真的编码。
+const KNOWN_CONFIG_KEYS: &[&str] = &[
+    "FONT NAME:",
+    "FONT SIZE:",
+    "LINE HEIGHT:",
+    "WINDOW WIDTH:",
+    "WINDOW HEIGHT:",
+    "MAXIMIZE WINDOW ON STARTUP:",
+    "フォント名:",
+    "フォントサイズ:",
+    "一行の高さ:",
+    "ウィンドウ幅:",
+    "ウィンドウ高さ:",
+    "起動時にウィンドウを最大化する:",
+];
+
+fn key_score(text: &str) -> usize {
+    text.lines()
+        .filter(|line| {
+            KNOWN_CONFIG_KEYS.iter().any(|key| {
+                line.get(..key.len())
+                    .map(|head| head.eq_ignore_ascii_case(key))
+                    .unwrap_or(false)
+            })
+        })
+        .count()
+}
+
+fn kana_count(text: &str) -> usize {
+    text.chars()
+        .filter(|ch| ('\u{3040}'..='\u{30ff}').contains(ch))
+        .count()
+}
+
+pub(super) fn decode_config(bytes: &[u8]) -> Option<ConfigText> {
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        let text = std::str::from_utf8(rest).ok()?;
+        return Some(ConfigText {
+            text: format!("\u{feff}{text}"),
+            encoding: UTF_8,
+        });
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let (text, _) = UTF_16LE.decode_without_bom_handling(rest);
+        return Some(ConfigText {
+            text: format!("\u{feff}{text}"),
+            encoding: UTF_16LE,
+        });
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let (text, _) = UTF_16BE.decode_without_bom_handling(rest);
+        return Some(ConfigText {
+            text: format!("\u{feff}{text}"),
+            encoding: UTF_16BE,
+        });
+    }
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return Some(ConfigText {
+            text: text.to_string(),
+            encoding: UTF_8,
+        });
+    }
+    let sjis = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes);
+    let gbk = GB18030.decode_without_bom_handling_and_without_replacement(bytes);
+    match (sjis, gbk) {
+        (Some(sjis), Some(gbk)) => {
+            let sjis_score = key_score(&sjis);
+            let gbk_score = key_score(&gbk);
+            let pick_sjis = sjis_score > gbk_score
+                || (sjis_score == gbk_score && kana_count(&sjis) > kana_count(&gbk));
+            if pick_sjis {
+                Some(ConfigText {
+                    text: sjis.into_owned(),
+                    encoding: SHIFT_JIS,
+                })
+            } else {
+                Some(ConfigText {
+                    text: gbk.into_owned(),
+                    encoding: GB18030,
+                })
+            }
+        }
+        (Some(sjis), None) => Some(ConfigText {
+            text: sjis.into_owned(),
+            encoding: SHIFT_JIS,
+        }),
+        (None, Some(gbk)) => Some(ConfigText {
+            text: gbk.into_owned(),
+            encoding: GB18030,
+        }),
+        (None, None) => {
+            // 混合或损坏字节：仍然认这个文件存在，有损解码让界面能读出能读的键。
+            let (text, _) = GB18030.decode_without_bom_handling(bytes);
+            Some(ConfigText {
+                text: text.into_owned(),
+                encoding: GB18030,
+            })
+        }
+    }
+}
+
+pub(super) fn encode_config(text: &str, encoding: &'static Encoding) -> LauncherResult<Vec<u8>> {
+    if encoding == UTF_8 {
+        return Ok(text.as_bytes().to_vec());
+    }
+    let (bytes, _, had_errors) = encoding.encode(text);
+    if had_errors {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::Internal, "窗口配置写入失败")
+                .detail(format!("encoding={} 存在无法编码的字符", encoding.name())),
+        );
+    }
+    Ok(bytes.into_owned())
+}
+
+pub(super) fn read_config_path(path: &Path) -> Option<ConfigText> {
+    let bytes = std::fs::read(path).ok()?;
+    decode_config(&bytes)
+}
+
+pub(super) fn write_config_path(
+    path: &Path,
+    text: &str,
+    encoding: &'static Encoding,
+) -> LauncherResult<()> {
+    let bytes = encode_config(text, encoding)?;
+    super::store::atomic_write(path, &bytes)
+}
+
+/// Emuera 配置键：Emuera1824 只认日语键，skia 等 fork 另认英语键。
+/// 读取时两套都要认，改写时保留原行的键名；追加缺失键时必须跟随配置已有语言，
+/// 否则旧引擎会忽略我们补的英语键，而界面却显示「已保存」。
 fn key_aliases(key: &str) -> Option<&'static [&'static str]> {
     match key {
         FONT_KEY => Some(&[FONT_KEY, "フォント名:"]),
@@ -33,6 +174,45 @@ fn key_aliases(key: &str) -> Option<&'static [&'static str]> {
         MAXIMIZE_KEY => Some(&[MAXIMIZE_KEY, "起動時にウィンドウを最大化する:"]),
         _ => None,
     }
+}
+
+fn uses_japanese_keys(text: &str) -> bool {
+    const KEYS: &[&str] = &[
+        FONT_KEY,
+        FONT_SIZE_KEY,
+        LINE_HEIGHT_KEY,
+        WINDOW_WIDTH_KEY,
+        WINDOW_HEIGHT_KEY,
+        MAXIMIZE_KEY,
+    ];
+    let body = text.strip_prefix('\u{feff}').unwrap_or(text);
+    KEYS.iter().any(|key| {
+        key_aliases(key)
+            .unwrap_or(&[])
+            .iter()
+            .filter(|alias| !alias.is_ascii())
+            .any(|alias| {
+                body.lines().any(|line| {
+                    line.get(..alias.len())
+                        .map(|head| head == *alias)
+                        .unwrap_or(false)
+                })
+            })
+    })
+}
+
+/// 缺失键追加时用配置原本的语言：日语配置补英语键，旧 Emuera 根本不读。
+fn preferred_key<'a>(text: &str, key: &'a str) -> &'a str {
+    if uses_japanese_keys(text) {
+        if let Some(alias) = key_aliases(key)
+            .unwrap_or(&[])
+            .iter()
+            .find(|alias| !alias.is_ascii())
+        {
+            return alias;
+        }
+    }
+    key
 }
 
 fn key_prefix_len(line: &str, key: &str) -> Option<usize> {
@@ -51,6 +231,11 @@ fn key_prefix_len(line: &str, key: &str) -> Option<usize> {
 
 /// 窗口四周留出的空隙（逻辑像素）：贴着工作区边缘的窗口拖不动，也容易被任务栏压住。
 const WINDOW_MARGIN: u32 = 48;
+/// Emuera 的 `WINDOW WIDTH/HEIGHT` 是绘制区尺寸，实际外框还要加上菜单栏、滚动条、
+/// 标题栏和边框。实测 Emuera1824 与 Emuera_skia 在 150% 缩放下外框比配置宽 34、高 64
+/// （逻辑像素）；不扣掉的话，自适应窗口底部会超出工作区。
+const EMUERA_CHROME_WIDTH: u32 = 34;
+const EMUERA_CHROME_HEIGHT: u32 = 64;
 /// 再小就没法玩了：Emuera 的状态栏加文本框本来就要这么宽。
 const MIN_WINDOW_WIDTH: u32 = 800;
 const MIN_WINDOW_HEIGHT: u32 = 600;
@@ -141,9 +326,9 @@ pub fn config_path(root: &Path) -> std::path::PathBuf {
     root.join(CONFIG)
 }
 
-/// 配置文本（保留 BOM：Emuera 自己写出来带 BOM，别我们一改就换了个编码）。
+/// 配置文本（保留 BOM 与原始编码的语义：读取时自动识别 UTF-8 / Shift-JIS / GB18030）。
 pub fn read_text(root: &Path) -> Option<String> {
-    std::fs::read_to_string(config_path(root)).ok()
+    read_config_path(&config_path(root)).map(|config| config.text)
 }
 
 pub fn settings_of(text: &str) -> Settings {
@@ -221,7 +406,7 @@ pub fn rewrite(text: &str, patch: &[(&str, String)]) -> Option<String> {
         if !out.ends_with('\n') && !out.is_empty() {
             out.push_str("\r\n");
         }
-        out.push_str(key);
+        out.push_str(preferred_key(body, key));
         out.push_str(value);
         out.push('\n');
     }
@@ -251,7 +436,7 @@ fn child_ci(dir: &Path, name: &str) -> Option<PathBuf> {
 fn fixed_config_text(root: &Path) -> Option<String> {
     let csv = child_ci(root, "csv")?;
     let path = child_ci(&csv, "_fixed.config")?;
-    std::fs::read_to_string(path).ok()
+    read_config_path(&path).map(|config| config.text)
 }
 
 fn flag_of(text: &str, key: &str) -> Option<bool> {
@@ -307,7 +492,7 @@ pub fn report(
     };
     let settings = settings_of(&text);
     let (window, maximized, window_locks) = effective_window(root, &text);
-    let adaptive_window = adaptive_window(work_area, scale, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT);
+    let adaptive_window = emuera_adaptive_window(work_area, scale);
     let font_installed = settings.font.as_ref().map(|font| {
         if installed.is_empty() {
             None
@@ -330,7 +515,7 @@ pub fn report(
         font_installed: font_installed.flatten(),
         font_fallback,
         aa_font: root.join("font").join(AA_FONT).is_file(),
-        fitted_window: fit_window(window, work_area, scale),
+        fitted_window: fit_emuera_window(window, work_area, scale),
         maximized,
         adaptive_window,
         window_mode: window_mode(window, maximized, adaptive_window),
@@ -338,25 +523,57 @@ pub fn report(
     }
 }
 
-/// 窗口超出工作区时该夹成多大。逻辑像素进、逻辑像素出。
-///
-/// 参照是**工作区**而不是整块屏：任务栏那一条永远不能算进可用高度，否则
-/// 底部状态栏正好被压在任务栏下面，玩家以为游戏坏了。
-pub fn fit_window(
-    window: Option<WindowSize>,
-    work_area: Option<WindowSize>,
-    scale: f32,
-) -> Option<WindowSize> {
-    let window = window?;
+/// 工作区物理像素折成逻辑像素；拿不到工作区或缩放非法时返回 `None`。
+fn logical_work_size(work_area: Option<WindowSize>, scale: f32) -> Option<WindowSize> {
     let work = work_area?;
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
+    Some(WindowSize {
+        width: (work.width as f32 / scale).floor() as u32,
+        height: (work.height as f32 / scale).floor() as u32,
+    })
+}
+
+/// 窗口超出工作区时该夹成多大（按配置尺寸本身，不含 Emuera 外框装饰）。
+///
+/// 默认的 `fit_window` 只按配置宽高比对工作区减 `WINDOW_MARGIN`，是给 EraElectron
+/// 这类「配置即外框」的引擎用的；Emuera 必须走 [`fit_emuera_window`]。
+pub fn fit_window(
+    window: Option<WindowSize>,
+    work_area: Option<WindowSize>,
+    scale: f32,
+) -> Option<WindowSize> {
+    let window = window?;
+    let work = logical_work_size(work_area, scale)?;
     // 工作区是物理像素，配置是逻辑像素：折成同一把尺子再比。
-    let usable_w = ((work.width as f32 / scale).floor() as u32).saturating_sub(WINDOW_MARGIN);
-    let usable_h = ((work.height as f32 / scale).floor() as u32).saturating_sub(WINDOW_MARGIN);
+    let usable_w = work.width.saturating_sub(WINDOW_MARGIN);
+    let usable_h = work.height.saturating_sub(WINDOW_MARGIN);
+    let width = window.width.min(usable_w.max(MIN_WINDOW_WIDTH));
+    let height = window.height.min(usable_h.max(MIN_WINDOW_HEIGHT));
+    if width == window.width && height == window.height {
+        return None;
+    }
+    Some(WindowSize { width, height })
+}
+
+/// Emuera 窗口超出工作区时该夹成多大：先扣掉标题栏/菜单栏/滚动条的外框装饰，
+/// 保证实际窗口外框也落进工作区并保留 `WINDOW_MARGIN` 的操作余量。
+pub fn fit_emuera_window(
+    window: Option<WindowSize>,
+    work_area: Option<WindowSize>,
+    scale: f32,
+) -> Option<WindowSize> {
+    let window = window?;
+    let work = logical_work_size(work_area, scale)?;
+    let usable_w = work
+        .width
+        .saturating_sub(WINDOW_MARGIN + EMUERA_CHROME_WIDTH);
+    let usable_h = work
+        .height
+        .saturating_sub(WINDOW_MARGIN + EMUERA_CHROME_HEIGHT);
     let width = window.width.min(usable_w.max(MIN_WINDOW_WIDTH));
     let height = window.height.min(usable_h.max(MIN_WINDOW_HEIGHT));
     if width == window.width && height == window.height {
@@ -369,26 +586,41 @@ pub fn fit_window(
 ///
 /// 配置里的宽高是内容区逻辑像素，和 `fit_window` 一样先把物理工作区折成逻辑像素，
 /// 再四周留 `WINDOW_MARGIN`；最小尺寸兜底，避免宽屏笔记本上被压得没法玩。
+/// 这是「配置即外框」的引擎（EraElectron）用的口径，Emuera 走 [`emuera_adaptive_window`]。
 pub fn adaptive_window(
     work_area: Option<WindowSize>,
     scale: f32,
     min_width: u32,
     min_height: u32,
 ) -> Option<WindowSize> {
-    let work = work_area?;
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let usable_w = ((work.width as f32 / scale).floor() as u32).saturating_sub(WINDOW_MARGIN);
-    let usable_h = ((work.height as f32 / scale).floor() as u32).saturating_sub(WINDOW_MARGIN);
+    let work = logical_work_size(work_area, scale)?;
+    let usable_w = work.width.saturating_sub(WINDOW_MARGIN);
+    let usable_h = work.height.saturating_sub(WINDOW_MARGIN);
     if usable_w == 0 || usable_h == 0 {
         return None;
     }
     Some(WindowSize {
         width: usable_w.max(min_width),
         height: usable_h.max(min_height),
+    })
+}
+
+/// Emuera 的自适应目标：配置值只描述绘制区，必须再扣掉窗口外框装饰高度/宽度，
+/// 这样游戏按配置开出来的窗口外框才真正落在工作区内。
+fn emuera_adaptive_window(work_area: Option<WindowSize>, scale: f32) -> Option<WindowSize> {
+    let work = logical_work_size(work_area, scale)?;
+    let usable_w = work
+        .width
+        .saturating_sub(WINDOW_MARGIN + EMUERA_CHROME_WIDTH);
+    let usable_h = work
+        .height
+        .saturating_sub(WINDOW_MARGIN + EMUERA_CHROME_HEIGHT);
+    if usable_w == 0 || usable_h == 0 {
+        return None;
+    }
+    Some(WindowSize {
+        width: usable_w.max(MIN_WINDOW_WIDTH),
+        height: usable_h.max(MIN_WINDOW_HEIGHT),
     })
 }
 
@@ -421,13 +653,14 @@ pub fn apply_window(
     work_area: Option<WindowSize>,
     scale: f32,
 ) -> LauncherResult<()> {
-    let Some(text) = read_text(root) else {
+    let Some(config) = read_config_path(&config_path(root)) else {
         return Err(LauncherErrorDto::new(
             ErrorCode::InstanceNotReady,
             "先启动一次游戏，生成配置文件后再调整窗口设置",
         )
         .detail(config_path(root).display().to_string()));
     };
+    let text = config.text;
     let fixed = fixed_config_text(root);
     let fixed_text = fixed.as_deref().unwrap_or("");
     let locks = window_locks_of(fixed.as_deref());
@@ -446,13 +679,12 @@ pub fn apply_window(
                     "游戏已锁定为全屏启动，无法切换到自适应窗口",
                 ));
             }
-            let target = adaptive_window(work_area, scale, MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
-                .ok_or_else(|| {
-                    LauncherErrorDto::new(
-                        ErrorCode::PlatformUnsupported,
-                        "无法读取屏幕可用尺寸，无法使用自适应窗口",
-                    )
-                })?;
+            let target = emuera_adaptive_window(work_area, scale).ok_or_else(|| {
+                LauncherErrorDto::new(
+                    ErrorCode::PlatformUnsupported,
+                    "无法读取屏幕可用尺寸，无法使用自适应窗口",
+                )
+            })?;
             let mut patch: Vec<(&str, String)> = vec![
                 (WINDOW_WIDTH_KEY, target.width.to_string()),
                 (WINDOW_HEIGHT_KEY, target.height.to_string()),
@@ -476,9 +708,79 @@ pub fn apply_window(
         }
     };
     if let Some(next) = rewrite(&text, &next) {
-        super::store::atomic_write(&config_path(root), next.as_bytes())?;
+        write_config_path(&config_path(root), &next, config.encoding)?;
     }
     Ok(())
+}
+
+/// 启动前保证「自适应窗口」默认开启：已有配置且玩家没有选全屏时，按当前屏幕重写窗口尺寸。
+///
+/// - 配置里已经是全屏（`MAXIMIZE WINDOW ON STARTUP:YES`）或 `_fixed.config` 强制全屏：不动；
+/// - 宽/高被 `_fixed.config` 锁死：无法自适应，`fit_locked` 时退回到把出屏窗口夹回工作区；
+/// - 还没有 `emuera.config`（首次启动且游戏不带配置）：`create_missing` 时写一份只含
+///   三个窗口键的配置文件（日语键 + UTF-8 BOM；实测旧 Emuera 只认这套），
+///   Emuera 读不到其余键会用自己的默认值，启动后补齐全文。
+///
+/// 返回实际应用的自适应尺寸；无需改动或条件不满足时 `None`。
+pub fn ensure_adaptive(
+    root: &Path,
+    work_area: Option<WindowSize>,
+    scale: f32,
+    create_missing: bool,
+    fit_locked: bool,
+) -> Option<WindowSize> {
+    let fixed = fixed_config_text(root);
+    let fixed_text = fixed.as_deref().unwrap_or("");
+    let locks = window_locks_of(fixed.as_deref());
+    if flag_of(fixed_text, MAXIMIZE_KEY) == Some(true) {
+        return None;
+    }
+    let target = emuera_adaptive_window(work_area, scale)?;
+    let path = config_path(root);
+    let config = match read_config_path(&path) {
+        Some(config) => config,
+        None => {
+            if !create_missing || locks.width || locks.height || path.exists() {
+                return if fit_locked && (locks.width || locks.height) {
+                    fit_root(root)
+                } else {
+                    None
+                };
+            }
+            // 实测：Emuera1824 只认日语键，且不认无 BOM 的 UTF-8；Emuera_skia 同样能读日语键。
+            // 因此首次生成必须用日语键 + UTF-8 BOM，否则旧引擎会当场忽略窗口设置。
+            let mut text = format!(
+                "\u{feff}ウィンドウ幅:{}\r\nウィンドウ高さ:{}\r\n",
+                target.width, target.height
+            );
+            if !locks.maximize {
+                text.push_str("起動時にウィンドウを最大化する:NO\r\n");
+            }
+            super::store::atomic_write(&path, text.as_bytes()).ok()?;
+            return Some(target);
+        }
+    };
+    let text = config.text;
+    let (window, maximized, _) = effective_window(root, &text);
+    if maximized {
+        return None;
+    }
+    if locks.width || locks.height {
+        return if fit_locked { fit_root(root) } else { None };
+    }
+    if window_mode(window, false, Some(target)) == WindowMode::Adaptive {
+        return None;
+    }
+    let mut patch: Vec<(&str, String)> = vec![
+        (WINDOW_WIDTH_KEY, target.width.to_string()),
+        (WINDOW_HEIGHT_KEY, target.height.to_string()),
+    ];
+    if !locks.maximize {
+        patch.push((MAXIMIZE_KEY, "NO".to_string()));
+    }
+    let next = rewrite(&text, &patch)?;
+    write_config_path(&path, &next, config.encoding).ok()?;
+    Some(target)
 }
 
 /// 一键修复的结果：修完的读数 + 实际动了哪几处（`font` / `aaFont` / `window`）。
@@ -496,7 +798,8 @@ pub struct DisplayFixDto {
 ///
 /// 只写调用方给的根（overlay 或 copy 的游戏根）：基座的配置一个字都不动。
 pub fn fit_root(root: &Path) -> Option<WindowSize> {
-    let text = read_text(root)?;
+    let config = read_config_path(&config_path(root))?;
+    let text = config.text;
     let work = crate::platform::screen::work_area().map(|rect| WindowSize {
         width: rect.width,
         height: rect.height,
@@ -504,7 +807,7 @@ pub fn fit_root(root: &Path) -> Option<WindowSize> {
     // 用合并强制配置后的有效窗口来夹；被 `csv/_fixed.config` 锁住的键写不进、
     // 也不能谎报「已修复」。
     let (window, _, locks) = effective_window(root, &text);
-    let fitted = fit_window(window, work, crate::platform::screen::system_scale())?;
+    let fitted = fit_emuera_window(window, work, crate::platform::screen::system_scale())?;
     let mut patch: Vec<(&str, String)> = Vec::new();
     if !locks.width {
         patch.push((WINDOW_WIDTH_KEY, fitted.width.to_string()));
@@ -513,7 +816,7 @@ pub fn fit_root(root: &Path) -> Option<WindowSize> {
         patch.push((WINDOW_HEIGHT_KEY, fitted.height.to_string()));
     }
     let next = rewrite(&text, &patch)?;
-    super::store::atomic_write(&config_path(root), next.as_bytes()).ok()?;
+    write_config_path(&config_path(root), &next, config.encoding).ok()?;
     let window = window?;
     Some(WindowSize {
         width: if locks.width {
@@ -603,6 +906,50 @@ mod tests {
         );
     }
 
+    // 风险：Emuera 配置写的是绘制区，外框还会多出标题栏/菜单栏（实测高 64 逻辑像素）；
+    // 只按工作区减 48 算自适应，2560×1440 上实际外框 2546×1456，底部会超出屏幕。
+    #[test]
+    fn emuera_adaptive_reserves_window_chrome() {
+        let work = Some(WindowSize {
+            width: 2560,
+            height: 1440,
+        });
+        let target = emuera_adaptive_window(work, 1.0).expect("应当算出目标");
+        assert_eq!(
+            target,
+            WindowSize {
+                width: 2478,
+                height: 1328
+            }
+        );
+        assert!(target.width + EMUERA_CHROME_WIDTH + WINDOW_MARGIN <= 2560);
+        assert!(target.height + EMUERA_CHROME_HEIGHT + WINDOW_MARGIN <= 1440);
+        assert_eq!(
+            emuera_adaptive_window(
+                Some(WindowSize {
+                    width: 3840,
+                    height: 2160
+                }),
+                1.5
+            ),
+            Some(target),
+            "150% 缩放下物理工作区要折成逻辑像素"
+        );
+        assert_eq!(
+            fit_emuera_window(
+                Some(WindowSize {
+                    width: 2512,
+                    height: 1392
+                }),
+                work,
+                1.0
+            ),
+            Some(target),
+            "旧的自适应配置含外框会出屏，修复时要夹到留出外框的新尺寸"
+        );
+        assert_eq!(fit_emuera_window(Some(target), work, 1.0), None);
+    }
+
     // 风险：字体名带空格或大小写不同（`MS Gothic` vs `ms gothic`）被判成缺失，
     // 每次打开详情页都提示玩家"字体没装"，点修复又什么都没变。
     #[test]
@@ -675,15 +1022,15 @@ mod tests {
         assert_eq!(
             dto.adaptive_window,
             Some(WindowSize {
-                width: 1872,
-                height: 992
+                width: 1838,
+                height: 928
             })
         );
 
         apply_window(&dir, WindowMode::Adaptive, work, 1.0).unwrap();
         let written = read_text(&dir).unwrap();
-        assert!(written.contains("ウィンドウ幅:1872"), "{written}");
-        assert!(written.contains("ウィンドウ高さ:992"), "{written}");
+        assert!(written.contains("ウィンドウ幅:1838"), "{written}");
+        assert!(written.contains("ウィンドウ高さ:928"), "{written}");
         assert!(
             written.contains("起動時にウィンドウを最大化する:NO"),
             "{written}"
@@ -711,8 +1058,8 @@ mod tests {
         assert_eq!(
             dto.window,
             Some(WindowSize {
-                width: 1872,
-                height: 992
+                width: 1838,
+                height: 928
             })
         );
 
@@ -759,6 +1106,331 @@ mod tests {
             apply_window(&dir, WindowMode::Fullscreen, work, 1.0).expect_err("锁了最大化不能全屏");
         assert!(err.message.contains("锁定"), "{}", err.message);
         assert_eq!(read_text(&dir).as_deref(), Some(main), "拒绝时不能动文件");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：日文老作的 `emuera.config` 是 Shift-JIS，`read_to_string` 读失败 → 详情页误报
+    // 「没有配置文件」，自适应/全屏入口整个消失；写回若转成 UTF-8 还会把原配置改坏。
+    #[test]
+    fn shift_jis_config_is_read_and_written_in_original_encoding() {
+        let dir = std::env::temp_dir().join(format!("baka-display-sjis-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = "フォント名:ＭＳ ゴシック\r\nフォントサイズ:16\r\n一行の高さ:18\r\nウィンドウ幅:2000\r\nウィンドウ高さ:1800\r\n起動時にウィンドウを最大化する:NO\r\n";
+        let (bytes, _, had_errors) = SHIFT_JIS.encode(original);
+        assert!(!had_errors);
+        std::fs::write(config_path(&dir), &bytes).unwrap();
+        let work = Some(WindowSize {
+            width: 1920,
+            height: 1040,
+        });
+
+        let dto = report(&dir, &[], work, 1.0);
+        assert!(dto.config_present, "Shift-JIS 配置必须被认出来");
+        assert_eq!(dto.font.as_deref(), Some("ＭＳ ゴシック"));
+        assert_eq!(dto.font_size, Some(16));
+        assert_eq!(
+            dto.window,
+            Some(WindowSize {
+                width: 2000,
+                height: 1800
+            })
+        );
+        assert_eq!(
+            dto.adaptive_window,
+            Some(WindowSize {
+                width: 1838,
+                height: 928
+            })
+        );
+        assert_eq!(dto.window_mode, WindowMode::Custom);
+
+        apply_window(&dir, WindowMode::Adaptive, work, 1.0).unwrap();
+        let written = std::fs::read(config_path(&dir)).unwrap();
+        assert!(
+            !written.starts_with(&[0xEF, 0xBB, 0xBF]),
+            "不能把 Shift-JIS 文件改写成带 BOM 的 UTF-8"
+        );
+        let text = SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(&written)
+            .expect("写回后仍应是合法 Shift-JIS");
+        assert!(text.contains("ウィンドウ幅:1838"), "{text}");
+        assert!(text.contains("ウィンドウ高さ:928"), "{text}");
+        assert!(text.contains("起動時にウィンドウを最大化する:NO"), "{text}");
+        assert!(text.contains("フォント名:ＭＳ ゴシック"), "{text}");
+        assert_eq!(
+            report(&dir, &[], work, 1.0).window_mode,
+            WindowMode::Adaptive
+        );
+
+        apply_window(&dir, WindowMode::Fullscreen, work, 1.0).unwrap();
+        let written = std::fs::read(config_path(&dir)).unwrap();
+        let text = SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(&written)
+            .expect("全屏写回后仍应是合法 Shift-JIS");
+        assert!(
+            text.contains("起動時にウィンドウを最大化する:YES"),
+            "{text}"
+        );
+        assert_eq!(
+            report(&dir, &[], work, 1.0).window_mode,
+            WindowMode::Fullscreen
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：Shift-JIS 的 `csv/_fixed.config` 读不出来时锁定被当成不存在，界面允许点击，
+    // 写入却永远不生效——玩家以为保存成功，启动还是旧值。
+    #[test]
+    fn shift_jis_fixed_config_locks_are_detected() {
+        let dir =
+            std::env::temp_dir().join(format!("baka-display-sjis-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("CSV")).unwrap();
+        let fixed = "ウィンドウ高さ:700\r\n起動時にウィンドウを最大化する:NO\r\n";
+        let (fixed_bytes, _, _) = SHIFT_JIS.encode(fixed);
+        std::fs::write(dir.join("CSV").join("_fixed.config"), &fixed_bytes).unwrap();
+        let main =
+            "ウィンドウ幅:1400\r\nウィンドウ高さ:1319\r\n起動時にウィンドウを最大化する:NO\r\n";
+        let (main_bytes, _, _) = SHIFT_JIS.encode(main);
+        std::fs::write(config_path(&dir), &main_bytes).unwrap();
+        let work = Some(WindowSize {
+            width: 1920,
+            height: 1040,
+        });
+
+        let dto = report(&dir, &[], work, 1.0);
+        assert!(dto.config_present);
+        assert_eq!(
+            dto.window,
+            Some(WindowSize {
+                width: 1400,
+                height: 700
+            })
+        );
+        assert!(dto.window_locks.height);
+        assert!(dto.window_locks.maximize);
+        assert!(apply_window(&dir, WindowMode::Adaptive, work, 1.0).is_err());
+        assert!(apply_window(&dir, WindowMode::Fullscreen, work, 1.0).is_err());
+        assert_eq!(
+            std::fs::read(config_path(&dir)).unwrap().as_slice(),
+            main_bytes.as_ref()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：中文老作用 GBK 存配置（英文键 + 中文值），读失败同样会让窗口模式入口消失，
+    // 或者把中文值写坏成替换符。
+    #[test]
+    fn gbk_config_keeps_chinese_values_and_encoding() {
+        let dir = std::env::temp_dir().join(format!("baka-display-gbk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let original =
+            "FONT NAME:黑体\r\nFONT SIZE:18\r\nLINE HEIGHT:18\r\nWINDOW WIDTH:1600\r\nWINDOW HEIGHT:900\r\nMAXIMIZE WINDOW ON STARTUP:NO\r\n";
+        let (bytes, _, had_errors) = GB18030.encode(original);
+        assert!(!had_errors);
+        std::fs::write(config_path(&dir), &bytes).unwrap();
+        let work = Some(WindowSize {
+            width: 1920,
+            height: 1040,
+        });
+
+        let dto = report(&dir, &[], work, 1.0);
+        assert!(dto.config_present);
+        assert_eq!(dto.font.as_deref(), Some("黑体"));
+        assert_eq!(
+            dto.window,
+            Some(WindowSize {
+                width: 1600,
+                height: 900
+            })
+        );
+
+        apply_window(&dir, WindowMode::Adaptive, work, 1.0).unwrap();
+        let written = std::fs::read(config_path(&dir)).unwrap();
+        let text = GB18030
+            .decode_without_bom_handling_and_without_replacement(&written)
+            .expect("写回后仍应是合法 GB18030");
+        assert!(text.contains("FONT NAME:黑体"), "{text}");
+        assert!(text.contains("WINDOW WIDTH:1838"), "{text}");
+        assert!(text.contains("WINDOW HEIGHT:928"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：自适应窗口只在手动点按钮时生效，换屏/重启后又回到旧尺寸或出屏。
+    // 默认开启 = 未选全屏的配置在启动前自动重写为当前屏幕自适应尺寸。
+    #[test]
+    fn ensure_adaptive_is_default_and_keeps_fullscreen() {
+        let dir = std::env::temp_dir().join(format!("baka-display-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let work = Some(WindowSize {
+            width: 1920,
+            height: 1040,
+        });
+        let main = "FONT NAME:黑体\r\nFONT SIZE:18\r\nLINE HEIGHT:18\r\nWINDOW WIDTH:1800\r\nWINDOW HEIGHT:973\r\nMAXIMIZE WINDOW ON STARTUP:NO\r\n";
+        std::fs::write(config_path(&dir), main.as_bytes()).unwrap();
+
+        assert_eq!(
+            ensure_adaptive(&dir, work, 1.0, false, false),
+            Some(WindowSize {
+                width: 1838,
+                height: 928
+            })
+        );
+        let dto = report(&dir, &[], work, 1.0);
+        assert_eq!(dto.window_mode, WindowMode::Adaptive);
+        assert_eq!(dto.window, dto.adaptive_window);
+        assert_eq!(
+            ensure_adaptive(&dir, work, 1.0, false, false),
+            None,
+            "已是自适应时不应重复写盘"
+        );
+
+        apply_window(&dir, WindowMode::Fullscreen, work, 1.0).unwrap();
+        let before = std::fs::read(config_path(&dir)).unwrap();
+        assert_eq!(
+            ensure_adaptive(&dir, work, 1.0, false, false),
+            None,
+            "玩家选了全屏必须保持全屏"
+        );
+        assert_eq!(std::fs::read(config_path(&dir)).unwrap(), before);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：首次启动前没有 `emuera.config` 时自适应不生效（游戏按内置大窗口开在屏幕外）；
+    // 详情页这类只读路径则不应凭空造配置文件。
+    #[test]
+    fn ensure_adaptive_creates_minimal_config_only_on_launch() {
+        let dir = std::env::temp_dir().join(format!("baka-display-create-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let work = Some(WindowSize {
+            width: 1920,
+            height: 1040,
+        });
+
+        assert_eq!(ensure_adaptive(&dir, work, 1.0, false, false), None);
+        assert!(!config_path(&dir).exists());
+
+        assert_eq!(
+            ensure_adaptive(&dir, work, 1.0, true, true),
+            Some(WindowSize {
+                width: 1838,
+                height: 928
+            })
+        );
+        let raw = std::fs::read(config_path(&dir)).unwrap();
+        assert!(
+            raw.starts_with(&[0xEF, 0xBB, 0xBF]),
+            "首次生成必须是 UTF-8 BOM：旧 Emuera 不认无 BOM 的 UTF-8"
+        );
+        let text = std::str::from_utf8(&raw).unwrap();
+        assert!(text.contains("ウィンドウ幅:1838"), "{text}");
+        assert!(text.contains("ウィンドウ高さ:928"), "{text}");
+        assert!(text.contains("起動時にウィンドウを最大化する:NO"), "{text}");
+        assert!(
+            !text.contains("WINDOW WIDTH:"),
+            "旧 Emuera 只认日语键，不能写英语键"
+        );
+        let dto = report(&dir, &[], work, 1.0);
+        assert!(dto.config_present);
+        assert_eq!(dto.window_mode, WindowMode::Adaptive);
+        assert_eq!(ensure_adaptive(&dir, work, 1.0, true, true), None);
+
+        // 换屏后（工作区变小）必须改到新尺寸，且改的是日语键本身。
+        let smaller = Some(WindowSize {
+            width: 1600,
+            height: 900,
+        });
+        assert_eq!(
+            ensure_adaptive(&dir, smaller, 1.0, true, true),
+            Some(WindowSize {
+                width: 1518,
+                height: 788
+            })
+        );
+        let text = read_text(&dir).unwrap();
+        assert!(text.contains("ウィンドウ幅:1518"), "{text}");
+        assert!(text.contains("ウィンドウ高さ:788"), "{text}");
+        assert!(!text.contains("WINDOW WIDTH:"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：旧 Emuera 日语配置缺 `MAXIMIZE WINDOW ON STARTUP` 的日语键时，
+    // 我们追加英语键 → 旧引擎忽略，点「全屏」显示已保存但游戏根本没最大化。
+    #[test]
+    fn missing_key_is_appended_in_the_config_language() {
+        let text = "フォント名:ＭＳ ゴシック\r\nウィンドウ幅:1400\r\nウィンドウ高さ:900\r\n";
+        let out = rewrite(text, &[(MAXIMIZE_KEY, "YES".into())]).expect("应当追加");
+        assert!(
+            out.contains("起動時にウィンドウを最大化する:YES"),
+            "{out:?}"
+        );
+        assert!(!out.contains("MAXIMIZE WINDOW ON STARTUP"), "{out:?}");
+        assert_eq!(flag_of(&out, MAXIMIZE_KEY), Some(true));
+
+        let dir =
+            std::env::temp_dir().join(format!("baka-display-ja-missing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (bytes, _, _) = SHIFT_JIS.encode(text);
+        std::fs::write(config_path(&dir), &bytes).unwrap();
+        apply_window(
+            &dir,
+            WindowMode::Fullscreen,
+            Some(WindowSize {
+                width: 1920,
+                height: 1040,
+            }),
+            1.0,
+        )
+        .unwrap();
+        assert_eq!(
+            report(
+                &dir,
+                &[],
+                Some(WindowSize {
+                    width: 1920,
+                    height: 1040
+                }),
+                1.0
+            )
+            .window_mode,
+            WindowMode::Fullscreen
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：`csv/_fixed.config` 锁死宽高时仍然写入自适应配置，界面报保存成功但游戏不认。
+    #[test]
+    fn ensure_adaptive_skips_when_size_is_locked() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-display-locked-default-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("CSV")).unwrap();
+        std::fs::write(
+            dir.join("CSV").join("_fixed.config"),
+            b"WINDOW HEIGHT:700\r\n",
+        )
+        .unwrap();
+        let main = "WINDOW WIDTH:1400\r\nWINDOW HEIGHT:900\r\nMAXIMIZE WINDOW ON STARTUP:NO\r\n";
+        std::fs::write(config_path(&dir), main.as_bytes()).unwrap();
+        let work = Some(WindowSize {
+            width: 1920,
+            height: 1040,
+        });
+        assert_eq!(ensure_adaptive(&dir, work, 1.0, false, false), None);
+        assert_eq!(std::fs::read(config_path(&dir)).unwrap(), main.as_bytes());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -83,6 +83,57 @@ fn era_electron_config_path(root: &Path) -> PathBuf {
     root.join(ERA_ELECTRON_GAME_DIR).join(ERA_ELECTRON_CONFIG)
 }
 
+/// 默认开启自适应窗口：启动前（或详情页打开时）把未选择全屏的实例按当前屏幕重写尺寸。
+///
+/// `create_missing` 只对 Emuera 生效：首次启动还没有 `emuera.config` 时可由宿主写一份最小配置。
+/// EraElectron 首次启动前不新建 `ere.config.json`——缺 `system` 字段会让引擎崩，等引擎自己落盘。
+pub fn ensure_adaptive_default(
+    root: &Path,
+    runtime_id: Option<&str>,
+    work_area: Option<WindowSize>,
+    scale: f32,
+    create_missing: bool,
+    fit_locked: bool,
+) -> Option<WindowSize> {
+    match engine_of(runtime_id) {
+        DisplayEngine::Emuera => {
+            display::ensure_adaptive(root, work_area, scale, create_missing, fit_locked)
+        }
+        DisplayEngine::EraElectron => ensure_era_electron_adaptive(root, work_area, scale),
+        DisplayEngine::Unsupported => None,
+    }
+}
+
+/// 取当前主屏工作区与缩放，按启动默认值应用自适应窗口。返回实际生效的尺寸。
+pub fn ensure_adaptive_default_on_launch(
+    root: &Path,
+    runtime_id: Option<&str>,
+) -> Option<WindowSize> {
+    let work = crate::platform::screen::work_area().map(|rect| WindowSize {
+        width: rect.width,
+        height: rect.height,
+    });
+    let scale = crate::platform::screen::system_scale();
+    ensure_adaptive_default(root, runtime_id, work, scale, true, true)
+}
+
+fn ensure_era_electron_adaptive(
+    root: &Path,
+    work_area: Option<WindowSize>,
+    scale: f32,
+) -> Option<WindowSize> {
+    let dto = report_era_electron(root, work_area, scale);
+    if !dto.config_present || dto.maximized {
+        return None;
+    }
+    let target = dto.adaptive_window?;
+    if dto.window_mode == WindowMode::Adaptive {
+        return None;
+    }
+    apply_era_electron(root, WindowMode::Adaptive, work_area, scale).ok()?;
+    Some(target)
+}
+
 fn read_era_electron_config(path: &Path) -> Option<Value> {
     let bytes = std::fs::read(path).ok()?;
     // 引擎自己读配置时会剥 UTF-8 BOM（fuckOffUtf8Bom），这里也得剥，否则 JSON 解析失败。
@@ -345,6 +396,68 @@ mod tests {
         let err = apply(&root, Some("kotera"), WindowMode::Fullscreen, None, 1.0)
             .expect_err("未知引擎不能写配置");
         assert_eq!(err.code, ErrorCode::PlatformUnsupported.as_str());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // 风险：EraUma 实例默认停在游戏自带的 1800×973 窗口，换屏后出屏；自适应必须默认开启，
+    // 但玩家选了全屏（autoMax=true）时不能被启动前默认值覆盖回去，缺配置也不能乱造。
+    #[test]
+    fn era_electron_adaptive_is_default_but_keeps_fullscreen() {
+        let root = temp_root("era-electron-default");
+        std::fs::create_dir_all(root.join("game")).unwrap();
+        let work = Some(WindowSize {
+            width: 1600,
+            height: 900,
+        });
+
+        assert_eq!(
+            ensure_adaptive_default(&root, Some("era-electron"), work, 1.0, true, true),
+            None,
+            "没有配置时不能新建"
+        );
+        assert!(!era_electron_config_path(&root).exists());
+
+        std::fs::write(
+            era_electron_config_path(&root),
+            br#"{"system":{"keep":true},"window":{"width":1800,"height":973,"autoMax":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ensure_adaptive_default(&root, Some("era-electron"), work, 1.0, true, true),
+            Some(WindowSize {
+                width: 1552,
+                height: 852
+            })
+        );
+        let dto = report(&root, Some("era-electron"), &[], work, 1.0);
+        assert_eq!(dto.window_mode, WindowMode::Adaptive);
+        assert_eq!(dto.window, dto.adaptive_window);
+        let value = read_era_electron_config(&era_electron_config_path(&root)).unwrap();
+        assert_eq!(value.pointer("/system/keep"), Some(&Value::Bool(true)));
+        assert_eq!(
+            ensure_adaptive_default(&root, Some("era-electron"), work, 1.0, true, true),
+            None
+        );
+
+        apply(
+            &root,
+            Some("era-electron"),
+            WindowMode::Fullscreen,
+            work,
+            1.0,
+        )
+        .unwrap();
+        let before = std::fs::read(era_electron_config_path(&root)).unwrap();
+        assert_eq!(
+            ensure_adaptive_default(&root, Some("era-electron"), work, 1.0, true, true),
+            None,
+            "全屏选择不能被默认自适应覆盖"
+        );
+        assert_eq!(
+            std::fs::read(era_electron_config_path(&root)).unwrap(),
+            before
+        );
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
