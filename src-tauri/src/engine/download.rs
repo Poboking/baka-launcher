@@ -1573,24 +1573,39 @@ fn rate_limit_delay(round: u32, retry_after: Option<std::time::Duration>) -> std
 
 /// 按「主地址 → 等价镜像」的顺序列出候选。镜像只由地址形状推导，不接受外部输入；
 /// 推导不出就只保留原地址，行为与旧版完全一致。
+///
+/// 发布侧会把清单里的安装包地址写成镜像前缀（`https://gh-proxy.com/https://github.com/...`），
+/// 让没有镜像候选代码的旧客户端也能直走镜像；新客户端在这里先剥回 github.com 原地址，
+/// 再接其余镜像，保证镜像失效时仍有直连可退。
 fn download_candidates(url: &str) -> Vec<String> {
-    let mut list = vec![url.to_string()];
-    if let Some(mirror) = gitlab_archive_mirror(url) {
-        if mirror != url && !list.contains(&mirror) {
-            list.push(mirror);
+    let origin = unwrap_github_release_mirror(url).unwrap_or_else(|| url.to_string());
+    let mut list = Vec::new();
+    let mut push = |candidate: String| {
+        if !candidate.is_empty() && !list.contains(&candidate) {
+            list.push(candidate);
         }
+    };
+    push(url.to_string());
+    push(origin.clone());
+    if let Some(mirror) = gitlab_archive_mirror(&origin) {
+        push(mirror);
     }
-    if let Some(mirror) = github_archive_mirror(url) {
-        if mirror != url && !list.contains(&mirror) {
-            list.push(mirror);
-        }
+    if let Some(mirror) = github_archive_mirror(&origin) {
+        push(mirror);
     }
-    for mirror in github_release_mirrors(url) {
-        if mirror != url && !list.contains(&mirror) {
-            list.push(mirror);
-        }
+    for mirror in github_release_mirrors(&origin) {
+        push(mirror);
     }
     list
+}
+
+/// 镜像前缀包着的 GitHub Release 资产地址 → 原地址。
+/// 只认 [`GITHUB_MIRROR_PREFIXES`] 里的前缀，且剥完必须仍是一个合法的 Release 资产地址。
+fn unwrap_github_release_mirror(url: &str) -> Option<String> {
+    GITHUB_MIRROR_PREFIXES.iter().find_map(|prefix| {
+        let rest = url.strip_prefix(prefix)?;
+        (!github_release_mirrors(rest).is_empty()).then(|| rest.to_string())
+    })
 }
 
 /// 上一次尝试实际写入断点的候选地址（`.part.origin`）。
@@ -3093,6 +3108,36 @@ mod tests {
         assert_eq!(
             download_candidates("http://github.com/a/b/releases/download/v1/x.exe").len(),
             1
+        );
+    }
+
+    /// 风险：清单把安装包地址写成镜像前缀后，新客户端剥不出 github 原地址，镜像一挂就无路可退；
+    /// 或剥完没去重，把同一镜像列两遍白等一轮超时。
+    #[test]
+    fn mirror_prefixed_release_url_falls_back_to_github_origin() {
+        let origin = "https://github.com/Poboking/baka-launcher/releases/download/v0.1.17/Baka.Launcher_0.1.17_x64-setup.exe";
+        let proxied = format!("https://gh-proxy.com/{origin}");
+        assert_eq!(
+            download_candidates(&proxied),
+            vec![
+                proxied.clone(),
+                origin.to_string(),
+                format!("https://ghfast.top/{origin}"),
+            ]
+        );
+        // ghfast 前缀同样可剥，自身不重复列。
+        assert_eq!(
+            download_candidates(&format!("https://ghfast.top/{origin}")),
+            vec![
+                format!("https://ghfast.top/{origin}"),
+                origin.to_string(),
+                format!("https://gh-proxy.com/{origin}"),
+            ]
+        );
+        // 前缀后面不是 Release 资产形状：不剥、不添候选。
+        assert_eq!(
+            download_candidates("https://gh-proxy.com/https://github.com/Poboking/baka-launcher"),
+            vec!["https://gh-proxy.com/https://github.com/Poboking/baka-launcher".to_string()]
         );
     }
 
