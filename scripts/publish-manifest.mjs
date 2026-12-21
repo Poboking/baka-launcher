@@ -4,17 +4,18 @@
 // 灰度、最低版本门槛、拉黑坏版本就永远不会生效。本脚本在 CI 里先校验再注入策略字段并原地覆盖；
 // --check 只校验不写盘，供本地演练。纯 Node，无第三方依赖。
 //
-// 同时把安装包地址改写成 gh-proxy 镜像前缀：0.1.12–0.1.15 没有下载镜像候选代码，
-// 清单里的 url 必须自带镜像才能让它们自动更新；0.1.17+ 的 download.rs 会把前缀剥回
-// github.com 原地址并补上直连与其余镜像候选，镜像失效仍有退路。
+// 同时把安装包地址改写成自有内容 CDN（Cloudflare Worker → R2 `baka-content` 的 `packages/`）：
+// 0.1.12–0.1.15 没有下载镜像候选代码，清单里的 url 必须自己就是可用地址；GitHub 直连在
+// 境内不可达、公共镜像（gh-proxy 等）会限流抖动，只有自有域名稳定。安装包由
+// scripts/publish-launcher-asset.mjs 上传到同一路径（CI 在注入清单前执行），下载后客户端
+// 仍用内嵌公钥验签，内容不可伪造。
 import { readFileSync, writeFileSync } from 'node:fs';
 
 const REPO_OWNER = 'Poboking';
 const REPO_NAME = 'baka-launcher';
 const WINDOWS_PLATFORM_KEY = 'windows-x86_64';
-// 境内可达的 GitHub Release 资产镜像前缀；与 src-tauri/src/engine/download.rs 的
-// GITHUB_MIRROR_PREFIXES 首项保持一致。
-const MIRROR_PREFIX = 'https://gh-proxy.com/';
+// 自有机房：eratw-android.asia 的 Worker 路由 `updates/packages/*` 读 R2 `baka-content`。
+const CDN_PREFIX = 'https://eratw-android.asia/updates/packages/';
 
 // 只接受本仓库 Release 资产的下载地址；客户端验签依赖该 URL 与签名配套，错指向会让更新必挂。
 const RELEASE_ASSET_PATH_RE =
@@ -66,7 +67,7 @@ function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-// 校验与改写共用的口径：去掉可选的镜像前缀后必须是本仓库的 Release 资产地址。
+// 本仓库 Release 资产地址（github.com）。
 function isRepoReleaseAssetUrl(url) {
   let parsed = null;
   try {
@@ -79,15 +80,22 @@ function isRepoReleaseAssetUrl(url) {
     && RELEASE_ASSET_PATH_RE.test(parsed.pathname);
 }
 
-// 镜像前缀地址剥回 github.com 原地址；没有前缀时原样返回。
-function stripMirrorPrefix(url) {
-  return url.startsWith(MIRROR_PREFIX) ? url.slice(MIRROR_PREFIX.length) : url;
+// 自有 CDN 安装包地址：单段文件名，不带查询串/额外层级，防止指向目录或别的路由。
+function isCdnAssetUrl(url) {
+  if (typeof url !== 'string' || !url.startsWith(CDN_PREFIX)) return false;
+  const rest = url.slice(CDN_PREFIX.length);
+  return rest.length > 0 && !rest.includes('/') && !rest.includes('?') && !rest.includes('#');
 }
 
-// 发布用地址：本仓库 Release 资产统一加镜像前缀；已带前缀的不重复加（幂等）。
-function withMirrorPrefix(url) {
-  if (typeof url !== 'string' || url.startsWith(MIRROR_PREFIX)) return url;
-  return isRepoReleaseAssetUrl(url) ? `${MIRROR_PREFIX}${url}` : url;
+// 发布用地址：本仓库 Release 资产统一改写到自有 CDN；已是 CDN 地址的原样保留（幂等）。
+function withCdnUrl(url) {
+  if (typeof url !== 'string') return url;
+  const trimmed = url.trim();
+  if (isCdnAssetUrl(trimmed)) return trimmed;
+  if (!isRepoReleaseAssetUrl(trimmed)) return url;
+  const segments = new URL(trimmed).pathname.split('/');
+  const assetName = segments[segments.length - 1];
+  return assetName ? `${CDN_PREFIX}${assetName}` : url;
 }
 
 // 策略值全部来自环境变量；非法值直接判失败，宁可发版中断也不发出语义不明的清单。
@@ -149,25 +157,9 @@ function validateManifest(manifest) {
     problems.push(`platforms.${WINDOWS_PLATFORM_KEY}.url 缺失`);
   } else {
     const raw = url.trim();
-    const direct = stripMirrorPrefix(raw);
-    let parsed = null;
-    try {
-      parsed = new URL(direct);
-    } catch {
-      parsed = null;
-    }
-    if (!parsed) {
-      problems.push(`platforms.${WINDOWS_PLATFORM_KEY}.url 不是合法 URL：${raw}`);
-    } else if (parsed.protocol !== 'https:') {
+    if (!isCdnAssetUrl(raw) && !isRepoReleaseAssetUrl(raw)) {
       problems.push(
-        `platforms.${WINDOWS_PLATFORM_KEY}.url 必须是 https，当前为 ${parsed.protocol}//${parsed.host}`,
-      );
-    } else if (
-      parsed.hostname.toLowerCase() !== 'github.com'
-      || !RELEASE_ASSET_PATH_RE.test(parsed.pathname)
-    ) {
-      problems.push(
-        `platforms.${WINDOWS_PLATFORM_KEY}.url 必须指向 ${REPO_OWNER}/${REPO_NAME} 的 Release 资产（可带 ${MIRROR_PREFIX} 镜像前缀），当前为 ${raw}`,
+        `platforms.${WINDOWS_PLATFORM_KEY}.url 必须指向 ${REPO_OWNER}/${REPO_NAME} 的 Release 资产或自有 CDN（${CDN_PREFIX}<安装包名>，仅 https），当前为 ${raw}`,
       );
     }
   }
@@ -197,7 +189,7 @@ function buildOutput(manifest, policy) {
   const platforms = {};
   for (const [key, value] of Object.entries(manifest.platforms)) {
     platforms[key] = isPlainObject(value)
-      ? orderObject({ ...value, url: withMirrorPrefix(value.url) }, PLATFORM_FIELD_ORDER)
+      ? orderObject({ ...value, url: withCdnUrl(value.url) }, PLATFORM_FIELD_ORDER)
       : value;
   }
 

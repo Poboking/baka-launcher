@@ -315,6 +315,13 @@ bucket.store.set("packages/fake.txt", { body: "x", size: 1, httpMetadata: null, 
 const pkgNoType = await rawCall(env0, "GET", "/updates/packages/fake.txt");
 expect(pkgNoType.status === 200 && pkgNoType.headers.get("content-type") === "application/octet-stream",
   "缺 contentType 回退 octet-stream");
+const exeCreate = await call(env0, "POST", "/updates/packages/Baka.Launcher_0.1.17_x64-setup.exe", undefined,
+  { authorization: `Bearer ${ADMIN}` });
+expect(exeCreate.status === 201 && typeof exeCreate.json.uploadId === "string",
+  "自更新安装包 .exe 允许创建分块上传 201");
+const exeOtherExt = await call(env0, "POST", "/updates/packages/Baka.Launcher_0.1.17_x64-setup.zip.txt", undefined,
+  { authorization: `Bearer ${ADMIN}` });
+expect(exeOtherExt.status === 403, "zip/exe 之外的扩展名仍拒绝上传 403");
 
 const noAuthPut = await call(env0, "PUT", "/updates/catalog/latest.json", { revision: 99 });
 expect(noAuthPut.status === 403, "无令牌 PUT 清单 403");

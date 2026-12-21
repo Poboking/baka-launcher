@@ -70,9 +70,10 @@ const payload = {
   platforms: {
     'windows-x86_64': {
       signature,
-      // 与 scripts/publish-manifest.mjs 同口径：地址带 gh-proxy 镜像前缀，让没有下载镜像
-      // 代码的旧客户端（≤0.1.15）也能自动更新；0.1.17+ 会剥回 github.com 原地址并补直连候选。
-      url: `https://gh-proxy.com/https://github.com/${repo}/releases/download/${tag}/${encodeURIComponent(assetName)}`,
+      // 与 scripts/publish-manifest.mjs 同口径：地址指向自有内容 CDN（Cloudflare Worker → R2），
+      // 列表里所有客户端（含没有镜像回退代码的 ≤0.1.15）都直接下载这个地址；上传见
+      // scripts/publish-launcher-asset.mjs。
+      url: `https://eratw-android.asia/updates/packages/${encodeURIComponent(assetName)}`,
     },
   },
 };

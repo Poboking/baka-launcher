@@ -14,14 +14,15 @@
  * REPORT_TOKEN / REPORTS KV / eratw-* R2 桶。
  */
 const CONTENT_PREFIX = "/updates/";
-// packages/ 是启动器的静态分发包（如 839 MB 的 eraTW 全量素材）：只读、不可变、
-// 按文件名里的 commit 永久缓存；写入只走 wrangler r2 object put，不经 HTTP。
+// packages/ 是启动器的静态分发（839 MB 的 eraTW 全量素材 zip 与自更新安装包 exe）：
+// 只读、不可变、按文件名里的 commit/版本永久缓存；写入走下面的 Bearer 分块上传。
 const CONTENT_KEY_PREFIXES = ["catalog/", "kojo/", "packages/"];
 const PACKAGE_PREFIX = "packages/";
 const PACKAGE_CACHE_CONTROL = "public, max-age=31536000, immutable";
 // packages/ 上传走 R2 分块（multipart）：免费版 Worker 单请求体上限 100 MB，
 // 839 MB 的素材归档必须拆块上传；只有持有管理令牌的发布脚本能调用。
-const PACKAGE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.zip$/;
+// 安装包 exe 也放这里：自有 CDN 给 latest.json 的安装包地址托底，旧客户端不依赖 GitHub 直连。
+const PACKAGE_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:zip|exe)$/i;
 
 function contentJson(obj, status) {
   return new Response(JSON.stringify(obj, null, 2), {
@@ -208,7 +209,7 @@ async function handlePackageGet(request, env, key) {
  *   POST  <key>                              → 创建 R2 分块上传，返回 { uploadId }
  *   PUT   <key>?uploadId=<id>&partNumber=<n> → 上传一块（body 为二进制，≤100 MB/块）
  *   POST  <key>?uploadId=<id>                → 提交 { parts: [{ partNumber, etag }] } 完成合并
- * 只允许 `packages/<安全文件名>.zip`；GET/HEAD 不走这里（公开只读）。
+ * 只允许 `packages/<安全文件名>.zip` 或 `.exe`；GET/HEAD 不走这里（公开只读）。
  */
 async function handlePackageUpload(request, env, key, url) {
   if (!env.KOJO_ADMIN_TOKEN) return contentJson({ error: "发布未配置" }, 503);
@@ -221,12 +222,13 @@ async function handlePackageUpload(request, env, key, url) {
   if (!PACKAGE_KEY_RE.test(name) || name.includes("..")) {
     return contentJson({ error: "路径不允许发布" }, 403);
   }
+  const contentType = name.toLowerCase().endsWith(".zip") ? "application/zip" : "application/octet-stream";
   const uploadId = url.searchParams.get("uploadId") || "";
   const partRaw = url.searchParams.get("partNumber");
   if (request.method === "POST" && !uploadId) {
     try {
       const upload = await env.BUCKET.createMultipartUpload(key, {
-        httpMetadata: { contentType: "application/zip", cacheControl: PACKAGE_CACHE_CONTROL },
+        httpMetadata: { contentType, cacheControl: PACKAGE_CACHE_CONTROL },
       });
       return contentJson({ key, uploadId: upload.uploadId }, 201);
     } catch {
