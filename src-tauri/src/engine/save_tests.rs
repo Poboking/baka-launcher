@@ -68,6 +68,36 @@ fn save_list_reports_entries_and_approval() {
 }
 
 #[test]
+fn emuera_save_list_ignores_auxiliary_images() {
+    // 风险：Emuera 的 sav/ 里混着游戏写的 img*.png，存档页把图片当存档列出并计入汇总。
+    let dir = TestDir::new("save-emuera-filter");
+    let host = test_host(dir.path());
+    let root = save_instance(&host, &dir, "inst-emuera");
+    saves::set_save_roots(
+        &host.layout,
+        "inst-emuera",
+        vec![json!({
+            "id": "saves",
+            "label": "sav",
+            "relativePath": "saves",
+            "format": "emuera",
+            "writableInShared": false,
+        })],
+    )
+    .expect("存档根");
+    write_save(&root, "global.sav", b"glob");
+    write_save(&root, "save01.sav", b"slot");
+    write_save(&root, "img1001.png", b"png");
+    write_save(&root, "IMG1002.PNG", b"png");
+
+    let listing = saves::list(&host, "inst-emuera").expect("列表");
+    let paths: Vec<&str> = listing.entries.iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(paths, vec!["global.sav", "save01.sav"]);
+    assert_eq!(listing.total, 2);
+    assert_eq!(listing.total_bytes, 8, "图片字节不计入存档汇总");
+}
+
+#[test]
 fn save_list_paged_clamps_and_reports_total() {
     // 风险：分页 offset/limit 边界或 clamp 失效会让单次 IPC 越过 256KB，或翻页丢条目。
     let dir = TestDir::new("save-paged");

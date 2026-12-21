@@ -367,6 +367,27 @@ struct RootFile {
     mtime_ms: u64,
 }
 
+/// 存档根声明的 `format`。
+fn save_root_format(spec: &serde_json::Value) -> Option<&str> {
+    spec.get("format").and_then(serde_json::Value::as_str)
+}
+
+/// 该根里"什么算存档"（只用于存档列表展示）。
+///
+/// Emuera / EraUma 的 `sav/` 里混着游戏自己写的 `img*.png` 等附属文件（存档画面、
+/// 运行产物），它们不是存档；只认 `.sav`。未声明格式的根不筛（整根都是存档）。
+/// 备份 / 恢复 / 导出仍按整根处理，附属文件随存档一起保留。
+fn is_save_entry(format: Option<&str>, relative: &str) -> bool {
+    match format {
+        Some("emuera") | Some("erauma") => relative
+            .rsplit('/')
+            .next()
+            .map(|name| name.to_ascii_lowercase().ends_with(".sav"))
+            .unwrap_or(false),
+        _ => true,
+    }
+}
+
 fn walk_root(root: &Path, warnings: &mut Vec<String>) -> Vec<RootFile> {
     let walked = crate::core::walk::walk_tree_lenient(root);
     let mut out = Vec::with_capacity(walked.files.len());
@@ -552,7 +573,11 @@ pub fn list_paged(
         if !root_path.is_dir() {
             continue;
         }
+        let format = save_root_format(spec);
         for file in walk_root(&root_path, &mut warnings) {
+            if !is_save_entry(format, &file.relative) {
+                continue;
+            }
             let name = file
                 .absolute
                 .file_name()
