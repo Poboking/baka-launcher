@@ -552,6 +552,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 | 常驻内存 | ≤200 MB；空闲 CPU <0.5% |
 
 - **自更新只查不装**（2026-12-11 裁定）：首帧之后 90 s 静默查一次、24 小时最多一次、失败静默；查到新版本只点一颗红点，下载与安装仍要玩家点。冷启动路径本身依旧零网络——"不联网"约束的是到窗口可交互的启动段，不是启动之后永远不碰网。
+- **更新清单地址走镜像前缀**（2026-12-21 裁定）：`latest.json` 的 `windows-x86_64.url` 由 `scripts/publish-manifest.mjs` 统一写成 `https://gh-proxy.com/<github Release 资产地址>`——0.1.12–0.1.15 没有下载镜像候选代码（直连 github 不通即 `LAUNCHER_INTERNAL · 下载失败`），只有清单自带镜像地址才能让它们自动更新；0.1.17+ 的 `download_candidates` 剥回 github.com 原地址，候选顺序为 清单 URL → 直连 → 其余镜像，镜像失效仍有退路。
 - **工坊 git 源（gix）**：live 冒烟（`live_git_transport_clones_then_refreshes`，`#[ignore]`，2026-12-20，走 Clash 7890）——`octocat/Hello-World.git` 首次浅克隆 + 第二次增量同步 + 换仓到 `git-fixtures/basic.git` 重建，三步合计 8.0 s。包体增量未单独称重（未跑 release 构建对比），只记：gix 与下载器共用同一份 reqwest 0.13.5（`cargo tree` 确认无第二份 HTTP 栈）。
 
 测量：`BAKA_PERF=1` 启动分段（Rust `[perf] rust` 与前端 `[perf] fe` 行经既有 stderr 输出，`tools/perf-startup.mjs` 采集墙钟与 IPC）；criterion 基准；`tools/perf.ps1` 冷启动 20 次取 P50/P95。预算不设 CI 门禁，按发布前读数验收。
