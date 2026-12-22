@@ -678,6 +678,11 @@ pub fn pending_version(
     if !crate::engine::paths::valid_component(&applied) {
         return None;
     }
+    // 原生版本升级后，上一版本线的热更资源不会被加载（resolve_active_for_version 回落内嵌），
+    // 不能提示用户「重启生效」。
+    if !assets::hot_version_matches_native(&applied, assets::native_version()) {
+        return None;
+    }
     // 已回滚或指针已被别的通道切换：台账版本不再是待生效版本。
     if current_version != Some(applied.as_str()) {
         return None;

@@ -104,16 +104,19 @@ jobs:
           node scripts/publish-manifest.mjs latest.json
           gh release upload $env:GITHUB_REF_NAME latest.json --clobber --repo $env:GITHUB_REPOSITORY
 
-      # 前端资源热更包：pnpm build 后用 pack-assets 产出 raw ed25519 签名的 flat zip 并上传 Release。
+      # 前端资源热更包：pnpm build 后用 pack-assets 产出 raw ed25519 签名的 flat zip，
+      # 上传到自有内容 CDN（与安装包同域，境内可达），并生成指向 CDN 的 latest-web.json 指针传到草稿 Release。
       # 资源包签名与 updater 的 rsign/minisign 加密容器密钥不通用，必须单独配置：
       #   secret   BAKA_ASSETS_SIGNING_KEY = 64hex ed25519 种子
-      #   variable BAKA_ASSETS_SIGNER      = 信任 key id（对应客户端 trusted-keys.json 的 id）
-      # 二者缺一即 skip 且 exit 0，不阻断发版（含 latest-web.json 指针生成与上传）；仅 tag 发布执行。
+      #   variable BAKA_ASSETS_SIGNER      = 信任 key id（对应客户端内置信任锚 id：baka-official）
+      #   secret   CATALOG_PUBLISH_TOKEN   = 内容 CDN 上传令牌
+      # 签名密钥/签名者缺一即 skip 且 exit 0，不阻断发版；仅 tag 发布执行。
       - name: Pack and upload web assets
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CATALOG_PUBLISH_TOKEN: ${{ secrets.CATALOG_PUBLISH_TOKEN }}
           BAKA_ASSETS_SIGNING_KEY: ${{ secrets.BAKA_ASSETS_SIGNING_KEY }}
           BAKA_ASSETS_SIGNER: ${{ vars.BAKA_ASSETS_SIGNER }}
         run: |
@@ -121,14 +124,16 @@ jobs:
             Write-Host 'skip: 未配置 BAKA_ASSETS_SIGNING_KEY 或 BAKA_ASSETS_SIGNER，跳过前端资源包签名上传'
             exit 0
           }
+          if (-not $env:CATALOG_PUBLISH_TOKEN) { Write-Error '缺少仓库 secret CATALOG_PUBLISH_TOKEN，无法上传前端资源包到内容 CDN'; exit 1 }
           pnpm build
           $version = $env:GITHUB_REF_NAME -replace '^v', ''
           cargo run --release --manifest-path src-tauri/Cargo.toml --bin pack-assets -- --dist dist --version $version --out dist-assets --key $env:BAKA_ASSETS_SIGNING_KEY --signer $env:BAKA_ASSETS_SIGNER
           $zip = Get-ChildItem -Path 'dist-assets' -Filter 'web-assets-*.zip' -File | Select-Object -First 1
           if (-not $zip) { Write-Error 'pack-assets 未产出 web-assets-*.zip'; exit 1 }
-          # 签完包后生成客户端热更指针 latest-web.json（schemaVersion/version/绝对 url/sha256），
-          # 与 zip 同一次 gh release upload 上传；缺它客户端后台热更会恒 404。
-          node scripts/publish-web-pointer.mjs --package $zip.FullName
+          # 先传 zip 到自有 CDN，再生成指向 CDN 的指针：指针里的 url 必须指向已可下载的资产。
+          node scripts/publish-launcher-asset.mjs --file $zip.FullName
+          $assetUrl = "https://eratw-android.asia/updates/packages/$($zip.Name)"
+          node scripts/publish-web-pointer.mjs --package $zip.FullName --asset-url $assetUrl
           $pointer = Join-Path (Get-Location) 'latest-web.json'
           if (-not (Test-Path $pointer)) { Write-Error 'publish-web-pointer 未生成 latest-web.json'; exit 1 }
           gh release upload $env:GITHUB_REF_NAME $zip.FullName $pointer --clobber --repo $env:GITHUB_REPOSITORY

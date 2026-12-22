@@ -24,6 +24,13 @@ pub const POINTER_FILE: &str = "current.json";
 pub const MANIFEST_FILE: &str = "assets-manifest.json";
 pub const SIGNATURE_FILE: &str = "assets-manifest.sig";
 pub const TRUST_FILE: &str = "trusted-keys.json";
+/// 官方前端资源签名信任锚（与发布流水线 `BAKA_ASSETS_SIGNER` / `BAKA_ASSETS_SIGNING_KEY`
+/// 对应）。启动时由 [`ensure_builtin_trust`] 幂等写入数据根 `trusted-keys.json`，
+/// 让每个安装实例开箱即可接收官方签名热更包；信任模型仍是 fail-closed，只信列出的公钥。
+pub const BUILTIN_TRUST_KEYS: &[(&str, &str)] = &[(
+    "baka-official",
+    "7f2522e91a08631b97dcf360c9f43f6e828ec473f073e67f083e2d50f7fe8e0a",
+)];
 /// 入口文件；缺失即视为该版本不可用。
 pub const ENTRY_FILE: &str = "index.html";
 
@@ -173,6 +180,86 @@ pub fn load_trusted_keys(data_root: &Path) -> LauncherResult<Vec<TrustedKey>> {
         .iter()
         .filter_map(|key| TrustedKey::from_hex(&key.id, &key.public_key))
         .collect())
+}
+
+/// 确保数据根信任清单包含内置官方公钥：缺失/损坏重建、已有自定义公钥保留、重复调用幂等。
+pub fn ensure_builtin_trust(data_root: &Path) -> LauncherResult<()> {
+    let root = assets_root(data_root);
+    std::fs::create_dir_all(&root).map_err(|e| io_failure("创建资源目录", &root, &e))?;
+    let existing = store::read_json::<AssetTrustDoc>(&trust_path(&root), "前端资源信任清单")
+        .ok()
+        .flatten();
+    let mut doc = match existing {
+        Some(doc) if doc.schema_version == SCHEMA_VERSION => doc,
+        _ => AssetTrustDoc {
+            schema_version: SCHEMA_VERSION,
+            keys: Vec::new(),
+        },
+    };
+    let mut changed = false;
+    for (id, public_key) in BUILTIN_TRUST_KEYS {
+        match doc.keys.iter_mut().find(|key| key.id == *id) {
+            Some(existing) => {
+                if !existing.public_key.eq_ignore_ascii_case(public_key) {
+                    existing.public_key = (*public_key).to_string();
+                    changed = true;
+                }
+            }
+            None => {
+                doc.keys.push(AssetTrustKey {
+                    id: (*id).to_string(),
+                    public_key: (*public_key).to_string(),
+                });
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        store::write_json(&trust_path(&root), &doc)?;
+    }
+    Ok(())
+}
+
+/// 当前原生程序版本（`Cargo.toml` 的 version，由 `scripts/version.mjs sync` 与
+/// `tauri.conf.json`、`package.json` 对齐）。
+pub fn native_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// 资源包版本必须属于当前原生版本线：`<native>` 或 `<native>.<纯数字热修号>`
+/// （如 `0.1.18`、`0.1.18.1`）。原生程序升级后，上一版本线留下的热更前端不再覆盖新内嵌
+/// dist；指针推给别的原生版本线的热更包也不会被加载，避免新旧外壳与前端错配。
+pub fn hot_version_matches_native(resource_version: &str, native_version: &str) -> bool {
+    let Some(rest) = resource_version.strip_prefix(native_version) else {
+        return false;
+    };
+    if rest.is_empty() {
+        return true;
+    }
+    rest.strip_prefix('.').is_some_and(|tail| {
+        !tail.is_empty()
+            && tail
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+/// [`resolve_active`] 加原生版本线闸门：热更版本不属于 `native_version` 线时回落内嵌。
+/// 生产启动路径与 `baka://` 协议入口都走这一个口径。
+pub fn resolve_active_for_version(data_root: &Path, native_version: &str) -> ActiveAssets {
+    let active = resolve_active(data_root);
+    if active
+        .version
+        .as_deref()
+        .is_some_and(|version| !hot_version_matches_native(version, native_version))
+    {
+        return ActiveAssets {
+            source: "embedded",
+            version: None,
+            dir: None,
+        };
+    }
+    active
 }
 
 /// 解析当前应加载的资源来源。**永不返回 `Err`**：任何异常都回落内嵌。
@@ -722,6 +809,74 @@ mod tests {
         std::fs::create_dir_all(&version_dir).unwrap();
         std::fs::write(version_dir.join(ENTRY_FILE), b"<html>").unwrap();
         assert_eq!(resolve_active(root.path()).source, "embedded"); // 缺清单/签名
+    }
+
+    // 风险：内置信任锚没落到数据根/覆盖掉自定义公钥，热更通道要么永远 NoTrust，要么挤掉人工信任配置。
+    #[test]
+    fn builtin_trust_anchor_is_seeded_idempotently_and_keeps_custom_keys() {
+        let root = tempfile::tempdir().unwrap();
+        ensure_builtin_trust(root.path()).unwrap();
+        assert_eq!(
+            load_trusted_keys(root.path()).unwrap().len(),
+            BUILTIN_TRUST_KEYS.len()
+        );
+        let path = trust_path(&assets_root(root.path()));
+        let first = std::fs::read(&path).unwrap();
+        ensure_builtin_trust(root.path()).unwrap();
+        assert_eq!(first, std::fs::read(&path).unwrap(), "重复登记必须幂等");
+
+        // 已有自定义公钥保留并追加内置键。
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let pub_hex = hex::encode(key.verifying_key().to_bytes());
+        write_trust_doc(root.path(), &pub_hex);
+        ensure_builtin_trust(root.path()).unwrap();
+        assert_eq!(
+            load_trusted_keys(root.path()).unwrap().len(),
+            1 + BUILTIN_TRUST_KEYS.len()
+        );
+
+        // 损坏的信任清单自愈回内置锚。
+        std::fs::write(&path, b"{broken").unwrap();
+        ensure_builtin_trust(root.path()).unwrap();
+        assert_eq!(
+            load_trusted_keys(root.path()).unwrap().len(),
+            BUILTIN_TRUST_KEYS.len()
+        );
+    }
+
+    // 风险：原生升级后旧热更资源仍被加载（新旧外壳/前端错配），或热修包被误判进别的版本线。
+    #[test]
+    fn hot_assets_only_apply_to_their_native_version_line() {
+        assert!(hot_version_matches_native("0.1.18", "0.1.18"));
+        assert!(hot_version_matches_native("0.1.18.1", "0.1.18"));
+        assert!(hot_version_matches_native("0.1.18.12", "0.1.18"));
+        assert!(!hot_version_matches_native("0.1.181", "0.1.18"));
+        assert!(!hot_version_matches_native("0.1.17.1", "0.1.18"));
+        assert!(!hot_version_matches_native("0.1.18.1-rc", "0.1.18"));
+        assert!(!hot_version_matches_native("0.1.18.x", "0.1.18"));
+
+        let root = tempfile::tempdir().unwrap();
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let pub_hex = hex::encode(key.verifying_key().to_bytes());
+        write_trust_doc(root.path(), &pub_hex);
+        let trusted = TrustedKey::from_hex("test", &pub_hex).unwrap();
+        let zip_path = root.path().join("assets-0.1.18.1.zip");
+        build_signed_zip(
+            &zip_path,
+            "0.1.18.1",
+            &key,
+            &[("index.html", b"<html>hf</html>")],
+            &[],
+        );
+        install_package(root.path(), &zip_path, std::slice::from_ref(&trusted)).unwrap();
+
+        let active = resolve_active_for_version(root.path(), "0.1.18");
+        assert_eq!(active.source, "hot");
+        assert_eq!(active.version.as_deref(), Some("0.1.18.1"));
+        assert_eq!(
+            resolve_active_for_version(root.path(), "0.1.19").source,
+            "embedded"
+        );
     }
 
     // 风险：签名不过的包不许安装；exe/dll 一律拒装；安装后指针切换且可回滚。

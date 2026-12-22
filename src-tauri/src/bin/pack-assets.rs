@@ -100,19 +100,21 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
 }
 
 /// 版本形状与客户端安装闸对齐：`paths::valid_component`（ASCII 字母数字 + `-_.`、
-/// 1..64、不以点开头）且 core 为 `major.minor.patch` 数字段；预发布用 `-` 后缀。
-/// 客户端清单校验只认 valid_component，这里先拦掉必被拒的形状。
+/// 1..64、不以点开头）；core 为 `major.minor.patch` 或 `major.minor.patch.hotfix`
+/// （第 4 段纯数字热修号，如 `0.1.18.1`，客户端按原生版本线 + 热修号排序），
+/// 预发布用 `-` 后缀。客户端清单校验只认 valid_component，这里先拦掉必被拒的形状。
 fn valid_version_shape(version: &str) -> bool {
     if !paths::valid_component(version) {
         return false;
     }
     let core = version.split('-').next().unwrap_or(version);
-    let mut segments = core.split('.');
-    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    numeric(segments.next().unwrap_or(""))
-        && numeric(segments.next().unwrap_or(""))
-        && numeric(segments.next().unwrap_or(""))
-        && segments.next().is_none()
+    let segments: Vec<&str> = core.split('.').collect();
+    if segments.len() != 3 && segments.len() != 4 {
+        return false;
+    }
+    segments
+        .iter()
+        .all(|segment| !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()))
 }
 
 fn read_source_version() -> Result<String, String> {

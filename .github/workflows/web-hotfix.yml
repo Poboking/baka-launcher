@@ -1,0 +1,104 @@
+# 前端资源热修（不改原生版本号）：对当前分支（默认 main，tauri.conf.json 的原生版本线）
+# 构建前端，用 BAKA_ASSETS_SIGNING_KEY 签包，zip 上传自有内容 CDN，再把 latest-web.json
+# 指针覆盖到对应的原生版本 Release（vX.Y.Z）。已装该原生版本的客户端在窗口就绪后
+# 后台静默拉取、验签落版，下次启动生效；不需要重新发 NSIS 安装包，也不动版本号。
+#
+# 触发：Actions → web-hotfix → Run workflow，输入热修号（纯数字，如 1 → 版本 0.1.18.1）。
+# 约束：tauri.conf.json 的版本必须已有正式 Release v<version>；新指针版本必须高于该
+# Release 上已有的 latest-web.json 版本（脚本会拦降级）。
+#
+# 需要仓库 secret / variable（值在仓库外密钥目录，不进 Git）：
+#   secret   BAKA_ASSETS_SIGNING_KEY  = 64hex ed25519 资源签名种子
+#   variable BAKA_ASSETS_SIGNER       = 信任 key id（客户端内置锚：baka-official）
+#   secret   CATALOG_PUBLISH_TOKEN    = 内容 CDN 上传令牌
+
+name: web-hotfix
+
+on:
+  workflow_dispatch:
+    inputs:
+      hotfix:
+        description: '热修号（纯数字，如 1 → 版本 0.1.18.1）'
+        required: true
+        type: string
+
+jobs:
+  web-hotfix:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend deps
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate hotfix input
+        shell: pwsh
+        env:
+          BAKA_ASSETS_SIGNING_KEY: ${{ secrets.BAKA_ASSETS_SIGNING_KEY }}
+          BAKA_ASSETS_SIGNER: ${{ vars.BAKA_ASSETS_SIGNER }}
+          CATALOG_PUBLISH_TOKEN: ${{ secrets.CATALOG_PUBLISH_TOKEN }}
+        run: |
+          $hotfix = '${{ inputs.hotfix }}'.Trim()
+          if ($hotfix -notmatch '^\d+(\.\d+)*$') { Write-Error "hotfix 必须是纯数字段（如 1 或 1.1）：$hotfix"; exit 1 }
+          if (-not $env:BAKA_ASSETS_SIGNING_KEY) { Write-Error '缺少仓库 secret BAKA_ASSETS_SIGNING_KEY'; exit 1 }
+          if (-not $env:BAKA_ASSETS_SIGNER) { Write-Error '缺少仓库 variable BAKA_ASSETS_SIGNER'; exit 1 }
+          if (-not $env:CATALOG_PUBLISH_TOKEN) { Write-Error '缺少仓库 secret CATALOG_PUBLISH_TOKEN'; exit 1 }
+          $base = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          "HOTFIX_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "HOTFIX_VERSION=$base.$hotfix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "热修版本：$base.$hotfix（原生版本线 $base）"
+
+      - name: Build and pack signed web assets
+        shell: pwsh
+        env:
+          BAKA_ASSETS_SIGNING_KEY: ${{ secrets.BAKA_ASSETS_SIGNING_KEY }}
+          BAKA_ASSETS_SIGNER: ${{ vars.BAKA_ASSETS_SIGNER }}
+        run: |
+          pnpm build
+          cargo run --release --manifest-path src-tauri/Cargo.toml --bin pack-assets -- --dist dist --version $env:HOTFIX_VERSION --out dist-assets --key $env:BAKA_ASSETS_SIGNING_KEY --signer $env:BAKA_ASSETS_SIGNER
+          $zip = Get-ChildItem -Path 'dist-assets' -Filter "web-assets-$($env:HOTFIX_VERSION).zip" -File | Select-Object -First 1
+          if (-not $zip) { Write-Error 'pack-assets 未产出资源包'; exit 1 }
+          "WEB_ASSETS_ZIP=$($zip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Reject downgrade against existing pointer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force -Path hotfix-check | Out-Null
+          gh release download "v$env:HOTFIX_BASE" --pattern latest-web.json --dir hotfix-check --repo $env:GITHUB_REPOSITORY --clobber
+          if ($LASTEXITCODE -ne 0) { Write-Host '该 Release 尚无 latest-web.json，跳过单调检查'; exit 0 }
+          node -e "const fs=require('fs');const old=JSON.parse(fs.readFileSync('hotfix-check/latest-web.json','utf8')).version;const cur=process.env.HOTFIX_VERSION;const a=cur.split('.').map(Number);const b=old.split('.').map(Number);for(let i=0;i<Math.max(a.length,b.length);i++){const x=a[i]||0,y=b[i]||0;if(x!==y){if(x<y){console.error('新热修版本 '+cur+' 必须高于已有指针 '+old);process.exit(1)}break}}console.log('版本单调检查通过：'+old+' → '+cur)"
+
+      - name: Publish web assets to CDN
+        shell: pwsh
+        env:
+          CATALOG_PUBLISH_TOKEN: ${{ secrets.CATALOG_PUBLISH_TOKEN }}
+        run: node scripts/publish-launcher-asset.mjs --file $env:WEB_ASSETS_ZIP
+
+      - name: Publish pointer to release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $zip = Get-Item -LiteralPath $env:WEB_ASSETS_ZIP
+          $assetUrl = "https://eratw-android.asia/updates/packages/$($zip.Name)"
+          node scripts/publish-web-pointer.mjs --package $zip.FullName --asset-url $assetUrl --tag "v$env:HOTFIX_BASE" --out latest-web.json
+          gh release upload "v$env:HOTFIX_BASE" $zip.FullName latest-web.json --clobber --repo $env:GITHUB_REPOSITORY

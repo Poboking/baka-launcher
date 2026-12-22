@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// 把启动器 NSIS 安装包发布到自有内容 CDN：Cloudflare R2 `baka-content` 的 `packages/`，
-// 公开地址 `https://eratw-android.asia/updates/packages/<文件名>`（Worker 提供 Range 断点续传）。
+// 把启动器发布资产（NSIS 安装包、前端热更资源包 `web-assets-<version>.zip`）发布到自有内容 CDN：
+// Cloudflare R2 `baka-content` 的 `packages/`，公开地址 `https://eratw-android.asia/updates/packages/<文件名>`（Worker 提供 Range 断点续传）。
 //
 // 为什么需要它：更新清单 latest.json 的安装包地址改为指向这里（scripts/publish-manifest.mjs），
 // 旧客户端（0.1.12–0.1.15）没有镜像回退代码、新客户端也不该在 GitHub 直连不可达时卡死；
@@ -8,6 +8,7 @@
 //
 // 用法：
 //   node scripts/publish-launcher-asset.mjs --file .local/cdn-v0.1.17/Baka.Launcher_0.1.17_x64-setup.exe
+//   node scripts/publish-launcher-asset.mjs --file dist-assets/web-assets-0.1.18.1.zip
 //   可选：--token-file <含 kojo_admin_token 的 properties>、--base https://eratw-android.asia
 //   令牌也可用环境变量 CATALOG_PUBLISH_TOKEN（与 Worker 的 KOJO_ADMIN_TOKEN 同值）。
 //
@@ -23,7 +24,13 @@ const PART_BYTES = 32 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_BASE = 'https://eratw-android.asia';
 // GitHub 上传资产时把空格换成点：`Baka Launcher_x.exe` 落地叫 `Baka.Launcher_x.exe`。
-const ASSET_NAME_RE = /^Baka\.Launcher_[0-9A-Za-z.-]+_x64-setup\.exe$/;
+const INSTALLER_NAME_RE = /^Baka\.Launcher_[0-9A-Za-z.-]+_x64-setup\.exe$/;
+// 前端热更资源包：`web-assets-<version>.zip`；Worker 只认无路径分隔符的文件名，路径段固定 `packages/`。
+const WEB_ASSETS_NAME_RE = /^web-assets-[0-9A-Za-z.-]+\.zip$/;
+
+function isAllowedAssetName(name) {
+  return INSTALLER_NAME_RE.test(name) || WEB_ASSETS_NAME_RE.test(name);
+}
 
 function parseArgs(argv) {
   const opts = { file: '', tokenFile: '', base: DEFAULT_BASE };
@@ -38,7 +45,7 @@ function parseArgs(argv) {
     else if (arg === '--token-file') opts.tokenFile = take();
     else if (arg === '--base') opts.base = take();
     else if (arg === '--help' || arg === '-h') {
-      console.log('用法：node scripts/publish-launcher-asset.mjs --file <Baka.Launcher_x.y.z_x64-setup.exe> [--token-file <properties>] [--base <url>]');
+      console.log('用法：node scripts/publish-launcher-asset.mjs --file <Baka.Launcher_x.y.z_x64-setup.exe | web-assets-<version>.zip> [--token-file <properties>] [--base <url>]');
       process.exit(0);
     } else throw new Error(`未知参数：${arg}`);
   }
@@ -181,7 +188,7 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const file = path.resolve(opts.file);
   const name = path.basename(file);
-  if (!ASSET_NAME_RE.test(name)) throw new Error(`安装包文件名不符合约定：${name}`);
+  if (!isAllowedAssetName(name)) throw new Error(`资产文件名不符合约定：${name}`);
   const size = statSync(file).size;
   const token = resolveToken(opts);
   const sha256 = await sha256File(file);
@@ -193,6 +200,6 @@ async function main() {
 try {
   await main();
 } catch (err) {
-  console.error(`[publish] 发布安装包失败：${err?.message ?? err}`);
+  console.error(`[publish] 发布资产失败：${err?.message ?? err}`);
   process.exit(1);
 }

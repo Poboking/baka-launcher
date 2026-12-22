@@ -21,7 +21,8 @@ pub fn handle_protocol(
         return protocol_error(500, "host not ready");
     };
     let root = host.layout.root();
-    let active = assets::resolve_active(root);
+    // 与启动解析同一道版本线闸门：不属于当前原生版本线的热更目录不能通过 baka:// 被读到。
+    let active = assets::resolve_active_for_version(root, assets::native_version());
     if active.source != "hot" {
         // 窗口在内嵌模式下不应发起 baka 请求；真发生了也只给 404，不回读数据根外文件。
         return protocol_error(404, "no hot assets");

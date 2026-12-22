@@ -5,8 +5,9 @@
 //
 // 契约（与 WebAssetsPointer / POINTER_SCHEMA_VERSION / MAX_POINTER_BYTES 逐字对齐）：
 //   schemaVersion = 1（客户端 POINTER_SCHEMA_VERSION）
-//   version       = tauri.conf.json 真源版本，且必须与 zip 文件名版本一致
-//   url           = 本仓库 Release 资产绝对 https URL（github.com/.../download/<tag>/<asset>）
+//   version       = 包名里的版本：`<原生版本>` 或 `<原生版本>.<热修号>`（如 0.1.18.1），
+//                   原生部分必须等于 tauri.conf.json 真源版本（客户端只加载同原生版本线的热更资源）
+//   url           = 资源包绝对 https URL：默认本仓库 Release 资产；传 --asset-url 指向自有内容 CDN
 //   sha256        = 可选；zip 原始字节 SHA-256，客户端下载后据此校验
 //   publishedAt   = 可选；生成时刻 UTC ISO-8601
 // 指针整体必须远小于客户端 64 KiB 上限。纯 Node 内置模块，无第三方依赖。
@@ -31,29 +32,31 @@ const SCHEMA_VERSION = 1;
 // 与客户端 assets_autoupdate.rs MAX_POINTER_BYTES 同值；生成结果超限时宁可失败也不发坏指针。
 const MAX_POINTER_BYTES = 64 * 1024;
 
-const VERSION_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const VERSION_RE = /^\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 // 本仓库发版标签固定 v 前缀（release.yml 触发 tags: ['v*']）；URL 路径段必须是真实 tag。
 const TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const ASSET_NAME_RE = /^web-assets-(.+)\.zip$/;
 
 const USAGE = `用法：
-  node scripts/publish-web-pointer.mjs --package <web-assets-<version>.zip> [--tag <vX.Y.Z>] [--out <latest-web.json>]
-  node scripts/publish-web-pointer.mjs --dir <产物目录> [--tag <vX.Y.Z>] [--out <latest-web.json>]
+  node scripts/publish-web-pointer.mjs --package <web-assets-<version>.zip> [--tag <vX.Y.Z>] [--asset-url <https url>] [--out <latest-web.json>]
+  node scripts/publish-web-pointer.mjs --dir <产物目录> [--tag <vX.Y.Z>] [--asset-url <https url>] [--out <latest-web.json>]
   node scripts/publish-web-pointer.mjs --package <zip> --check
 
 输入（二选一）：
   --package <路径>   直接指定签名资源包 zip
   --dir <目录>       扫描目录下唯一的 web-assets-*.zip，默认 dist-assets
 
-版本真源：src-tauri/tauri.conf.json 的 version；zip 文件名版本必须与其完全一致，否则 exit 1。
-标签解析：--tag > 环境变量 GITHUB_REF_NAME > v<真源版本>；用于拼 Release 资产绝对 URL。
+版本真源：src-tauri/tauri.conf.json 的 version；包名版本必须等于真源版本（整包发布），
+或为真源版本加纯数字热修后缀（如 0.1.18.1，热更通道），否则 exit 1。
+标签解析：--tag > 环境变量 GITHUB_REF_NAME > v<真源版本>；用于默认 GitHub 资产 URL 与校验 tag 形状。
+资源包地址：--asset-url 指定时用该 https 地址（如自有 CDN），否则拼本仓库 Release 资产 URL。
 输出：默认写当前目录 latest-web.json；--out 可改路径。--check 只校验并打印 JSON，不写盘。
 --help, -h 显示本帮助。`;
 
 class UsageError extends Error {}
 
 function parseArgs(argv) {
-  const opts = { package: null, dir: null, tag: null, out: null, check: false, help: false };
+  const opts = { package: null, dir: null, tag: null, assetUrl: null, out: null, check: false, help: false };
   const takeValue = (arg, i) => {
     if (i + 1 >= argv.length || argv[i + 1].startsWith('-')) {
       throw new UsageError(`${arg} 缺少值`);
@@ -89,6 +92,12 @@ function parseArgs(argv) {
         ? [arg.slice('--out='.length), i]
         : takeValue(arg, i);
       opts.out = v;
+      i = ni;
+    } else if (arg === '--asset-url' || arg.startsWith('--asset-url=')) {
+      const [v, ni] = arg.startsWith('--asset-url=')
+        ? [arg.slice('--asset-url='.length), i]
+        : takeValue(arg, i);
+      opts.assetUrl = v;
       i = ni;
     } else {
       throw new UsageError(`未知参数：${arg}`);
@@ -140,6 +149,36 @@ function resolvePackage(opts, sourceVersion) {
   return { absPath: join(dir, zips[0]), assetName: zips[0] };
 }
 
+function versionMatchesSource(pkgVersion, sourceVersion) {
+  if (pkgVersion === sourceVersion) {
+    return true;
+  }
+  const prefix = `${sourceVersion}.`;
+  if (!pkgVersion.startsWith(prefix)) {
+    return false;
+  }
+  return pkgVersion
+    .slice(prefix.length)
+    .split('.')
+    .every((part) => /^\d+$/.test(part));
+}
+
+function validateAssetUrl(assetUrl, assetName) {
+  let parsed;
+  try {
+    parsed = new URL(assetUrl);
+  } catch {
+    throw new Error(`资源包 URL 非法：${JSON.stringify(assetUrl)}`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`资源包 URL 必须是 https：${assetUrl}`);
+  }
+  if (!parsed.pathname.endsWith(`/${assetName}`)) {
+    throw new Error(`资源包 URL 的路径必须以 /${assetName} 结尾：${assetUrl}`);
+  }
+  return parsed.toString();
+}
+
 function validatePackage(absPath, assetName, sourceVersion) {
   let stat;
   try {
@@ -159,10 +198,10 @@ function validatePackage(absPath, assetName, sourceVersion) {
     throw new Error(`资产名不符合 web-assets-<version>.zip：${assetName}`);
   }
   const pkgVersion = nameMatch[1];
-  if (pkgVersion !== sourceVersion) {
+  if (!versionMatchesSource(pkgVersion, sourceVersion)) {
     throw new Error(
       `资源包版本 ${pkgVersion} 与真源 ${CONF_PATH} 的 ${sourceVersion} 不一致；`
-      + '请用与 tauri.conf.json 同版本的包，或先同步版本号',
+      + `只允许 ${sourceVersion} 或 ${sourceVersion}.<纯数字热修号>，请核对包名或先同步版本号`,
     );
   }
 
@@ -189,8 +228,8 @@ function resolveTag(opts, env, version) {
   return raw;
 }
 
-function buildPointer({ version, tag, assetName, sha256 }) {
-  const url = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${tag}/${assetName}`;
+function buildPointer({ version, tag, assetName, sha256, assetUrl }) {
+  const url = assetUrl ?? `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download/${tag}/${assetName}`;
   // 字段顺序固定，与客户端 serde 反序列化字段一一对应；只输出契约内字段。
   return {
     schemaVersion: SCHEMA_VERSION,
@@ -220,8 +259,9 @@ async function main() {
   const { absPath, assetName } = resolvePackage(opts, sourceVersion);
   const { pkgVersion, size } = validatePackage(absPath, assetName, sourceVersion);
   const tag = resolveTag(opts, process.env, sourceVersion);
+  const assetUrl = opts.assetUrl ? validateAssetUrl(opts.assetUrl, assetName) : null;
   const sha256 = await sha256File(absPath);
-  const pointer = buildPointer({ version: pkgVersion, tag, assetName, sha256 });
+  const pointer = buildPointer({ version: pkgVersion, tag, assetName, sha256, assetUrl });
   const document = JSON.stringify(pointer, null, 2);
   const pointerBytes = assertPointerSize(document);
 
