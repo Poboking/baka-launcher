@@ -1134,7 +1134,7 @@ CREATE TABLE meta (
 前端热更只替换 `dist`（HTML/JS/CSS/图片），不升级原生 exe、不改版本号；原生/依赖/权限变更仍走版本发布。
 
 - **信任锚**：客户端内置官方 ed25519 资源公钥（`engine/assets.rs::BUILTIN_TRUST_KEYS`，signer id `baka-official`），启动时 `ensure_builtin_trust` 幂等登记到 `<数据根>/webview-assets/trusted-keys.json`，保留已有自定义公钥。资源包验签、逐文件 BLAKE3、禁可执行后缀与安装闸不变（fail-closed）。
-- **版本线闸门**：热更版本只能是 `<原生版本>` 或 `<原生版本>.<纯数字热修号>`（如 `0.1.18.1`）。启动解析（`resolve_active_for_version`）与 `baka://` 协议入口共用闸门；原生升级后上一版本线的热更目录不被加载，回落内嵌 `dist`，避免新旧外壳/前端错配。`pending_version` 同样忽略跨线的台账版本。
-- **发布**：`release.yml` 在标签发布时用 `BAKA_ASSETS_SIGNING_KEY`/`BAKA_ASSETS_SIGNER` 签包，zip 上传自有内容 CDN `https://eratw-android.asia/updates/packages/web-assets-<version>.zip`，`latest-web.json`（`schemaVersion/version/url/sha256/publishedAt`）指向 CDN 并留在 Release 资产；发布清单 `latest.json` 仍指向 CDN 安装包。
-- **纯前端热修**：`.github/workflows/web-hotfix.yml`（`workflow_dispatch`，输入 `hotfix` 纯数字）以当前 `tauri.conf.json` 原生版本为基，产出 `<base>.<hotfix>`，校验高于该 Release 既有指针版本后上传 CDN 并覆盖 `latest-web.json`。不需要重新打包安装包或改版本号。首次可用热更的原生版本为 `0.1.18`（旧二进制无内置信任锚，无法获得该能力）。
-- **客户端生效**：窗口就绪后后台检查 `latest-web.json`（6h TTL，正式版 tag 钉死 + 镜像回退），下载校验后切 `current.json`，下次启动生效；运行中不 reload。
+- **版本线闸门**：热更版本只能是 `<原生版本>` 或 `<原生版本>.<单一纯数字热修号>`（如 `0.1.18.1`），边界按 `.` 对齐。启动解析（`resolve_active_for_version`）、`baka://` 协议、状态查询与手动安装共用同一闸门；生产后台检查也拒绝别线指针且不下载。原生升级后上一版本线的热更目录不被加载，回落内嵌 `dist`，避免新旧外壳/前端错配；`pending_version` 同时校验热更目录/清单/签名真实可解析。
+- **发布**：`release.yml` 在标签发布时用 `BAKA_ASSETS_SIGNING_KEY`/`BAKA_ASSETS_SIGNER` 签包（私钥只经 env 传入，不进命令行参数），zip 上传自有内容 CDN `https://eratw-android.asia/updates/packages/web-assets-<version>.zip`，`latest-web.json`（`schemaVersion/version/url/sha256/publishedAt`）指向 CDN 并留在 Release 资产；发布清单 `latest.json` 仍指向 CDN 安装包。
+- **纯前端热修**：`.github/workflows/web-hotfix.yml`（`workflow_dispatch`，输入 `hotfix` 单个正整数）以当前 `tauri.conf.json` 原生版本为基，要求该版本已有正式 Release，产出 `<base>.<hotfix>`，通过 `publish-web-pointer.mjs --previous` 强校验严格高于该 Release 既有指针版本（预检与最终生成各一次）后上传 CDN 并覆盖 `latest-web.json`。不需要重新打包安装包或改版本号。首次可用热更的原生版本为 `0.1.18`（旧二进制无内置信任锚，无法获得该能力）。
+- **客户端生效**：窗口就绪后后台检查 `latest-web.json`（6h TTL）；默认指针先取本原生版本 tag（`v<version>`）的钉死指针，再按正式 tag 顺序（每 tag 内镜像竞速），最后回退 `releases/latest`。下载校验后切 `current.json`，下次启动生效；运行中不 reload。
