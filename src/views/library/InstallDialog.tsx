@@ -18,6 +18,9 @@ import {
   useTasks,
 } from '../../store/launcher';
 import ChangelogDialog from './ChangelogDialog';
+import { DeadPill } from './DeadPill';
+import ManualDownloadDialog from './ManualDownloadDialog';
+import { manualLinksFromEntry } from './manualDownload';
 
 type Channel = 'stable' | 'dev';
 
@@ -117,14 +120,6 @@ function InstalledPill() {
 function sharedLang(entries: { lang?: CatalogLang | null }[]): CatalogLang | null {
   const first = entries[0]?.lang ?? null;
   return entries.every((entry) => (entry.lang ?? null) === first) ? first : null;
-}
-
-export function DeadPill({ reason }: { reason?: string | null }) {
-  return (
-    <span className="dead-pill" data-tip={reason || copy.install.dead.hint}>
-      {copy.install.dead.label}
-    </span>
-  );
 }
 
 function sourceProviderText(source: CatalogSource): string {
@@ -371,6 +366,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const [channel, setChannel] = useState<Channel>('stable');
   const [reportOpen, setReportOpen] = useState(false);
   const [reportSources, setReportSources] = useState<string[]>([]);
+  const [manualOpen, setManualOpen] = useState(false);
 
   // 选中换了 = 简介的立场换了。不收起的话，展开着的那段会留在上一行（或同组的旧变体）上，
   // 玩家看到的是"我选了 B，展开的却是 A 的介绍"。
@@ -578,6 +574,7 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
   const canReport = entry !== null && reportSources.includes(entry.id);
   /** 已失效：上游把包删了。按钮直接封死——重试是死路，界面不该再劝他按一次。 */
   const dead = entry?.flags?.includes('dead') ?? false;
+  const manualLinks = entry ? manualLinksFromEntry(entry, dead) : [];
 
   // 换到没有开发分支的条目上，渠道必须回落到稳定版：否则「开始」会带着一个
   // 上一次的选择去找宿主，而那条根本解析不出开发版。
@@ -976,6 +973,16 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
               {dead ? copy.install.dead.note : copy.install.otherVersions}
             </span>
             <div className="install-actions">
+              {entry && manualLinks.length > 0 && (
+                <button
+                  type="button"
+                  className="button ghost"
+                  data-testid="install-manual-download"
+                  onClick={() => setManualOpen(true)}
+                >
+                  {copy.manualDownload.action}
+                </button>
+              )}
               <button className="button ghost" onClick={onClose}>
                 {copy.actions.cancel}
               </button>
@@ -1035,6 +1042,16 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
             </>
           )}
           <div className="install-actions">
+            {failed && entry && manualLinks.length > 0 && (
+              <button
+                type="button"
+                className="button ghost"
+                data-testid="install-manual-download"
+                onClick={() => setManualOpen(true)}
+              >
+                {copy.manualDownload.action}
+              </button>
+            )}
             {active && task?.cancellable && (
               <button className="button ghost" disabled={busy} onClick={() => void cancelTask()}>
                 {copy.actions.cancel}
@@ -1083,6 +1100,13 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
                 }
               : undefined
           }
+        />
+      )}
+      {manualOpen && entry && manualLinks.length > 0 && (
+        <ManualDownloadDialog
+          name={entry.name}
+          links={manualLinks}
+          onClose={() => setManualOpen(false)}
         />
       )}
     </Modal>

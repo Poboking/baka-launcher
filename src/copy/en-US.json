@@ -163,6 +163,17 @@
     "systemNow": "Follow system (current: {name})",
     "systemHint": "Uses “White Paper” in light mode and “Midnight Blue” in dark mode."
   },
+  "manualDownload": {
+    "title": "Manual download",
+    "action": "Manual download",
+    "empty": "No download links.",
+    "codeLabel": "Extraction code",
+    "copyLink": "Copy link",
+    "copyCode": "Copy extraction code",
+    "openLink": "Open link",
+    "copied": "Copied",
+    "copyFailed": "Copy failed"
+  },
   "actions": {
     "addGame": "Add game",
     "installDotnet": "Install .NET",

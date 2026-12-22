@@ -31,7 +31,9 @@ import { isHelperError, openHelperGate } from '../../lib/helperGate';
 import { openExternal } from '../../lib/openExternal';
 import { refreshTasks, reportFrom, useTasks } from '../../store/launcher';
 import { copyText, formatTime, linkDead, linkSupport, providerClass } from './resourceHelpers';
-import { DeadPill } from './InstallDialog';
+import { DeadPill } from './DeadPill';
+import ManualDownloadDialog from './ManualDownloadDialog';
+import { manualLinksFromResource } from './manualDownload';
 
 const BATCH_SIZE = 8;
 const MAX_FEEDBACK_TAGS = 32;
@@ -1567,6 +1569,7 @@ function ResourceDetail({
   // 多链接回退选择：按列表顺序发送，最多 8 条；切换资源时父组件以 key 重挂载，这里再兜底清空。
   const [selected, setSelected] = useState<number[]>([]);
   const [tagsExpanded, setTagsExpanded] = useState(false);
+  const [manualOpen, setManualOpen] = useState(false);
   const linksKey = item.links
     .map(
       (link) =>
@@ -1620,7 +1623,8 @@ function ResourceDetail({
     Boolean(item.version || gameType || item.gameVersion || item.updatedAt || item.unpackPassword) ||
     characters.length > 0;
   return (
-    <Modal className="lib-detail-dialog" label={item.name} onClose={onClose} jelly>
+    <>
+      <Modal className="lib-detail-dialog" label={item.name} onClose={onClose} jelly>
       <div className="install-head">
         <h2>{item.name}</h2>
         <button className="button ghost tiny" type="button" onClick={onClose}>
@@ -1779,7 +1783,19 @@ function ResourceDetail({
       )}
 
       <div className="lib-detail-block">
-        <span className="lib-detail-label">{copy.detailLinks}</span>
+        <div className="lib-detail-row">
+          <span className="lib-detail-label">{copy.detailLinks}</span>
+          {item.links.length > 0 && (
+            <button
+              type="button"
+              className="button tiny ghost"
+              data-testid="koujou-manual-download"
+              onClick={() => setManualOpen(true)}
+            >
+              {appCopy.manualDownload.action}
+            </button>
+          )}
+        </div>
         {item.links.length === 0 ? (
           <p>{copy.noLinks}</p>
         ) : (
@@ -1903,7 +1919,15 @@ function ResourceDetail({
           {copy.openSource}
         </button>
       </div>
-    </Modal>
+      </Modal>
+      {manualOpen && (
+        <ManualDownloadDialog
+          name={item.name}
+          links={manualLinksFromResource(item)}
+          onClose={() => setManualOpen(false)}
+        />
+      )}
+    </>
   );
 }
 

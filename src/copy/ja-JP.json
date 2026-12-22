@@ -163,6 +163,17 @@
     "systemNow": "システムに合わせる（現在：{name}）",
     "systemHint": "ライトモードでは「白紙」、ダークモードでは「ミッドナイトブルー」を使用します。"
   },
+  "manualDownload": {
+    "title": "手動ダウンロード",
+    "action": "手動ダウンロード",
+    "empty": "ダウンロードリンクがありません。",
+    "codeLabel": "抽出コード",
+    "copyLink": "リンクをコピー",
+    "copyCode": "抽出コードをコピー",
+    "openLink": "リンクを開く",
+    "copied": "コピーしました",
+    "copyFailed": "コピーに失敗しました"
+  },
   "actions": {
     "addGame": "ゲームを追加",
     "installDotnet": ".NET をインストール",
