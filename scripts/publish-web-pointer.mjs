@@ -12,9 +12,10 @@
 //   publishedAt   = 可选；生成时刻 UTC ISO-8601
 // 指针整体必须远小于客户端 64 KiB 上限。纯 Node 内置模块，无第三方依赖。
 //
+// --previous：传已有 latest-web.json 路径时校验新版本必须严格高于旧版本（防热修回退/误覆写）。
 // --check：不写盘，只校验输入并把将生成的 JSON 打印到 stdout（供 CI 与本地核对）。
 import { createHash } from 'node:crypto';
-import { createReadStream, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, createReadStream, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pipeline } from 'node:stream/promises';
@@ -38,9 +39,9 @@ const TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const ASSET_NAME_RE = /^web-assets-(.+)\.zip$/;
 
 const USAGE = `用法：
-  node scripts/publish-web-pointer.mjs --package <web-assets-<version>.zip> [--tag <vX.Y.Z>] [--asset-url <https url>] [--out <latest-web.json>]
-  node scripts/publish-web-pointer.mjs --dir <产物目录> [--tag <vX.Y.Z>] [--asset-url <https url>] [--out <latest-web.json>]
-  node scripts/publish-web-pointer.mjs --package <zip> --check
+  node scripts/publish-web-pointer.mjs --package <web-assets-<version>.zip> [--tag <vX.Y.Z>] [--asset-url <https url>] [--previous <latest-web.json>] [--out <latest-web.json>]
+  node scripts/publish-web-pointer.mjs --dir <产物目录> [--tag <vX.Y.Z>] [--asset-url <https url>] [--previous <latest-web.json>] [--out <latest-web.json>]
+  node scripts/publish-web-pointer.mjs --package <zip> [--previous <latest-web.json>] --check
 
 输入（二选一）：
   --package <路径>   直接指定签名资源包 zip
@@ -50,13 +51,14 @@ const USAGE = `用法：
 或为真源版本加纯数字热修后缀（如 0.1.18.1，热更通道），否则 exit 1。
 标签解析：--tag > 环境变量 GITHUB_REF_NAME > v<真源版本>；用于默认 GitHub 资产 URL 与校验 tag 形状。
 资源包地址：--asset-url 指定时用该 https 地址（如自有 CDN），否则拼本仓库 Release 资产 URL。
+单调校验：--previous 指向已有指针 JSON 时要求新版本严格高于其中 version（损坏/非数字版本 fail-closed）。
 输出：默认写当前目录 latest-web.json；--out 可改路径。--check 只校验并打印 JSON，不写盘。
 --help, -h 显示本帮助。`;
 
 class UsageError extends Error {}
 
 function parseArgs(argv) {
-  const opts = { package: null, dir: null, tag: null, assetUrl: null, out: null, check: false, help: false };
+  const opts = { package: null, dir: null, tag: null, assetUrl: null, previous: null, out: null, check: false, help: false };
   const takeValue = (arg, i) => {
     if (i + 1 >= argv.length || argv[i + 1].startsWith('-')) {
       throw new UsageError(`${arg} 缺少值`);
@@ -99,12 +101,30 @@ function parseArgs(argv) {
         : takeValue(arg, i);
       opts.assetUrl = v;
       i = ni;
+    } else if (arg === '--previous' || arg.startsWith('--previous=')) {
+      const [v, ni] = arg.startsWith('--previous=')
+        ? [arg.slice('--previous='.length), i]
+        : takeValue(arg, i);
+      opts.previous = v;
+      i = ni;
     } else {
       throw new UsageError(`未知参数：${arg}`);
     }
   }
   if (opts.package && opts.dir) {
     throw new UsageError('--package 与 --dir 只能二选一');
+  }
+  for (const [flag, value] of [
+    ['--package', opts.package],
+    ['--dir', opts.dir],
+    ['--tag', opts.tag],
+    ['--asset-url', opts.assetUrl],
+    ['--previous', opts.previous],
+    ['--out', opts.out],
+  ]) {
+    if (value !== null && value.trim() === '') {
+      throw new UsageError(`${flag} 不能为空值`);
+    }
   }
   return opts;
 }
@@ -157,10 +177,63 @@ function versionMatchesSource(pkgVersion, sourceVersion) {
   if (!pkgVersion.startsWith(prefix)) {
     return false;
   }
-  return pkgVersion
-    .slice(prefix.length)
-    .split('.')
-    .every((part) => /^\d+$/.test(part));
+  // 热修号固定为单一纯数字段，与 pack-assets（3/4 段）和客户端版本线闸门一致。
+  return /^[0-9]+$/.test(pkgVersion.slice(prefix.length));
+}
+
+function numericVersionParts(version) {
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+(?:\.\d+)?$/.test(version)) {
+    return null;
+  }
+  return version.split('.').map((part) => BigInt(part));
+}
+
+function compareNumericVersions(left, right) {
+  const a = numericVersionParts(left);
+  const b = numericVersionParts(right);
+  if (!a || !b) {
+    return null;
+  }
+  const width = Math.max(a.length, b.length);
+  for (let index = 0; index < width; index += 1) {
+    const x = a[index] ?? 0n;
+    const y = b[index] ?? 0n;
+    if (x !== y) {
+      return x < y ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+function validatePreviousPointer(pointerPath, newVersion) {
+  const absPath = resolve(process.cwd(), pointerPath);
+  let raw;
+  try {
+    raw = readFileSync(absPath, 'utf8');
+  } catch (error) {
+    throw new Error(`读取已有指针失败 ${absPath}：${error?.message ?? error}`);
+  }
+  let doc;
+  try {
+    doc = JSON.parse(raw);
+  } catch (error) {
+    throw new Error(`已有指针无法解析 ${absPath}：${error?.message ?? error}`);
+  }
+  if (!doc || typeof doc !== 'object' || doc.schemaVersion !== SCHEMA_VERSION) {
+    throw new Error(`已有指针 schemaVersion 不受支持（期望 ${SCHEMA_VERSION}）：${absPath}`);
+  }
+  const previousVersion = doc.version;
+  if (typeof previousVersion !== 'string' || !VERSION_RE.test(previousVersion)) {
+    throw new Error(`已有指针 version 非法：${JSON.stringify(previousVersion)}`);
+  }
+  const order = compareNumericVersions(newVersion, previousVersion);
+  if (order === null) {
+    throw new Error(`无法比较版本（仅支持纯数字点分版本）：已有 ${previousVersion} / 新 ${newVersion}`);
+  }
+  if (order <= 0) {
+    throw new Error(`新热修版本 ${newVersion} 必须严格高于已有指针版本 ${previousVersion}`);
+  }
+  return previousVersion;
 }
 
 function validateAssetUrl(assetUrl, assetName) {
@@ -172,6 +245,9 @@ function validateAssetUrl(assetUrl, assetName) {
   }
   if (parsed.protocol !== 'https:') {
     throw new Error(`资源包 URL 必须是 https：${assetUrl}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('资源包 URL 不允许携带凭据');
   }
   if (!parsed.pathname.endsWith(`/${assetName}`)) {
     throw new Error(`资源包 URL 的路径必须以 /${assetName} 结尾：${assetUrl}`);
@@ -206,8 +282,15 @@ function validatePackage(absPath, assetName, sourceVersion) {
   }
 
   // 廉价 zip 魔数闸：挡住把非 zip 文件当资源包上传（客户端安装必拒）。
-  const fd = readFileSync(absPath);
-  if (fd.length < 4 || fd[0] !== 0x50 || fd[1] !== 0x4b) {
+  const header = Buffer.alloc(4);
+  const fd = openSync(absPath, 'r');
+  let headerRead;
+  try {
+    headerRead = readSync(fd, header, 0, 4, 0);
+  } finally {
+    closeSync(fd);
+  }
+  if (headerRead < 2 || header[0] !== 0x50 || header[1] !== 0x4b) {
     throw new Error(`资源包不是有效 ZIP（缺少 PK 魔数）：${absPath}`);
   }
   return { pkgVersion, size: stat.size };
@@ -260,6 +343,9 @@ async function main() {
   const { pkgVersion, size } = validatePackage(absPath, assetName, sourceVersion);
   const tag = resolveTag(opts, process.env, sourceVersion);
   const assetUrl = opts.assetUrl ? validateAssetUrl(opts.assetUrl, assetName) : null;
+  const previousVersion = opts.previous
+    ? validatePreviousPointer(opts.previous, pkgVersion)
+    : null;
   const sha256 = await sha256File(absPath);
   const pointer = buildPointer({ version: pkgVersion, tag, assetName, sha256, assetUrl });
   const document = JSON.stringify(pointer, null, 2);
@@ -268,7 +354,8 @@ async function main() {
   if (opts.check) {
     // --check 只输出纯 JSON，便于重定向到文件或被 CI 核对；人类摘要走 stderr。
     console.log(document);
-    console.error(`校验通过（--check 未写盘）：${assetName} ${size}B sha256=${sha256.slice(0, 16)}… 指针 ${pointerBytes}B`);
+    const monotonic = previousVersion ? `（高于已有 ${previousVersion}）` : '';
+    console.error(`校验通过（--check 未写盘）：${assetName} ${size}B sha256=${sha256.slice(0, 16)}… 指针 ${pointerBytes}B${monotonic}`);
     return;
   }
 

@@ -80,6 +80,8 @@ pub struct AssetsAutoState {
 pub enum CheckOutcome {
     /// TTL 内已检查过，未联网。
     SkippedFresh,
+    /// 远端指针版本不属于当前原生版本线，未下载。
+    SkippedOtherVersionLine,
     /// 无信任锚 / 信任清单不可用（fail-closed），未联网。
     NoTrust,
     /// 远端版本与当前 / 已应用一致或更低，未下载。
@@ -110,8 +112,13 @@ pub fn spawn_background_check(data_root: PathBuf) {
             }
         };
         let now_ms = crate::engine::unix_ms() as u64;
-        let _ =
-            tauri::async_runtime::block_on(run_check(&data_root, &client, now_ms, &pointer_url));
+        let _ = tauri::async_runtime::block_on(run_check_for_native(
+            &data_root,
+            &client,
+            now_ms,
+            &pointer_url,
+            assets::native_version(),
+        ));
         IN_FLIGHT.store(false, Ordering::SeqCst);
     });
     if let Err(err) = submitted {
@@ -150,11 +157,36 @@ fn pointer_url() -> String {
 }
 
 /// 跑一次完整检查。`now_ms` 注入便于测试；生产传当前 Unix 毫秒。
+///
+/// 测试入口不做原生版本线闸门（既有测试用任意版本号指针验证下载/验签主链）；
+/// 生产后台检查走 [`run_check_for_native`]，额外拒绝不属于当前原生版本线的指针。
+#[cfg(test)]
 pub async fn run_check(
     data_root: &Path,
     client: &reqwest::Client,
     now_ms: u64,
     pointer_url: &str,
+) -> CheckOutcome {
+    run_check_inner(data_root, client, now_ms, pointer_url, None).await
+}
+
+/// 生产入口：在完整检查之上加原生版本线闸门（`0.1.18` 客户端只接收 `0.1.18[.N]`）。
+async fn run_check_for_native(
+    data_root: &Path,
+    client: &reqwest::Client,
+    now_ms: u64,
+    pointer_url: &str,
+    native_version: &str,
+) -> CheckOutcome {
+    run_check_inner(data_root, client, now_ms, pointer_url, Some(native_version)).await
+}
+
+async fn run_check_inner(
+    data_root: &Path,
+    client: &reqwest::Client,
+    now_ms: u64,
+    pointer_url: &str,
+    native_version: Option<&str>,
 ) -> CheckOutcome {
     let assets_dir = assets::assets_root(data_root);
     let mut state = load_state(&assets_dir);
@@ -277,9 +309,29 @@ pub async fn run_check(
         }
     };
 
-    // 5) 幂等：指针 current 或本通道 applied 已是该版本 → 不重复下载。
+    // 4.5) 原生版本线闸门：生产通道只接收当前原生版本线的热更（`<native>` 或 `<native>.<热修号>`）；
+    //      别的原生版本线指针（例如跳过原生升级后遇到的新版本热修）不下载、不切指针。
+    if let Some(native) = native_version {
+        if !assets::hot_version_matches_native(&pointer.version, native) {
+            state.last_checked_at = now_ms;
+            state.last_error_code = None;
+            state.last_error_at = None;
+            save_state(&assets_dir, &state);
+            crate::blog!(
+                "[assets-auto] 远端资源 {} 不属于当前原生版本线 {}，跳过下载",
+                pointer.version,
+                native
+            );
+            return CheckOutcome::SkippedOtherVersionLine;
+        }
+    }
+
+    // 5) 幂等：指针 current、本通道 applied，或指针版本正是当前原生版本（内嵌 dist 即该版本）
+    //    → 不重复下载。
     let current_version = assets::state(data_root).current_version;
-    if current_version.as_deref() == Some(pointer.version.as_str())
+    let embedded_is_pointer = native_version == Some(pointer.version.as_str());
+    if embedded_is_pointer
+        || current_version.as_deref() == Some(pointer.version.as_str())
         || state.applied_version.as_deref() == Some(pointer.version.as_str())
     {
         state.last_checked_at = now_ms;
@@ -381,15 +433,25 @@ async fn fetch_pointer(
     pointer_url: &str,
 ) -> LauncherResult<(WebAssetsPointer, String)> {
     if pointer_url == DEFAULT_POINTER_URL {
+        // 1) 当前原生版本线对应的正式 Release 指针优先：即使同仓已有更高原生版本 Release，
+        //    旧线客户端仍只认自己版本线的指针；也避免多 tag 并发竞速被旧指针抢先。
+        let native_tag = format!("v{}", assets::native_version());
+        let native_pinned =
+            crate::engine::update::release_asset_url_for_tag(&native_tag, "latest-web.json");
+        if let Ok(hit) = race_pointer(client, candidate_urls(&native_pinned)).await {
+            return Ok(hit);
+        }
+        // 2) 该 Release 尚无 latest-web.json（或 tag 不存在）时按正式 tag 顺序逐个发现；
+        //    tag 内部镜像并发竞速，tag 之间严格保持「新版本优先」，绝不并发抢答。
         let tags = crate::engine::update::discover_release_tags(client).await;
-        if !tags.is_empty() {
-            let mut urls = Vec::new();
-            for tag in tags.iter().take(3) {
-                let pinned =
-                    crate::engine::update::release_asset_url_for_tag(tag, "latest-web.json");
-                urls.extend(candidate_urls(&pinned));
-            }
-            if let Ok(hit) = race_pointer(client, urls).await {
+        for tag in tags
+            .iter()
+            .filter(|tag| tag.as_str() != native_tag)
+            .take(3)
+        {
+            let pinned =
+                crate::engine::update::release_asset_url_for_tag(tag, "latest-web.json");
+            if let Ok(hit) = race_pointer(client, candidate_urls(&pinned)).await {
                 return Ok(hit);
             }
         }
@@ -605,29 +667,35 @@ fn resolve_package_url(pointer_url: &str, package_url: &str) -> LauncherResult<S
     Ok(absolute.to_string())
 }
 
-/// 纯数字点分版本比较；任一形态不可解析返回 `None`（不阻断非 semver 版本的安装）。
+/// 纯数字点分版本比较（任意长度数字段按十进制字符串比较，不做整数解析，避免溢出）；
+/// 任一形态不可解析返回 `None`。
 fn version_cmp(a: &str, b: &str) -> Option<std::cmp::Ordering> {
-    fn parse(value: &str) -> Option<Vec<u64>> {
-        let parts: Vec<u64> = value
-            .split('.')
-            .map(|part| part.parse::<u64>().ok())
-            .collect::<Option<Vec<_>>>()?;
-        if parts.is_empty() {
-            None
+    fn parse(value: &str) -> Option<Vec<&str>> {
+        let parts: Vec<&str> = value.split('.').collect();
+        if parts.is_empty()
+            || parts
+                .iter()
+                .any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        Some(parts)
+    }
+    fn trimmed(part: &str) -> &str {
+        let trimmed = part.trim_start_matches('0');
+        if trimmed.is_empty() {
+            "0"
         } else {
-            Some(parts)
+            trimmed
         }
     }
     let left = parse(a)?;
     let right = parse(b)?;
     let width = left.len().max(right.len());
     for index in 0..width {
-        match left
-            .get(index)
-            .copied()
-            .unwrap_or(0)
-            .cmp(&right.get(index).copied().unwrap_or(0))
-        {
+        let x = trimmed(left.get(index).copied().unwrap_or("0"));
+        let y = trimmed(right.get(index).copied().unwrap_or("0"));
+        match x.len().cmp(&y.len()).then_with(|| x.cmp(y)) {
             std::cmp::Ordering::Equal => continue,
             ordering => return Some(ordering),
         }
@@ -685,6 +753,11 @@ pub fn pending_version(
     }
     // 已回滚或指针已被别的通道切换：台账版本不再是待生效版本。
     if current_version != Some(applied.as_str()) {
+        return None;
+    }
+    // 指针对应的热更目录/清单/签名必须真实可解析；损坏时重启也不会生效，不能给假提示。
+    let active = assets::resolve_active_for_version(data_root, assets::native_version());
+    if active.version.as_deref() != Some(applied.as_str()) {
         return None;
     }
     // 本次启动已加载该版本（重启后）：不再提示重启。
@@ -869,6 +942,110 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pending_version(root.path(), Some("1.0.0"), None), None);
+    }
+
+    // 风险：生产通道把别原生版本线的热更包装进指针并下载，或同线热修被误拦。
+    #[test]
+    fn production_check_gates_native_version_line_and_skips_embedded_version() {
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let client = build_client().expect("HTTP 客户端");
+
+        let root = tempfile::tempdir().unwrap();
+        write_trust(root.path(), &hex::encode(key.verifying_key().to_bytes()));
+        let foreign_zip = build_signed_zip("0.2.0.1", &key, &[("index.html", b"x")]);
+        let pointer = serde_json::json!({
+            "schemaVersion": 1,
+            "version": "0.2.0.1",
+            "url": "web-assets-0.2.0.1.zip"
+        })
+        .to_string();
+        let (addr, requests, _server) = spawn_server(
+            vec![
+                ("/latest-web.json".to_string(), pointer.into_bytes()),
+                ("/web-assets-0.2.0.1.zip".to_string(), foreign_zip),
+            ],
+            false,
+        );
+        let url = format!("http://{addr}/latest-web.json");
+        let outcome = tauri::async_runtime::block_on(run_check_for_native(
+            root.path(),
+            &client,
+            5_000_000,
+            &url,
+            "0.1.18",
+        ));
+        assert_eq!(outcome, CheckOutcome::SkippedOtherVersionLine);
+        assert_eq!(requests.load(Ordering::SeqCst), 1, "跨线指针不得下载资源包");
+        assert_eq!(assets::state(root.path()).current_version, None);
+
+        let root2 = tempfile::tempdir().unwrap();
+        write_trust(root2.path(), &hex::encode(key.verifying_key().to_bytes()));
+        let own_zip = build_signed_zip("0.1.18.1", &key, &[("index.html", b"<html>hf</html>")]);
+        let pointer2 = serde_json::json!({
+            "schemaVersion": 1,
+            "version": "0.1.18.1",
+            "url": "web-assets-0.1.18.1.zip"
+        })
+        .to_string();
+        let (addr2, requests2, _server2) = spawn_server(
+            vec![
+                ("/latest-web.json".to_string(), pointer2.into_bytes()),
+                ("/web-assets-0.1.18.1.zip".to_string(), own_zip),
+            ],
+            false,
+        );
+        let url2 = format!("http://{addr2}/latest-web.json");
+        let outcome2 = tauri::async_runtime::block_on(run_check_for_native(
+            root2.path(),
+            &client,
+            5_000_000,
+            &url2,
+            "0.1.18",
+        ));
+        assert_eq!(outcome2, CheckOutcome::Applied);
+        assert_eq!(requests2.load(Ordering::SeqCst), 2);
+
+        // 指针版本正好等于原生版本：内嵌 dist 即该版本，不重复下载。
+        let root3 = tempfile::tempdir().unwrap();
+        write_trust(root3.path(), &hex::encode(key.verifying_key().to_bytes()));
+        let pointer3 = serde_json::json!({
+            "schemaVersion": 1,
+            "version": assets::native_version(),
+            "url": "web-assets-any.zip"
+        })
+        .to_string();
+        let (addr3, requests3, _server3) = spawn_server(
+            vec![("/latest-web.json".to_string(), pointer3.into_bytes())],
+            false,
+        );
+        let url3 = format!("http://{addr3}/latest-web.json");
+        let outcome3 = tauri::async_runtime::block_on(run_check_for_native(
+            root3.path(),
+            &client,
+            5_000_000,
+            &url3,
+            assets::native_version(),
+        ));
+        assert_eq!(outcome3, CheckOutcome::AlreadyCurrent);
+        assert_eq!(requests3.load(Ordering::SeqCst), 1);
+    }
+
+    // 风险：热修版本号超出 u64 或带前导零时降级比较失效，旧热修被误判成可安装。
+    #[test]
+    fn version_cmp_orders_four_segment_hotfix_and_huge_numbers() {
+        use std::cmp::Ordering;
+        assert_eq!(version_cmp("0.1.18.1", "0.1.18"), Some(Ordering::Greater));
+        assert_eq!(version_cmp("0.1.18", "0.1.18.0"), Some(Ordering::Equal));
+        assert_eq!(version_cmp("0.1.18.2", "0.1.18.10"), Some(Ordering::Less));
+        assert_eq!(version_cmp("0.1.18.01", "0.1.18.1"), Some(Ordering::Equal));
+        assert_eq!(
+            version_cmp(
+                "0.1.18.999999999999999999999999999999",
+                "0.1.18.2"
+            ),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(version_cmp("0.1.18-beta", "0.1.18"), None);
     }
 
     fn assert_no_temp_leftover(dir: &Path) {

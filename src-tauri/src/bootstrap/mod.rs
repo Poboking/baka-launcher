@@ -66,9 +66,11 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     }
     engine::runtime::package::register_installed(&host.layout);
     games::register_installed_drivers(&host.layout);
-    // 前端资源热更：启动期解析生效版本（只认当前原生版本线的资源包）；指针/目录/清单/签名任何异常都回落内嵌 dist。
+    // 前端资源热更：启动期解析生效版本（只认当前原生版本线的资源包，与 baka:// 协议同一口径）；
+    // 指针/目录/清单/签名任何异常都回落内嵌 dist。
     let root = host.layout.root().to_path_buf();
-    let active_assets = engine::assets::resolve_active_for_version(&root, &current_version);
+    let active_assets =
+        engine::assets::resolve_active_for_version(&root, engine::assets::native_version());
     host.set_boot_assets_version(active_assets.version.clone());
     if !app.manage(host) {
         crate::blog!("[setup] 启动器宿主重复登记");

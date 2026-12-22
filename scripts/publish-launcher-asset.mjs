@@ -25,8 +25,9 @@ const REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 const DEFAULT_BASE = 'https://eratw-android.asia';
 // GitHub 上传资产时把空格换成点：`Baka Launcher_x.exe` 落地叫 `Baka.Launcher_x.exe`。
 const INSTALLER_NAME_RE = /^Baka\.Launcher_[0-9A-Za-z.-]+_x64-setup\.exe$/;
-// 前端热更资源包：`web-assets-<version>.zip`；Worker 只认无路径分隔符的文件名，路径段固定 `packages/`。
-const WEB_ASSETS_NAME_RE = /^web-assets-[0-9A-Za-z.-]+\.zip$/;
+// 前端热更资源包：`web-assets-<version>.zip`（与 pack-assets / publish-web-pointer 版本形状一致）；
+// Worker 只认无路径分隔符的文件名，路径段固定 `packages/`。
+const WEB_ASSETS_NAME_RE = /^web-assets-\d+\.\d+\.\d+(?:\.\d+)?(?:-[0-9A-Za-z.-]+)?\.zip$/;
 
 function isAllowedAssetName(name) {
   return INSTALLER_NAME_RE.test(name) || WEB_ASSETS_NAME_RE.test(name);
@@ -189,7 +190,15 @@ async function main() {
   const file = path.resolve(opts.file);
   const name = path.basename(file);
   if (!isAllowedAssetName(name)) throw new Error(`资产文件名不符合约定：${name}`);
-  const size = statSync(file).size;
+  let info;
+  try {
+    info = statSync(file);
+  } catch {
+    throw new Error(`资产文件不存在：${file}`);
+  }
+  if (!info.isFile()) throw new Error(`资产路径不是文件：${file}`);
+  const size = info.size;
+  if (size <= 0) throw new Error(`资产文件为空：${file}`);
   const token = resolveToken(opts);
   const sha256 = await sha256File(file);
   console.error(`[publish] 上传 ${name}（${size} 字节，sha256=${sha256}）→ ${opts.base}/updates/packages/`);

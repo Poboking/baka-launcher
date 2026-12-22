@@ -3,9 +3,9 @@
 # 指针覆盖到对应的原生版本 Release（vX.Y.Z）。已装该原生版本的客户端在窗口就绪后
 # 后台静默拉取、验签落版，下次启动生效；不需要重新发 NSIS 安装包，也不动版本号。
 #
-# 触发：Actions → web-hotfix → Run workflow，输入热修号（纯数字，如 1 → 版本 0.1.18.1）。
-# 约束：tauri.conf.json 的版本必须已有正式 Release v<version>；新指针版本必须高于该
-# Release 上已有的 latest-web.json 版本（脚本会拦降级）。
+# 触发：Actions → web-hotfix → Run workflow，输入热修号（单个正整数，如 1 → 版本 0.1.18.1）。
+# 约束：tauri.conf.json 的版本必须已有已发布正式 Release v<version>；新指针版本必须严格
+# 高于该 Release 上已有的 latest-web.json 版本（publish-web-pointer --previous 强校验）。
 #
 # 需要仓库 secret / variable（值在仓库外密钥目录，不进 Git）：
 #   secret   BAKA_ASSETS_SIGNING_KEY  = 64hex ed25519 资源签名种子
@@ -18,7 +18,7 @@ on:
   workflow_dispatch:
     inputs:
       hotfix:
-        description: '热修号（纯数字，如 1 → 版本 0.1.18.1）'
+        description: '热修号（单个正整数，如 1 → 版本 0.1.18.1）'
         required: true
         type: string
 
@@ -54,16 +54,29 @@ jobs:
           BAKA_ASSETS_SIGNING_KEY: ${{ secrets.BAKA_ASSETS_SIGNING_KEY }}
           BAKA_ASSETS_SIGNER: ${{ vars.BAKA_ASSETS_SIGNER }}
           CATALOG_PUBLISH_TOKEN: ${{ secrets.CATALOG_PUBLISH_TOKEN }}
+          HOTFIX_INPUT: ${{ inputs.hotfix }}
         run: |
-          $hotfix = '${{ inputs.hotfix }}'.Trim()
-          if ($hotfix -notmatch '^\d+(\.\d+)*$') { Write-Error "hotfix 必须是纯数字段（如 1 或 1.1）：$hotfix"; exit 1 }
+          $hotfix = ([string]$env:HOTFIX_INPUT).Trim()
+          if ($hotfix -notmatch '^[1-9][0-9]{0,8}$') { Write-Error "hotfix 必须是单个正整数（1–9 位、无前导零，如 1）：$hotfix"; exit 1 }
           if (-not $env:BAKA_ASSETS_SIGNING_KEY) { Write-Error '缺少仓库 secret BAKA_ASSETS_SIGNING_KEY'; exit 1 }
           if (-not $env:BAKA_ASSETS_SIGNER) { Write-Error '缺少仓库 variable BAKA_ASSETS_SIGNER'; exit 1 }
           if (-not $env:CATALOG_PUBLISH_TOKEN) { Write-Error '缺少仓库 secret CATALOG_PUBLISH_TOKEN'; exit 1 }
           $base = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          if ($base -notmatch '^\d+\.\d+\.\d+$') { Write-Error "web-hotfix 仅支持纯数字原生版本（当前为 $base）"; exit 1 }
           "HOTFIX_BASE=$base" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "HOTFIX_VERSION=$base.$hotfix" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           Write-Host "热修版本：$base.$hotfix（原生版本线 $base）"
+
+      - name: Verify base release is published
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $json = gh release view "v$env:HOTFIX_BASE" --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease
+          if ($LASTEXITCODE -ne 0) { Write-Error "未找到基础 Release v$env:HOTFIX_BASE；先发布该原生版本的正式 Release"; exit 1 }
+          $rel = $json | ConvertFrom-Json
+          if ($rel.isDraft -or $rel.isPrerelease) { Write-Error "基础 Release v$env:HOTFIX_BASE 必须是已发布正式版（非草稿、非预发布）"; exit 1 }
+          Write-Host "基础 Release v$env:HOTFIX_BASE 已发布（正式版）"
 
       - name: Build and pack signed web assets
         shell: pwsh
@@ -72,20 +85,37 @@ jobs:
           BAKA_ASSETS_SIGNER: ${{ vars.BAKA_ASSETS_SIGNER }}
         run: |
           pnpm build
-          cargo run --release --manifest-path src-tauri/Cargo.toml --bin pack-assets -- --dist dist --version $env:HOTFIX_VERSION --out dist-assets --key $env:BAKA_ASSETS_SIGNING_KEY --signer $env:BAKA_ASSETS_SIGNER
-          $zip = Get-ChildItem -Path 'dist-assets' -Filter "web-assets-$($env:HOTFIX_VERSION).zip" -File | Select-Object -First 1
-          if (-not $zip) { Write-Error 'pack-assets 未产出资源包'; exit 1 }
-          "WEB_ASSETS_ZIP=$($zip.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if (Test-Path -LiteralPath 'dist-assets') { Remove-Item -Recurse -Force -LiteralPath 'dist-assets' }
+          # 私钥只经 env 传给 pack-assets，不进命令行参数（避免被进程日志回显）。
+          cargo run --release --manifest-path src-tauri/Cargo.toml --bin pack-assets -- --dist dist --version $env:HOTFIX_VERSION --out dist-assets --signer $env:BAKA_ASSETS_SIGNER
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $expected = "web-assets-$($env:HOTFIX_VERSION).zip"
+          $zipPath = Join-Path 'dist-assets' $expected
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { Write-Error "pack-assets 未产出 $expected"; exit 1 }
+          "WEB_ASSETS_ZIP=$((Resolve-Path -LiteralPath $zipPath).Path)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-      - name: Reject downgrade against existing pointer
+      - name: Fetch existing pointer for monotonic check
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force -Path hotfix-check | Out-Null
-          gh release download "v$env:HOTFIX_BASE" --pattern latest-web.json --dir hotfix-check --repo $env:GITHUB_REPOSITORY --clobber
-          if ($LASTEXITCODE -ne 0) { Write-Host '该 Release 尚无 latest-web.json，跳过单调检查'; exit 0 }
-          node -e "const fs=require('fs');const old=JSON.parse(fs.readFileSync('hotfix-check/latest-web.json','utf8')).version;const cur=process.env.HOTFIX_VERSION;const a=cur.split('.').map(Number);const b=old.split('.').map(Number);for(let i=0;i<Math.max(a.length,b.length);i++){const x=a[i]||0,y=b[i]||0;if(x!==y){if(x<y){console.error('新热修版本 '+cur+' 必须高于已有指针 '+old);process.exit(1)}break}}console.log('版本单调检查通过：'+old+' → '+cur)"
+          $existing = Join-Path 'hotfix-check' 'latest-web.json'
+          if (Test-Path -LiteralPath $existing) { Remove-Item -Force -LiteralPath $existing }
+          $assetsJson = gh release view "v$env:HOTFIX_BASE" --repo $env:GITHUB_REPOSITORY --json assets
+          if ($LASTEXITCODE -ne 0) { Write-Error "读取 Release v$env:HOTFIX_BASE 资产列表失败"; exit 1 }
+          $hasPointer = ((($assetsJson | ConvertFrom-Json).assets | Where-Object { $_.name -eq 'latest-web.json' }) | Measure-Object).Count -gt 0
+          if ($hasPointer) {
+            gh release download "v$env:HOTFIX_BASE" --pattern latest-web.json --dir hotfix-check --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $existing -PathType Leaf)) { Write-Error '下载已有 latest-web.json 失败'; exit 1 }
+            $zipName = [System.IO.Path]::GetFileName($env:WEB_ASSETS_ZIP)
+            $existingPath = (Resolve-Path -LiteralPath $existing).Path
+            node scripts/publish-web-pointer.mjs --package $env:WEB_ASSETS_ZIP --asset-url "https://eratw-android.asia/updates/packages/$zipName" --tag "v$env:HOTFIX_BASE" --previous $existingPath --check > $null
+            if ($LASTEXITCODE -ne 0) { Write-Error "新热修版本 $env:HOTFIX_VERSION 未通过单调校验（必须严格高于已有指针）"; exit 1 }
+            Write-Host '已有指针通过单调预检'
+          } else {
+            Write-Host '该 Release 尚无 latest-web.json，首版热修跳过单调预检'
+          }
 
       - name: Publish web assets to CDN
         shell: pwsh
@@ -100,5 +130,13 @@ jobs:
         run: |
           $zip = Get-Item -LiteralPath $env:WEB_ASSETS_ZIP
           $assetUrl = "https://eratw-android.asia/updates/packages/$($zip.Name)"
-          node scripts/publish-web-pointer.mjs --package $zip.FullName --asset-url $assetUrl --tag "v$env:HOTFIX_BASE" --out latest-web.json
+          $nodeArgs = @('scripts/publish-web-pointer.mjs', '--package', $zip.FullName, '--asset-url', $assetUrl, '--tag', "v$env:HOTFIX_BASE", '--out', 'latest-web.json')
+          $existing = Join-Path 'hotfix-check' 'latest-web.json'
+          if (Test-Path -LiteralPath $existing -PathType Leaf) {
+            $existingPath = (Resolve-Path -LiteralPath $existing).Path
+            $nodeArgs += @('--previous', $existingPath)
+          }
+          & node @nodeArgs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           gh release upload "v$env:HOTFIX_BASE" $zip.FullName latest-web.json --clobber --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { exit 1 }

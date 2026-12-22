@@ -126,10 +126,15 @@ jobs:
           }
           if (-not $env:CATALOG_PUBLISH_TOKEN) { Write-Error '缺少仓库 secret CATALOG_PUBLISH_TOKEN，无法上传前端资源包到内容 CDN'; exit 1 }
           pnpm build
+          if (Test-Path -LiteralPath 'dist-assets') { Remove-Item -Recurse -Force -LiteralPath 'dist-assets' }
           $version = $env:GITHUB_REF_NAME -replace '^v', ''
-          cargo run --release --manifest-path src-tauri/Cargo.toml --bin pack-assets -- --dist dist --version $version --out dist-assets --key $env:BAKA_ASSETS_SIGNING_KEY --signer $env:BAKA_ASSETS_SIGNER
-          $zip = Get-ChildItem -Path 'dist-assets' -Filter 'web-assets-*.zip' -File | Select-Object -First 1
-          if (-not $zip) { Write-Error 'pack-assets 未产出 web-assets-*.zip'; exit 1 }
+          # 私钥只经 env 传给 pack-assets，不进命令行参数（避免被进程日志回显）。
+          cargo run --release --manifest-path src-tauri/Cargo.toml --bin pack-assets -- --dist dist --version $version --out dist-assets --signer $env:BAKA_ASSETS_SIGNER
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $expected = "web-assets-$version.zip"
+          $zipPath = Join-Path 'dist-assets' $expected
+          if (-not (Test-Path -LiteralPath $zipPath -PathType Leaf)) { Write-Error "pack-assets 未产出 $expected"; exit 1 }
+          $zip = Get-Item -LiteralPath $zipPath
           # 先传 zip 到自有 CDN，再生成指向 CDN 的指针：指针里的 url 必须指向已可下载的资产。
           node scripts/publish-launcher-asset.mjs --file $zip.FullName
           $assetUrl = "https://eratw-android.asia/updates/packages/$($zip.Name)"

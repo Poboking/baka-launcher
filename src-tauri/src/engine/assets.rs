@@ -229,19 +229,22 @@ pub fn native_version() -> &'static str {
 /// 资源包版本必须属于当前原生版本线：`<native>` 或 `<native>.<纯数字热修号>`
 /// （如 `0.1.18`、`0.1.18.1`）。原生程序升级后，上一版本线留下的热更前端不再覆盖新内嵌
 /// dist；指针推给别的原生版本线的热更包也不会被加载，避免新旧外壳与前端错配。
+///
+/// 边界必须按 `.` 对齐：`0.1.18` 不能匹配 `0.1.180.1`；热修号只接受单一纯数字段。
 pub fn hot_version_matches_native(resource_version: &str, native_version: &str) -> bool {
+    if native_version.is_empty() {
+        return false;
+    }
+    if resource_version == native_version {
+        return true;
+    }
     let Some(rest) = resource_version.strip_prefix(native_version) else {
         return false;
     };
-    if rest.is_empty() {
-        return true;
-    }
-    rest.strip_prefix('.').is_some_and(|tail| {
-        !tail.is_empty()
-            && tail
-                .split('.')
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-    })
+    let Some(hotfix) = rest.strip_prefix('.') else {
+        return false;
+    };
+    !hotfix.is_empty() && hotfix.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// [`resolve_active`] 加原生版本线闸门：热更版本不属于 `native_version` 线时回落内嵌。
@@ -324,12 +327,24 @@ fn runtime_manifest_valid(data_root: &Path, version: &str, dir: &Path) -> bool {
 pub fn state(data_root: &Path) -> AssetsState {
     let root = assets_root(data_root);
     let active = resolve_active(data_root);
-    let pointer = read_pointer(&root);
+    state_from_active(&root, active)
+}
+
+/// 与 [`state`] 相同，但 `source`/`activeVersion` 走原生版本线闸门：
+/// 热更目录不属于 `native_version` 线时如实报告 `embedded`，与启动期和 `baka://` 同口径。
+pub fn state_for_version(data_root: &Path, native_version: &str) -> AssetsState {
+    let root = assets_root(data_root);
+    let active = resolve_active_for_version(data_root, native_version);
+    state_from_active(&root, active)
+}
+
+fn state_from_active(root: &Path, active: ActiveAssets) -> AssetsState {
+    let pointer = read_pointer(root);
     let current_version = pointer.as_ref().and_then(|p| p.current.clone());
     let previous_version = pointer.as_ref().and_then(|p| p.previous.clone());
     let rollback_available = previous_version
         .as_ref()
-        .is_some_and(|v| paths::valid_component(v) && version_dir(&root, v).is_dir());
+        .is_some_and(|v| paths::valid_component(v) && version_dir(root, v).is_dir());
 
     AssetsState {
         source: active.source.to_string(),
@@ -345,23 +360,36 @@ pub fn state(data_root: &Path) -> AssetsState {
 }
 
 /// 校验并安装本地已下载的签名资源包，通过后原子切换指针。
+/// 生产路径统一走 [`install_package_for_native_line`]；保留无闸门入口仅供测试夹具直接构造任意版本线。
+#[cfg(test)]
 pub fn install_package(
     data_root: &Path,
     package_path: &Path,
     keys: &[TrustedKey],
 ) -> LauncherResult<InstallReport> {
-    install_package_inner(data_root, package_path, keys, None)
+    install_package_inner(data_root, package_path, keys, None, None)
 }
 
-/// 与 [`install_package`] 相同，但要求包内清单版本必须等于 `expected_version`。
-/// 远端热更通道用指针版本约束包版本，避免合法的旧签名包在未带 sha256 的指针下被误装成降级。
+/// 与 [`install_package_for_native_line`] / [`install_package_for_version`] 共用同一验签安装实现，
+/// 但要求包内清单版本必须等于 `expected_version`；远端热更通道用指针版本约束包版本，避免合法旧签名包被误装成降级。
 pub fn install_package_for_version(
     data_root: &Path,
     package_path: &Path,
     keys: &[TrustedKey],
     expected_version: &str,
 ) -> LauncherResult<InstallReport> {
-    install_package_inner(data_root, package_path, keys, Some(expected_version))
+    install_package_inner(data_root, package_path, keys, Some(expected_version), None)
+}
+
+/// 手动安装本地资源包入口：除签名/哈希/路径闸外，还要求版本属于当前原生版本线，
+/// 避免把别线前端装进指针、导致启动解析与界面状态错配。
+pub fn install_package_for_native_line(
+    data_root: &Path,
+    package_path: &Path,
+    keys: &[TrustedKey],
+    native_version: &str,
+) -> LauncherResult<InstallReport> {
+    install_package_inner(data_root, package_path, keys, None, Some(native_version))
 }
 
 fn install_package_inner(
@@ -369,6 +397,7 @@ fn install_package_inner(
     package_path: &Path,
     keys: &[TrustedKey],
     expected_version: Option<&str>,
+    native_version: Option<&str>,
 ) -> LauncherResult<InstallReport> {
     let root = assets_root(data_root);
     std::fs::create_dir_all(&root).map_err(|e| io_failure("创建资源目录", &root, &e))?;
@@ -393,6 +422,14 @@ fn install_package_inner(
         if manifest.version != expected {
             return Err(invalid("资源包版本与指针不符")
                 .detail(format!("指针 {expected} / 包内 {}", manifest.version)));
+        }
+    }
+    if let Some(native) = native_version {
+        if !hot_version_matches_native(&manifest.version, native) {
+            return Err(invalid("资源包版本不属于当前启动器版本").detail(format!(
+                "资源包 {} / 当前原生 {}",
+                manifest.version, native
+            )));
         }
     }
     verify_tree_hash(&manifest)?;
@@ -851,6 +888,10 @@ mod tests {
         assert!(hot_version_matches_native("0.1.18.1", "0.1.18"));
         assert!(hot_version_matches_native("0.1.18.12", "0.1.18"));
         assert!(!hot_version_matches_native("0.1.181", "0.1.18"));
+        // 风险：字符串前缀未按 `.` 对齐时，0.1.180.1 会被误判成 0.1.18 的热修。
+        assert!(!hot_version_matches_native("0.1.180.1", "0.1.18"));
+        assert!(!hot_version_matches_native("0.1.18.1.2", "0.1.18"));
+        assert!(!hot_version_matches_native("0.1.18.", "0.1.18"));
         assert!(!hot_version_matches_native("0.1.17.1", "0.1.18"));
         assert!(!hot_version_matches_native("0.1.18.1-rc", "0.1.18"));
         assert!(!hot_version_matches_native("0.1.18.x", "0.1.18"));
@@ -876,6 +917,62 @@ mod tests {
         assert_eq!(
             resolve_active_for_version(root.path(), "0.1.19").source,
             "embedded"
+        );
+    }
+
+    // 风险：手动安装/状态查询绕过原生版本线闸门，会把别线前端装进指针或向界面谎报生效版本。
+    #[test]
+    fn native_line_gate_blocks_cross_line_manual_install_and_reports_truthful_state() {
+        let root = tempfile::tempdir().unwrap();
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let pub_hex = hex::encode(key.verifying_key().to_bytes());
+        write_trust_doc(root.path(), &pub_hex);
+        let trusted = TrustedKey::from_hex("test", &pub_hex).unwrap();
+
+        let foreign_zip = root.path().join("foreign.zip");
+        build_signed_zip(
+            &foreign_zip,
+            "0.1.19.1",
+            &key,
+            &[("index.html", b"<html>foreign</html>")],
+            &[],
+        );
+        let err = install_package_for_native_line(
+            root.path(),
+            &foreign_zip,
+            std::slice::from_ref(&trusted),
+            "0.1.18",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ArchiveInvalid.as_str());
+        assert_eq!(state(root.path()).current_version, None, "别线包不得切指针");
+        assert!(!root.path().join(ASSETS_DIR).join("0.1.19.1").exists());
+
+        let good_zip = root.path().join("good.zip");
+        build_signed_zip(
+            &good_zip,
+            "0.1.18.1",
+            &key,
+            &[("index.html", b"<html>good</html>")],
+            &[],
+        );
+        install_package_for_native_line(
+            root.path(),
+            &good_zip,
+            std::slice::from_ref(&trusted),
+            "0.1.18",
+        )
+        .unwrap();
+        let on_line = state_for_version(root.path(), "0.1.18");
+        assert_eq!(on_line.source, "hot");
+        assert_eq!(on_line.active_version.as_deref(), Some("0.1.18.1"));
+        let other_line = state_for_version(root.path(), "0.1.19");
+        assert_eq!(other_line.source, "embedded");
+        assert_eq!(other_line.active_version, None);
+        // 指针/目录仍在，只是别的原生版本线不激活它。
+        assert_eq!(
+            other_line.current_version.as_deref(),
+            Some("0.1.18.1")
         );
     }
 

@@ -20,7 +20,7 @@ pub async fn launcher_assets_state(
     let host = state.inner().clone();
     let root = host.layout.root().to_path_buf();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let mut dto = assets::state(&root);
+        let mut dto = assets::state_for_version(&root, assets::native_version());
         dto.pending_version = assets_autoupdate::pending_version(
             &root,
             dto.current_version.as_deref(),
@@ -51,7 +51,12 @@ pub async fn launcher_assets_apply(
     let root = state.inner().layout.root().to_path_buf();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let keys = assets::load_trusted_keys(&root)?;
-        assets::install_package(&root, &package_path, &keys)
+        assets::install_package_for_native_line(
+            &root,
+            &package_path,
+            &keys,
+            assets::native_version(),
+        )
     })
     .await
     .map_err(|e| internal("安装前端资源失败").detail(e.to_string()))?;
@@ -63,8 +68,11 @@ pub async fn launcher_assets_rollback(
     state: State<'_, Arc<LauncherHost>>,
 ) -> LauncherResult<AssetsState> {
     let root = state.inner().layout.root().to_path_buf();
-    let result = tauri::async_runtime::spawn_blocking(move || assets::rollback(&root))
-        .await
-        .map_err(|e| internal("回滚前端资源失败").detail(e.to_string()))?;
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        assets::rollback(&root)?;
+        Ok(assets::state_for_version(&root, assets::native_version()))
+    })
+    .await
+    .map_err(|e| internal("回滚前端资源失败").detail(e.to_string()))?;
     result
 }
