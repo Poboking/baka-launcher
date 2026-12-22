@@ -1128,3 +1128,13 @@ CREATE TABLE meta (
 - 本地凭据与 R2 发布仍走仓库外 `local.r2.properties`/环境变量；不把 D1 id、secret、token 写入客户端或 Git。
 - 回滚：Worker 版本回滚保持旧 D1 schema 向后兼容（新增表/列只加不删）；快照构建失败自动保留上一版；客户端功能开关/内置种子可停留在“仅本地标签”模式。
 - 本方案不涉及邮箱登录、账号、跨设备同步；若未来引入可选绑定，另在本节追加并保持“匿名可用”不变量。
+
+## 23. 前端资源热更（2026-12-22 裁定）
+
+前端热更只替换 `dist`（HTML/JS/CSS/图片），不升级原生 exe、不改版本号；原生/依赖/权限变更仍走版本发布。
+
+- **信任锚**：客户端内置官方 ed25519 资源公钥（`engine/assets.rs::BUILTIN_TRUST_KEYS`，signer id `baka-official`），启动时 `ensure_builtin_trust` 幂等登记到 `<数据根>/webview-assets/trusted-keys.json`，保留已有自定义公钥。资源包验签、逐文件 BLAKE3、禁可执行后缀与安装闸不变（fail-closed）。
+- **版本线闸门**：热更版本只能是 `<原生版本>` 或 `<原生版本>.<纯数字热修号>`（如 `0.1.18.1`）。启动解析（`resolve_active_for_version`）与 `baka://` 协议入口共用闸门；原生升级后上一版本线的热更目录不被加载，回落内嵌 `dist`，避免新旧外壳/前端错配。`pending_version` 同样忽略跨线的台账版本。
+- **发布**：`release.yml` 在标签发布时用 `BAKA_ASSETS_SIGNING_KEY`/`BAKA_ASSETS_SIGNER` 签包，zip 上传自有内容 CDN `https://eratw-android.asia/updates/packages/web-assets-<version>.zip`，`latest-web.json`（`schemaVersion/version/url/sha256/publishedAt`）指向 CDN 并留在 Release 资产；发布清单 `latest.json` 仍指向 CDN 安装包。
+- **纯前端热修**：`.github/workflows/web-hotfix.yml`（`workflow_dispatch`，输入 `hotfix` 纯数字）以当前 `tauri.conf.json` 原生版本为基，产出 `<base>.<hotfix>`，校验高于该 Release 既有指针版本后上传 CDN 并覆盖 `latest-web.json`。不需要重新打包安装包或改版本号。首次可用热更的原生版本为 `0.1.18`（旧二进制无内置信任锚，无法获得该能力）。
+- **客户端生效**：窗口就绪后后台检查 `latest-web.json`（6h TTL，正式版 tag 钉死 + 镜像回退），下载校验后切 `current.json`，下次启动生效；运行中不 reload。
