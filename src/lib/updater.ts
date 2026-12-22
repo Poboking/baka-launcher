@@ -8,8 +8,9 @@
  * - `seenVersion`：玩家已看过的版本号（localStorage 持久化），红点按它判定。
  *
  * 两条检查入口：
- * - 玩家点开更新面板：`checkForUpdate(true)`，手动检查永远不受 24h 限频；
- * - 冷启动 90 s 后静默查一次：`checkInBackground()`，24h 最多一次，失败静默。
+ * - 玩家点开更新面板：`checkForUpdate(true)`；
+ * - 每次冷启动首帧后静默查一次：`checkInBackground()`，force 直查发布源，失败静默；
+ *   查到新版由调用方弹更新面板（跳过版本由宿主 decide 过滤，不会重复弹）。
  *
  * 浏览器预览（`?mock=1`）里没有 IPC，`updateSupported()` 为 false，界面据此藏掉入口。
  */
@@ -49,11 +50,8 @@ export interface UpdateState {
   error?: UpdateError;
 }
 
-/** 静默检查的起始延迟：首帧之后再动手，冷启动路径不碰网络。 */
-export const SILENT_CHECK_DELAY_MS = 90_000;
-/** 静默检查的最小间隔；只约束后台静默检查，手动检查不受限。 */
-const SILENT_CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
-const LAST_CHECK_KEY = 'baka.update.lastCheckAt';
+/** 静默检查的起始延迟：首帧之后再动手，冷启动路径不碰网络；到点查一次，有新版就弹面板。 */
+export const SILENT_CHECK_DELAY_MS = 8_000;
 /** 玩家已看过的版本号：看过即消，出现更高版本才再亮红点。 */
 const SEEN_VERSION_KEY = 'baka.update.seenVersion';
 
@@ -159,8 +157,7 @@ export async function refreshUpdateState(): Promise<UpdateState | null> {
 }
 
 /**
- * 手动 / 静默检查。`force=true` 由宿主绕过自身缓存与限频；
- * 前端的 24h 闸门只在 `checkInBackground` 里，手动调用永远直达。
+ * 手动 / 静默检查。`force=true` 由宿主绕过自身缓存与限频。
  * 检查结论只写 `check` 切片，不碰 `runtime`，进行中的下载不会被覆盖。
  */
 export async function checkForUpdate(force = false): Promise<UpdateCheckResult> {
@@ -184,29 +181,13 @@ export async function checkForUpdate(force = false): Promise<UpdateCheckResult> 
 }
 
 /**
- * 静默查一次：24 小时内只查一次，失败吞掉（断网 / 代理没开是常态，不该弹错）。
- * 返回 `null` 表示"这次没查"（不支持、刚查过）。时间戳在发起前就落盘：
- * 宁可断网那次白标记一天，也不要每次启动都去敲一遍清单。
+ * 冷启动静默查一次（每次启动都查）：force 直达发布源，不吃宿主清单缓存，
+ * 否则 6h 内重启会拿旧清单错过刚发的新版。失败吞掉（断网 / 代理没开是常态，
+ * 不该弹错）；`checkForUpdate` 已把失败兜成 blocked，调用方只认 available。
  */
 export async function checkInBackground(): Promise<UpdateCheckResult | null> {
   if (!updateSupported()) return null;
-  let last = 0;
-  try {
-    last = Number(window.localStorage.getItem(LAST_CHECK_KEY) ?? 0) || 0;
-  } catch {
-    // 存储不可用（隐私模式）：照查，只是限频失效。
-  }
-  if (Date.now() - last < SILENT_CHECK_EVERY_MS) return null;
-  try {
-    window.localStorage.setItem(LAST_CHECK_KEY, String(Date.now()));
-  } catch {
-    // 同上：存不下不影响本次结果。
-  }
-  try {
-    return await checkForUpdate(false);
-  } catch {
-    return null;
-  }
+  return checkForUpdate(true);
 }
 
 /** 开始或继续下载（宿主断点续传）；进度与终态走 `baka:update` 事件。 */

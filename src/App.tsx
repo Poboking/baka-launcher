@@ -402,12 +402,15 @@ export default function App() {
     };
   }, []);
 
-  // 静默查一次更新：首帧 90 s 之后，24 小时最多一次，找到就点红点。
-  // 这条路径不 await、不弹窗、失败静默——冷启动仍然零网络。
+  // 每次启动静默查一次更新：首帧后再动手，冷启动路径仍然零网络。
+  // 查到新版直接弹更新面板，是否更新交给玩家（跳过版本宿主已过滤，不会重复弹）；
+  // 失败静默——断网 / 代理没开不弹错，红点由 store 兜底。
   useEffect(() => {
     if (!updateSupported()) return;
     const timer = window.setTimeout(() => {
-      void checkInBackground();
+      void checkInBackground().then((result) => {
+        if (result?.phase === 'available' && result.version) setUpdateOpen(true);
+      });
     }, SILENT_CHECK_DELAY_MS);
     return () => window.clearTimeout(timer);
   }, []);
