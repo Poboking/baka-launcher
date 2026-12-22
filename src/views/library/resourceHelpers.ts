@@ -37,6 +37,11 @@ const HELPER_KINDS = new Set([
   'mega',
 ]);
 
+/** 目录探测确认失效的链接：界面标“已失效”并禁止再走自动下载。 */
+export function linkDead(link: KoujouLink): boolean {
+  return link.flags?.includes('dead') === true;
+}
+
 export function linkSupport(link: KoujouLink): LinkSupport {
   const kind = (link.kind ?? '').trim().toLowerCase();
   if (kind) {

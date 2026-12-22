@@ -119,7 +119,7 @@ function sharedLang(entries: { lang?: CatalogLang | null }[]): CatalogLang | nul
   return entries.every((entry) => (entry.lang ?? null) === first) ? first : null;
 }
 
-function DeadPill({ reason }: { reason?: string | null }) {
+export function DeadPill({ reason }: { reason?: string | null }) {
   return (
     <span className="dead-pill" data-tip={reason || copy.install.dead.hint}>
       {copy.install.dead.label}

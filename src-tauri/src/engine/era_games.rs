@@ -13,7 +13,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::catalog::{CatalogEntryDto, CatalogPageDto, LangTag};
+use super::catalog::{CatalogEntryDto, CatalogPageDto, EntryFlag, LangTag};
 use super::koujou::KoujouLinkDto;
 use super::paths::LauncherLayout;
 use super::EmitFn;
@@ -463,7 +463,8 @@ fn catalog_source_from_link(index: usize, link: &KoujouLinkDto) -> Option<Source
 /// 把爬虫整理的网盘游戏转成在线安装清单条目；只保留本机有下载路径可走的来源。
 /// 只有外部网页链接的帖子没有自动安装路径，不塞进安装列表（避免死入口）。
 fn catalog_entry_from_game(game: &EraGameDto) -> Option<CatalogEntryDto> {
-    let mut sources = Vec::new();
+    let mut alive_sources = Vec::new();
+    let mut dead_sources = Vec::new();
     let mut seen_ids = HashSet::new();
     for (index, link) in game.links.iter().enumerate() {
         let Some(source) = catalog_source_from_link(index, link) else {
@@ -472,11 +473,32 @@ fn catalog_entry_from_game(game: &EraGameDto) -> Option<CatalogEntryDto> {
         if !seen_ids.insert(source.id.clone()) {
             continue;
         }
-        sources.push(source);
+        if link.flags.contains(&EntryFlag::Dead) {
+            dead_sources.push((source, link.dead_reason.clone()));
+        } else {
+            alive_sources.push(source);
+        }
     }
-    if sources.is_empty() {
+    // 失效链接不进入安装回退链，避免先撞一次死链再回退；全部失效时仍保留条目，
+    // 并在条目上标 dead，让前端复用已有的“下载源已失效”标签与禁用态，而不是删条目。
+    let all_dead = alive_sources.is_empty();
+    let (sources, dead_reason) = if !all_dead {
+        (alive_sources, None)
+    } else if !dead_sources.is_empty() {
+        let reason = dead_sources
+            .iter()
+            .find_map(|(_, reason)| reason.clone())
+            .unwrap_or_default();
+        let sources = dead_sources.into_iter().map(|(source, _)| source).collect();
+        (sources, (!reason.is_empty()).then_some(reason))
+    } else {
         return None;
-    }
+    };
+    let flags = if all_dead {
+        vec![EntryFlag::Dead]
+    } else {
+        Vec::new()
+    };
     let version = if !game.version.trim().is_empty() {
         Some(game.version.trim().to_string())
     } else if !game.status.trim().is_empty() {
@@ -508,8 +530,8 @@ fn catalog_entry_from_game(game: &EraGameDto) -> Option<CatalogEntryDto> {
         game_id: Some(map_game_id(&game.game_id).to_string()),
         lang: map_lang(&game.lang),
         dev: None,
-        flags: Vec::new(),
-        dead_reason: None,
+        flags,
+        dead_reason,
     })
 }
 
@@ -698,6 +720,8 @@ mod tests {
                 floor: Some(2),
                 link_id: Some("l000000000000".to_string()),
                 file_id: None,
+                flags: Vec::new(),
+                dead_reason: None,
             }],
         }
     }
@@ -735,6 +759,8 @@ mod tests {
             floor: None,
             link_id: None,
             file_id: None,
+            flags: Vec::new(),
+            dead_reason: None,
         });
         let clean = validate_catalog(mixed).unwrap();
         assert_eq!(clean.games[0].links.len(), 2);
@@ -773,6 +799,8 @@ mod tests {
             floor: None,
             link_id: None,
             file_id: None,
+            flags: Vec::new(),
+            dead_reason: None,
         }];
         assert!(catalog_entry_from_game(&external_only).is_none());
 
@@ -835,5 +863,35 @@ mod tests {
 
         write_cache(&layout, &sample_catalog()).unwrap();
         assert!(read_cache(&layout).is_some());
+    }
+
+    // 风险：全部网盘来源失效的游戏被当成可安装（继续撞死链）或被直接丢掉（列表消失）；
+    // 部分失效时死链仍排进回退链，平白多撞一次 404。
+    #[test]
+    fn dead_links_mark_entry_and_skip_dead_fallback() {
+        let mut all_dead = sample_game();
+        all_dead.links[0].flags = vec![EntryFlag::Dead];
+        all_dead.links[0].dead_reason = Some("链接不存在".to_string());
+        let entry = catalog_entry_from_game(&all_dead).expect("全部失效也要保留条目");
+        assert_eq!(entry.flags, vec![EntryFlag::Dead]);
+        assert_eq!(entry.dead_reason.as_deref(), Some("链接不存在"));
+        assert_eq!(entry.sources.len(), 1);
+
+        let mut mixed = all_dead.clone();
+        mixed.links.push(KoujouLinkDto {
+            provider: "夸克网盘".to_string(),
+            kind: "quark".to_string(),
+            url: "https://pan.quark.cn/s/xyz".to_string(),
+            codes: vec![],
+            floor: None,
+            link_id: None,
+            file_id: None,
+            flags: Vec::new(),
+            dead_reason: None,
+        });
+        let entry = catalog_entry_from_game(&mixed).expect("有存活来源时条目正常并入");
+        assert!(entry.flags.is_empty());
+        assert_eq!(entry.sources.len(), 1);
+        assert_eq!(entry.sources[0].provider, "quark");
     }
 }

@@ -2005,6 +2005,8 @@ mod tests {
                     floor: None,
                     link_id: None,
                     file_id: None,
+                    flags: Vec::new(),
+                    dead_reason: None,
                 },
                 KoujouLinkDto {
                     provider: "蓝奏云".to_string(),
@@ -2014,6 +2016,8 @@ mod tests {
                     floor: None,
                     link_id: None,
                     file_id: None,
+                    flags: Vec::new(),
+                    dead_reason: None,
                 },
                 KoujouLinkDto {
                     provider: "139云盘".to_string(),
@@ -2023,6 +2027,8 @@ mod tests {
                     floor: None,
                     link_id: None,
                     file_id: None,
+                    flags: Vec::new(),
+                    dead_reason: None,
                 },
                 KoujouLinkDto {
                     provider: "外部链接".to_string(),
@@ -2032,6 +2038,8 @@ mod tests {
                     floor: None,
                     link_id: None,
                     file_id: None,
+                    flags: Vec::new(),
+                    dead_reason: None,
                 },
             ],
         }

@@ -13,6 +13,7 @@ use reqwest::Client;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
 
+use super::catalog::EntryFlag;
 use super::paths::LauncherLayout;
 use super::EmitFn;
 use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
@@ -51,6 +52,12 @@ pub struct KoujouLinkDto {
     /// 多文件分享里要下载的那个文件/条目 id（目录导出可选写入；兼容 `file_id`）。
     #[serde(default, alias = "file_id")]
     pub file_id: Option<String>,
+    /// 健康标签（`dead` = 探测确认失效）；旧种子/旧缓存缺省 = 正常。
+    #[serde(default)]
+    pub flags: Vec<EntryFlag>,
+    /// 失效原因（探测结果），只用于提示。
+    #[serde(default)]
+    pub dead_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -299,6 +306,12 @@ fn validate_catalog(data: KoujouCatalogData) -> LauncherResult<KoujouCatalogData
             }
             link.kind = link.kind.trim().to_ascii_lowercase();
             link.codes.retain(|code| !code.trim().is_empty());
+            link.flags.dedup();
+            link.dead_reason = link
+                .dead_reason
+                .take()
+                .map(|reason| reason.trim().to_string())
+                .filter(|reason| !reason.is_empty());
             true
         });
         if resource.links.is_empty() {
@@ -575,6 +588,8 @@ mod tests {
                     floor: Some(2),
                     link_id: None,
                     file_id: None,
+                    flags: Vec::new(),
+                    dead_reason: None,
                 }],
             }],
         }
@@ -592,6 +607,20 @@ mod tests {
         with_bad_link.resources[0].links[0].url = "javascript:alert(1)".to_string();
         let err = validate_catalog(with_bad_link).unwrap_err();
         assert_eq!(err.code, "LAUNCHER_INTERNAL");
+    }
+
+    // 风险：校验层丢掉链接失效标记或原因，前端看不到“已失效”且会继续尝试下载。
+    #[test]
+    fn link_dead_flag_and_reason_survive_validation() {
+        let mut data = sample();
+        data.resources[0].links[0].flags = vec![EntryFlag::Dead, EntryFlag::Dead];
+        data.resources[0].links[0].dead_reason = Some("  链接不存在  ".to_string());
+        let clean = validate_catalog(data).unwrap();
+        assert_eq!(clean.resources[0].links[0].flags, vec![EntryFlag::Dead]);
+        assert_eq!(
+            clean.resources[0].links[0].dead_reason.as_deref(),
+            Some("链接不存在")
+        );
     }
 
     // 风险：线上目录同时带 `note`（旧，已空）和 `summary`（新），旧缓存只有 `note`；

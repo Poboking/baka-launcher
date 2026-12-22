@@ -30,7 +30,8 @@ import { formatBytes } from '../../lib/format';
 import { isHelperError, openHelperGate } from '../../lib/helperGate';
 import { openExternal } from '../../lib/openExternal';
 import { refreshTasks, reportFrom, useTasks } from '../../store/launcher';
-import { copyText, formatTime, linkSupport, providerClass } from './resourceHelpers';
+import { copyText, formatTime, linkDead, linkSupport, providerClass } from './resourceHelpers';
+import { DeadPill } from './InstallDialog';
 
 const BATCH_SIZE = 8;
 const MAX_FEEDBACK_TAGS = 32;
@@ -46,10 +47,21 @@ type FilterKey = 'all' | 'kojo' | 'patch';
 type SortKey = 'default' | 'name' | 'links' | 'updated';
 type LayoutKey = 'list' | 'grid';
 
-/** 资源第一条可自动下载的链接序号；全部不支持时返回 null。 */
+/** 资源第一条可自动下载的链接序号；失效与不支持的链接跳过，全不可用时返回 null。 */
 function firstAutoIndex(resource: KoujouResource): number | null {
-  const index = resource.links.findIndex((link) => linkSupport(link) !== 'unsupported');
+  const index = resource.links.findIndex(
+    (link) => !linkDead(link) && linkSupport(link) !== 'unsupported',
+  );
   return index >= 0 ? index : null;
+}
+
+/** 资源全部链接都已确认失效；只在全部失效时在卡片/详情头标一次。 */
+function allLinksDead(resource: KoujouResource): boolean {
+  return resource.links.length > 0 && resource.links.every(linkDead);
+}
+
+function deadReasonOf(resource: KoujouResource): string | null {
+  return resource.links.find((link) => link.deadReason)?.deadReason ?? null;
 }
 
 /** 从任务表挑某资源最新的口上安装任务：进行中优先，否则取最新创建。 */
@@ -341,6 +353,7 @@ const ResourceCard = memo(function ResourceCard({
   const stop = (event: { stopPropagation: () => void }) => event.stopPropagation();
   const extraLinks = Math.max(0, item.links.length - 2);
   const autoIndex = firstAutoIndex(item);
+  const allDead = allLinksDead(item);
   const active = task !== null && (task.state === 'queued' || task.state === 'running');
   const summary = resourceSummary(item);
   const gameType = gameTypeLabel(item.gameType);
@@ -363,6 +376,7 @@ const ResourceCard = memo(function ResourceCard({
           <span className={`lib-flag${item.category === 'patch' ? ' is-down' : ''}`}>
             {categoryLabel(item.category)}
           </span>
+          {allDead && <DeadPill reason={deadReasonOf(item)} />}
           {item.status && <span className="lib-flag is-meta">{item.status}</span>}
           <AuthorTag item={item} />
         </div>
@@ -440,7 +454,13 @@ const ResourceCard = memo(function ResourceCard({
             onInstall(item);
           }}
         >
-          {active ? copy.installing : autoIndex === null ? copy.noAutoLink : copy.downloadInstall}
+          {active
+            ? copy.installing
+            : autoIndex === null
+              ? allDead
+                ? appCopy.install.dead.blocked
+                : copy.noAutoLink
+              : copy.downloadInstall}
         </button>
         {task && (
           <div onClick={(event) => event.stopPropagation()}>
@@ -987,9 +1007,10 @@ function LinkRow({
   };
 }) {
   const copy = libraryCopy.koujou;
-  const suspect = vote ? isSuspectDead(vote.target) : false;
+  const dead = linkDead(link);
+  const suspect = vote && !dead ? isSuspectDead(vote.target) : false;
   return (
-    <li className={install?.unsupported ? 'lib-link-row is-unsupported' : 'lib-link-row'}>
+    <li className={`lib-link-row${install?.unsupported ? ' is-unsupported' : ''}${dead ? ' is-dead' : ''}`}>
       {install && (
         <label className="lib-link-select" data-testid="koujou-link-check">
           <input
@@ -1004,6 +1025,7 @@ function LinkRow({
       <div className="lib-link-info">
         <div className="lib-link-head">
           <ProviderPill provider={link.provider} kind={link.kind} />
+          {dead && <DeadPill reason={link.deadReason} />}
           {install?.unsupported && <span className="lib-link-unsupported">{copy.linkUnsupported}</span>}
           <span className="lib-link-url" data-tip={link.url}>
             {link.url}
@@ -1546,7 +1568,10 @@ function ResourceDetail({
   const [selected, setSelected] = useState<number[]>([]);
   const [tagsExpanded, setTagsExpanded] = useState(false);
   const linksKey = item.links
-    .map((link) => `${link.kind}|${link.provider}|${link.url}|${link.fileId ?? ''}`)
+    .map(
+      (link) =>
+        `${link.kind}|${link.provider}|${link.url}|${link.fileId ?? ''}|${linkDead(link) ? 'dead' : ''}`,
+    )
     .join('\u0000');
   // 切换资源，或同一资源的目录刷新重排了链接，都清空旧序号选择，避免选到另一条链接。
   useEffect(() => {
@@ -1587,6 +1612,7 @@ function ResourceDetail({
   const characters = resourceCharacters(item);
   const character = characterMeta(item);
   const autoManualIndex = firstAutoIndex(item);
+  const allDead = allLinksDead(item);
   const manualIndices =
     selectedSorted.length > 0 ? selectedSorted : autoManualIndex === null ? [] : [autoManualIndex];
   const passwordKey = `pwd:${item.id}`;
@@ -1605,6 +1631,7 @@ function ResourceDetail({
         <span className={`lib-flag${item.category === 'patch' ? ' is-down' : ''}`}>
           {categoryLabel(item.category)}
         </span>
+        {allDead && <DeadPill reason={deadReasonOf(item)} />}
         {item.status && <span className="lib-flag is-meta">{item.status}</span>}
         <AuthorTag item={item} />
         {character && (
@@ -1761,6 +1788,7 @@ function ResourceDetail({
               const linkTargetKey = link.linkId ? buildLinkTargetKey(item.id, link.linkId) : null;
               const linkTarget = linkTargetKey ? targetMap.get(linkTargetKey) : undefined;
               const unsupported = linkSupport(link) === 'unsupported';
+              const dead = linkDead(link);
               return (
                 <LinkRow
                   key={`${link.provider}-${index}-${link.url}`}
@@ -1771,8 +1799,8 @@ function ResourceDetail({
                   onCopy={onCopy}
                   install={{
                     selected: selected.includes(index),
-                    selectDisabled: selectDisabledFor(index) || unsupported,
-                    installDisabled: activeTask || unsupported,
+                    selectDisabled: selectDisabledFor(index) || unsupported || dead,
+                    installDisabled: activeTask || unsupported || dead,
                     unsupported,
                     onToggleSelect: toggleSelect,
                     onInstallOne: (linkIndex) => onInstall([linkIndex]),

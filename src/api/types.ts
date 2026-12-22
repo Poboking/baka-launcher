@@ -631,6 +631,10 @@ export interface KoujouLink {
   linkId?: string;
   /** 多文件分享里要下载的那个文件 id；缺省时由后端按单文件分享解析。 */
   fileId?: string | null;
+  /** 健康标签；目前只有 `dead`（探测确认失效），旧目录缺省 = 正常。 */
+  flags?: EntryFlag[];
+  /** 失效原因（探测结果），只用于提示。 */
+  deadReason?: string | null;
 }
 
 /** 库页展开面板里的口上/补丁资源条目：一帖一条，只含目录元数据。 */
