@@ -869,7 +869,7 @@ function mockDisplayFor(instanceId: string): DisplayDto {
       maximized: false,
       adaptiveWindow: { ...MOCK_ADAPTIVE_WINDOW },
       windowMode: 'adaptive',
-      windowLocks: { width: false, height: false, maximize: false },
+      windowLocks: { width: false, height: false, maximize: false, position: false },
     };
     mockDisplays.set(instanceId, display);
   }

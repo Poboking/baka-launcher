@@ -926,6 +926,8 @@ export interface WindowLocks {
   width: boolean;
   height: boolean;
   maximize: boolean;
+  /** 启动位置被 `csv/_fixed.config` 固定：写进去也不会生效。 */
+  position: boolean;
 }
 
 /**

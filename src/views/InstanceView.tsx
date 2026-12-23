@@ -549,7 +549,10 @@ export default function InstanceView({
     !windowWritable;
   const windowLocked =
     display !== null &&
-    (display.windowLocks.width || display.windowLocks.height || display.windowLocks.maximize);
+    (display.windowLocks.width ||
+      display.windowLocks.height ||
+      display.windowLocks.maximize ||
+      display.windowLocks.position);
   const adaptiveDisabled =
     windowControlsDisabled ||
     !display ||
