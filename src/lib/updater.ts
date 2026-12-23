@@ -45,7 +45,6 @@ export interface UpdateState {
   total?: number;
   percent?: number;
   skipVersion?: string;
-  canRollback: boolean;
   source?: string;
   error?: UpdateError;
 }
@@ -234,15 +233,6 @@ export async function installUpdate(): Promise<UpdateState> {
     setSnapshot({ installing: false });
     throw raw;
   }
-}
-
-/** 回滚到上一版（宿主保留安装包留档）。 */
-export async function rollbackUpdate(): Promise<UpdateState> {
-  if (!updateSupported()) throw new Error('update unsupported');
-  ensureListener();
-  const state = await invoke<UpdateState>('launcher_update_rollback');
-  setSnapshot({ runtime: state });
-  return state;
 }
 
 /** 当前候选版本：下载/待装状态优先，其次「确实有新版本」的检查结果。

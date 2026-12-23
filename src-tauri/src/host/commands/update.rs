@@ -1,7 +1,7 @@
-//! 启动器自更新命令面：检查 / 状态 / 下载 / 取消 / 跳过 / 安装 / 回滚。
+//! 启动器自更新命令面：检查 / 状态 / 下载 / 取消 / 跳过 / 安装。
 //!
 //! 命令层只做参数转换与转发，状态机在 `engine::update`；
-//! 安装与回滚的 live 实例闸门在引擎侧（`prepare_install` / `prepare_rollback`），
+//! 安装的 live 实例闸门在引擎侧（`prepare_install`），
 //! 被拦下时返回稳定码 `update.blocked_running`，不会走到退出进程那一步。
 
 use std::path::Path;
@@ -17,7 +17,7 @@ use crate::engine::LauncherHost;
 
 type HostState<'a> = State<'a, Arc<LauncherHost>>;
 
-/// 安装器只拉起一次：连点 / 安装与回滚并发都会起第二个安装器，两个 NSIS 互相抢 exe。
+/// 安装器只拉起一次：连点安装会起第二个安装器，两个 NSIS 互相抢 exe。
 static INSTALLER_LAUNCHED: AtomicBool = AtomicBool::new(false);
 
 /// 拉起安装器并退出本进程；失败时释放闸门，让玩家能重试。
@@ -93,20 +93,6 @@ pub async fn launcher_update_install(
     }
     // 闸门在引擎侧：有游戏实例在跑时这里直接 Err，不会拉起安装器、不会退出。
     let installer = host.update.prepare_install(&host)?;
-    launch_installer(&app, &installer)?;
-    Ok(host.update.snapshot())
-}
-
-#[tauri::command]
-pub async fn launcher_update_rollback(
-    state: HostState<'_>,
-    app: AppHandle,
-) -> LauncherResult<UpdateStateDto> {
-    let host = state.inner().clone();
-    if INSTALLER_LAUNCHED.load(Ordering::SeqCst) {
-        return Err(internal("安装器已拉起，正在替换启动器"));
-    }
-    let installer = host.update.prepare_rollback(&host)?;
     launch_installer(&app, &installer)?;
     Ok(host.update.snapshot())
 }

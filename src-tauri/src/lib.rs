@@ -203,7 +203,6 @@ pub fn run() {
             host::commands::launcher_update_cancel,
             host::commands::launcher_update_skip,
             host::commands::launcher_update_install,
-            host::commands::launcher_update_rollback,
             host::commands::launcher_assets_state,
             host::commands::launcher_assets_apply,
             host::commands::launcher_assets_rollback,

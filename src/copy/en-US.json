@@ -334,7 +334,6 @@
     "later": "Later",
     "skip": "Skip this version",
     "resume": "Resume download",
-    "rollback": "Roll back to previous version",
     "failed": "Update failed."
   },
   "tasks": {
@@ -672,7 +671,6 @@
     "LAUNCHER_PATCH_MANUAL_REQUIRED": "This patch cannot be safely installed automatically, please install it manually.",
     "LAUNCHER_SOURCE_NETWORK": "Network connection failed, please try again later.",
     "LAUNCHER_INTERNAL": "An internal error occurred in the launcher and the operation could not be completed.",
-    "update.blocked_running": "The game is still running, please close the game before updating.",
-    "update.rollback_unavailable": "There is no rollback version."
+    "update.blocked_running": "The game is still running, please close the game before updating."
   }
 }

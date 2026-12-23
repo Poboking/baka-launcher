@@ -20,7 +20,6 @@ import {
   markUpdateSeen,
   normalizeUpdateError,
   refreshUpdateState,
-  rollbackUpdate,
   selectUpdateVersion,
   skipUpdate,
   useUpdateStore,
@@ -43,7 +42,7 @@ type DialogView =
   | { kind: 'failed'; error: UpdateError | null; resume: boolean }
   | { kind: 'blocked'; error: UpdateError | null };
 
-type RetryKind = 'download' | 'install' | 'rollback' | 'skip' | 'check';
+type RetryKind = 'download' | 'install' | 'skip' | 'check';
 
 export default function UpdateDialog({ onClose }: Props) {
   const store = useUpdateStore();
@@ -88,8 +87,8 @@ export default function UpdateDialog({ onClose }: Props) {
   } else if (phase === 'failed') {
     view = { kind: 'failed', error: runtime?.error ?? actionError, resume: true };
   } else if (actionError) {
-    // 任一用户动作（安装 / 回滚 / 下载）被拒：进失败面，重试按 retryKind 走原动作。
-    // 不限定 phase：回滚主入口在 current 视图，限定 ready 会把回滚失败静默吞掉。
+    // 任一用户动作（安装 / 下载）被拒：进失败面，重试按 retryKind 走原动作。
+    // 不限定 phase：动作可能在 current / available 视图发起，限定 ready 会把失败静默吞掉。
     view = { kind: 'failed', error: actionError, resume: false };
   } else if (phase === 'ready') {
     view = { kind: 'ready' };
@@ -119,7 +118,6 @@ export default function UpdateDialog({ onClose }: Props) {
   const runCheck = () => run('check', () => checkForUpdate(true));
   const startDownload = () => run('download', () => downloadUpdate());
   const install = () => run('install', () => installUpdate());
-  const rollback = () => run('rollback', () => rollbackUpdate());
 
   const cancelDownload = async () => {
     setBusy(true);
@@ -152,8 +150,6 @@ export default function UpdateDialog({ onClose }: Props) {
       void startDownload();
     } else if (retryKind === 'install') {
       void install();
-    } else if (retryKind === 'rollback') {
-      void rollback();
     } else if (retryKind === 'skip' && candidate) {
       void skip();
     } else {
@@ -247,11 +243,6 @@ export default function UpdateDialog({ onClose }: Props) {
           <button className="button primary" onClick={() => void install()} disabled={busy}>
             {copy.update.installNow}
           </button>
-          {runtime?.canRollback && (
-            <button className="button ghost" onClick={() => void rollback()} disabled={busy}>
-              {copy.update.rollback}
-            </button>
-          )}
           <button className="button ghost" onClick={onClose}>
             {copy.update.later}
           </button>
@@ -278,16 +269,9 @@ export default function UpdateDialog({ onClose }: Props) {
       );
     }
     return (
-      <>
-        {runtime?.canRollback && (
-          <button className="button ghost" onClick={() => void rollback()} disabled={busy}>
-            {copy.update.rollback}
-          </button>
-        )}
-        <button className="button ghost" onClick={onClose}>
-          {copy.actions.close}
-        </button>
-      </>
+      <button className="button ghost" onClick={onClose}>
+        {copy.actions.close}
+      </button>
     );
   };
 

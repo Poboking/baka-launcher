@@ -31,10 +31,10 @@ pub const MANIFEST_CACHE_TTL_MS: u128 = 6 * 60 * 60 * 1000;
 pub struct ArchivedPackage {
     /// 目录内文件名（不含版本目录）。
     pub file: String,
-    /// 清单里的签名原文（验签通过后留档，回滚前可复验）。
+    /// 清单里的签名原文（验签通过后留档，安装前可复验）。
     #[serde(default)]
     pub signature: Option<String>,
-    /// 是否通过 keyring 验签；未验过的包禁止安装 / 回滚。
+    /// 是否通过 keyring 验签；未验过的包禁止安装。
     pub verified: bool,
     pub size: u64,
     pub downloaded_at: u64,

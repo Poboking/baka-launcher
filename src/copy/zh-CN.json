@@ -334,7 +334,6 @@
     "later": "以后再说",
     "skip": "跳过此版本",
     "resume": "继续下载",
-    "rollback": "回滚到上一版本",
     "failed": "更新失败。"
   },
   "tasks": {
@@ -672,7 +671,6 @@
     "LAUNCHER_PATCH_MANUAL_REQUIRED": "此补丁无法安全自动安装，请手动安装。",
     "LAUNCHER_SOURCE_NETWORK": "网络连接失败，请稍后重试。",
     "LAUNCHER_INTERNAL": "启动器内部错误，操作未能完成。",
-    "update.blocked_running": "游戏仍在运行，请先关闭游戏再更新。",
-    "update.rollback_unavailable": "没有可回滚的版本。"
+    "update.blocked_running": "游戏仍在运行，请先关闭游戏再更新。"
   }
 }

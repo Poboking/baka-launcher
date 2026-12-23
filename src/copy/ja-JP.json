@@ -334,7 +334,6 @@
     "later": "後で",
     "skip": "このバージョンをスキップ",
     "resume": "ダウンロードを再開",
-    "rollback": "以前のバージョンにロールバックする",
     "failed": "アップデートに失敗しました。"
   },
   "tasks": {
@@ -672,7 +671,6 @@
     "LAUNCHER_PATCH_MANUAL_REQUIRED": "このパッチは自動的に安全にインストールできません。手動でインストールしてください。",
     "LAUNCHER_SOURCE_NETWORK": "ネットワーク接続に失敗しました。後でもう一度試してください。",
     "LAUNCHER_INTERNAL": "ランチャーで内部エラーが発生したため、操作を完了できませんでした。",
-    "update.blocked_running": "ゲームはまだ実行中です。更新する前にゲームを終了してください。",
-    "update.rollback_unavailable": "ロールバックバージョンはありません。"
+    "update.blocked_running": "ゲームはまだ実行中です。更新する前にゲームを終了してください。"
   }
 }
