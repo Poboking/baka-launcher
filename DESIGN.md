@@ -551,7 +551,7 @@ ZIP + 根 `baka.package.json` + `baka.package.sig`（Ed25519，签名覆盖 JCS 
 | Kotera 冷启动 | ≤1.5 s；热 ≤1 s |
 | 常驻内存 | ≤200 MB；空闲 CPU <0.5% |
 
-- **自更新只查不装**（2026-12-11 裁定）：首帧之后 90 s 静默查一次、24 小时最多一次、失败静默；查到新版本只点一颗红点，下载与安装仍要玩家点。冷启动路径本身依旧零网络——"不联网"约束的是到窗口可交互的启动段，不是启动之后永远不碰网。
+- **自更新只查不装**（2026-12-11 裁定）：首帧之后 90 s 静默查一次、24 小时最多一次、失败静默；查到新版本只点一颗红点，下载与安装仍要玩家点。冷启动路径本身依旧零网络——"不联网"约束的是到窗口可交互的启动段，不是启动之后永远不碰网。安装阶段安装包以 `/S /UPDATE /R` 拉起：`/R` 是 Tauri NSIS 模板（`.onInstSuccess`）重启应用的唯一开关，缺了它表现为「启动器关了再没起来」（2026-12-23 修复）。
 - **更新清单地址走自有内容 CDN**（2026-12-21 裁定，取代同日上午的 gh-proxy 前缀方案）：`latest.json` 的 `windows-x86_64.url` 由 `scripts/publish-manifest.mjs` 统一改写成 `https://eratw-android.asia/updates/packages/<安装包文件名>`（Worker `baka-content` → R2 `baka-content` 的 `packages/`，支持 Range 断点续传）；安装包由 `scripts/publish-launcher-asset.mjs` 上传（CI 在注入清单前执行，secret `CATALOG_PUBLISH_TOKEN`）。理由：0.1.12–0.1.15 没有下载镜像候选代码（直连 github 不通即 `LAUNCHER_INTERNAL · 下载失败`），清单必须自带可用地址；GitHub 直连境内不可达，公共镜像 gh-proxy.com 被重度使用后限流（实测 6 并发分段停滞、206 却 0 字节）、ghfast.top DNS 失败，只有自有域名稳定（实测无代理 495 KB/s、经 Clash 2.7 MB/s）。0.1.17+ 的 `download_candidates` 仍会把 `gh-proxy.com/<github 地址>` 形式的清单 URL 剥回直连+镜像候选，作历史兼容。
 - **工坊 git 源（gix）**：live 冒烟（`live_git_transport_clones_then_refreshes`，`#[ignore]`，2026-12-20，走 Clash 7890）——`octocat/Hello-World.git` 首次浅克隆 + 第二次增量同步 + 换仓到 `git-fixtures/basic.git` 重建，三步合计 8.0 s。包体增量未单独称重（未跑 release 构建对比），只记：gix 与下载器共用同一份 reqwest 0.13.5（`cargo tree` 确认无第二份 HTTP 栈）。
 

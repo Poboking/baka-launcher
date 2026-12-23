@@ -218,7 +218,7 @@ export async function skipUpdate(version: string): Promise<UpdateState> {
   return state;
 }
 
-/** 安装已下载并验签的包；NSIS passive 由安装器接管进程，前端不做 relaunch。 */
+/** 安装已下载并验签的包；NSIS 以 /S 静默替换、/R 拉起新版本，前端不做 relaunch。 */
 export async function installUpdate(): Promise<UpdateState> {
   if (!updateSupported()) throw new Error('update unsupported');
   ensureListener();

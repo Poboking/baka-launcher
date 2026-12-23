@@ -306,20 +306,46 @@ mod imp {
         Ok(())
     }
 
-    /// 拉起更新安装器（NSIS 静默参数），**不挂 Job、不等待**：
-    /// 启动器随后退出，安装器作为独立进程继续完成文件替换。
-    /// 调用方必须已通过 live 实例闸门——这里绝不替调用方杀游戏进程。
-    pub fn spawn_installer(path: &std::path::Path) -> crate::core::error::LauncherResult<()> {
+    /// 安装器命令行：静默替换 + 装完把新版本拉起来。
+    ///
+    /// `/R` 不是可省参数：Tauri 的 NSIS 模板只在 `.onInstSuccess` 读到 `/R` 时才
+    /// `RunAsUser` 重启应用；缺了它，安装器装完直接退出，玩家看到的是
+    /// 「启动器关了，再也没起来」。`/UPDATE` 与官方 updater 同口径：升级走覆盖，
+    /// 不触发旧版卸载那套快捷方式/自启清理。
+    fn installer_command(path: &std::path::Path) -> std::process::Command {
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         let mut command = std::process::Command::new(path);
-        command.arg("/S");
+        command.args(["/S", "/UPDATE", "/R"]);
         command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
         command
+    }
+
+    /// 拉起更新安装器（NSIS 静默参数），**不挂 Job、不等待**：
+    /// 启动器随后退出，安装器作为独立进程完成文件替换并重启新版本。
+    /// 调用方必须已通过 live 实例闸门——这里绝不替调用方杀游戏进程。
+    pub fn spawn_installer(path: &std::path::Path) -> crate::core::error::LauncherResult<()> {
+        installer_command(path)
             .spawn()
             .map(|_| ())
             .map_err(|err| crate::core::error::io_failure("启动更新安装器", path, &err))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// 风险：安装器参数漏掉 `/R`，NSIS 装完只退出不重启——「更新后启动器消失」的静默回归。
+        #[test]
+        fn installer_command_requests_silent_update_and_restart() {
+            let command = installer_command(Path::new(r"C:\Temp\baka-setup.exe"));
+            let args: Vec<String> = command
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(args, ["/S", "/UPDATE", "/R"]);
+        }
     }
 }
 

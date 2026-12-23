@@ -63,7 +63,7 @@ pub async fn launcher_update_install(
     // 闸门在引擎侧：有游戏实例在跑时这里直接 Err，不会拉起安装器、不会退出。
     let installer = host.update.prepare_install(&host)?;
     crate::platform::process::spawn_installer(&installer)?;
-    // 安装器已独立拉起；放行关窗守卫后退出本进程，由 NSIS 完成替换。
+    // 安装器已独立拉起；放行关窗守卫后退出本进程，由 NSIS 完成替换并用 /R 拉起新版本。
     crate::allow_close();
     app.exit(0);
     Ok(host.update.snapshot())
