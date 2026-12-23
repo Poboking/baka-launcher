@@ -21,6 +21,7 @@ import {
   normalizeUpdateError,
   refreshUpdateState,
   rollbackUpdate,
+  selectUpdateVersion,
   skipUpdate,
   useUpdateStore,
 } from '../lib/updater';
@@ -45,13 +46,15 @@ type DialogView =
 type RetryKind = 'download' | 'install' | 'rollback' | 'skip' | 'check';
 
 export default function UpdateDialog({ onClose }: Props) {
-  const { runtime, check, installing } = useUpdateStore();
+  const store = useUpdateStore();
+  const { runtime, check, installing } = store;
   const [actionError, setActionError] = useState<UpdateError | null>(null);
   const [busy, setBusy] = useState(false);
   const [retryKind, setRetryKind] = useState<RetryKind>('check');
   const barRef = useProgressChase(runtime?.percent ?? null);
 
-  const candidate = runtime?.version ?? check?.version ?? null;
+  // 与红点同一口径：idle 里的版本号只是续传锚点 / 旧残留，不能当成候选。
+  const candidate = selectUpdateVersion(store);
 
   // 挂载先恢复宿主状态：有进行中 / 待装 / 失败状态就不重复检查，避免覆盖进度；
   // 否则按玩家手动打开处理，force 检查不受 24h 限频。

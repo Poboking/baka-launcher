@@ -61,6 +61,17 @@ const RACE_BUDGET: Duration = Duration::from_secs(10);
 const MAX_UPDATE_MANIFEST_BYTES: usize = 1024 * 1024;
 /// 下载进度事件节流（约 10 Hz）。
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
+/// 进度落盘间隔：`.part`/段文件长度才是断点真相，持久化只用于「重启后显示上次进度」，
+/// 不需要跟 10 Hz 的事件同频——每个事件都原子写 + fsync 会把下载变成磁盘写放大。
+const PROGRESS_PERSIST_INTERVAL: Duration = Duration::from_secs(2);
+/// 安装包体积上限：当前 NSIS 包约 11 MB，256 MiB 留了 20 倍余量。
+/// 超过它的一律不读进内存（被劫持清单 / 坏 CDN 返回巨物时，既不撑爆内存也不无限占盘）。
+const MAX_INSTALLER_BYTES: u64 = 256 * 1024 * 1024;
+/// Windows PE（NSIS 安装器）头。MSI（OLE）与 zip 都不是这个魔数，错格式在这里就拒绝。
+const PE_MAGIC: &[u8; 2] = b"MZ";
+/// 归档文件名上限：NSIS 资产名通常不到 40 字符，120 给长版本号 / 渠道后缀留余量，
+/// 也保证 `updates/<version>/<file>` 落在 MAX_PATH 内。
+const MAX_ARCHIVE_FILE_NAME_LEN: usize = 120;
 
 /// `launcher_update_check` 返回；phase 取值 current / available / blocked。
 #[derive(Debug, Clone, Serialize)]
@@ -126,6 +137,7 @@ struct Inner {
     store: UpdateStoreData,
     downloading: bool,
     last_progress_emit: Instant,
+    last_progress_persist: Instant,
 }
 
 /// 自更新状态机：进程内单例，由 `LauncherHost` 持有。
@@ -138,8 +150,6 @@ pub struct UpdateManager {
     cancel: AtomicBool,
     /// 台账是否成功读取；降级空态（状态文件损坏）时不做残留删除，避免按空台账误删归档。
     archive_sweep_enabled: bool,
-    /// 上一轮中断下载的可续传版本（冷启动恢复后保留其半包目录）；无中断则为 None。
-    resumable_version: Option<String>,
 }
 
 impl UpdateManager {
@@ -167,9 +177,23 @@ impl UpdateManager {
             store.phase.as_deref(),
             Some("downloading") | Some("verifying")
         );
+        // 续传锚点优先用 downloadVersion：下载期间清单可能已经滚到更新的版本，
+        // 拿 manifest.version 当锚点会保留错目录、删掉真正有半包的那一版。
+        let resume_anchor = store
+            .download_version
+            .clone()
+            .filter(|version| valid_version_token(version))
+            .filter(|version| valid_version_token(version))
+            .or_else(|| {
+                store
+                    .manifest
+                    .as_ref()
+                    .map(|manifest| manifest.version.clone())
+                    .filter(|version| valid_version_token(version))
+            });
         if interrupted {
-            if let Some(manifest) = &store.manifest {
-                state.version = Some(manifest.version.clone());
+            if let Some(version) = &resume_anchor {
+                state.version = Some(version.clone());
             }
             state.source = store.last_source.clone();
             state.received = store.received.unwrap_or(0);
@@ -177,17 +201,15 @@ impl UpdateManager {
             state.percent = store.percent;
             state.phase = "idle".to_string();
             store::clear_progress(&mut store);
+            // 把锚点补进台账：老 v2 状态可能只有 phase 没有 downloadVersion，
+            // 续传目录靠它才能在冷启动回收里活下来。
+            if store.download_version.is_none() {
+                store.download_version = resume_anchor.clone();
+            }
             if let Err(err) = store::save(&layout, &store) {
                 eprintln!("[launcher] 中断下载恢复落盘失败：{}", err.message);
             }
         }
-        // 中断可续传版本：新进程没有在跑的下载，但该版本目录里的 .part 仍可 Range 续传，
-        // 冷启动回收必须保留它；区别于从未下载、仅缓存了清单的旧版本残留。
-        let resumable_version = if interrupted {
-            state.version.clone()
-        } else {
-            None
-        };
         Arc::new(Self {
             layout,
             emit,
@@ -200,10 +222,10 @@ impl UpdateManager {
                 store,
                 downloading: false,
                 last_progress_emit: Instant::now(),
+                last_progress_persist: Instant::now(),
             }),
             cancel: AtomicBool::new(false),
             archive_sweep_enabled,
-            resumable_version,
         })
     }
 
@@ -211,6 +233,21 @@ impl UpdateManager {
     pub fn set_current_version(&self, version: &str) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.current_version = version.to_string();
+        // 续传锚点已不高于当前运行版、且没有归档登记：那是装完 / 回退后留下的旧半包，
+        // 清掉锚点，冷启动回收才能把目录收走。
+        let stale_anchor = inner
+            .store
+            .download_version
+            .clone()
+            .filter(|anchor| compare_versions(anchor, version) != std::cmp::Ordering::Greater)
+            .filter(|anchor| !inner.store.archived.contains_key(anchor));
+        if let Some(anchor) = stale_anchor {
+            inner.store.download_version = None;
+            if let Err(err) = store::save(&self.layout, &inner.store) {
+                eprintln!("[launcher] 清理过期续传锚点失败：{}", err.message);
+            }
+            eprintln!("[launcher] 丢弃不高于当前版的续传锚点：{anchor}");
+        }
         self.reconcile_ready_locked(&mut inner);
         inner.state.can_rollback =
             compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
@@ -238,6 +275,23 @@ impl UpdateManager {
             }
             return;
         };
+        let newer_than_current = current.is_empty()
+            || compare_versions(&version, &current) == std::cmp::Ordering::Greater;
+        // 运行态里挂着一个「已经不新」的版本（改版本前留下的失败 / 中断下载）：
+        // 一律收敛掉，避免红点/失败面在更新成功后仍指着旧版本。
+        if !current.is_empty()
+            && !newer_than_current
+            && matches!(inner.state.phase.as_str(), "idle" | "failed")
+        {
+            inner.state.phase = "idle".to_string();
+            inner.state.version = None;
+            inner.state.source = None;
+            inner.state.received = 0;
+            inner.state.total = None;
+            inner.state.percent = None;
+            inner.state.error = None;
+            return;
+        }
         let archive = inner.store.archived.get(&version);
         let archive_ready = archive
             .map(|pkg| {
@@ -249,8 +303,6 @@ impl UpdateManager {
                         .unwrap_or(false)
             })
             .unwrap_or(false);
-        let newer_than_current = current.is_empty()
-            || compare_versions(&version, &current) == std::cmp::Ordering::Greater;
         if archive_ready && newer_than_current {
             let size = archive.map(|pkg| pkg.size).unwrap_or(0);
             inner.state.phase = "ready".to_string();
@@ -281,7 +333,11 @@ impl UpdateManager {
             let active = if inner.downloading {
                 inner.state.version.clone()
             } else {
-                self.resumable_version.clone()
+                inner
+                    .store
+                    .download_version
+                    .clone()
+                    .filter(|version| valid_version_token(version))
             };
             (inner.store.archived.clone(), active)
         };
@@ -297,25 +353,34 @@ impl UpdateManager {
         let mut dto = inner.state.clone();
         dto.skip_version = inner.store.skip_version.clone();
         dto.can_rollback = compute_can_rollback(&self.layout, &inner.store, &inner.current_version);
-        // 冷启动红点（P6）：没有进行中的下载 / 检查态时，用缓存清单跑一遍 decide，
+        // 冷启动红点（P6）：没有进行中的下载时，用缓存清单跑一遍 decide，
         // 只有真正 Available（过了版本新、跳过、撤回、最低版本、灰度规则）才把版本放进快照，
-        // 让前端不等 90s 网络检查就能亮红点；Current/Blocked 不暴露，避免绕过策略误亮。
-        if !inner.downloading
-            && inner.state.phase == "idle"
-            && dto.version.is_none()
-            && !inner.current_version.is_empty()
-        {
-            if let Some(manifest) = inner.store.manifest.clone() {
+        // 让前端不等网络检查就能亮红点；Current/Blocked 不暴露，避免绕过策略误亮。
+        //
+        // idle 里的 `state.version` 可能只是中断续传的锚点或旧的失败残留——它不是
+        // 「可更新」的证据。所以 idle 快照的 version 一律以 decide 结论为准：
+        // 没有 Available 就清掉，前端就能安全地把 idle.version 当候选读。
+        if !inner.downloading && inner.state.phase == "idle" && !inner.current_version.is_empty() {
+            let offer = inner.store.manifest.as_ref().filter(|manifest| {
                 let cohort = inner.store.cohort_id.clone().unwrap_or_default();
-                let decision = decide(
-                    &manifest,
-                    &inner.current_version,
-                    &cohort,
-                    inner.store.skip_version.as_deref(),
-                );
-                if matches!(decision, OfferDecision::Available) {
-                    dto.version = Some(manifest.version);
+                matches!(
+                    decide(
+                        manifest,
+                        &inner.current_version,
+                        &cohort,
+                        inner.store.skip_version.as_deref(),
+                    ),
+                    OfferDecision::Available
+                )
+            });
+            match offer {
+                Some(manifest) => {
+                    dto.version = Some(manifest.version.clone());
                     dto.source = inner.store.last_source.clone();
+                }
+                None => {
+                    dto.version = None;
+                    dto.source = None;
                 }
             }
         }
@@ -406,9 +471,11 @@ impl UpdateManager {
                 inner.store.last_check_at = Some(now as u64);
                 inner.store.manifest = Some(manifest.clone());
                 inner.store.manifest_fetched_at = Some(now as u64);
-                if let Err(err) = store::save(&self.layout, &inner.store) {
-                    eprintln!("[launcher] 更新状态落盘失败：{}", err.message);
-                }
+            }
+            // cohort 可能刚生成：即使这次只用了过期缓存也要落盘，
+            // 否则每次离线检查都换一个灰度桶，同一台机器会反复横跳。
+            if let Err(err) = store::save(&self.layout, &inner.store) {
+                eprintln!("[launcher] 更新状态落盘失败：{}", err.message);
             }
             cohort
         };
@@ -466,24 +533,22 @@ impl UpdateManager {
 
         if stale && phase == "blocked" {
             // 不带 version：失败的检查不能被前端当成「已看过某版本」而消掉红点。
-            return Ok(UpdateCheckDto {
-                phase: "blocked".to_string(),
-                current_version: current_version.to_string(),
-                version: None,
-                notes: None,
-                source: None,
-                error: stale_error,
-            });
+            return Ok(check_result(
+                "blocked",
+                current_version,
+                &manifest,
+                &source,
+                stale_error,
+            ));
         }
 
-        Ok(UpdateCheckDto {
-            phase: phase.to_string(),
-            current_version: current_version.to_string(),
-            version: Some(manifest.version),
-            notes: manifest.notes,
-            source: Some(source),
-            error: None,
-        })
+        Ok(check_result(
+            phase,
+            current_version,
+            &manifest,
+            &source,
+            None,
+        ))
     }
 
     /// 开始 / 继续下载；已在下载或已 ready 时幂等返回当前状态。
@@ -569,9 +634,11 @@ impl UpdateManager {
                 .clone()
                 .or_else(|| inner.store.last_source.clone());
             inner.store.phase = Some("downloading".to_string());
+            inner.store.download_version = Some(version.clone());
             inner.store.received = Some(0);
             inner.store.total = None;
             inner.store.percent = None;
+            inner.last_progress_persist = Instant::now();
             if let Err(err) = store::save(&self.layout, &inner.store) {
                 eprintln!("[launcher] 下载进度落盘失败：{}", err.message);
             }
@@ -615,22 +682,47 @@ impl UpdateManager {
         match result {
             Ok(report) => {
                 self.set_phase("verifying", Some(&version), None, None);
-                let bytes = match std::fs::read(&dest) {
-                    Ok(bytes) => bytes,
+                // 归档已完整落盘，后续任何失败都不能再“续传”：这是不可用包，不是半包。
+                // 先按元数据卡体积，再读进内存：被劫持清单指向超大文件时不能先 OOM 再验签。
+                let size = match std::fs::metadata(&dest) {
+                    Ok(meta) => meta.len(),
                     Err(err) => {
-                        self.fail_download(
+                        self.fail_download_final(
                             &version,
                             crate::core::error::io_failure("读取安装包", &dest, &err),
                         );
                         return;
                     }
                 };
+                if let Err(err) = check_installer_size(size) {
+                    self.fail_download_final(&version, err);
+                    return;
+                }
+                let bytes = match std::fs::read(&dest) {
+                    Ok(bytes) => bytes,
+                    Err(err) => {
+                        self.fail_download_final(
+                            &version,
+                            crate::core::error::io_failure("读取安装包", &dest, &err),
+                        );
+                        return;
+                    }
+                };
+                if let Err(err) = check_installer_size(bytes.len() as u64) {
+                    self.fail_download_final(&version, err);
+                    return;
+                }
                 let signature = signature.unwrap_or_default();
                 match self.keyring.verify(&bytes, &signature) {
                     Ok(signer) => {
                         // 校验窗口内玩家点了取消：不写归档、不进 ready，收敛回 idle。
                         if self.cancel.load(Ordering::SeqCst) {
                             self.finish_verify_cancelled(&version);
+                            return;
+                        }
+                        // 签名有效但不是 PE（清单误指 MSI/zip）：归档不可执行，按失败收敛。
+                        if let Err(err) = check_installer_magic(&bytes) {
+                            self.fail_download_final(&version, err);
                             return;
                         }
                         let size = bytes.len() as u64;
@@ -649,6 +741,7 @@ impl UpdateManager {
                             },
                         );
                         store::clear_progress(&mut inner.store);
+                        inner.store.download_version = None;
                         if let Err(err) = store::save(&self.layout, &inner.store) {
                             eprintln!("[launcher] 更新归档台账落盘失败：{}", err.message);
                         }
@@ -676,7 +769,7 @@ impl UpdateManager {
                             self.finish_verify_cancelled(&version);
                         } else {
                             // 验签失败：文件留在盘上供排查，但 verified=false，安装闸门必拒。
-                            self.fail_download(&version, err);
+                            self.fail_download_final(&version, err);
                         }
                     }
                 }
@@ -689,6 +782,7 @@ impl UpdateManager {
                     inner.state.phase = "idle".to_string();
                     inner.state.error = None;
                     store::clear_progress(&mut inner.store);
+                    inner.store.download_version = None;
                     if let Err(save_err) = store::save(&self.layout, &inner.store) {
                         eprintln!("[launcher] 取消后进度落盘失败：{}", save_err.message);
                     }
@@ -702,11 +796,25 @@ impl UpdateManager {
     }
 
     fn fail_download(&self, version: &str, error: LauncherErrorDto) {
+        // 网络 / 客户端失败：`.part` 仍可 Range 续传，保留锚点。
+        self.fail_download_inner(version, error, true);
+    }
+
+    /// 归档已完整落盘但不可用（损坏 / 非 PE / 验签失败）：不存在可续传的半包，
+    /// 清掉锚点，冷启动回收才能把这个坏包目录收走。
+    fn fail_download_final(&self, version: &str, error: LauncherErrorDto) {
+        self.fail_download_inner(version, error, false);
+    }
+
+    fn fail_download_inner(&self, version: &str, error: LauncherErrorDto, keep_anchor: bool) {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.downloading = false;
         inner.state.phase = "failed".to_string();
         inner.state.version = Some(version.to_string());
         inner.state.error = Some(error);
+        if !keep_anchor && inner.store.download_version.as_deref() == Some(version) {
+            inner.store.download_version = None;
+        }
         store::clear_progress(&mut inner.store);
         if let Err(err) = store::save(&self.layout, &inner.store) {
             eprintln!("[launcher] 失败状态落盘失败：{}", err.message);
@@ -728,7 +836,7 @@ impl UpdateManager {
                 pkg.verified = false;
             }
         }
-        self.fail_download(version, error.clone());
+        self.fail_download_final(version, error.clone());
         error
     }
 
@@ -745,6 +853,7 @@ impl UpdateManager {
         inner.state.percent = None;
         inner.state.error = None;
         store::clear_progress(&mut inner.store);
+        inner.store.download_version = None;
         if let Err(err) = store::save(&self.layout, &inner.store) {
             eprintln!("[launcher] 校验阶段取消落盘失败：{}", err.message);
         }
@@ -776,6 +885,7 @@ impl UpdateManager {
     }
 
     fn on_progress(&self, done: u64, total: u64) {
+        let now = Instant::now();
         let should_emit = {
             let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             inner.state.received = done;
@@ -783,10 +893,13 @@ impl UpdateManager {
                 inner.state.total = Some(total);
                 inner.state.percent = Some(((done as u128 * 100 / total as u128) as u32).min(100));
             }
-            let now = Instant::now();
-            let due = now.duration_since(inner.last_progress_emit) >= PROGRESS_EMIT_INTERVAL;
-            if due {
+            let due_emit = now.duration_since(inner.last_progress_emit) >= PROGRESS_EMIT_INTERVAL;
+            if due_emit {
                 inner.last_progress_emit = now;
+            }
+            // 事件 10 Hz，落盘 0.5 Hz：`.part` 长度才是断点真相，持久化只为了重启后显示上次进度。
+            if now.duration_since(inner.last_progress_persist) >= PROGRESS_PERSIST_INTERVAL {
+                inner.last_progress_persist = now;
                 inner.store.phase = Some("downloading".to_string());
                 inner.store.received = Some(done);
                 if total > 0 {
@@ -798,7 +911,7 @@ impl UpdateManager {
                     eprintln!("[launcher] 下载进度落盘失败：{}", err.message);
                 }
             }
-            due
+            due_emit
         };
         if should_emit {
             self.emit_state();
@@ -817,6 +930,10 @@ impl UpdateManager {
         }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.store.skip_version = Some(version.clone());
+        // 跳过的正是上一轮失败留下的半包：先撤续传锚点再落盘，否则冷启动回收会永久保留它。
+        if !inner.downloading && inner.store.download_version.as_deref() == Some(version.as_str()) {
+            inner.store.download_version = None;
+        }
         if let Err(err) = store::save(&self.layout, &inner.store) {
             return Err(err);
         }
@@ -847,7 +964,7 @@ impl UpdateManager {
     /// 命中已登记 exe 路径时一律拒绝，返回稳定码。绝不在有游戏进程时退出 / 杀进程。
     pub fn prepare_install(&self, host: &LauncherHost) -> LauncherResult<PathBuf> {
         running_gate(host)?;
-        let (version, file, signature) = {
+        let (version, file, signature, verified) = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if inner.state.phase != "ready" {
                 return Err(internal("更新包尚未下载完成或未通过验签，不能安装"));
@@ -861,57 +978,191 @@ impl UpdateManager {
                 .store
                 .archived
                 .get(&version)
-                .filter(|pkg| pkg.verified)
-                .ok_or_else(|| internal("安装包未通过验签，不能安装"))?;
-            (version, pkg.file.clone(), pkg.signature.clone())
+                .ok_or_else(|| internal("台账缺少待安装包的记录"))?;
+            (
+                version,
+                pkg.file.clone(),
+                pkg.signature.clone(),
+                pkg.verified,
+            )
         };
+        // 台账 verified=false：状态机与台账不一致，收敛到 failed，别让“安装”反复撞同一记录。
+        if !verified {
+            return Err(
+                self.fail_archive_verification(&version, internal("安装包未通过验签，不能安装"))
+            );
+        }
+        // 台账是玩家可写的 JSON：file 必须是单段，不能借 `..\` / 分隔符逃出 updates/<version>/。
+        if !safe_archive_file_name(&file) {
+            return Err(
+                self.fail_archive_verification(&version, internal("归档文件名非法").detail(file))
+            );
+        }
         let path = self.layout.update_version_dir(&version)?.join(&file);
         if !path.is_file() {
             let err = internal("安装包文件缺失").detail(path.display().to_string());
             return Err(self.fail_archive_verification(&version, err));
+        }
+        // 先卡体积再读：归档被替换成巨物时不能先分配几百 MB。
+        let size = match std::fs::metadata(&path) {
+            Ok(meta) => meta.len(),
+            // 读元数据失败（AV / 索引器临时占用）不等于包损坏：保留 verified，
+            // 让玩家可以原地重试，而不是把几十 MB 归档降级后重下。
+            Err(err) => {
+                return Err(crate::core::error::io_failure("读取安装包", &path, &err));
+            }
+        };
+        if let Err(err) = check_installer_size(size) {
+            return Err(err);
         }
         // 拉起安装器前复验：台账 verified 只代表下载时验过，归档后文件被替换 / 损坏
         // 也不能执行（与 prepare_rollback 同一口径）。
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
             Err(err) => {
-                let failure = crate::core::error::io_failure("读取安装包", &path, &err);
-                return Err(self.fail_archive_verification(&version, failure));
+                return Err(crate::core::error::io_failure("读取安装包", &path, &err));
             }
         };
+        // 元数据与读取之间文件被换掉的竞态：读到的实际长度再卡一次。
+        if let Err(err) = check_installer_size(bytes.len() as u64) {
+            return Err(self.fail_archive_verification(&version, err));
+        }
+        // 验签是唯一信任根：先验签，过了再卡格式。篡改包必须报 TrustRequired，
+        // 而不是被格式闸抢先判成 ArchiveInvalid（否则台账降级路径被绕过）。
         if let Err(err) = self
             .keyring
             .verify(&bytes, signature.as_deref().unwrap_or(""))
         {
             return Err(self.fail_archive_verification(&version, err));
         }
+        if let Err(err) = check_installer_magic(&bytes) {
+            // 签名有效但不是 PE：这个归档永远装不了，降级台账让“重试”重新下载。
+            return Err(self.fail_archive_verification(&version, err));
+        }
         Ok(path)
     }
 
-    /// 回滚到上一版：同样先过 live 闸门，再选已归档、已验签、非当前版本的最高版本。
+    /// 回滚到更早的版本：同样先过 live 闸门，按版本从高到低逐个复验；
+    /// 某个归档损坏就降级台账并继续试下一个，不让一个坏包堵死整条回滚路。
     pub fn prepare_rollback(&self, host: &LauncherHost) -> LauncherResult<PathBuf> {
         running_gate(host)?;
-        let candidate = {
+        let (candidates, current) = {
             let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let current = inner.current_version.clone();
-            match select_rollback_candidate(&self.layout, &inner.store, &current) {
-                Some(candidate) => candidate,
-                None => {
-                    // 无候选是玩家可理解的终态（无归档 / 未验签 / 无历史版 / 文件缺失），
-                    // 统一稳定码；具体原因只进 detail，不把内部串当玩家文案。
-                    let reason = rollback_unavailable_reason(&self.layout, &inner.store, &current);
-                    return Err(rollback_unavailable_error(reason));
+            (
+                rollback_candidates(&self.layout, &inner.store, &inner.current_version),
+                inner.current_version.clone(),
+            )
+        };
+        if candidates.is_empty() {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let reason = rollback_unavailable_reason(&self.layout, &inner.store, &current);
+            return Err(rollback_unavailable_error(reason));
+        }
+        let mut demoted: Vec<String> = Vec::new();
+        let mut last_error: Option<LauncherErrorDto> = None;
+        for (version, pkg) in candidates {
+            if !safe_archive_file_name(&pkg.file) {
+                last_error = Some(internal("回滚包文件名非法").detail(pkg.file.clone()));
+                demoted.push(version);
+                continue;
+            }
+            let path = self.layout.update_version_dir(&version)?.join(&pkg.file);
+            let size = match std::fs::metadata(&path) {
+                Ok(meta) => meta.len(),
+                Err(err) => {
+                    last_error = Some(crate::core::error::io_failure(
+                        "读取回滚安装包",
+                        &path,
+                        &err,
+                    ));
+                    continue;
+                }
+            };
+            if let Err(err) = check_installer_size(size) {
+                last_error = Some(err);
+                continue;
+            }
+            let bytes = match std::fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    last_error = Some(crate::core::error::io_failure(
+                        "读取回滚安装包",
+                        &path,
+                        &err,
+                    ));
+                    continue;
+                }
+            };
+            if let Err(err) = check_installer_size(bytes.len() as u64) {
+                last_error = Some(err);
+                continue;
+            }
+            // 回滚前复验：归档后文件被替换 / 损坏也不能装。
+            match self
+                .keyring
+                .verify(&bytes, pkg.signature.as_deref().unwrap_or(""))
+            {
+                Ok(_) => {
+                    if let Err(err) = check_installer_magic(&bytes) {
+                        last_error = Some(err);
+                        demoted.push(version);
+                        continue;
+                    }
+                    self.mark_archives_unverified(&demoted);
+                    return Ok(path);
+                }
+                Err(err) => {
+                    last_error = Some(err);
+                    demoted.push(version);
                 }
             }
-        };
-        let (version, pkg) = candidate;
-        let path = self.layout.update_version_dir(&version)?.join(&pkg.file);
-        let bytes = std::fs::read(&path)
-            .map_err(|err| crate::core::error::io_failure("读取回滚安装包", &path, &err))?;
-        // 回滚前复验：归档后文件被替换 / 损坏也不能装。
-        self.keyring
-            .verify(&bytes, pkg.signature.as_deref().unwrap_or(""))?;
-        Ok(path)
+        }
+        self.mark_archives_unverified(&demoted);
+        Err(last_error.unwrap_or_else(|| rollback_unavailable_error("no_previous_version")))
+    }
+
+    /// 把复验失败的归档降级（verified=false）并落盘；下次回滚不会在同一个坏包上反复撞。
+    fn mark_archives_unverified(&self, versions: &[String]) {
+        if versions.is_empty() {
+            return;
+        }
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        for version in versions {
+            if let Some(pkg) = inner.store.archived.get_mut(version) {
+                if pkg.verified {
+                    pkg.verified = false;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            if let Err(err) = store::save(&self.layout, &inner.store) {
+                eprintln!("[launcher] 回滚归档降级落盘失败：{}", err.message);
+            }
+        }
+    }
+}
+
+/// 检查 DTO 的唯一构造口径：只有 `available` 才暴露 version / notes。
+///
+/// current / blocked 也带版本号时，前端「有候选版本且没看过」的红点判定会把
+/// 「已是最新」（版本号 == 当前版本）或「被灰度扣留」误当成可更新。
+fn check_result(
+    phase: &str,
+    current_version: &str,
+    manifest: &UpdateManifest,
+    source: &str,
+    error: Option<LauncherErrorDto>,
+) -> UpdateCheckDto {
+    let offered = phase == "available" && error.is_none();
+    UpdateCheckDto {
+        phase: phase.to_string(),
+        current_version: current_version.to_string(),
+        version: offered.then(|| manifest.version.clone()),
+        notes: offered.then(|| manifest.notes.clone()).flatten(),
+        source: Some(source.to_string()),
+        error,
     }
 }
 
@@ -1015,7 +1266,9 @@ fn pending_install_version(store: &UpdateStoreData) -> Option<&str> {
         .map(|manifest| manifest.version.as_str())
 }
 
-/// 回滚候选统一口径：已验签、非当前运行版、非本次待安装目标版、归档文件在盘。
+/// 回滚候选统一口径：已验签、**严格低于当前运行版**、非本次待安装目标版、文件名单段、归档在盘。
+///
+/// 不要求低于当前版会把「下载过但没装的新版」当成上一版——玩家点回滚反而被升级。
 fn is_rollback_candidate(
     layout: &LauncherLayout,
     store: &UpdateStoreData,
@@ -1023,10 +1276,16 @@ fn is_rollback_candidate(
     pkg: &ArchivedPackage,
     current: &str,
 ) -> bool {
-    if !pkg.verified || version == current {
+    if !pkg.verified || current.is_empty() {
+        return false;
+    }
+    if compare_versions(version, current) != std::cmp::Ordering::Less {
         return false;
     }
     if pending_install_version(store).is_some_and(|pending| pending == version) {
+        return false;
+    }
+    if !safe_archive_file_name(&pkg.file) {
         return false;
     }
     layout
@@ -1035,18 +1294,74 @@ fn is_rollback_candidate(
         .unwrap_or(false)
 }
 
-/// 选出可回滚的最高历史版本；`None` 表示没有合格候选（当前版 / 待装包都不算历史版本）。
+/// 全部合格回滚目标，按版本从高到低。调用方逐个复验，坏一个还能退到下一个。
+fn rollback_candidates(
+    layout: &LauncherLayout,
+    store: &UpdateStoreData,
+    current: &str,
+) -> Vec<(String, ArchivedPackage)> {
+    let mut list: Vec<(String, ArchivedPackage)> = store
+        .archived
+        .iter()
+        .filter(|(version, pkg)| is_rollback_candidate(layout, store, version, pkg, current))
+        .map(|(version, pkg)| (version.clone(), pkg.clone()))
+        .collect();
+    list.sort_by(|(a, _), (b, _)| compare_versions(b, a));
+    list
+}
+
+/// 选最高历史版本；`None` 表示没有合格候选（当前版 / 待装包 / 更高版本都不算历史版本）。
 fn select_rollback_candidate(
     layout: &LauncherLayout,
     store: &UpdateStoreData,
     current: &str,
 ) -> Option<(String, ArchivedPackage)> {
-    store
-        .archived
-        .iter()
-        .filter(|(version, pkg)| is_rollback_candidate(layout, store, version, pkg, current))
-        .max_by(|(a, _), (b, _)| compare_versions(a, b))
-        .map(|(version, pkg)| (version.clone(), pkg.clone()))
+    rollback_candidates(layout, store, current)
+        .into_iter()
+        .next()
+}
+
+/// 归档文件名必须是单段：台账是玩家可写的 JSON，`file` 不能借分隔符 / `..`
+/// 把安装路径带出 `updates/<version>/`。
+fn safe_archive_file_name(file: &str) -> bool {
+    !file.is_empty()
+        && file.len() <= MAX_ARCHIVE_FILE_NAME_LEN
+        && !file.starts_with('.')
+        && !file.contains("..")
+        && file
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// 安装包体积闸：0 字节与超大文件都不进安装 / 验签流程。
+fn check_installer_size(size: u64) -> LauncherResult<()> {
+    if size == 0 {
+        return Err(LauncherErrorDto::new(
+            ErrorCode::ArchiveInvalid,
+            "安装包为空",
+        ));
+    }
+    if size > MAX_INSTALLER_BYTES {
+        return Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveLimit, "安装包体积异常")
+                .detail(format!("{size} 字节超过上限 {MAX_INSTALLER_BYTES} 字节")),
+        );
+    }
+    Ok(())
+}
+
+/// NSIS 安装器必须是 Windows PE；zip / MSI（OLE）在拉起前就拒绝，给玩家一句可查的错误。
+fn check_installer_magic(bytes: &[u8]) -> LauncherResult<()> {
+    if bytes.starts_with(PE_MAGIC) {
+        Ok(())
+    } else {
+        Err(
+            LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包格式不正确").detail(format!(
+                "缺少 PE 头，实际前 2 字节：{:02X?}",
+                &bytes[..2.min(bytes.len())]
+            )),
+        )
+    }
 }
 
 /// 回滚无候选时的机器可读原因（只进技术详情）；判定口径与 [`select_rollback_candidate`] 一致。
@@ -1059,12 +1374,21 @@ fn rollback_unavailable_reason(
     if store.archived.is_empty() {
         return "no_archive";
     }
+    // 与 is_rollback_candidate 同一口径：只有严格低于当前版的归档才算「上一版」。
     let pending = pending_install_version(store);
-    let history: Vec<(&String, &ArchivedPackage)> = store
-        .archived
-        .iter()
-        .filter(|(version, _)| version.as_str() != current && pending != Some(version.as_str()))
-        .collect();
+    let history: Vec<(&String, &ArchivedPackage)> = if current.is_empty() {
+        Vec::new()
+    } else {
+        store
+            .archived
+            .iter()
+            .filter(|(version, _)| {
+                version.as_str() != current
+                    && pending != Some(version.as_str())
+                    && compare_versions(version, current) == std::cmp::Ordering::Less
+            })
+            .collect()
+    };
     if history.is_empty() {
         return "no_previous_version";
     }
@@ -1073,10 +1397,11 @@ fn rollback_unavailable_reason(
     }
     let missing_verified_file = history.iter().any(|(version, pkg)| {
         pkg.verified
-            && !layout
-                .update_version_dir(version)
-                .map(|dir| dir.join(&pkg.file).is_file())
-                .unwrap_or(false)
+            && (!safe_archive_file_name(&pkg.file)
+                || !layout
+                    .update_version_dir(version)
+                    .map(|dir| dir.join(&pkg.file).is_file())
+                    .unwrap_or(false))
     });
     if missing_verified_file {
         return "archive_file_missing";
@@ -1118,10 +1443,28 @@ fn safe_file_name(url: &str) -> String {
         })
         .collect();
     let cleaned = cleaned.trim_matches('.').to_string();
+    let cleaned = clamp_archive_file_name(cleaned);
     if cleaned.is_empty() || !cleaned.contains('.') {
         "setup.exe".to_string()
     } else {
         cleaned
+    }
+}
+
+/// 超长文件名按字节截断（清洗后全是 ASCII），保留扩展名，避免落到 MAX_PATH 外。
+fn clamp_archive_file_name(mut name: String) -> String {
+    if name.len() <= MAX_ARCHIVE_FILE_NAME_LEN {
+        return name;
+    }
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_string())
+        .filter(|ext| !ext.is_empty() && ext.len() <= 8);
+    let keep = MAX_ARCHIVE_FILE_NAME_LEN - extension.as_ref().map_or(0, |ext| ext.len() + 1);
+    name.truncate(keep);
+    match extension {
+        Some(ext) => format!("{name}.{ext}"),
+        None => name,
     }
 }
 
@@ -1443,6 +1786,13 @@ mod tests {
             "Baka_Launcher_0.2.0_x64-setup.exe"
         );
         assert_eq!(safe_file_name("https://example.com/dl/"), "setup.exe");
+
+        // 超长资产名必须截断且保扩展名，否则落到 Windows 路径上限外 / 被安装闸门拒。
+        let long = format!("https://example.com/{}.exe", "a".repeat(300));
+        let name = safe_file_name(&long);
+        assert!(name.len() <= MAX_ARCHIVE_FILE_NAME_LEN);
+        assert!(name.ends_with(".exe"));
+        assert!(safe_archive_file_name(&name));
     }
 
     #[test]
@@ -1680,6 +2030,240 @@ mod tests {
         only_pending.archived.remove("0.1.5");
         assert!(select_rollback_candidate(&layout, &only_pending, "0.1.6").is_none());
         assert!(!compute_can_rollback(&layout, &only_pending, "0.1.6"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：回滚把「已下载但尚未安装的新版」当成上一版，玩家点回滚反而被升级；
+    /// 候选必须严格低于当前运行版，且按版本从高到低排。
+    #[test]
+    fn rollback_candidates_are_strictly_older_and_sorted() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-rollback-order-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+        let mut store = UpdateStoreData::fresh();
+        for version in ["0.1.4", "0.1.5", "0.1.7"] {
+            let version_dir = layout.update_version_dir(version).unwrap();
+            std::fs::create_dir_all(&version_dir).unwrap();
+            std::fs::write(version_dir.join("setup.exe"), b"pe").unwrap();
+            store.archived.insert(
+                version.to_string(),
+                ArchivedPackage {
+                    file: "setup.exe".to_string(),
+                    signature: Some("sig".to_string()),
+                    verified: true,
+                    size: 2,
+                    downloaded_at: 1,
+                },
+            );
+        }
+
+        let ordered: Vec<String> = rollback_candidates(&layout, &store, "0.1.6")
+            .into_iter()
+            .map(|(version, _)| version)
+            .collect();
+        assert_eq!(ordered, vec!["0.1.5", "0.1.4"]);
+        assert_eq!(
+            select_rollback_candidate(&layout, &store, "0.1.6")
+                .map(|(version, _)| version)
+                .as_deref(),
+            Some("0.1.5")
+        );
+        // 当前版本未知时不能猜：猜错就是把启动器装回一个不确定的版本。
+        assert!(select_rollback_candidate(&layout, &store, "").is_none());
+
+        // 只有「高于当前版」的归档时，不能报成有历史版本可回滚。
+        let mut only_newer = store.clone();
+        only_newer.archived.retain(|version, _| version == "0.1.7");
+        assert_eq!(
+            rollback_unavailable_reason(&layout, &only_newer, "0.1.6"),
+            "no_previous_version"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：check DTO 对 current / blocked 也带 version，前端「有候选且没看过」的
+    /// 红点判定会把「已是最新」提示成新版本。
+    #[test]
+    fn check_result_exposes_version_only_when_available() {
+        let manifest = manifest_for_test("0.2.0", Some(100));
+        assert!(check_result("current", "0.2.0", &manifest, "s", None)
+            .version
+            .is_none());
+        assert!(check_result(
+            "blocked",
+            "0.1.9",
+            &manifest,
+            "s",
+            Some(internal("网络失败"))
+        )
+        .version
+        .is_none());
+        let available = check_result("available", "0.1.9", &manifest, "s", None);
+        assert_eq!(available.version.as_deref(), Some("0.2.0"));
+        assert_eq!(available.current_version, "0.1.9");
+    }
+
+    /// 风险：被劫持清单指向 0 字节 / 超大 / 非 PE 文件，读进内存后才发现不对。
+    #[test]
+    fn installer_size_and_magic_gates() {
+        assert_eq!(
+            check_installer_size(0).unwrap_err().code.as_str(),
+            ErrorCode::ArchiveInvalid.as_str()
+        );
+        assert_eq!(
+            check_installer_size(MAX_INSTALLER_BYTES + 1)
+                .unwrap_err()
+                .code
+                .as_str(),
+            ErrorCode::ArchiveLimit.as_str()
+        );
+        assert!(check_installer_size(11 * 1024 * 1024).is_ok());
+
+        assert!(check_installer_magic(b"MZ\x90\x00rest").is_ok());
+        for bad in [&b""[..], b"PK\x03\x04", b"M"] {
+            assert_eq!(
+                check_installer_magic(bad).unwrap_err().code.as_str(),
+                ErrorCode::ArchiveInvalid.as_str()
+            );
+        }
+    }
+
+    /// 风险：台账 `file` 被改成 `..\..\evil.exe` 后，prepare_install 会把 updates/ 外的文件
+    /// 当安装包拉起。
+    #[test]
+    fn archive_file_name_must_stay_in_version_dir() {
+        assert!(safe_archive_file_name("Baka_Launcher_0.1.20_x64-setup.exe"));
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../setup.exe",
+            r"..\setup.exe",
+            "dir/setup.exe",
+            r"dir\setup.exe",
+            ".hidden",
+            "a\0b",
+        ] {
+            assert!(!safe_archive_file_name(bad), "必须拒绝 {bad:?}");
+        }
+    }
+
+    /// 风险：下载中断期间清单滚到更新的版本，重启后按 manifest.version 当锚点会保留错目录、
+    /// 删掉真正有半包的那一版，续传静默丢了全部进度。
+    #[test]
+    fn interrupted_download_anchor_prefers_download_version_over_manifest() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-anchor-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+
+        let mut store = UpdateStoreData::fresh();
+        store.phase = Some("downloading".to_string());
+        store.download_version = Some("0.1.20".to_string());
+        store.manifest = Some(manifest_for_test("0.1.21", Some(100)));
+        store::save(&layout, &store).unwrap();
+
+        let resumable = layout.update_version_dir("0.1.20").unwrap();
+        let rolled = layout.update_version_dir("0.1.21").unwrap();
+        std::fs::create_dir_all(&resumable).unwrap();
+        std::fs::create_dir_all(&rolled).unwrap();
+        std::fs::write(resumable.join("setup.part"), b"half").unwrap();
+        std::fs::write(rolled.join("setup.part"), b"other").unwrap();
+
+        let manager = UpdateManager::new(layout.clone(), noop_emit());
+        manager.set_current_version("0.1.19");
+        assert_eq!(
+            store::load(&layout).unwrap().download_version.as_deref(),
+            Some("0.1.20"),
+            "续传锚点必须是真正下载的那一版，而不是滚版后的清单版本"
+        );
+
+        manager.sweep_orphan_archives();
+        assert!(resumable.join("setup.part").is_file(), "半包目录不能被回收");
+        assert!(!rolled.exists(), "清单滚版后的空目录不是续传目标");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：装完 / 回退后残留的续传锚点让旧半包目录永久占盘，回收永远不敢删。
+    #[test]
+    fn startup_drops_resume_anchor_not_newer_than_current() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-anchor-stale-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+
+        let mut store = UpdateStoreData::fresh();
+        store.download_version = Some("0.1.19".to_string());
+        store::save(&layout, &store).unwrap();
+        let stale = layout.update_version_dir("0.1.19").unwrap();
+        std::fs::create_dir_all(&stale).unwrap();
+        std::fs::write(stale.join("setup.part"), b"half").unwrap();
+
+        let manager = UpdateManager::new(layout.clone(), noop_emit());
+        manager.set_current_version("0.1.19");
+        assert_eq!(store::load(&layout).unwrap().download_version, None);
+        manager.sweep_orphan_archives();
+        assert!(!stale.exists(), "已安装版本的旧半包应被回收");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 风险：idle 里的续传锚点被前端当成「可更新版本」，红点亮起却点不出可下载的包
+    /// （清单里根本没有这一版，或它早已被撤回）。
+    #[test]
+    fn idle_snapshot_only_exposes_version_offered_by_manifest() {
+        let dir = std::env::temp_dir().join(format!(
+            "baka-update-idle-offer-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let layout = LauncherLayout::new(&dir);
+
+        let mut store = UpdateStoreData::fresh();
+        store.download_version = Some("0.1.20".to_string());
+        store.manifest = Some(manifest_for_test("0.1.19", Some(100)));
+        store::save(&layout, &store).unwrap();
+
+        let manager = UpdateManager::new(layout.clone(), noop_emit());
+        manager.set_current_version("0.1.19");
+        assert!(
+            manager.snapshot().version.is_none(),
+            "清单没有更新的版本时，续传锚点不能当候选"
+        );
+
+        // 清单真的给了更新版本时，快照暴露的是清单版本，不是旧锚点。
+        let mut offered = store::load(&layout).unwrap();
+        offered.manifest = Some(manifest_for_test("0.1.21", Some(100)));
+        store::save(&layout, &offered).unwrap();
+        let manager = UpdateManager::new(layout.clone(), noop_emit());
+        manager.set_current_version("0.1.19");
+        assert_eq!(manager.snapshot().version.as_deref(), Some("0.1.21"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

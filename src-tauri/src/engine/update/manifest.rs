@@ -45,9 +45,10 @@ impl UpdateManifest {
     /// 选 Windows 条目。
     ///
     /// 优先级：tauri 规范键 `windows-x86_64`（发布脚本只校验它，CI 由 NSIS 产物生成）
-    /// → 显式 NSIS 后缀 `windows-x86_64-nsis`（本仓只打 NSIS 包）→ 任意 `windows*` 键兜底。
-    /// 精确键缺失时不能直接按 BTreeMap 字典序回退：`windows-x86_64-msi` 会排在
-    /// `windows-x86_64-nsis` 前面，把 MSI 当 NSIS 安装包下载（安装器只按 NSIS `/S` 拉起）。
+    /// → 显式 NSIS 后缀 `windows-x86_64-nsis`（本仓只打 NSIS 包）→ 其它 `windows-x86_64-*` 兜底。
+    /// 兜底必须同时满足两条：**x86_64 架构** + **不是 MSI**。精确键缺失时不能按 BTreeMap
+    /// 字典序回退（`-msi` 会排在 `-nsis` 前），也不能接受 `windows-aarch64`：错架构 / 错格式
+    /// 会先下几十 MB，最后卡在安装器的 `/S` 上，玩家只看到「安装失败」。
     pub fn windows_platform(&self) -> Option<(&str, &PlatformManifest)> {
         if let Some(platform) = self.platforms.get("windows-x86_64") {
             return Some(("windows-x86_64", platform));
@@ -57,7 +58,10 @@ impl UpdateManifest {
         }
         self.platforms
             .iter()
-            .find(|(key, _)| key.starts_with("windows"))
+            .find(|(key, _)| {
+                let key = key.as_str();
+                key.starts_with("windows-x86_64") && !key.contains("-msi")
+            })
             .map(|(key, platform)| (key.as_str(), platform))
     }
 }
@@ -214,6 +218,31 @@ mod tests {
         let (key, platform) = with_base.windows_platform().expect("有 Windows 条目");
         assert_eq!(key, "windows-x86_64");
         assert_eq!(platform.url, "https://example.com/base.exe");
+
+        // 错架构 / 错格式：宁可不更新，也不能下错包。
+        let arm_only: UpdateManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.2.0",
+            "platforms": {
+                "windows-aarch64": { "url": "https://example.com/arm.exe", "signature": "a" }
+            }
+        }))
+        .expect("测试清单可解析");
+        assert!(
+            arm_only.windows_platform().is_none(),
+            "ARM64 包不得当 x64 装"
+        );
+
+        let msi_only: UpdateManifest = serde_json::from_value(serde_json::json!({
+            "version": "0.2.0",
+            "platforms": {
+                "windows-x86_64-msi": { "url": "https://example.com/setup.msi", "signature": "m" }
+            }
+        }))
+        .expect("测试清单可解析");
+        assert!(
+            msi_only.windows_platform().is_none(),
+            "MSI 不是本仓的安装包格式"
+        );
     }
 
     #[test]

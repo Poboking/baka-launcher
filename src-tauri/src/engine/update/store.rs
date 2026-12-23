@@ -1,6 +1,8 @@
 //! 自更新持久化：`updates/update-state.json`。
 //!
-//! 所有持久化对象带 `schemaVersion`（铁律 6）；读失败 fail-closed 由 `engine::store` 统一。
+//! 所有持久化对象带 `schemaVersion`（铁律 6）；读 IO 失败 fail-closed，结构损坏的
+//! 更新状态隔离到 `.corrupt-<ts>` 后按空态恢复——它是可再生成的缓存，继续 fail-closed
+//! 会让 `save` 永远读不了旧文件，更新状态再也落不了盘。
 //! 内容：跳过版本、上次命中源、稳定 cohort、清单缓存（带 TTL）、已归档安装包台账。
 
 use std::collections::BTreeMap;
@@ -8,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{io_failure, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::paths::{LauncherLayout, UPDATE_STATE_FILE};
 use crate::engine::store::{read_json, write_json};
 
@@ -16,7 +18,9 @@ use super::manifest::UpdateManifest;
 
 /// 持久化结构版本；字段语义变化时递增并在读取侧做迁移。
 /// v2：新增下载中断恢复字段 phase/received/total/percent（v1 缺省为 None）。
-pub const UPDATE_SCHEMA_VERSION: u32 = 2;
+/// v3：新增 downloadVersion——中断 / 失败续传的版本锚点。不能用 manifest.version 代替：
+///     下载期间清单可能已经滚到更新的版本，按清单保留会把真正半包的目录删掉。
+pub const UPDATE_SCHEMA_VERSION: u32 = 3;
 
 /// 清单缓存保鲜期：冷启动不敲网，过期后非 force 检查才重新拉取。
 pub const MANIFEST_CACHE_TTL_MS: u128 = 6 * 60 * 60 * 1000;
@@ -39,6 +43,9 @@ pub struct ArchivedPackage {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStoreData {
+    /// 缺省视为最早的无版本状态（v0）：只做一次迁移盖章，不能因为旧文件没写
+    /// 这个字段就把它当损坏隔离掉。未来版本仍按数值拒绝。
+    #[serde(default)]
     pub schema_version: u32,
     #[serde(default)]
     pub skip_version: Option<String>,
@@ -63,6 +70,10 @@ pub struct UpdateStoreData {
     /// 重启后据此把中断的下载收敛为可续传 idle，而不是恢复成没有任务、进度冻结的 downloading。
     #[serde(default)]
     pub phase: Option<String>,
+    /// 当前（或上一轮失败）的下载目标版本：`.part` 所在目录的锚点。
+    /// 与 `phase` 分开保存：失败会清 `phase`，但半包仍值得保留给下一次 Range 续传。
+    #[serde(default)]
+    pub download_version: Option<String>,
     #[serde(default)]
     pub received: Option<u64>,
     #[serde(default)]
@@ -80,19 +91,64 @@ impl UpdateStoreData {
     }
 }
 
-/// 读取更新状态；文件不存在 = 首次运行（合法空态），其余解析失败向上抛。
+/// 读取更新状态；文件不存在 = 首次运行（合法空态）。
 /// 未来版本明确拒绝：不能把更高版本的状态当当前空态继续跑，更不能在后续 save 时降级覆盖。
+/// 结构损坏（非 IO、非未来版本）隔离后按空态返回；隔离失败才上抛。
 pub fn load(layout: &LauncherLayout) -> LauncherResult<UpdateStoreData> {
     let path = layout.update_state_file();
-    match read_json::<UpdateStoreData>(&path, "更新状态")? {
-        Some(mut data) => {
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(UpdateStoreData::fresh());
+        }
+        Err(err) => return Err(io_failure("读取更新状态", &path, &err)),
+    };
+    match serde_json::from_slice::<UpdateStoreData>(&bytes) {
+        Ok(mut data) => {
             if data.schema_version > UPDATE_SCHEMA_VERSION {
                 return Err(unsupported_update_schema(&path, data.schema_version));
             }
             migrate(&mut data);
             Ok(data)
         }
-        None => Ok(UpdateStoreData::fresh()),
+        Err(parse_err) => {
+            // 结构解析失败也可能只是「未来 schema 改了字段形状」：先看原始
+            // schemaVersion，不能把未来版本当损坏文件隔离掉。
+            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                if let Some(found) = value.get("schemaVersion").and_then(|v| v.as_u64()) {
+                    if found > u64::from(UPDATE_SCHEMA_VERSION) {
+                        return Err(unsupported_update_schema(
+                            &path,
+                            found.min(u64::from(u32::MAX)) as u32,
+                        ));
+                    }
+                }
+            }
+            // 真损坏：继续 fail-closed 会让每次 save 都读不了旧文件，更新状态永远
+            // 落不了盘。把坏文件隔离到旁边再按空态启动——保留证据，也不静默覆盖。
+            let backup = path.with_file_name(format!(
+                "{UPDATE_STATE_FILE}.corrupt-{}",
+                crate::engine::unix_ms()
+            ));
+            match std::fs::rename(&path, &backup) {
+                Ok(()) => {
+                    eprintln!(
+                        "[launcher] 更新状态已损坏，隔离到 {}，按空态继续：{parse_err}",
+                        backup.display()
+                    );
+                    Ok(UpdateStoreData::fresh())
+                }
+                Err(rename_err) => Err(LauncherErrorDto::new(
+                    ErrorCode::Internal,
+                    "更新状态损坏且无法隔离",
+                )
+                .detail(format!(
+                    "{}：{parse_err}；隔离到 {} 失败：{rename_err}",
+                    path.display(),
+                    backup.display()
+                ))),
+            }
+        }
     }
 }
 
@@ -109,8 +165,9 @@ fn unsupported_update_schema(path: &Path, found: u32) -> LauncherErrorDto {
     ))
 }
 
-/// 幂等迁移：旧版（v1）缺少的进度字段由 `#[serde(default)]` 补成 None，这里只盖章当前版本。
-/// 重复读取 v2 文件不产生变化；未来升版在此追加分支。
+/// 幂等迁移：v1/v2 缺少的字段（phase/received/...、downloadVersion）由 `#[serde(default)]`
+/// 补成 None；连 `schemaVersion` 都没有的旧文件按 v0 处理，这里只盖章当前版本。
+/// 重复读取 v3 文件不产生变化；未来升版在此追加分支。
 fn migrate(data: &mut UpdateStoreData) {
     if data.schema_version < UPDATE_SCHEMA_VERSION {
         data.schema_version = UPDATE_SCHEMA_VERSION;
@@ -118,6 +175,7 @@ fn migrate(data: &mut UpdateStoreData) {
 }
 
 /// 清空进行中下载的持久化进度（完成 / 失败 / 取消 / 跳过 / 重启收敛后调用）。
+/// `downloadVersion` 不在此清：它是半包目录的续传锚点，由完成 / 取消路径显式收尾。
 pub fn clear_progress(data: &mut UpdateStoreData) {
     data.phase = None;
     data.received = None;
@@ -128,7 +186,7 @@ pub fn clear_progress(data: &mut UpdateStoreData) {
 pub fn save(layout: &LauncherLayout, data: &UpdateStoreData) -> LauncherResult<()> {
     let path = layout.update_state_file();
     // 防降级闸：盘上是更高版本（或无法解析）时绝不盖写。管理器在读取失败后会以空态启动，
-    // 若这里无条件盖章当前版本，就会把未来状态/损坏账本静默降级成 v2。
+    // 若这里无条件盖章当前版本，就会把未来状态/无法解析的账本静默降级成 v3。
     if let Some(on_disk) = read_json::<UpdateStoreData>(&path, "更新状态")? {
         if on_disk.schema_version > UPDATE_SCHEMA_VERSION {
             return Err(unsupported_update_schema(&path, on_disk.schema_version));
@@ -150,10 +208,18 @@ pub fn ensure_cohort_id(data: &mut UpdateStoreData) -> String {
 }
 
 /// 清单缓存是否仍在 TTL 内。
+///
+/// 时间戳明显在未来（时钟回拨 / 文件被改）时一律判不新鲜：否则 `saturating_sub(0)`
+/// 会让这份清单「永远新鲜」，更新检查再也不敲网。
 pub fn manifest_cache_fresh(data: &UpdateStoreData, now_ms: u128) -> bool {
+    const FUTURE_TOLERANCE_MS: u128 = 5 * 60 * 1000;
     match (data.manifest.as_ref(), data.manifest_fetched_at) {
         (Some(_), Some(fetched_at)) => {
-            now_ms.saturating_sub(u128::from(fetched_at)) < MANIFEST_CACHE_TTL_MS
+            let fetched_at = u128::from(fetched_at);
+            if fetched_at > now_ms.saturating_add(FUTURE_TOLERANCE_MS) {
+                return false;
+            }
+            now_ms.saturating_sub(fetched_at) < MANIFEST_CACHE_TTL_MS
         }
         _ => false,
     }
@@ -305,11 +371,16 @@ mod tests {
             1_000 + MANIFEST_CACHE_TTL_MS - 1
         ));
         assert!(!manifest_cache_fresh(&data, 1_000 + MANIFEST_CACHE_TTL_MS));
+
+        // 时间戳在明显未来（时钟回拨 / 文件被改）：不能当新鲜，否则永远不再敲网。
+        data.manifest_fetched_at = Some(10 * 60 * 1000);
+        assert!(!manifest_cache_fresh(&data, 0));
     }
 
-    /// 风险：v1 旧状态文件（无 phase/received/percent）读取不炸、盖章 v2、写回后字段齐全。
+    /// 风险：v1 旧状态文件（无 phase/received/percent/downloadVersion）读取不炸、
+    /// 读取与写回都盖章当前 schema，旧字段不丢。
     #[test]
-    fn v1_file_migrates_to_v2_and_stamps_on_save() {
+    fn v1_file_migrates_to_current_schema_and_stamps_on_save() {
         let layout = temp_layout("v1mig");
         let file = layout.update_state_file();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -330,6 +401,7 @@ mod tests {
         assert_eq!(loaded.skip_version.as_deref(), Some("0.1.1"));
         assert_eq!(loaded.phase, None);
         assert_eq!(loaded.received, None);
+        assert_eq!(loaded.download_version, None);
 
         save(&layout, &loaded).unwrap();
         let raw = std::fs::read_to_string(&file).unwrap();
@@ -339,6 +411,58 @@ mod tests {
             serde_json::json!(UPDATE_SCHEMA_VERSION)
         );
         assert!(saved["phase"].is_null());
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 风险：更早版本的状态文件没有 `schemaVersion`，被当成损坏隔离后旧记忆（跳过版本 /
+    /// cohort）全丢；缺字段必须按 v0 迁移，其余已知字段照常读。
+    #[test]
+    fn state_without_schema_version_is_adopted_as_legacy() {
+        let layout = temp_layout("noschema");
+        let file = layout.update_state_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, br#"{"skipVersion":"0.2.0","cohortId":"c"}"#).unwrap();
+
+        let loaded = load(&layout).expect("旧状态必须能读");
+        assert_eq!(loaded.schema_version, UPDATE_SCHEMA_VERSION);
+        assert_eq!(loaded.skip_version.as_deref(), Some("0.2.0"));
+        assert_eq!(loaded.cohort_id.as_deref(), Some("c"));
+        assert!(file.is_file(), "旧状态不能被隔离");
+
+        let _ = std::fs::remove_dir_all(layout.root());
+    }
+
+    /// 风险：损坏的 update-state.json 让 `save` 每次都在读取旧文件时失败，
+    /// 更新状态永久落不了盘（每次启动都重下）。损坏文件必须隔离后按空态恢复。
+    #[test]
+    fn corrupt_state_is_quarantined_and_state_becomes_writable() {
+        let layout = temp_layout("corrupt");
+        let file = layout.update_state_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, b"{not-json").unwrap();
+
+        let mut data = load(&layout).expect("损坏状态应按空态恢复");
+        assert_eq!(data.schema_version, UPDATE_SCHEMA_VERSION);
+        assert!(!file.exists(), "损坏文件必须被移走，否则 save 永远读失败");
+        let quarantined: Vec<_> = std::fs::read_dir(layout.updates_dir())
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{UPDATE_STATE_FILE}.corrupt-"))
+            })
+            .collect();
+        assert_eq!(quarantined.len(), 1, "隔离文件必须留在 updates/ 里备查");
+
+        data.skip_version = Some("0.2.0".to_string());
+        save(&layout, &data).expect("隔离后必须能重新落盘");
+        assert_eq!(
+            load(&layout).unwrap().skip_version.as_deref(),
+            Some("0.2.0")
+        );
+
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
@@ -369,14 +493,22 @@ mod tests {
             serde_json::json!(99),
             "未来文件原文必须保留"
         );
+
+        // 字段形状也变了的未来文件：不能按「损坏」隔离掉，仍要报 SchemaUnsupported。
+        std::fs::write(&file, r#"{"schemaVersion":99,"archived":[]}"#).unwrap();
+        let err = load(&layout).expect_err("未来版本的未知结构也必须拒绝");
+        assert_eq!(err.code.as_str(), ErrorCode::SchemaUnsupported.as_str());
+        assert!(file.is_file(), "未来版本文件必须原地保留");
         let _ = std::fs::remove_dir_all(layout.root());
     }
 
-    /// 风险：完成 / 取消后残留 phase 会让重启误判为下载中；clear_progress 必须清空活动标记。
+    /// 风险：完成 / 取消后残留 phase 会让重启误判为下载中；clear_progress 必须清空活动标记，
+    /// 但 `downloadVersion` 是半包目录的续传锚点，不能被顺手清掉。
     #[test]
     fn clear_progress_resets_active_marker() {
         let mut data = UpdateStoreData::fresh();
         data.phase = Some("downloading".to_string());
+        data.download_version = Some("0.2.0".to_string());
         data.received = Some(1);
         data.total = Some(2);
         data.percent = Some(50);
@@ -385,6 +517,7 @@ mod tests {
         assert_eq!(data.received, None);
         assert_eq!(data.total, None);
         assert_eq!(data.percent, None);
+        assert_eq!(data.download_version.as_deref(), Some("0.2.0"));
     }
 
     /// 风险：未验签残留包留在 updates/ 被当缓存续传，续出的文件 SHA 对不上却已进安装流程。

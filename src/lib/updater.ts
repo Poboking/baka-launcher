@@ -200,7 +200,7 @@ export async function downloadUpdate(): Promise<UpdateState> {
   return state;
 }
 
-/** 取消下载；宿主清理暂存并回 idle / failed。 */
+/** 取消下载；宿主回 idle / failed。分段留在盘上，本次运行内再次下载可续传。 */
 export async function cancelUpdate(): Promise<UpdateState> {
   if (!updateSupported()) throw new Error('update unsupported');
   ensureListener();
@@ -221,6 +221,8 @@ export async function skipUpdate(version: string): Promise<UpdateState> {
 /** 安装已下载并验签的包；NSIS 以 /S 静默替换、/R 拉起新版本，前端不做 relaunch。 */
 export async function installUpdate(): Promise<UpdateState> {
   if (!updateSupported()) throw new Error('update unsupported');
+  // 双触发（连点 / 面板重渲染）会拉起两个安装器互相抢 exe；状态里已在装就直接拒绝。
+  if (snapshot.installing) throw new Error('update install in progress');
   ensureListener();
   setSnapshot({ installing: true });
   try {
@@ -243,9 +245,18 @@ export async function rollbackUpdate(): Promise<UpdateState> {
   return state;
 }
 
-/** 当前候选版本：下载/待装状态优先，其次最近一次检查。 */
+/** 当前候选版本：下载/待装状态优先，其次「确实有新版本」的检查结果。
+ *
+ * idle 的 runtime.version 由宿主用缓存清单跑过 decide：只有 Available 才会保留，
+ * 中断续传锚点 / 旧版本残留一律被清空。check 只有 available 才带 version。
+ */
 export function selectUpdateVersion(snapshot: UpdateStoreSnapshot): string | null {
-  return snapshot.runtime?.version ?? snapshot.check?.version ?? null;
+  const runtime = snapshot.runtime;
+  if (runtime && runtime.phase !== 'idle') return runtime.version ?? null;
+  if (runtime?.version) return runtime.version;
+  const check = snapshot.check;
+  if (check?.phase === 'available') return check.version ?? null;
+  return null;
 }
 
 /**
