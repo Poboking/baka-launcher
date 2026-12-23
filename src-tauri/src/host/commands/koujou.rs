@@ -72,7 +72,6 @@ pub async fn launcher_koujou_manual(
 
 #[tauri::command]
 pub async fn launcher_koujou_open_manual(
-    app: tauri::AppHandle,
     state: HostState<'_>,
     instance_id: String,
     resource_id: String,
@@ -88,8 +87,8 @@ pub async fn launcher_koujou_open_manual(
         if let Some(problem) = crate::platform::shell::unc_path_problem(&shown) {
             return Err(internal(problem));
         }
-        app.opener()
-            .open_path(shown, None::<&str>)
+        // 打开目录本身：`open_path` 对目录只会在父目录里选中它。
+        crate::platform::shell::open_directory(&dir)
             .map_err(|err| internal("无法打开系统资源管理器").detail(err.to_string()))
     })
     .await

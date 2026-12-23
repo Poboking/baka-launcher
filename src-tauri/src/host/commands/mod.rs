@@ -14,7 +14,6 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::Value;
 use tauri::State;
-use tauri_plugin_opener::OpenerExt;
 
 use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::content::{

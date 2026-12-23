@@ -486,7 +486,6 @@ fn read_display(root: &Path, runtime_id: Option<&str>) -> DisplayDto {
 
 #[tauri::command]
 pub async fn launcher_instance_open_folder(
-    app: tauri::AppHandle,
     state: HostState<'_>,
     instance_id: String,
     which: String,
@@ -511,8 +510,8 @@ pub async fn launcher_instance_open_folder(
         if let Some(problem) = crate::platform::shell::unc_path_problem(&shown) {
             return Err(internal(problem));
         }
-        app.opener()
-            .reveal_item_in_dir(&target)
+        // 打开目录本身：opener 的 reveal 对目录只会停在父目录并高亮它。
+        crate::platform::shell::open_directory(&target)
             .map_err(|e| internal("无法打开系统资源管理器").detail(e.to_string()))
     })
     .await
