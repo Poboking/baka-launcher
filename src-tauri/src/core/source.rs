@@ -282,6 +282,8 @@ pub struct ResolvedLink {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub expires_at_ms: Option<u64>,
+    /// 网盘里那个文件的真实名字；网盘直链不带扩展名时，安装侧只能靠它判断载荷类型。
+    pub name: Option<String>,
 }
 
 fn bad_source(message: &str, detail: &str) -> LauncherErrorDto {

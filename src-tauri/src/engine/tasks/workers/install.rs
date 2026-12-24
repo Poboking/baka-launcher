@@ -511,7 +511,7 @@ fn run_install(
                         &cancel,
                         &progress,
                     ) {
-                        Ok(()) => {
+                        Ok(_) => {
                             mark_archive_source(&archive, identity);
                             fetched = true;
                             break;

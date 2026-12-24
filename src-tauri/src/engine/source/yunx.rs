@@ -418,8 +418,8 @@ pub fn resolve_direct(
     }
     let result = with_warm_client(layout, |client| {
         let outcome = (|| -> LauncherResult<ResolvedLink> {
-            let entry_id = if let Some(id) = source.file_id.as_deref() {
-                id.to_string()
+            let (entry_id, entry_name) = if let Some(id) = source.file_id.as_deref() {
+                (id.to_string(), None)
             } else {
                 let resolved = client.call_with(
                     "resolve",
@@ -434,7 +434,14 @@ pub fn resolve_direct(
                     CallPolicy::SOFT_CANCEL,
                 )?;
                 let entries = parse_entries(&resolved)?;
-                choose_yunx_entry(&entries)?.entry_id
+                let chosen = choose_yunx_entry(&entries)?;
+                // 直链返回的是原始字节流，扩展名只存在于网盘条目名里：单文件口上（直接放 .erb）
+                // 全靠这个名字才知道自己不是压缩包。
+                let name = chosen.name.trim();
+                (
+                    chosen.entry_id,
+                    (!name.is_empty()).then(|| name.to_string()),
+                )
             };
 
             let direct = client.call_with(
@@ -466,6 +473,7 @@ pub fn resolve_direct(
                 url,
                 headers,
                 expires_at_ms,
+                name: entry_name,
             })
         })();
         // 直链带有临时凭据、转存可能留下云端临时目录，每次会话结束都要清 cleanup 队列。

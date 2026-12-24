@@ -574,6 +574,7 @@ pub async fn resolve(source: &SourceRef, cancel: &AtomicBool) -> LauncherResult<
                 url: current,
                 headers,
                 expires_at_ms: None,
+                name: None,
             });
         }
         return Err(status_error(&current, status));

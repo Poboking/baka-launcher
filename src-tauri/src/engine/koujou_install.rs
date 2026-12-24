@@ -28,6 +28,8 @@ use crate::engine::{iso_now, sched, LauncherHost};
 const MAX_LINK_INDICES: usize = 8;
 const PACK_VERSION: &str = "1";
 const PACK_LOAD_ORDER: i64 = 100;
+/// 单文件载荷的读取上限：口上脚本与表补丁按 KB 计，超过这个体积的一定是别的东西。
+const MAX_SINGLE_PAYLOAD_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -459,13 +461,8 @@ fn map_by_extension(
     relative: &str,
     manifest_kind: &str,
 ) -> Option<(RootSpec, String)> {
-    let lower = relative.to_ascii_lowercase();
-    if lower.ends_with(".erb")
-        || lower.ends_with(".erh")
-        || lower.ends_with(".emu")
-        || lower.ends_with(".er")
-    {
-        return root_by_name(roots, "ERB")
+    match single_payload_kind(relative)? {
+        SinglePayloadKind::Script => root_by_name(roots, "ERB")
             .or_else(|| {
                 roots.iter().find(|root| {
                     root.accepts
@@ -473,18 +470,15 @@ fn map_by_extension(
                         .is_some_and(|items| items.iter().any(|item| item == manifest_kind))
                 })
             })
-            .map(|root| (root.clone(), relative.to_string()));
-    }
-    if lower.ends_with(".csv") || lower.ends_with(".tsv") {
-        return root_by_name(roots, "CSV")
+            .map(|root| (root.clone(), relative.to_string())),
+        SinglePayloadKind::Table => root_by_name(roots, "CSV")
             .or_else(|| {
                 roots
                     .iter()
                     .find(|root| root.merge_mode.as_deref() == Some("csv-rows"))
             })
-            .map(|root| (root.clone(), relative.to_string()));
+            .map(|root| (root.clone(), relative.to_string())),
     }
-    None
 }
 
 #[derive(Debug, Clone)]
@@ -1178,6 +1172,208 @@ fn copy_dir_all(src: &Path, dst: &Path) -> LauncherResult<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SinglePayloadKind {
+    /// 脚本（ERB/ERH/EMU/ER）：内容根按扩展名直接收，装错就是游戏起不来。
+    Script,
+    /// 表补丁（CSV/TSV）：必须真是一张多行表，单行文本多半是说明文件。
+    Table,
+}
+
+/// 载荷解码为文本：UTF-8（可带 BOM）或 Shift-JIS；含 NUL / 两种都解不开返回 `None`。
+///
+/// 网盘直链的暂存名永远是 `part-0.zip`，扩展名不可信，判断只能落在内容和网盘原名上。
+fn decode_text_payload(bytes: &[u8]) -> Option<String> {
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if body.is_empty() || body.iter().take(4096).any(|byte| *byte == 0) {
+        return None;
+    }
+    match std::str::from_utf8(body) {
+        Ok(text) => Some(text.to_string()),
+        Err(_) => {
+            let (decoded, _, had_errors) = encoding_rs::SHIFT_JIS.decode(body);
+            (!had_errors).then(|| decoded.into_owned())
+        }
+    }
+}
+
+/// era 脚本标志：`@函数` 定义，或 ERH 里的 `#DIM` / `#FUNCTION` 一类预处理指令。
+///
+/// 不用「有 `#` 开头的行」这种松口径：Markdown 说明文档第一行就是 `# 标题`。
+fn text_has_era_directive(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim_start();
+        if let Some(rest) = line.strip_prefix('@') {
+            return rest
+                .chars()
+                .next()
+                .is_some_and(|first| !first.is_whitespace() && first != '@');
+        }
+        let upper = line.to_ascii_uppercase();
+        [
+            "#DIM",
+            "#DIMS",
+            "#DIMENSIONS",
+            "#FUNCTION",
+            "#FUNCTIONS",
+            "#DEFINE",
+        ]
+        .iter()
+        .any(|keyword| upper.starts_with(keyword))
+    })
+}
+
+fn single_payload_kind(name: &str) -> Option<SinglePayloadKind> {
+    let lower = name.to_ascii_lowercase();
+    if [".erb", ".erh", ".emu", ".er"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        return Some(SinglePayloadKind::Script);
+    }
+    if lower.ends_with(".csv") || lower.ends_with(".tsv") {
+        return Some(SinglePayloadKind::Table);
+    }
+    None
+}
+
+fn sanitize_payload_name(raw: &str) -> Option<String> {
+    let name = raw.rsplit(|ch| ch == '/' || ch == '\\').next()?.trim();
+    let cleaned: String = name
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') {
+                '_'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches(|ch: char| ch == '.' || ch.is_whitespace());
+    if cleaned.is_empty() || cleaned.chars().count() > 96 {
+        return None;
+    }
+    Some(cleaned.to_string())
+}
+
+/// 单文件口上的落盘名：优先网盘原名，其次资源标题。内容已判定是脚本，扩展名不可信。
+fn bare_script_file_name(suggested: Option<&str>, resource: &KoujouResourceDto) -> String {
+    if let Some(name) = suggested.and_then(sanitize_payload_name) {
+        if single_payload_kind(&name) == Some(SinglePayloadKind::Script) {
+            return name;
+        }
+        let stem = Path::new(&name)
+            .file_stem()
+            .map(|stem| stem.to_string_lossy().to_string())
+            .unwrap_or_default();
+        if let Some(stem) = sanitize_payload_name(&stem) {
+            return format!("{stem}.erb");
+        }
+    }
+    let base = sanitize_payload_name(&resource.name).unwrap_or_else(|| "口上".to_string());
+    format!("{base}.erb")
+}
+
+/// 单文件口上的口上目录名：拿网盘原名的词干，只认带中文的名字，
+/// 否则 `koujou` / `upload` 这类下载器垃圾名会变成游戏里的口上标题。
+fn bare_script_variant_dir(file_name: &str) -> Option<String> {
+    let stem = Path::new(file_name)
+        .file_stem()?
+        .to_string_lossy()
+        .to_string();
+    let has_cjk = stem.chars().any(|ch| {
+        matches!(
+            ch as u32,
+            0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x3040..=0x30FF
+        )
+    });
+    if !has_cjk || stem.chars().count() < 2 || !safe_segment(&stem) {
+        return None;
+    }
+    Some(stem)
+}
+
+/// 口上目录名可以是中文（游戏里就是这份口上的标题），只挡路径分隔/控制字符。
+fn safe_segment(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem.chars().count() <= 48
+        && !stem.starts_with('.')
+        && stem.trim() == stem
+        && !stem.chars().any(|ch| {
+            ch.is_control() || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+}
+
+/// 网盘里直接放一份脚本/表格（没有压缩壳）时，解压必然报「格式无法识别」，
+/// 但这份字节本身就是可安装的载荷：按网盘原名铺进 `unpacked`，后面照旧走归一与事务。
+///
+/// 收下的前提是**内容也对得上**：装了打不开的东西比报错更糟。
+fn stage_single_payload(
+    archive: &Path,
+    unpacked: &Path,
+    suggested_name: Option<&str>,
+    resource: &KoujouResourceDto,
+) -> LauncherResult<Option<PathBuf>> {
+    let Ok(meta) = std::fs::metadata(archive) else {
+        return Ok(None);
+    };
+    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_SINGLE_PAYLOAD_BYTES {
+        return Ok(None);
+    }
+    // 分卷/base64 包装已在解压阶段处理过；这里只接管压根不是压缩包的载荷。
+    if crate::engine::game_archive::sniff_format(archive).is_some() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(archive)
+        .map_err(|err| crate::core::error::io_failure("读取下载文件", archive, &err))?;
+    let Some(text) = decode_text_payload(&bytes) else {
+        return Ok(None);
+    };
+    let named = suggested_name.and_then(sanitize_payload_name);
+    let (file_name, kind) = match named
+        .as_deref()
+        .and_then(|name| single_payload_kind(name).map(|kind| (name.to_string(), kind)))
+    {
+        Some(found) => found,
+        None => {
+            // 网盘原名丢了：只有认得出是脚本才收，落盘名退回资源标题。
+            if !text_has_era_directive(&text) {
+                return Ok(None);
+            }
+            (
+                bare_script_file_name(named.as_deref(), resource),
+                SinglePayloadKind::Script,
+            )
+        }
+    };
+    match kind {
+        SinglePayloadKind::Script => {
+            if !text_has_era_directive(&text) {
+                return Ok(None);
+            }
+        }
+        SinglePayloadKind::Table => {
+            if text.lines().count() < 2 {
+                return Ok(None);
+            }
+        }
+    }
+    // 表补丁直接落 CSV 根；脚本再套一层口上目录，归一时它就是这份口上的标题。
+    let target_dir = match kind {
+        SinglePayloadKind::Script => match bare_script_variant_dir(&file_name) {
+            Some(dir) => unpacked.join(dir),
+            None => unpacked.to_path_buf(),
+        },
+        SinglePayloadKind::Table => unpacked.to_path_buf(),
+    };
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|err| crate::core::error::io_failure("创建解包目录", &target_dir, &err))?;
+    let dest = target_dir.join(&file_name);
+    std::fs::write(&dest, &bytes)
+        .map_err(|err| crate::core::error::io_failure("写入单文件载荷", &dest, &err))?;
+    Ok(Some(dest))
+}
+
 fn archive_extension(path: &Path) -> &'static str {
     let mut head = [0u8; 8];
     let read = std::fs::File::open(path)
@@ -1422,6 +1618,8 @@ fn execute_koujou_install(
     let mut failures: Vec<(String, LauncherErrorDto)> = Vec::new();
     let mut chosen_link: Option<usize> = None;
     let mut chosen_passcode: Option<String> = None;
+    // 网盘上的原始文件名：直链不带扩展名，单文件口上（直接放 .erb）只能靠它认出来。
+    let mut payload_name: Option<String> = None;
     for item in selected {
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
@@ -1447,9 +1645,10 @@ fn execute_koujou_install(
             cancel,
             &progress,
         ) {
-            Ok(()) => {
+            Ok(name) => {
                 chosen_link = Some(item.index);
                 chosen_passcode = item.source.passcode.clone();
+                payload_name = name;
                 break;
             }
             Err(err) => {
@@ -1527,29 +1726,34 @@ fn execute_koujou_install(
             }
         }
         if !unlocked {
-            if manual {
-                let manual_dir = prepare_manual_install(
-                    &host.layout,
-                    instance_id,
-                    &pack_id_for(resource_id),
-                    Some(&archive),
-                    None,
-                )?;
-                return Ok(manual_result(instance_id, resource_id, &manual_dir));
+            // 网盘里直接放一份 `.erb` / 表补丁时没有压缩壳，解压必然报「格式无法识别」，但载荷本身是好的。
+            let bare =
+                stage_single_payload(&archive, &unpacked, payload_name.as_deref(), resource)?;
+            if bare.is_none() {
+                if manual {
+                    let manual_dir = prepare_manual_install(
+                        &host.layout,
+                        instance_id,
+                        &pack_id_for(resource_id),
+                        Some(&archive),
+                        None,
+                    )?;
+                    return Ok(manual_result(instance_id, resource_id, &manual_dir));
+                }
+                if resource.category == "patch" {
+                    // 补丁压缩包格式不常见或需要玩家自己的密码时，不把唯一的包困在任务失败里：
+                    // 保留原始压缩包到手动目录，玩家可以自行用熟悉解压工具处理。
+                    return manual_fallback(
+                        host,
+                        instance_id,
+                        resource_id,
+                        Some(&archive),
+                        None,
+                        "压缩包无法解压（可能缺少解压密码或格式不受支持）".to_string(),
+                    );
+                }
+                return Err(err);
             }
-            if resource.category == "patch" {
-                // 补丁压缩包格式不常见或需要玩家自己的密码时，不把唯一的包困在任务失败里：
-                // 保留原始压缩包到手动目录，玩家可以自行用熟悉解压工具处理。
-                return manual_fallback(
-                    host,
-                    instance_id,
-                    resource_id,
-                    Some(&archive),
-                    None,
-                    "压缩包无法解压（可能缺少解压密码或格式不受支持）".to_string(),
-                );
-            }
-            return Err(err);
         }
     }
     if cancel.load(Ordering::SeqCst) {
@@ -2175,6 +2379,176 @@ mod tests {
             .collect();
         assert!(keys.contains(&"erb/kojo.ERB".to_string()), "{keys:?}");
         assert!(keys.contains(&"csv/chara.csv".to_string()), "{keys:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：网盘里直接放一份 `.erb`（没有压缩壳）时被当成坏压缩包，这个口上永远装不上。
+    #[test]
+    fn single_script_payload_lands_in_koujou_tree() {
+        let app_data = std::env::temp_dir().join(format!("baka-kojo-bare-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app_data);
+        let layout = LauncherLayout::new(&app_data);
+        let instance_id = "22222222-2222-2222-2222-222222222222";
+        let staging = app_data.join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let archive = staging.join("part-0.zip");
+        std::fs::write(
+            &archive,
+            "\u{feff}; 装嫩萃香 / ZHINEN\n@M_KOJO_K10_2(ARG)\nRESULTS = _ZHINEN\n",
+        )
+        .unwrap();
+        let resource = sample_resource();
+        let unpacked = staging.join("unpacked");
+        let staged = stage_single_payload(&archive, &unpacked, Some("装嫩萃香.erb"), &resource)
+            .unwrap()
+            .expect("单文件脚本必须被接管");
+        assert_eq!(
+            staged,
+            unpacked.join("装嫩萃香").join("装嫩萃香.erb"),
+            "口上目录取网盘原名词干"
+        );
+
+        let instance = StoredInstance {
+            schema_version: crate::engine::store::INSTANCE_SCHEMA_VERSION,
+            id: instance_id.to_string(),
+            name: "inst".to_string(),
+            adapter_id: "eratw".to_string(),
+            game_id: "eratw".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            source_root: None,
+            isolation: "overlay".to_string(),
+            state: "ready".to_string(),
+            base_id: None,
+            overlay_mode: "hardlink".to_string(),
+            save_policy: "legacy".to_string(),
+            executable: Default::default(),
+            runtime: None,
+            content: Default::default(),
+            locale: None,
+            encoding: None,
+            save_roots: Vec::new(),
+            content_roots: vec![json!({"id":"erb","relativePath":"ERB"})],
+            executable_trust: None,
+            launch_count: 0,
+            last_launched_at: None,
+            last_exit: None,
+            notes: None,
+            tags: None,
+        };
+        let ctx = LayoutBuildCtx { layout: &layout };
+        let cancel = AtomicBool::new(false);
+        let (mapped, skipped) = map_archive_files_with_layout(
+            &instance,
+            &resource,
+            &unpacked,
+            &ctx,
+            "koujou-kojo-123456",
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(skipped, 0);
+        let keys: Vec<String> = mapped
+            .iter()
+            .map(|file| format!("{}/{}", file.root_id, file.relative))
+            .collect();
+        assert_eq!(keys.len(), 1, "{keys:?}");
+        assert!(
+            keys[0].starts_with("erb/口上・メッセージ関連/個人口上/"),
+            "{keys:?}"
+        );
+        assert!(keys[0].ends_with("/装嫩萃香/装嫩萃香.erb"), "{keys:?}");
+        let _ = std::fs::remove_dir_all(&app_data);
+    }
+
+    // 风险：把登录页/说明文档之类的文本当口上脚本装进 ERB 根，游戏起不来还查不到原因。
+    #[test]
+    fn non_script_payload_is_not_staged() {
+        let dir = std::env::temp_dir().join(format!("baka-kojo-junk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let unpacked = dir.join("unpacked");
+        let resource = sample_resource();
+
+        let readme = dir.join("readme.zip");
+        std::fs::write(&readme, "本资源已失效，请联系作者\n").unwrap();
+        assert!(stage_single_payload(&readme, &unpacked, None, &resource)
+            .unwrap()
+            .is_none());
+        // 网盘原名说是 `.erb`，内容却是说明文档：不能因为名字就装进 ERB 根。
+        assert!(
+            stage_single_payload(&readme, &unpacked, Some("kojo.erb"), &resource)
+                .unwrap()
+                .is_none()
+        );
+
+        let binary = dir.join("photo.zip");
+        std::fs::write(&binary, [0xFF, 0xD8, 0xFF, 0x00, 0x10, 0x4A]).unwrap();
+        assert!(stage_single_payload(&binary, &unpacked, None, &resource)
+            .unwrap()
+            .is_none());
+        assert!(!unpacked.exists(), "没接管就不能留下半棵树");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：单文件表补丁（`_Rename.csv` 这类）被当成坏压缩包，只能整包手动安装。
+    #[test]
+    fn single_table_payload_lands_in_csv_root() {
+        let dir = std::env::temp_dir().join(format!("baka-kojo-csv-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("part-0.zip");
+        std::fs::write(&archive, "10 , 萃香\n20 , 萃香\n").unwrap();
+        let unpacked = dir.join("unpacked");
+        let staged = stage_single_payload(
+            &archive,
+            &unpacked,
+            Some("装嫩萃香_Rename.csv"),
+            &sample_resource(),
+        )
+        .unwrap()
+        .expect("单文件表补丁必须被接管");
+        assert_eq!(staged, unpacked.join("装嫩萃香_Rename.csv"));
+
+        let instance = StoredInstance {
+            schema_version: crate::engine::store::INSTANCE_SCHEMA_VERSION,
+            id: "inst".to_string(),
+            name: "inst".to_string(),
+            adapter_id: "eratw".to_string(),
+            game_id: "eratw".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            source_root: None,
+            isolation: "overlay".to_string(),
+            state: "ready".to_string(),
+            base_id: None,
+            overlay_mode: "hardlink".to_string(),
+            save_policy: "legacy".to_string(),
+            executable: Default::default(),
+            runtime: None,
+            content: Default::default(),
+            locale: None,
+            encoding: None,
+            save_roots: Vec::new(),
+            content_roots: vec![
+                json!({"id":"erb","relativePath":"ERB"}),
+                json!({"id":"csv","relativePath":"CSV","mergeMode":"csv-rows"}),
+            ],
+            executable_trust: None,
+            launch_count: 0,
+            last_launched_at: None,
+            last_exit: None,
+            notes: None,
+            tags: None,
+        };
+        let (mapped, _) = map_archive_files(&instance, &unpacked).unwrap();
+        assert_eq!(
+            mapped
+                .iter()
+                .map(|file| format!("{}/{}", file.root_id, file.relative))
+                .collect::<Vec<_>>(),
+            vec!["csv/装嫩萃香_Rename.csv".to_string()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

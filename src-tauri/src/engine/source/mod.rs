@@ -319,13 +319,16 @@ pub struct HelperRequirementRequest {
 ///
 /// 对 Resolve 来源：解析 → `download_with_headers`（SHA-1 由下载器校验）。
 /// 对 Materialize 来源：助手落盘 → 这里补 SHA-1 校验。
+///
+/// 返回网盘上的原始文件名（拿不到时为 `None`）：网盘直链不携带扩展名，安装侧
+/// 只能靠它区分「压缩包」和「单文件载荷」。
 pub fn fetch_source(
     layout: &LauncherLayout,
     source: &SourceRef,
     dest: &Path,
     cancel: &AtomicBool,
     progress: &(dyn Fn(u64, u64) + Send + Sync),
-) -> LauncherResult<()> {
+) -> LauncherResult<Option<String>> {
     source.validate()?;
     match source.access() {
         SourceAccess::Resolve => {
@@ -334,6 +337,7 @@ pub fn fetch_source(
                     url: source.url.clone(),
                     headers: Vec::new(),
                     expires_at_ms: None,
+                    name: None,
                 },
                 SourceKind::Netdisk if source.provider == "lanzou" => {
                     tauri::async_runtime::block_on(lanzou::resolve(source, cancel))?
@@ -362,7 +366,7 @@ pub fn fetch_source(
                 cancel,
                 progress,
             ))?;
-            Ok(())
+            Ok(link.name)
         }
         SourceAccess::Materialize => {
             if source.kind != SourceKind::Mega {
@@ -382,7 +386,8 @@ pub fn fetch_source(
                     );
                 }
             }
-            Ok(())
+            // 助手落盘不保证带网盘文件名，拿不到就当无名载荷。
+            Ok(None)
         }
     }
 }
