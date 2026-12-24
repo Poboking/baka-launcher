@@ -33,36 +33,45 @@ pub struct WalkTree {
 
 type WalkError = (PathBuf, String);
 
+struct QueueState {
+    queue: Vec<(PathBuf, PathBuf)>,
+    /// 未完成的目录数 = 队列里待取出的目录 + 正在被处理的目录。
+    /// 子目录入队与计数增加在同一把锁内完成，杜绝子目录被别的线程先跑完导致计数下溢。
+    pending: usize,
+    error: Option<WalkError>,
+}
+
 struct Shared<'a> {
     prune: Box<dyn Fn(&Path, &Path) -> bool + Sync + 'a>,
     strict: bool,
-    queue: Mutex<Vec<(PathBuf, PathBuf)>>,
-    active: AtomicUsize,
+    state: Mutex<QueueState>,
     cond: Condvar,
-    error: Mutex<Option<WalkError>>,
     skipped: AtomicUsize,
 }
 
 impl<'a> Shared<'a> {
     fn fail(&self, path: PathBuf, message: String) {
         if self.strict {
-            let mut slot = self.error.lock().unwrap_or_else(|e| e.into_inner());
-            if slot.is_none() {
-                *slot = Some((path, message));
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if state.error.is_none() {
+                state.error = Some((path, message));
             }
-            self.queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
-            self.active.store(0, Ordering::SeqCst);
+            state.queue.clear();
+            state.pending = 0;
             self.cond.notify_all();
         } else {
             self.skipped.fetch_add(1, Ordering::Relaxed);
         }
     }
 
-    fn has_error(&self) -> bool {
-        self.error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .is_some()
+    /// 当前目录处理完毕：扣除在途计数并唤醒等待线程。返回是否已发生严格模式错误。
+    fn finish_one(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending = state.pending.saturating_sub(1);
+        let failed = state.error.is_some();
+        drop(state);
+        self.cond.notify_all();
+        failed
     }
 }
 
@@ -74,10 +83,12 @@ fn walk_inner<'a>(
     let shared = Shared {
         prune,
         strict,
-        queue: Mutex::new(vec![(root.to_path_buf(), PathBuf::new())]),
-        active: AtomicUsize::new(1),
+        state: Mutex::new(QueueState {
+            queue: vec![(root.to_path_buf(), PathBuf::new())],
+            pending: 1,
+            error: None,
+        }),
         cond: Condvar::new(),
-        error: Mutex::new(None),
         skipped: AtomicUsize::new(0),
     };
     let width = parallel::bulk_pool().current_num_threads().max(1);
@@ -89,18 +100,21 @@ fn walk_inner<'a>(
                 let mut dirs: Vec<PathBuf> = Vec::new();
                 loop {
                     let (dir, rel_dir) = {
-                        let mut queue = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
                         loop {
-                            if shared.has_error() {
+                            if state.error.is_some() {
                                 return (files, dirs);
                             }
-                            if let Some(item) = queue.pop() {
+                            if let Some(item) = state.queue.pop() {
                                 break item;
                             }
-                            if shared.active.load(Ordering::SeqCst) == 0 {
+                            if state.pending == 0 {
                                 return (files, dirs);
                             }
-                            queue = shared.cond.wait(queue).unwrap_or_else(|e| e.into_inner());
+                            state = shared
+                                .cond
+                                .wait(state)
+                                .unwrap_or_else(|e| e.into_inner());
                         }
                     };
 
@@ -108,22 +122,20 @@ fn walk_inner<'a>(
                         Ok(entries) => entries,
                         Err(err) => {
                             shared.fail(dir.clone(), err.to_string());
-                            if shared.strict {
+                            if shared.finish_one() {
                                 return (files, dirs);
                             }
-                            shared.active.fetch_sub(1, Ordering::SeqCst);
-                            shared.cond.notify_all();
                             continue;
                         }
                     };
 
-                    let mut pushed = 0usize;
+                    let mut children: Vec<(PathBuf, PathBuf)> = Vec::new();
                     for entry in entries {
                         let entry = match entry {
                             Ok(entry) => entry,
                             Err(err) => {
                                 shared.fail(dir.clone(), err.to_string());
-                                if shared.strict {
+                                if strict {
                                     return (files, dirs);
                                 }
                                 continue;
@@ -133,7 +145,7 @@ fn walk_inner<'a>(
                             Ok(file_type) => file_type,
                             Err(err) => {
                                 shared.fail(entry.path(), err.to_string());
-                                if shared.strict {
+                                if strict {
                                     return (files, dirs);
                                 }
                                 continue;
@@ -151,12 +163,7 @@ fn walk_inner<'a>(
                                 continue;
                             }
                             dirs.push(child_rel.clone());
-                            shared
-                                .queue
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .push((child_abs, child_rel));
-                            pushed += 1;
+                            children.push((child_abs, child_rel));
                             continue;
                         }
                         if !file_type.is_file() {
@@ -167,7 +174,7 @@ fn walk_inner<'a>(
                             Ok(metadata) => metadata,
                             Err(err) => {
                                 shared.fail(entry.path(), err.to_string());
-                                if shared.strict {
+                                if strict {
                                     return (files, dirs);
                                 }
                                 continue;
@@ -185,17 +192,26 @@ fn walk_inner<'a>(
                             metadata,
                         });
                     }
-                    if pushed > 0 {
-                        shared.active.fetch_add(pushed, Ordering::SeqCst);
+                    {
+                        let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                        if state.error.is_some() {
+                            return (files, dirs);
+                        }
+                        state.pending = state.pending.saturating_add(children.len());
+                        state.queue.extend(children);
+                        state.pending = state.pending.saturating_sub(1);
                     }
-                    shared.active.fetch_sub(1, Ordering::SeqCst);
                     shared.cond.notify_all();
                 }
             })
             .collect()
     });
 
-    let error = shared.error.into_inner().unwrap_or_else(|e| e.into_inner());
+    let error = shared
+        .state
+        .into_inner()
+        .unwrap_or_else(|e| e.into_inner())
+        .error;
     let mut tree = WalkTree {
         skipped: shared.skipped.load(Ordering::Relaxed),
         ..WalkTree::default()
@@ -304,5 +320,32 @@ mod tests {
         let root = temp_dir("missing").join("nope");
         assert!(walk_tree_strict(&root, &|_, _| false).is_err());
         assert_eq!(walk_tree_lenient(&root).skipped, 1);
+    }
+
+    // 风险：子目录入队与子目录完成计数不在同一临界区，宽扇出下计数下溢导致遍历永久挂死。
+    #[test]
+    fn wide_fanout_walk_does_not_underflow_pending_counter() {
+        let root = temp_dir("wide-fanout");
+        for d in 0..48 {
+            let sub = root.join(format!("d{d}")).join("inner").join("leaf");
+            std::fs::create_dir_all(&sub).unwrap();
+            for f in 0..4 {
+                std::fs::write(sub.join(format!("f{f}.txt")), b"x").unwrap();
+            }
+        }
+        let handle = std::thread::spawn({
+            let root = root.clone();
+            move || walk_tree_lenient(&root).files.len()
+        });
+        let started = std::time::Instant::now();
+        while started.elapsed().as_secs() < 20 {
+            if handle.is_finished() {
+                assert_eq!(handle.join().unwrap(), 48 * 4);
+                let _ = std::fs::remove_dir_all(&root);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("宽扇出遍历在 20s 内未完成（疑似 pending 计数死锁）");
     }
 }

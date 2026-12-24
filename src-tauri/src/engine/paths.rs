@@ -93,6 +93,9 @@ pub fn valid_component(raw: &str) -> bool {
     !raw.is_empty()
         && raw.len() <= 64
         && !raw.starts_with('.')
+        // Windows 会把 `abc.` 归一成 `abc`（目录碰撞），且保留设备名不能作为目录名。
+        && !raw.ends_with('.')
+        && !is_reserved_name(raw)
         && raw
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
