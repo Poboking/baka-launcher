@@ -240,6 +240,46 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
     }
 
+    // 风险：替换时先删目标再备料，源缺失或复制失败会把原文件一起抹掉。
+    #[test]
+    fn replace_file_from_keeps_old_target_when_source_missing() {
+        let base = std::env::temp_dir().join(format!(
+            "baka-replace-missing-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let target = base.join("target.txt");
+        fs::write(&target, b"original").unwrap();
+        assert!(replace_file_from(&base.join("missing-source.txt"), &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"original");
+        let source = base.join("source.txt");
+        fs::write(&source, b"new-content").unwrap();
+        replace_file_from(&source, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new-content");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    // 风险：包 id / 版本号带尾点或设备名时在 Windows 上建目录失败或指到同一路径。
+    #[test]
+    fn valid_component_rejects_reserved_and_trailing_dot() {
+        for bad in ["CON", "con", "NUL", "COM1", "lpt9", "abc.", "prn.txt"] {
+            assert!(
+                !crate::engine::paths::valid_component(bad),
+                "{bad} 应被拒绝"
+            );
+        }
+        for good in ["pack-1", "1.2.3", "content_x", "a"] {
+            assert!(
+                crate::engine::paths::valid_component(good),
+                "{good} 应被允许"
+            );
+        }
+    }
+
     // 风险：前缀加错（重复前缀 / UNC 变形 / 设备路径被改 / 相对路径误加）会让裸 API 直接失败。
     #[test]
     fn verbatim_prefix_rules() {
@@ -465,6 +505,8 @@ pub fn is_readonly(path: &Path) -> bool {
 ///
 /// 玩家从只读介质拷来的游戏、手动改过属性、或旧版本留下的只读配置文件都会让
 /// 删除 / 原子替换失败。只对实例自有的可写目标调用，不碰只读基座与源游戏目录。
+// Windows 下清 DOS 只读属性必须用 set_readonly(false)，保留 ACL 与其他权限位。
+#[allow(clippy::permissions_set_readonly_false)]
 pub fn clear_readonly(path: &Path) -> std::io::Result<()> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
@@ -479,6 +521,7 @@ pub fn clear_readonly(path: &Path) -> std::io::Result<()> {
     std::fs::set_permissions(path, permissions)
 }
 
+#[allow(clippy::permissions_set_readonly_false)]
 fn clear_readonly_tree(path: &Path) {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return;
@@ -560,36 +603,42 @@ pub fn remove_path_force(path: &Path) -> std::io::Result<()> {
     remove_file_retry(path)
 }
 
-/// 用 `source` 替换 `target`：先断开旧目录项，再优先硬链接，跨卷回退到
-/// 同目录临时文件 + rename，绝不留下半截目标文件。
+/// 用 `source` 替换 `target`：先在目标同目录备好硬链接/副本，再改名替换旧目录项。
+/// 源不存在或备料失败时原 `target` 原样保留，绝不留半截或缺失的目标文件。
 pub fn replace_file_from(source: &Path, target: &Path) -> std::io::Result<()> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    remove_path_force(target)?;
-    if std::fs::hard_link(source, target).is_ok() {
-        return Ok(());
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    // 硬链接临时目录项：目标就位前不碰原目录项；改名替换原子完成且断掉原目标链接。
+    for attempt in 0..64 {
+        let tmp = parent.join(format!(".baka-link-{}-{attempt}.tmp", std::process::id()));
+        match std::fs::hard_link(source, &tmp) {
+            Ok(()) => {
+                if std::fs::rename(&tmp, target).is_ok() {
+                    return Ok(());
+                }
+                // 只读目标会让 MoveFileEx 拒绝覆盖：清掉只读目标后重试一次。
+                remove_path_force(target)?;
+                if let Err(err) = std::fs::rename(&tmp, target) {
+                    let _ = remove_path_force(&tmp);
+                    return Err(err);
+                }
+                return Ok(());
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => break,
+        }
     }
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut tmp_name = target
-        .file_name()
-        .map(|name| name.to_os_string())
-        .unwrap_or_default();
-    tmp_name.push(format!(".baka-tmp-{}-{seq}", std::process::id()));
-    let tmp = target.with_file_name(tmp_name);
-    let _ = remove_path_force(&tmp);
-    if let Err(err) = std::fs::copy(source, &tmp) {
-        let _ = remove_path_force(&tmp);
-        return Err(err);
+    let tmp = tempfile::NamedTempFile::new_in(parent)?;
+    std::fs::copy(source, tmp.path())?;
+    match tmp.persist(target) {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            remove_path_force(target)?;
+            err.file.persist(target).map(|_| ()).map_err(|e| e.error)
+        }
     }
-    if let Err(err) = std::fs::rename(&tmp, target) {
-        let _ = remove_path_force(&tmp);
-        return Err(err);
-    }
-    Ok(())
 }
 
 /// 去掉 Windows verbatim 前缀：原生目录对话框与 `canonicalize` 都可能给出 `\\?\D:\…`，
