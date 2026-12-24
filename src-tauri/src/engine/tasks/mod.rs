@@ -104,10 +104,24 @@ fn history_path(layout: &super::paths::LauncherLayout) -> std::path::PathBuf {
 }
 
 /// 只记终态：正在跑的任务不落盘，重启后也就不会被「复活」成永远 running。
+fn history_io_lock() -> std::sync::MutexGuard<'static, ()> {
+    static HISTORY_IO: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    HISTORY_IO
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+fn is_terminal_state(state: &str) -> bool {
+    matches!(state, "succeeded" | "failed" | "cancelled")
+}
+
 fn record_history(host: &LauncherHost, task: &TaskDto) {
-    if !matches!(task.state.as_str(), "succeeded" | "failed" | "cancelled") {
+    if !is_terminal_state(&task.state) {
         return;
     }
+    // 多个 worker 同时终态化时必须串行读改写，否则后写覆盖先写丢历史。
+    let _io = history_io_lock();
     let path = history_path(&host.layout);
     // 读不出旧账本（损坏 / 非法 JSON）时绝不能用空表覆盖：那会把全部历史一次性抹掉。
     // 本次终态任务只是历史记录，跳过落盘不影响任务本身成功。
@@ -205,12 +219,19 @@ pub fn clear_finished(host: &LauncherHost) -> usize {
         )
     });
     let removed = before - tasks.len();
-    let remaining: Vec<TaskDto> = tasks.values().map(|slot| slot.dto.clone()).collect();
     drop(tasks);
     if removed > 0 {
+        let _io = history_io_lock();
         let path = history_path(&host.layout);
+        let items = super::store::read_json::<Vec<TaskDto>>(&path, "任务历史")
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|item| !is_terminal_state(&item.state))
+            .collect::<Vec<_>>();
         // 写盘失败只丢这一次清理，不把玩家挡在界面上。
-        if let Err(err) = super::store::write_json(&path, &remaining) {
+        if let Err(err) = super::store::write_json(&path, &items) {
             eprintln!("[launcher] 任务历史清不掉：{}", err.message);
         }
     }
@@ -238,11 +259,21 @@ pub fn dismiss(host: &LauncherHost, task_id: &str) -> LauncherResult<()> {
         .detail(format!("taskId={task_id} state={}", slot.dto.state)));
     }
     tasks.remove(task_id);
-    let remaining: Vec<TaskDto> = tasks.values().map(|slot| slot.dto.clone()).collect();
     drop(tasks);
+    let _io = history_io_lock();
     let path = history_path(&host.layout);
+    let items = super::store::read_json::<Vec<TaskDto>>(&path, "任务历史")
+        .ok()
+        .flatten()
+        .map(|items| {
+            items
+                .into_iter()
+                .filter(|item| item.id != task_id)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     // 写盘失败只丢这一次移除，不把玩家挡在界面上，与 clear_finished 同口径。
-    if let Err(err) = super::store::write_json(&path, &remaining) {
+    if let Err(err) = super::store::write_json(&path, &items) {
         eprintln!("[launcher] 任务历史移除失败：{}", err.message);
     }
     Ok(())
@@ -595,5 +626,39 @@ mod tests {
             before, after,
             "损坏账本必须原样保留，不得被空表或新记录覆盖"
         );
+    }
+
+    // 风险：多个 worker 同时终态化任务，读改写 task-history.json 未串行会互相覆盖丢历史。
+    #[test]
+    fn concurrent_record_history_never_loses_terminal_entries() {
+        let app = TestDir::new("tasks-history-concurrent");
+        let data = app.join("data");
+        std::fs::create_dir_all(&data).expect("建数据根");
+        crate::games::register_drivers();
+        let host = Arc::new(LauncherHost::new(
+            &data,
+            Arc::new(|_: &str, _: serde_json::Value| {}),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        ));
+        let mut handles = Vec::new();
+        for worker in 0..4 {
+            let host = Arc::clone(&host);
+            handles.push(std::thread::spawn(move || {
+                for index in 0..8 {
+                    record_history(&host, &terminal_task(&format!("task-{worker}-{index}")));
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker 不 panic");
+        }
+        let items: Vec<TaskDto> = super::store::read_json(&history_path(&host.layout), "任务历史")
+            .expect("读历史")
+            .expect("历史存在");
+        let mut ids: Vec<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 32, "并发记录不得丢条目或写重复（上限 {HISTORY_KEEP} 内）");
     }
 }

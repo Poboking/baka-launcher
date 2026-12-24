@@ -156,10 +156,23 @@ fn carry_overlay_saves(
             continue;
         }
         let source = paths::resolve_relative(&old_overlay, relative)?;
+        let target = paths::resolve_relative(staging, relative)?;
+        if source.is_file() {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| io_failure("创建存档迁移目录", parent, &err))?;
+            }
+            // staging 里同名文件可能是基座硬链接，必须先 unlink 再写，绝不能原地覆盖。
+            crate::platform::fs::remove_path_force(&target)
+                .map_err(|err| io_failure("替换存档迁移目标", &target, &err))?;
+            std::fs::copy(&source, &target)
+                .map_err(|err| io_failure("迁移存档文件", &target, &err))?;
+            copied += 1;
+            continue;
+        }
         if !source.is_dir() {
             continue;
         }
-        let target = paths::resolve_relative(staging, relative)?;
         std::fs::create_dir_all(&target)
             .map_err(|err| io_failure("创建存档迁移目录", &target, &err))?;
         // 并行目录遍历；目录创建与拷贝走 bulk_pool。
@@ -193,6 +206,9 @@ fn carry_overlay_saves(
                     std::fs::create_dir_all(parent)
                         .map_err(|err| io_failure("创建存档迁移子目录", parent, &err))?;
                 }
+                // dest 可能是基座硬链接：原地 std::fs::copy 会写穿基座，必须先 unlink。
+                crate::platform::fs::remove_path_force(dest)
+                    .map_err(|err| io_failure("替换存档迁移文件", dest, &err))?;
                 std::fs::copy(from, dest).map_err(|err| io_failure("迁移存档文件", dest, &err))?;
                 batch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 Ok(())
@@ -312,6 +328,8 @@ pub fn switch_base_with_progress(
     progress: Option<&(dyn Fn(u64, u64) + Sync)>,
 ) -> LauncherResult<StoredInstance> {
     let layout = host.layout.clone();
+    let _mutate = content::instance_mutation_flight(&layout, instance_id)?;
+    let _lease = crate::engine::lease::shared(&layout);
     let mut instance = store::load_instance(&layout, instance_id)?;
     if instance.state != "ready" {
         return Err(LauncherErrorDto::new(
@@ -1034,5 +1052,69 @@ mod tests {
             overlay.join("game.exe").is_file(),
             "基座损坏时不得动 overlay"
         );
+    }
+
+    // 风险：staging 中存档文件若是新基座硬链接，迁移旧存档原地 copy 会写穿新 BaseInstall。
+    #[test]
+    fn switch_base_carry_saves_never_writes_through_base_hardlink() {
+        let app = TestDir::new("switch-carry-hardlink");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        base_fixture(&layout, "eratw", "base_old", "old");
+        base_fixture(&layout, "eratw", "base_new", "new");
+        for (id, body) in [("base_old", "seed-old"), ("base_new", "seed-new")] {
+            let dir = layout.base_files_dir("eratw", id).unwrap().join("sav");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("seed.dat"), body.as_bytes()).unwrap();
+        }
+        let instance = StoredInstance {
+            schema_version: store::INSTANCE_SCHEMA_VERSION,
+            id: "inst-carry-hl".to_string(),
+            name: "test".to_string(),
+            adapter_id: "eratw".to_string(),
+            game_id: "eratw".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            source_root: None,
+            isolation: "overlay".to_string(),
+            state: "ready".to_string(),
+            base_id: Some("base_old".to_string()),
+            overlay_mode: "hardlink".to_string(),
+            save_policy: "overlay".to_string(),
+            executable: store::StoredExecutable {
+                relative_path: "game.exe".to_string(),
+                ..Default::default()
+            },
+            runtime: None,
+            content: Default::default(),
+            locale: None,
+            encoding: None,
+            save_roots: vec![serde_json::json!({"id":"saves","relativePath":"sav"})],
+            content_roots: vec![],
+            executable_trust: None,
+            launch_count: 0,
+            last_launched_at: None,
+            last_exit: None,
+            notes: None,
+            tags: None,
+        };
+        layout.ensure_instance_dirs(&instance.id).unwrap();
+        store::save_instance(&layout, &instance).unwrap();
+        let mut registry = store::load_registry(&layout).unwrap();
+        registry.upsert(instance.registry_entry());
+        store::save_registry(&layout, &mut registry).unwrap();
+
+        let old_files = layout.base_files_dir("eratw", "base_old").unwrap();
+        overlay::materialize(&layout, &instance.id, &old_files).unwrap();
+        let overlay_seed = layout.overlay_dir(&instance.id).unwrap().join("sav/seed.dat");
+        std::fs::remove_file(&overlay_seed).unwrap();
+        std::fs::write(&overlay_seed, b"player-save").unwrap();
+
+        let host = test_host(app.path());
+        switch_base(&host, &instance.id, "base_new").unwrap();
+
+        let new_base_seed = layout.base_files_dir("eratw", "base_new").unwrap().join("sav/seed.dat");
+        assert_eq!(std::fs::read(new_base_seed).unwrap(), b"seed-new", "新基座绝不能被写穿");
+        assert_eq!(std::fs::read(overlay_seed).unwrap(), b"player-save", "玩家存档必须保留");
     }
 }

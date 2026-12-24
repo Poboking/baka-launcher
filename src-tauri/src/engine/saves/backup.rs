@@ -320,11 +320,9 @@ pub fn backup(
     req: SaveBackupRequestDto,
 ) -> LauncherResult<TaskDto> {
     let layout = host.layout.clone();
-    let _flight = content::flight_enter(
-        &format!("save:{instance_id}:backup"),
-        "同一实例的存档备份正在进行",
-        format!("instance={instance_id}"),
-    )?;
+    let _mutate = content::instance_mutation_flight(&layout, instance_id)?;
+    let _flight = content::save_operation_flight(&layout, instance_id)?;
+    let _lease = crate::engine::lease::shared(&layout);
     let task = tasks::begin(host, Some(instance_id), "save-backup");
     let cancel = task.cancel.clone();
     let outcome = (|| -> LauncherResult<SaveBackupDto> {
@@ -480,11 +478,9 @@ pub fn restore(
     opts: RestoreOptionsDto,
 ) -> LauncherResult<TaskDto> {
     let layout = host.layout.clone();
-    let _flight = content::flight_enter(
-        &format!("save:{instance_id}:restore"),
-        "同一实例的存档恢复正在进行",
-        format!("instance={instance_id}"),
-    )?;
+    let _mutate = content::instance_mutation_flight(&layout, instance_id)?;
+    let _flight = content::save_operation_flight(&layout, instance_id)?;
+    let _lease = crate::engine::lease::shared(&layout);
     let task = tasks::begin(host, Some(instance_id), "save-restore");
     let cancel = task.cancel.clone();
     let outcome = (|| -> LauncherResult<serde_json::Value> {
@@ -639,6 +635,9 @@ pub fn delete_backup(
     backup_id: &str,
 ) -> LauncherResult<()> {
     let layout = host.layout.clone();
+    let _mutate = content::instance_mutation_flight(&layout, instance_id)?;
+    let _flight = content::save_operation_flight(&layout, instance_id)?;
+    let _lease = crate::engine::lease::shared(&layout);
     store::load_instance(&layout, instance_id)?;
     let meta = read_backup_meta(&layout, instance_id, backup_id)?.ok_or_else(|| {
         LauncherErrorDto::new(ErrorCode::PathEscape, "这份备份不属于该实例，删除已拒绝")

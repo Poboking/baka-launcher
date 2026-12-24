@@ -11,6 +11,9 @@ pub fn plan_import(
     archive_path: &str,
 ) -> LauncherResult<SaveImportPlanDto> {
     let layout = host.layout.clone();
+    let _mutate = content::instance_mutation_flight(&layout, instance_id)?;
+    let _flight = content::save_operation_flight(&layout, instance_id)?;
+    let _lease = crate::engine::lease::shared(&layout);
     let instance = store::load_instance(&layout, instance_id)?;
     if instance.save_roots.is_empty() {
         return Err(LauncherErrorDto::new(
@@ -227,11 +230,9 @@ pub fn apply_import(
 ) -> LauncherResult<TaskDto> {
     let layout = host.layout.clone();
     let (instance_id, stored, staging) = find_import_plan(&layout, plan_id)?;
-    let _flight = content::flight_enter(
-        &format!("save:{instance_id}:import"),
-        "同一实例的存档导入正在进行",
-        format!("instance={instance_id} planId={plan_id}"),
-    )?;
+    let _mutate = content::instance_mutation_flight(&layout, &instance_id)?;
+    let _flight = content::save_operation_flight(&layout, &instance_id)?;
+    let _lease = crate::engine::lease::shared(&layout);
     let task = tasks::begin(host, Some(&instance_id), "save-import");
     let cancel = task.cancel.clone();
     let outcome = (|| -> LauncherResult<serde_json::Value> {

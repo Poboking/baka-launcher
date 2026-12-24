@@ -185,9 +185,12 @@ pub(crate) fn rollback_instance(host: &LauncherHost, instance_id: &str) {
             }
         }
     }
-    if let Ok(mut registry) = store::load_registry(&host.layout) {
-        if registry.remove(instance_id) {
-            let _ = store::save_registry(&host.layout, &mut registry);
+    {
+        let _guard = host.manifest_io.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut registry) = store::load_registry(&host.layout) {
+            if registry.remove(instance_id) {
+                let _ = store::save_registry(&host.layout, &mut registry);
+            }
         }
     }
     host.emit_instance_change("removed", instance_id);

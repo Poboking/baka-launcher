@@ -56,6 +56,16 @@ fn run_repair(host: Arc<LauncherHost>, task_id: String, instance_id: String) {
         message_key: "repairing".to_string(),
     });
     store_task(&host, dto.clone());
+    let Ok(_mutate) = crate::engine::content::instance_mutation_flight(&host.layout, &instance_id) else {
+        dto.state = "failed".to_string();
+        dto.ended_at = Some(iso_now());
+        dto.error = Some(crate::core::error::LauncherErrorDto::new(
+            crate::core::error::ErrorCode::TaskBusy,
+            "该实例正在执行其他变更，请等它结束",
+        ));
+        store_task(&host, dto);
+        return;
+    };
 
     let progress_task = Arc::new(Mutex::new(dto.clone()));
     let progress_last = Mutex::new(std::time::Instant::now());

@@ -679,6 +679,7 @@ pub fn start_blocking(
         host: host.as_ref(),
         instance_id: instance_id.to_string(),
     };
+    let _mutation_guard = crate::engine::content::instance_mutation_flight(&host.layout, instance_id)?;
     let mut instance = store::load_instance(&host.layout, instance_id)?;
     // 上次创建/复制被强杀留下的 incomplete 实例：玩家点「启动」就自动修，不要求
     // 先去理解状态机或手动点修复。正在复制中的 preparing 仍然拒绝，避免和任务抢写。

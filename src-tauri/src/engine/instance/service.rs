@@ -146,6 +146,7 @@ pub fn create_instance(
     }
     store::save_instance(&host.layout, &instance)?;
     {
+        let _guard = host.manifest_io.lock().unwrap_or_else(|e| e.into_inner());
         let mut registry = store::load_registry(&host.layout)?;
         registry.upsert(instance.registry_entry());
         store::save_registry(&host.layout, &mut registry)?;
@@ -244,6 +245,10 @@ pub fn update_instance(
                     .runtime
                     .take()
                     .unwrap_or_else(|| store::RuntimeRef::from_id(id.clone()));
+                if runtime.id != id {
+                    // 换运行时后旧版本号不再属于新运行时，置空让启动时解析最新版。
+                    runtime.version.clear();
+                }
                 runtime.id = id;
                 instance.runtime = Some(runtime);
             }
@@ -306,6 +311,8 @@ pub fn remove_instance_with_progress(
     stage: Option<&dyn Fn(&str, &str)>,
 ) -> LauncherResult<()> {
     let layout = host.layout.clone();
+    let _mutate = crate::engine::content::instance_mutation_flight(&layout, instance_id)?;
+    let _lease = crate::engine::lease::shared(&layout);
     // 先停进程（"先停再删"是硬顺序）
     if host.running_map().contains_key(instance_id) {
         let _ = process::stop_blocking(host, instance_id, true, Some(10_000));
@@ -323,6 +330,7 @@ pub fn remove_instance_with_progress(
                 .detail(format!("instance={instance_id} state=preparing")),
         );
     }
+    let mut moved_backups: Option<(std::path::PathBuf, std::path::PathBuf)> = None;
     if delete_files {
         let root = layout.instance_root(instance_id)?;
         if keep_backups {
@@ -336,9 +344,11 @@ pub fn remove_instance_with_progress(
                     .join(instance_id);
                 std::fs::create_dir_all(&trash)
                     .map_err(|e| crate::core::error::io_failure("创建回收目录", &trash, &e))?;
-                std::fs::rename(&backups, trash.join("backups")).map_err(|e| {
+                let dest = trash.join("backups");
+                std::fs::rename(&backups, &dest).map_err(|e| {
                     crate::core::error::io_failure("移动备份到回收目录", &backups, &e)
                 })?;
+                moved_backups = Some((dest, backups));
             }
         }
         if root.exists() {
@@ -360,6 +370,12 @@ pub fn remove_instance_with_progress(
             // 摘了会留下一个目录还在、没人认领的幽灵，玩家只能手动去资源管理器刨。
             // 保留索引，重试一次就能接着删干净。
             if blocked > 0 {
+                if let Some((from, to)) = moved_backups.take() {
+                    // 实例保留、索引保留，被搬走的存档备份必须一并搬回，不能凭空消失。
+                    if !to.exists() {
+                        let _ = std::fs::rename(&from, &to);
+                    }
+                }
                 return Err(LauncherErrorDto::new(
                     ErrorCode::InstanceBusy,
                     "有文件被占用，实例未删干净",
@@ -427,14 +443,8 @@ fn remove_tree(
     }
     let mut blocked = 0usize;
     for (index, path) in entries.iter().enumerate().rev() {
-        let is_dir = std::fs::symlink_metadata(path)
-            .map(|meta| meta.is_dir())
-            .unwrap_or(false);
-        let outcome = if is_dir {
-            std::fs::remove_dir(path)
-        } else {
-            std::fs::remove_file(path)
-        };
+        // remove_path_force 处理只读属性、目录重试与 reparse point，不让只读残留卡死移除。
+        let outcome = crate::platform::fs::remove_path_force(path);
         if let Err(err) = outcome {
             blocked += 1;
             eprintln!("[launcher] 删除失败：{}（{err}）", path.display());
@@ -454,9 +464,9 @@ fn collect_entries(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
     out.push(dir.to_path_buf());
     for entry in entries.flatten() {
         let path = entry.path();
-        // 符号链接按文件删，不跟进去（跟进去等于删到实例根外面）
+        // 符号链接 / junction 按链接本身删，绝不跟进去（跟进去等于删到实例根外面）
         let followed = std::fs::symlink_metadata(&path)
-            .map(|meta| meta.is_dir())
+            .map(|meta| meta.is_dir() && !crate::platform::fs::is_link_like(&meta))
             .unwrap_or(false);
         if followed {
             collect_entries(&path, out);
@@ -554,6 +564,7 @@ pub fn duplicate_instance(
     }
     store::save_instance(&host.layout, &instance)?;
     {
+        let _guard = host.manifest_io.lock().unwrap_or_else(|e| e.into_inner());
         let mut registry = store::load_registry(&host.layout)?;
         registry.upsert(instance.registry_entry());
         store::save_registry(&host.layout, &mut registry)?;
