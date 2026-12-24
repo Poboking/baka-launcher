@@ -36,7 +36,7 @@ import ManualDownloadDialog from './ManualDownloadDialog';
 import { manualLinksFromResource } from './manualDownload';
 
 const BATCH_SIZE = 8;
-const MAX_FEEDBACK_TAGS = 32;
+const MAX_FEEDBACK_TAGS = 16;
 const CARD_VISIBLE_TAGS = 4;
 const DETAIL_VISIBLE_TAGS = 12;
 const KOUJOU_EVENT = 'baka:koujou';

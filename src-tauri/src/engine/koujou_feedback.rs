@@ -31,13 +31,20 @@ const CACHE_TTL_MS: u64 = 12 * 60 * 60 * 1000;
 const MAX_SNAPSHOT_BYTES: usize = 512 * 1024;
 const MAX_REVIEW_CHARS: usize = 300;
 const MAX_REVIEW_BYTES: usize = 1800;
-const MAX_TAGS_PER_TARGET: usize = 32;
+const MAX_TAGS_PER_TARGET: usize = 16;
 const MAX_SNAPSHOT_TAGS_PER_TARGET: usize = 256;
 const CUSTOM_TAG_PREFIX: &str = "custom:";
 const MAX_CUSTOM_TAGS: usize = 96;
 const MAX_CUSTOM_TAG_LABEL_CHARS: usize = 12;
 const MAX_OUTBOX_ATTEMPTS: u32 = 5;
 const MAX_BACKOFF_MS: u64 = 5 * 60 * 1000;
+/// 同一目标连续改标签的合并窗口：窗口内只把最后一次选择发给服务端。
+/// 详情页/链接标签是"点一下切一次"的即时写，没有这个窗口时连点会撞服务端 30 次/分钟限流。
+const TAG_SEND_MERGE_MS: u64 = 600;
+/// 手动刷新（force）的最小间隔：缓存还新时不再重拉一遍全量快照（512KB）。
+const FORCE_REFRESH_MIN_INTERVAL_MS: u64 = 30 * 1000;
+/// 本机评价条数上限：超出时丢最旧的，防持久化文件与 outbox 无界增长。
+const MAX_LOCAL_REVIEWS: usize = 200;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 /// 本机时钟相对服务器回拨/前跳的容忍窗口：超出未来偏移的 cachedAt 视为过期，避免永久新鲜。
@@ -495,13 +502,18 @@ fn new_custom_tag_id() -> String {
 }
 
 fn cache_is_fresh(cached_at: u64) -> bool {
+    cached_within(cached_at, CACHE_TTL_MS)
+}
+
+/// 缓存时间戳是否落在 `window_ms` 内。时钟回拨导致 cached_at 落在未来时，
+/// 超过容忍窗口一律视为过期，避免 saturating_sub=0 永久新鲜。
+fn cached_within(cached_at: u64, window_ms: u64) -> bool {
     let now = unix_ms() as u128;
     let cached = u128::from(cached_at);
-    // 时钟回拨导致 cached_at 落在未来：超过容忍窗口一律视为过期，避免 saturating_sub=0 永久新鲜。
     if cached > now + u128::from(CLOCK_SKEW_MS) {
         return false;
     }
-    now.saturating_sub(cached) < u128::from(CACHE_TTL_MS)
+    now.saturating_sub(cached) < u128::from(window_ms)
 }
 
 /// 读取或生成本机匿名 installId（32 字节随机的 64 位小写 hex）。只生成一次。
@@ -552,7 +564,34 @@ fn load_local_file(layout: &LauncherLayout) -> FeedbackLocalFile {
 fn save_local_file(layout: &LauncherLayout, file: &FeedbackLocalFile) -> LauncherResult<()> {
     let mut file = file.clone();
     file.schema_version = SCHEMA_VERSION;
+    trim_local_reviews(&mut file);
     store::write_json(&layout.koujou_feedback_local_file(), &file)
+}
+
+/// 本机评价超过上限时丢最旧的，并移除对应的待发写入。
+/// 只在无账号、纯本机投稿的场景下生效：正常用量远达不到 200 条，这里防的是坏数据/长期积压把文件撑大。
+fn trim_local_reviews(file: &mut FeedbackLocalFile) {
+    if file.reviews.len() <= MAX_LOCAL_REVIEWS {
+        return;
+    }
+    let mut ordered: Vec<(String, u64)> = file
+        .reviews
+        .iter()
+        .map(|(id, review)| (id.clone(), review.created_at))
+        .collect();
+    ordered.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let drop_count = file.reviews.len() - MAX_LOCAL_REVIEWS;
+    for (id, _) in ordered.into_iter().take(drop_count) {
+        file.reviews.remove(&id);
+    }
+    let alive: std::collections::HashSet<String> = file.reviews.keys().cloned().collect();
+    file.outbox.retain(|entry| match entry.review_id.as_deref() {
+        // 举报指向远端评价（可能不在本机表里），不能按本地表裁剪。
+        Some(id) if matches!(entry.kind.as_str(), "review_create" | "review_edit" | "review_delete") => {
+            alive.contains(id)
+        }
+        _ => true,
+    });
 }
 
 fn read_cache_file(layout: &LauncherLayout) -> Option<FeedbackCacheFile> {
@@ -1141,9 +1180,15 @@ pub async fn load_for_ui(
     let _ = get_or_create_install_id(layout);
 
     if force {
-        if let Ok(client) = feedback_client() {
-            if let Ok(snapshot) = fetch_snapshot(&client).await {
-                let _ = commit_cache_file(layout, &snapshot, &runtime.io);
+        // 手动刷新也要有冷却：连点刷新时缓存还新就直接用，不再重拉全量快照（512KB）。
+        let refreshed_recently = read_cache_file(layout)
+            .map(|cache| cached_within(cache.cached_at, FORCE_REFRESH_MIN_INTERVAL_MS))
+            .unwrap_or(false);
+        if !refreshed_recently {
+            if let Ok(client) = feedback_client() {
+                if let Ok(snapshot) = fetch_snapshot(&client).await {
+                    let _ = commit_cache_file(layout, &snapshot, &runtime.io);
+                }
             }
         }
     } else {
@@ -1393,7 +1438,8 @@ pub(crate) fn set_tags_with_schema(
             review_id: None,
             payload: json!({ "targetKey": target_key, "tagIds": payload_ids }),
             attempts: 0,
-            next_attempt_at: 0,
+            // 合并窗口：这 600ms 内的再次改选会替换掉本条目，只有最后一次真正发出。
+            next_attempt_at: now.saturating_add(TAG_SEND_MERGE_MS),
             created_at: now,
         });
         save_local_file(layout, &local)?;
@@ -2058,6 +2104,7 @@ impl FeedbackRuntime {
                     Err(DeliverError::Rejected) => (None, true),
                     _ => (None, false),
                 };
+                let rate_limited = matches!(&result, Err(DeliverError::RateLimited(_)));
                 let _guard = self.io.lock().unwrap_or_else(|e| e.into_inner());
                 let mut local = load_local_file(&layout);
                 let Some(index) = local.outbox.iter().position(|e| e.id == entry.id) else {
@@ -2109,7 +2156,18 @@ impl FeedbackRuntime {
                         } else {
                             let delay = retry_after
                                 .unwrap_or_else(|| backoff_ms(local.outbox[index].attempts));
-                            local.outbox[index].next_attempt_at = now.saturating_add(delay);
+                            let until = now.saturating_add(delay);
+                            if rate_limited {
+                                // 服务端按身份/来源限流：其余待发条目此刻继续上送只会把 429 拖长，
+                                // 一并推迟到同一时刻，等窗口过去再按顺序补发。
+                                for other in local.outbox.iter_mut() {
+                                    if other.next_attempt_at < until {
+                                        other.next_attempt_at = until;
+                                    }
+                                }
+                            } else {
+                                local.outbox[index].next_attempt_at = until;
+                            }
                         }
                     }
                 }
@@ -2309,6 +2367,64 @@ mod tests {
         assert!(
             validate_tag_ids(&schema, "kojo:1", &["stable".into(), "pure_love".into()]).is_ok()
         );
+    }
+
+    // 风险：本地评价表与 outbox 无上限，坏数据/长期积压把文件撑大后每次标签点击都要整份重写。
+    #[test]
+    fn local_reviews_trim_keeps_newest_and_drops_orphan_outbox() {
+        let mut file = FeedbackLocalFile::default();
+        for i in 0..(MAX_LOCAL_REVIEWS as u64 + 5) {
+            let id = format!("review-{i:04}");
+            file.reviews.insert(
+                id.clone(),
+                LocalReviewRecord {
+                    id: id.clone(),
+                    target_key: "kojo:1".to_string(),
+                    body: "正文".to_string(),
+                    status: "published".to_string(),
+                    created_at: i,
+                    updated_at: i,
+                    fail_count: 0,
+                    created_ack: true,
+                },
+            );
+        }
+        let mut push_entry = |id: &str, kind: &str, review_id: Option<&str>| {
+            file.outbox.push(OutboxEntry {
+                id: id.to_string(),
+                kind: kind.to_string(),
+                target_key: "kojo:1".to_string(),
+                review_id: review_id.map(str::to_string),
+                payload: json!({}),
+                attempts: 0,
+                next_attempt_at: 0,
+                created_at: 0,
+            });
+        };
+        push_entry("e1", "review_create", Some("review-0000"));
+        push_entry("e2", "review_edit", Some("review-0204"));
+        push_entry("e3", "report", Some("remote-only-review"));
+        push_entry("e4", "tags", None);
+
+        trim_local_reviews(&mut file);
+
+        assert_eq!(file.reviews.len(), MAX_LOCAL_REVIEWS);
+        assert!(!file.reviews.contains_key("review-0000"));
+        assert!(file.reviews.contains_key("review-0204"));
+        // 被裁掉的本地评价不再重发；举报指向远端 id，不能误删；标签条目无关。
+        assert_eq!(
+            file.outbox.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            vec!["e2", "e3", "e4"]
+        );
+    }
+
+    // 风险：force 刷新没有冷却或被未来时间戳骗过，连点刷新就反复拉 512KB 全量快照。
+    #[test]
+    fn force_refresh_window_respects_skew_and_boundary() {
+        let now = unix_ms() as u64;
+        assert!(cached_within(now, FORCE_REFRESH_MIN_INTERVAL_MS));
+        assert!(!cached_within(now.saturating_sub(FORCE_REFRESH_MIN_INTERVAL_MS + 1), FORCE_REFRESH_MIN_INTERVAL_MS));
+        assert!(!cached_within(now.saturating_add(CLOCK_SKEW_MS + 1), FORCE_REFRESH_MIN_INTERVAL_MS));
     }
 
     // 风险：targetKey 形状闸被绕过，命令把任意字符串送进 URL/路径拼接。
