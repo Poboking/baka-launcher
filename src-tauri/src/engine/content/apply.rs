@@ -56,7 +56,7 @@ fn find_plan(
 #[derive(Default)]
 pub(super) struct OpRecord {
     pub(super) pack_id: String,
-    /// 本次写过的文件（逆序撤）
+    /// 本次写过（或即将写入）的文件（逆序撤）。在写盘前登记，保证写 payload 失败时已写的 target 也回滚。
     pub(super) written: Vec<FileRefDto>,
     /// 本次覆盖前的当次快照（`opDir/{rootId}/{path}`）
     pub(super) snapshots: Vec<(FileRefDto, PathBuf)>,
@@ -68,6 +68,16 @@ pub(super) struct OpRecord {
     pub(super) pack_dir_existed: bool,
     /// 被 `replace` 拿走归属的 (包 id, 文件)
     pub(super) transfers: Vec<(String, FileRefDto)>,
+    /// 本次写之前存在的 pack.json / ownership.json / state.json 备份：(备份位置, 原位置)
+    pub(super) metadata_backups: Vec<(PathBuf, PathBuf)>,
+    /// 本次写之前不存在的元数据文件（回滚时删除）
+    pub(super) created_metadata: Vec<PathBuf>,
+    /// 本次覆盖前的 payload 副本：(备份位置, 原位置)
+    pub(super) payload_backups: Vec<(PathBuf, PathBuf)>,
+    /// 本次写过的 payload 路径（未备份过的为本次新建，回滚时删除）
+    pub(super) written_payloads: Vec<PathBuf>,
+    /// transfers 中被改动的其他包 ownership.json 备份：(备份位置, 原位置)
+    pub(super) other_ownership_backups: Vec<(PathBuf, PathBuf)>,
 }
 
 /// 回滚：**逆序**把这次做过的事收回去；每步失败都记下但继续收（"失败也要把已做的部分收干净"）。
@@ -111,21 +121,51 @@ pub(super) fn rollback(
             }
             _ => {
                 if target.exists() {
-                    if let Err(err) = std::fs::remove_file(&target) {
+                    if let Err(err) = crate::platform::fs::remove_path_force(&target) {
                         problems.push(format!("{}/{}：删除失败（{err}）", file.root_id, file.path));
                     }
                 }
             }
         }
     }
+    // 恢复备份元数据 / payload / 其他包 ownership，必须在删 op_dir 之前完成。
+    for (backups, label) in [
+        (&record.other_ownership_backups, "其他包归属"),
+        (&record.metadata_backups, "包清单/台账"),
+    ] {
+        restore_backup_list(backups, label, &mut problems);
+    }
+    if record.pack_dir_existed {
+        for path in &record.written_payloads {
+            let has_backup = record
+                .payload_backups
+                .iter()
+                .any(|(_, original)| original == path);
+            if !has_backup && path.exists() {
+                if let Err(err) = crate::platform::fs::remove_path_force(path) {
+                    problems.push(format!("清理本次新建 payload 失败（{err}）：{}", path.display()));
+                }
+            }
+        }
+        restore_backup_list(&record.payload_backups, "包 payload", &mut problems);
+        for path in &record.created_metadata {
+            if path.exists() {
+                if let Err(err) = crate::platform::fs::remove_path_force(path) {
+                    problems.push(format!("清理本次新建元数据失败（{err}）：{}", path.display()));
+                }
+            }
+        }
+    }
     if let Some(op_dir) = record.op_dir.as_ref() {
-        let _ = std::fs::remove_dir_all(op_dir);
+        if let Err(err) = crate::platform::fs::remove_path_force(op_dir) {
+            problems.push(format!("清理回滚快照目录失败（{err}）"));
+        }
     }
     for original in &record.created_originals {
-        let _ = std::fs::remove_file(original);
+        let _ = crate::platform::fs::remove_path_force(original);
     }
     for base in &record.created_merge_bases {
-        let _ = std::fs::remove_file(base);
+        let _ = crate::platform::fs::remove_path_force(base);
     }
     if !record.created_originals.is_empty() {
         // 只清空目录（`remove_dir` 遇非空会失败，正好保留旧快照）
@@ -141,10 +181,28 @@ pub(super) fn rollback(
     }
     if !record.pack_dir_existed && !record.pack_id.is_empty() {
         if let Ok(dir) = layout.pack_dir(&instance.id, &record.pack_id) {
-            let _ = std::fs::remove_dir_all(dir);
+            if let Err(err) = crate::platform::fs::remove_path_force(&dir) {
+                problems.push(format!("清理本次新建包目录失败（{err}）"));
+            }
         }
     }
     problems
+}
+
+fn restore_backup_list(
+    backups: &[(PathBuf, PathBuf)],
+    label: &str,
+    problems: &mut Vec<String>,
+) {
+    for (backup, original) in backups {
+        match std::fs::read(backup)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| store::atomic_write(original, &bytes).map_err(|e| e.message))
+        {
+            Ok(()) => {}
+            Err(err) => problems.push(format!("{label}恢复失败（{err}）：{}", original.display())),
+        }
+    }
 }
 
 /// 取消信号集合：任务槽里那个标志（`launcher_task_cancel` 置它）+ 可选的预置标志
@@ -178,26 +236,25 @@ pub(crate) fn apply_with(
         "该实例已有内容变更正在进行中，请等它结束",
         format!("instance={instance_id} planId={plan_id}"),
     )?;
+    let _instance_flight = instance_mutation_flight(&layout, &instance_id)?;
+    let _lease = crate::engine::lease::shared(&layout);
     // 事务必须在拿到单飞锁之后、停稳游戏之后拍：快照不能拍到运行中的半棵树。
     ensure_stopped(host, &instance_id)?;
     let instance = store::load_instance(&layout, &instance_id)?;
-    // 定点事务：这次要写哪些文件计划里全有，只快照这几个。整根快照要按文件数
-    // 建硬链接（16k 文件 ≈ 155 s，本机一个链接 15 ms），装个 1 KB 的包要两分半。
-    let mut touched: Vec<String> = stored.staged.iter().map(|file| file.path.clone()).collect();
-    touched.sort();
-    touched.dedup();
-    let root_name = if instance.isolation == "overlay" {
-        "overlay"
-    } else {
-        "game"
-    };
-    let mut txn = transaction::Transaction::begin_scoped(
+    // 定点事务：按每个文件所属内容根（rootId）的真实相对目录分组快照，不能只按顶层
+    // overlay/game 配裸 file.path——次级内容根（如 overlay/ERB）会拍错位置导致回滚错文件。
+    let refs: Vec<(String, String)> = stored
+        .staged
+        .iter()
+        .map(|file| (file.root_id.clone(), file.path.clone()))
+        .collect();
+    let sets = manage::squash_refs_by_root(&layout, &instance, &refs)?;
+    let mut txn = transaction::Transaction::begin_scoped_sets(
         host,
         &instance,
         "content-install",
         &format!("安装 {}", stored.manifest.id),
-        root_name,
-        &touched,
+        &sets,
     )?;
     let mut task = tasks::begin(host, Some(&instance_id), "content-install");
     let mut flags: CancelFlags = vec![task.cancel.clone()];
@@ -219,7 +276,10 @@ pub(crate) fn apply_with(
     match outcome {
         Ok(result) => {
             if let Some(tx) = txn.as_mut() {
-                tx.commit(&layout)?;
+                if let Err(err) = tx.commit(&layout) {
+                    tx.rollback(&layout);
+                    return Err(lost_task(tasks::fail(host, task.dto, err)));
+                }
             }
             Ok(tasks::succeed(host, task.dto, result, "内容包已应用"))
         }
@@ -387,6 +447,26 @@ fn run_apply(
     record.op_dir = Some(op_dir.clone());
 
     let result = (|| -> Result<Vec<OwnedFile>, RunError> {
+        // 先把本次可能被改写的包元数据备份进 op_dir：升级包在 commit 段失败时可还原旧版本台账。
+        for meta_name in [
+            paths::PACK_MANIFEST_FILE,
+            paths::OWNERSHIP_FILE,
+            paths::PACK_STATE_FILE,
+        ] {
+            let original = pack_dir.join(meta_name);
+            if original.is_file() {
+                let backup = op_dir.join("metadata").join(meta_name);
+                if let Some(parent) = backup.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| io_failure("创建元数据备份目录", parent, &e))?;
+                }
+                std::fs::copy(&original, &backup)
+                    .map_err(|e| io_failure("备份包元数据", &backup, &e))?;
+                record.metadata_backups.push((backup, original));
+            } else {
+                record.created_metadata.push(original);
+            }
+        }
         for file in &stored.staged {
             let key = ref_key(&file.root_id, &file.path);
             if skipped.contains(&key) {
@@ -513,6 +593,34 @@ fn run_apply(
             let target = paths::resolve_relative(&root, &file.path)?;
             paths::assert_no_reparse_between(&root, &target)?;
             let merge = merge_keys.contains(&key);
+            let payload = layout
+                .pack_payload_dir(instance_id, &pack_id)?
+                .join(&file.root_id)
+                .join(&file.path);
+            if payload.is_file()
+                && !record
+                    .payload_backups
+                    .iter()
+                    .any(|(_, original)| original == &payload)
+            {
+                let backup = op_dir
+                    .join("payload-backup")
+                    .join(&file.root_id)
+                    .join(&file.path);
+                if let Some(parent) = backup.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| io_failure("创建 payload 备份目录", parent, &e))?;
+                }
+                std::fs::copy(&payload, &backup)
+                    .map_err(|e| io_failure("备份旧 payload", &backup, &e))?;
+                record.payload_backups.push((backup, payload.clone()));
+            }
+            record.written_payloads.push(payload.clone());
+            // 先登记 written 再动盘：target 写成功而 payload 写失败时，这个 target 也在回滚名单里。
+            record.written.push(FileRefDto {
+                root_id: file.root_id.clone(),
+                path: file.path.clone(),
+            });
             if merge {
                 let merged = compose_csv(
                     layout,
@@ -525,7 +633,7 @@ fn run_apply(
                 )?;
                 if merged.is_empty() {
                     if target.exists() {
-                        std::fs::remove_file(&target)
+                        crate::platform::fs::remove_path_force(&target)
                             .map_err(|e| io_failure("移除空的合并 CSV", &target, &e))?;
                     }
                 } else {
@@ -534,15 +642,7 @@ fn run_apply(
             } else {
                 store::atomic_write(&target, &bytes)?;
             }
-            let payload = layout
-                .pack_payload_dir(instance_id, &pack_id)?
-                .join(&file.root_id)
-                .join(&file.path);
             store::atomic_write(&payload, &bytes)?;
-            record.written.push(FileRefDto {
-                root_id: file.root_id.clone(),
-                path: file.path.clone(),
-            });
             written.push(OwnedFile {
                 root_id: file.root_id.clone(),
                 path: file.path.clone(),
@@ -654,13 +754,26 @@ fn run_apply(
                 ref_key(&item.root_id, &item.path) != ref_key(&file.root_id, &file.path)
             });
             if doc.files.len() != before {
+                let other_ownership = layout
+                    .pack_dir(instance_id, other)?
+                    .join(paths::OWNERSHIP_FILE);
+                if other_ownership.is_file()
+                    && !record
+                        .other_ownership_backups
+                        .iter()
+                        .any(|(_, original)| original == &other_ownership)
+                {
+                    let backup = op_dir.join("other-ownership").join(format!("{other}.json"));
+                    if let Some(parent) = backup.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| io_failure("创建归属备份目录", parent, &e))?;
+                    }
+                    std::fs::copy(&other_ownership, &backup)
+                        .map_err(|e| io_failure("备份其他包归属文件", &backup, &e))?;
+                    record.other_ownership_backups.push((backup, other_ownership.clone()));
+                }
                 doc.written_at = now.clone();
-                store::write_json(
-                    &layout
-                        .pack_dir(instance_id, other)?
-                        .join(paths::OWNERSHIP_FILE),
-                    &doc,
-                )?;
+                store::write_json(&other_ownership, &doc)?;
             }
         }
         Ok(())

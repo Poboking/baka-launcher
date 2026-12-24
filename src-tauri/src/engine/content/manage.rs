@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -105,7 +106,8 @@ fn withdraw_files(
                 }
                 _ => {}
             }
-            std::fs::remove_file(&target).map_err(|e| io_failure("撤下内容包文件", &target, &e))?;
+            crate::platform::fs::remove_path_force(&target)
+                .map_err(|e| io_failure("撤下内容包文件", &target, &e))?;
             removed += 1;
         }
         // 基础快照复位：卸载后回到"装之前"（不是最近一次操作的快照）
@@ -132,11 +134,26 @@ fn squash_by_root(
     instance: &StoredInstance,
     ownership: &OwnershipDoc,
 ) -> LauncherResult<Vec<(String, Vec<String>)>> {
+    let refs: Vec<(String, String)> = ownership
+        .files
+        .iter()
+        .map(|file| (file.root_id.clone(), file.path.clone()))
+        .collect();
+    squash_refs_by_root(layout, instance, &refs)
+}
+
+/// 与 `squash_by_root` 同口径：按每个 `rootId` 的真实落点根换算成相对实例根目录再分组，
+/// 内容根带二级目录（如 `overlay/ERB`）时不能用顶层 `overlay` 配裸文件名去快照。
+pub(super) fn squash_refs_by_root(
+    layout: &LauncherLayout,
+    instance: &StoredInstance,
+    refs: &[(String, String)],
+) -> LauncherResult<Vec<(String, Vec<String>)>> {
     let instance_root = layout.instance_root(&instance.id)?;
     let mut sets: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
-    for file in &ownership.files {
+    for (root_id, file_path) in refs {
         // 根已不可用的文件 withdraw_files 也不会动它，别往事务里塞。
-        let Ok(root) = write_root(instance, layout, &file.root_id, false) else {
+        let Ok(root) = write_root(instance, layout, root_id, false) else {
             continue;
         };
         let Ok(relative) = root.strip_prefix(&instance_root) else {
@@ -146,11 +163,11 @@ fn squash_by_root(
         if name.is_empty() {
             continue;
         }
-        sets.entry(name).or_default().insert(file.path.clone());
+        sets.entry(name).or_default().insert(file_path.clone());
     }
     Ok(sets
         .into_iter()
-        .map(|(name, paths)| (name, paths.into_iter().collect()))
+        .map(|(name, files)| (name, files.into_iter().collect()))
         .collect())
 }
 
@@ -186,11 +203,13 @@ pub fn uninstall(
                 .detail(format!("packId={pack_id}")),
         );
     }
+    let _instance_flight = instance_mutation_flight(&layout, instance_id)?;
     let _flight = flight_enter(
         &format!("content:{instance_id}"),
         "该实例已有内容变更正在进行中，请等它结束",
         format!("instance={instance_id} packId={pack_id}"),
     )?;
+    let _lease = crate::engine::lease::shared(&layout);
     ensure_stopped(host, instance_id)?;
     let instance = store::load_instance(&layout, instance_id)?;
     let ownership = load_ownership(&layout, instance_id, pack_id)?.ok_or_else(|| {
@@ -218,14 +237,28 @@ pub fn uninstall(
     )?;
     let task = tasks::begin(host, Some(instance_id), "content-uninstall");
     let cancel = task.cancel.clone();
+    let mut trash_parent: Option<PathBuf> = None;
     let outcome = (|| -> LauncherResult<Value> {
         let instance = store::load_instance(&layout, instance_id)?;
-        // TS 传进来的 `files` 只作**筛选**：ownership 仍是权威（纵深防御）
-        let only = files.map(|list| {
-            list.into_iter()
+        // TS 传进来的 `files` 只作**筛选**：ownership 仍是权威（纵深防御）。
+        // 部分卸载若直接删整个包目录和锁，剩余文件会彻底失去归属与台账，故拒绝子集请求。
+        if let Some(list) = files.as_ref() {
+            let wanted: BTreeSet<String> = list
+                .iter()
                 .map(|file| ref_key(&file.root_id, &file.path))
-                .collect::<BTreeSet<String>>()
-        });
+                .collect();
+            if ownership
+                .files
+                .iter()
+                .any(|file| !wanted.contains(&ref_key(&file.root_id, &file.path)))
+            {
+                return Err(LauncherErrorDto::new(
+                    ErrorCode::ContentConflict,
+                    "不支持部分文件卸载，请卸载整个内容包",
+                )
+                .detail(format!("packId={pack_id}")));
+            }
+        }
         if cancel.load(Ordering::SeqCst) {
             return Err(LauncherErrorDto::new(
                 ErrorCode::TaskCancelled,
@@ -233,21 +266,47 @@ pub fn uninstall(
             ));
         }
         let (removed, notes) =
-            withdraw_files(&layout, &instance, pack_id, &ownership, only.as_ref())?;
+            withdraw_files(&layout, &instance, pack_id, &ownership, None)?;
         // 清单就在包目录里，必须在删除目录前读取，否则 saveImpact 永远是 null。
         let manifest = load_manifest(&layout, instance_id, pack_id).ok().flatten();
         let pack_dir = layout.pack_dir(instance_id, pack_id)?;
-        if pack_dir.exists() {
-            std::fs::remove_dir_all(&pack_dir)
-                .map_err(|e| io_failure("删除内容包目录", &pack_dir, &e))?;
-        }
         let backups = layout.pack_backups_dir(instance_id, pack_id)?;
-        if backups.exists() {
-            std::fs::remove_dir_all(&backups)
-                .map_err(|e| io_failure("清理内容包备份", &backups, &e))?;
+        // 包目录/备份先挪到 staging 下的暂存位置（不进 content/ 列表），最后一步改锁失败可原样搬回；
+        // 旧做法先删 pack_dir 再改锁，改锁失败后 tx.rollback 只恢复游戏文件，包目录已永久丢失。
+        let trash = layout
+            .staging_dir(instance_id)?
+            .join(format!("uninstall-trash-{}", host.next_seq()));
+        crate::platform::fs::remove_path_force(&trash)
+            .map_err(|e| io_failure("清理卸载暂存目录", &trash, &e))?;
+        std::fs::create_dir_all(&trash)
+            .map_err(|e| io_failure("创建卸载暂存目录", &trash, &e))?;
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let move_result = (|| -> LauncherResult<()> {
+            for (src, name) in [(pack_dir.clone(), "pack"), (backups.clone(), "backups")] {
+                if src.exists() {
+                    let dest = trash.join(name);
+                    std::fs::rename(&src, &dest)
+                        .map_err(|e| io_failure("暂存内容包元数据", &src, &e))?;
+                    moved.push((src, dest));
+                }
+            }
+            Ok(())
+        })();
+        if let Err(err) = move_result {
+            for (src, dest) in moved.into_iter().rev() {
+                let _ = std::fs::rename(&dest, &src);
+            }
+            let _ = crate::platform::fs::remove_path_force(&trash);
+            return Err(err);
         }
-        // 锁是唯一真相：包撤了，锁里还留着它，下次解析就会拿一条幽灵记录做冲突判定。
-        drop_lock_entry(&layout, instance_id, pack_id)?;
+        if let Err(err) = drop_lock_entry(&layout, instance_id, pack_id) {
+            for (src, dest) in moved.into_iter().rev() {
+                let _ = std::fs::rename(&dest, &src);
+            }
+            let _ = crate::platform::fs::remove_path_force(&trash);
+            return Err(err);
+        }
+        trash_parent = Some(trash);
         host.emit_instance_change("updated", instance_id);
         Ok(json!({
             "packId": pack_id,
@@ -260,7 +319,13 @@ pub fn uninstall(
     match outcome {
         Ok(result) => {
             if let Some(tx) = txn.as_mut() {
-                tx.commit(&layout)?;
+                if let Err(err) = tx.commit(&layout) {
+                    tx.rollback(&layout);
+                    return Err(err);
+                }
+            }
+            if let Some(trash) = trash_parent {
+                let _ = crate::platform::fs::remove_path_force(&trash);
             }
             Ok(tasks::succeed(host, task.dto, result, "内容包已卸载"))
         }
@@ -301,11 +366,13 @@ pub fn set_enabled(
                 .detail(format!("packId={pack_id}")),
         );
     }
+    let _instance_flight = instance_mutation_flight(&layout, instance_id)?;
     let _flight = flight_enter(
         &format!("content:{instance_id}"),
         "该实例已有内容变更正在进行中，请等它结束",
         format!("instance={instance_id} packId={pack_id}"),
     )?;
+    let _lease = crate::engine::lease::shared(&layout);
     ensure_stopped(host, instance_id)?;
     let instance = store::load_instance(&layout, instance_id)?;
     let label = if enabled {
@@ -551,11 +618,13 @@ pub fn set_order(
     pack_ids: &[String],
 ) -> LauncherResult<()> {
     let layout = host.layout.clone();
+    let _instance_flight = instance_mutation_flight(&layout, instance_id)?;
     let _flight = flight_enter(
         &format!("content:{instance_id}"),
         "该实例已有内容变更正在进行中，请等它结束",
         format!("instance={instance_id}"),
     )?;
+    let _lease = crate::engine::lease::shared(&layout);
     let installed = installed_pack_ids(&layout, instance_id)?;
     let mut wanted: BTreeSet<&str> = BTreeSet::new();
     for id in pack_ids {
@@ -593,8 +662,20 @@ pub fn set_order(
         .detail(missing.join("、")));
     }
     let instance = store::load_instance(&layout, instance_id)?;
-    let mut txn =
-        transaction::Transaction::begin(host, &instance, "content-order", "调整内容包顺序")?;
+    // 只改包 state.json，不碰游戏文件：只定点快照 content/ 下的 state.json，
+    // 不为调个顺序给整个 overlay（16k 硬链接）建整根快照。
+    let state_paths: Vec<String> = pack_ids
+        .iter()
+        .map(|id| format!("{id}/{}", paths::PACK_STATE_FILE))
+        .collect();
+    let mut txn = transaction::Transaction::begin_scoped(
+        host,
+        &instance,
+        "content-order",
+        "调整内容包顺序",
+        paths::CONTENT_SUBDIR,
+        &state_paths,
+    )?;
     let outcome = (|| -> LauncherResult<()> {
         let now = iso_now();
         for (index, id) in pack_ids.iter().enumerate() {
@@ -621,14 +702,24 @@ pub fn set_order(
     match outcome {
         Ok(()) => {
             if let Some(tx) = txn.as_mut() {
-                tx.commit(&layout)?;
+                if let Err(err) = tx.commit(&layout) {
+                    tx.rollback(&layout);
+                    return Err(err);
+                }
             }
             host.emit_instance_change("updated", instance_id);
             Ok(())
         }
         Err(err) => {
             if let Some(tx) = txn.as_mut() {
-                let _ = tx.rollback(&layout);
+                let problems = tx.rollback(&layout);
+                if !problems.is_empty() {
+                    let detail = err.detail.clone().unwrap_or_default();
+                    return Err(err.detail(format!(
+                        "{detail} · 回滚未完全成功：{}",
+                        problems.join("；")
+                    )));
+                }
             }
             Err(err)
         }

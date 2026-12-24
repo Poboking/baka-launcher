@@ -316,6 +316,38 @@ pub(crate) fn flight_enter(
     })
 }
 
+/// 实例级互斥锁：键带实例根路径，同一数据根内按实例互斥，不同数据根（如并行测试/独立目录）互不占位。
+pub(crate) fn instance_mutation_flight(
+    layout: &LauncherLayout,
+    instance_id: &str,
+) -> LauncherResult<FlightGuard> {
+    let scope = layout
+        .instance_root(instance_id)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| instance_id.to_string());
+    flight_enter(
+        &format!("instance-mutate:{scope}"),
+        "该实例正在执行其他变更，请等它结束",
+        format!("instance={instance_id}"),
+    )
+}
+
+/// 存档操作互斥锁：备份/恢复/导入/删除共享同一把锁，避免边备边恢复或边导边删撕裂存档。
+pub(crate) fn save_operation_flight(
+    layout: &LauncherLayout,
+    instance_id: &str,
+) -> LauncherResult<FlightGuard> {
+    let scope = layout
+        .instance_root(instance_id)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| instance_id.to_string());
+    flight_enter(
+        &format!("save:{scope}"),
+        "同一实例的存档操作正在进行",
+        format!("instance={instance_id}"),
+    )
+}
+
 /// ISO-8601（UTC，秒精度，`Z` 结尾）→ Unix 毫秒。只认宿主自己写的形态。
 pub(crate) fn parse_iso_ms(text: &str) -> Option<u128> {
     let text = text.trim();

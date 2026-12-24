@@ -18,8 +18,13 @@ pub(super) fn installed_pack_ids(
     let mut ids = Vec::new();
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
-            if entry.path().is_dir() {
-                ids.push(entry.file_name().to_string_lossy().to_string());
+            if !entry.path().is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            // 非法目录名（隐藏临时目录、尾点、设备名）不是内容包，不能让整页列表报错。
+            if paths::valid_component(&name) {
+                ids.push(name);
             }
         }
     }

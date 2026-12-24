@@ -1413,3 +1413,38 @@ fn disable_and_enable_dependency_guard_state_machine() {
     content::set_enabled(&host, "inst-depd", "depd-b", true).expect("先启用 B");
     content::set_enabled(&host, "inst-depd", "depd-a", true).expect("再启用 A");
 }
+
+// 风险：升级内容包写到一半失败时，已覆盖的 payload 或包元数据未还原，留下新旧混杂的包目录。
+#[test]
+fn failed_upgrade_rolls_back_payload_and_metadata() {
+    let dir = TestDir::new("upgrade-rollback-payload");
+    let host = test_host(dir.path());
+    let game = copy_instance(&host, &dir, "inst-up-rb");
+
+    let v1 = make_pack(&dir, "demo.up", &[("data", "a.txt", b"v1")]);
+    let plan = content::plan(&host, "inst-up-rb", &v1.to_string_lossy(), None).expect("预检 v1");
+    assert!(plan.conflicts.is_empty());
+    apply_ok(&host, &plan.plan_id, None);
+
+    let pack_dir = host.layout.pack_dir("inst-up-rb", "demo.up").unwrap();
+    let manifest_before = std::fs::read(pack_dir.join("pack.json")).unwrap();
+    let ownership_before = std::fs::read(pack_dir.join("ownership.json")).unwrap();
+
+    // `data/b` 是文件：写第二个条目 `data/b/c.txt` 时必失败，此时 `a.txt` 已覆盖。
+    std::fs::write(game.join("data").join("b"), b"blocker").expect("占位文件");
+    let v2 = make_pack_named(
+        &dir,
+        "demo.up-2.zip",
+        "demo.up",
+        &[("data", "a.txt", b"v2"), ("data", "b/c.txt", b"v2b")],
+    );
+    let plan2 = content::plan(&host, "inst-up-rb", &v2.to_string_lossy(), None).expect("预检 v2");
+    content::apply(&host, &plan2.plan_id, None).expect_err("升级中途失败必须报错");
+
+    assert_eq!(std::fs::read(game.join("data/a.txt")).unwrap(), b"v1", "overlay/game 目标还原");
+    let payload = host.layout.pack_payload_dir("inst-up-rb", "demo.up").unwrap();
+    assert_eq!(std::fs::read(payload.join("data/a.txt")).unwrap(), b"v1", "包内 payload 必须还原旧版");
+    assert!(!payload.join("data/b/c.txt").exists(), "本次新写的 payload 不得残留");
+    assert_eq!(std::fs::read(pack_dir.join("pack.json")).unwrap(), manifest_before);
+    assert_eq!(std::fs::read(pack_dir.join("ownership.json")).unwrap(), ownership_before);
+}
