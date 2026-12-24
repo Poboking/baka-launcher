@@ -390,7 +390,7 @@ fn extract_zip_once(
                 .map_err(|err| invalid("安装包无法解压", format!("zip: {err}")))?,
             None => archive
                 .by_index(index)
-                .map_err(|err| map_zip_password_error(err))?,
+                .map_err(map_zip_password_error)?,
         };
         let raw_name = entry.name().to_string();
         let is_dir = entry.is_dir();
@@ -402,8 +402,10 @@ fn extract_zip_once(
             continue;
         }
         if let Some(mode) = entry.unix_mode() {
-            if mode & 0o170000 != 0o100000 {
-                // symlink / 设备 / FIFO 一律不落盘。
+            let kind = mode & 0o170000;
+            // 部分 Unix 打包器只写权限位（如 0o644）不带类型位，类型位为 0 时按普通文件处理；
+            // 非零且非普通文件的 symlink / 设备 / FIFO 一律不落盘。
+            if kind != 0 && kind != 0o100000 {
                 continue;
             }
         }
@@ -581,80 +583,82 @@ fn extract_rar_once(
     budget: &mut ExtractBudget,
     cancel: Option<&AtomicBool>,
 ) -> LauncherResult<()> {
-    use unrar_ng::{Archive, ExtractEvent, ExtractStatus};
+    use unrar_ng::Archive;
 
-    let listing = match password {
-        Some(pw) => Archive::with_password(archive_path, pw).open_for_listing(),
-        None => Archive::new(archive_path).open_for_listing(),
-    }
-    .map_err(|err| invalid("安装包无法解压", format!("rar: {err}")))?;
-
-    let mut attempt_budget = budget.clone();
-    let mut entries_seen = 0usize;
-    let mut has_encrypted = false;
-    for entry in listing {
-        if entries_seen % 64 == 0 {
-            check_cancel(cancel)?;
-        }
-        let header = entry.map_err(|err| invalid("安装包无法解压", format!("rar: {err}")))?;
-        attempt_budget.add_entry()?;
-        entries_seen += 1;
-        if header.is_encrypted() {
-            has_encrypted = true;
-        }
-        let raw = header.filename.to_string_lossy().to_string();
-        let is_dir = header.is_directory();
-        let relative = safe_relative_str(&raw, is_dir, MAX_GAME_DEPTH)
-            .map_err(|_| invalid("安装包路径非法", raw.clone()))?;
-        if !is_dir {
-            attempt_budget.add_bytes(header.unpacked_size)?;
-        }
-        let out_path = relative_to_target(target, &relative)?;
-        if is_dir {
-            std::fs::create_dir_all(&out_path)
-                .map_err(|err| io_failure("创建解压目录", &out_path, &err))?;
-        }
-    }
-    if has_encrypted && password.is_none() {
-        return Err(invalid("安装包需要解压密码", "rar 加密条目缺少密码"));
-    }
-    std::fs::create_dir_all(target).map_err(|err| io_failure("创建解压目录", target, &err))?;
-
-    let mut user_cancelled = false;
-    let mut extract_error: Option<i32> = None;
-    let open = match password {
+    // 单遍逐条处理：不先 listing 再 extract_all，避免二次读取不一致、链接条目逃逸与预算外写盘。
+    let mut open = match password {
         Some(pw) => Archive::with_password(archive_path, pw).open_for_processing(),
         None => Archive::new(archive_path).open_for_processing(),
     }
     .map_err(|err| invalid("安装包无法解压", format!("rar: {err}")))?;
-    let status = open
-        .extract_all_with_callback(target, |event| {
-            if is_cancelled(cancel) {
-                user_cancelled = true;
-                return false;
-            }
-            match event {
-                ExtractEvent::Err { error_code, .. } => {
-                    extract_error = Some(error_code);
-                    false
-                }
-                ExtractEvent::LargeDictWarning { .. } => true,
-                _ => true,
-            }
-        })
-        .map_err(|err| invalid("安装包无法解压", format!("rar: {err}")))?;
-    match status {
-        ExtractStatus::Completed => {
-            *budget = attempt_budget;
-            Ok(())
-        }
-        ExtractStatus::Cancelled if user_cancelled => Err(cancelled_error()),
-        ExtractStatus::Cancelled => Err(invalid(
-            "安装包无法解压",
-            format!("rar 解压失败（错误码 {}）", extract_error.unwrap_or(-1)),
-        )),
-        _ => Err(invalid("安装包无法解压", "rar 解压被中止")),
+    if open.has_encrypted_headers() && password.is_none() {
+        return Err(invalid("安装包需要解压密码", "rar 加密头部缺少密码"));
     }
+
+    std::fs::create_dir_all(target).map_err(|err| io_failure("创建解压目录", target, &err))?;
+    let mut attempt_budget = budget.clone();
+    let mut entries_seen = 0usize;
+    loop {
+        if entries_seen % 16 == 0 {
+            check_cancel(cancel)?;
+        }
+        let Some(next) = open
+            .read_header()
+            .map_err(|err| invalid("安装包无法解压", format!("rar: {err}")))?
+        else {
+            break;
+        };
+        let (raw, is_dir, encrypted, file_attr, unpacked_size) = {
+            let header = next.entry();
+            (
+                header.filename.to_string_lossy().to_string(),
+                header.is_directory(),
+                header.is_encrypted(),
+                header.file_attr,
+                header.unpacked_size,
+            )
+        };
+        attempt_budget.add_entry()?;
+        entries_seen += 1;
+        if encrypted && password.is_none() {
+            return Err(invalid("安装包需要解压密码", "rar 加密条目缺少密码"));
+        }
+        let relative = safe_relative_str(&raw, is_dir, MAX_GAME_DEPTH)
+            .map_err(|_| invalid("安装包路径非法", raw.clone()))?;
+        let out_path = relative_to_target(target, &relative)?;
+        let kind = file_attr & 0o170000;
+        let link_like = file_attr & 0x400 != 0 || (kind != 0 && kind != 0o100000 && kind != 0o040000);
+        let skip_entry = link_like || (!is_dir && kind != 0 && kind != 0o100000);
+        if skip_entry {
+            open = next
+                .skip()
+                .map_err(|err| invalid("安装包无法解压", format!("rar: {err}")))?;
+            continue;
+        }
+        if is_dir {
+            std::fs::create_dir_all(&out_path)
+                .map_err(|err| io_failure("创建解压目录", &out_path, &err))?;
+            open = next
+                .skip()
+                .map_err(|err| invalid("安装包无法解压", format!("rar: {err}")))?;
+            continue;
+        }
+        attempt_budget.add_bytes(unpacked_size)?;
+        if let Some(parent) = out_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| io_failure("创建解压目录", parent, &err))?;
+        }
+        if out_path.exists() || out_path.is_symlink() {
+            crate::platform::fs::remove_path_force(&out_path)
+                .map_err(|err| io_failure("替换解压残留文件", &out_path, &err))?;
+        }
+        open = next
+            .extract_to(&out_path)
+            .map_err(|err| invalid("安装包无法解压", format!("rar: {err}")))?;
+    }
+    check_cancel(cancel)?;
+    *budget = attempt_budget;
+    Ok(())
 }
 
 struct ChainReader<R> {
@@ -1501,6 +1505,36 @@ mod tests {
         let target = base.join("out");
         extract_into(&zip_path, &target, &["wrong-code".to_string()], None).unwrap();
         assert_eq!(std::fs::read(target.join("a.txt")).unwrap(), b"abc");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // 风险：Unix 打包器只写权限位 0o644 不带 S_IFREG 类型位时，条目被静默跳过解出空包。
+    #[test]
+    fn zip_permissions_only_mode_extracts_regular_file() {
+        let base = temp_dir("zip-perm-only");
+        let zip_path = base.join("perm.zip");
+        {
+            let file = File::create(&zip_path).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file("readme.txt", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"permissions-only").unwrap();
+            writer.finish().unwrap();
+        }
+        let mut bytes = std::fs::read(&zip_path).unwrap();
+        let pos = bytes
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .expect("中央目录头");
+        bytes[pos + 5] = 3; // version_made_by 高字节：Unix
+        bytes[pos + 38..pos + 42].copy_from_slice(&0o644u32.to_le_bytes());
+        std::fs::write(&zip_path, &bytes).unwrap();
+
+        let target = base.join("out");
+        let mut budget = ExtractBudget { entries: 0, bytes: 0 };
+        extract_zip_once(&zip_path, &target, None, &mut budget, None).unwrap();
+        assert_eq!(std::fs::read(target.join("readme.txt")).unwrap(), b"permissions-only");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
