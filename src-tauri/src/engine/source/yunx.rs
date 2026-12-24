@@ -185,7 +185,7 @@ fn spawn_helper(layout: &LauncherLayout) -> LauncherResult<Option<SidecarClient>
     // 助手 1.3.6 起启动器 stub 把 `--baka-rpc` 视为无界面入口：不初始化 WinForms、不画启动闪屏、
     // 错误只写 stderr；1.3.7 起 RPC 循环读执行分离，EOF 能取消在途请求（关登录窗）并持久化清理队列。
     // 1.3.5 及更早的 stub 会为 RPC 模式画出「正在准备运行环境」闪屏并滞留 45 s，
-    // 所以官方表要求 1.3.7（旧版状态为 outdated，由前端引导更新）。
+    // 所以官方表要求 1.3.9（旧版状态为 outdated，由前端引导更新）。
     let args = vec!["--baka-rpc".to_string()];
     // 读锁护住「创建→挂 Job→登记控制句柄」：退出路径取写锁等这一段走完，确保不会漏掉
     // 刚创建还没登记的助手；登记后立刻放行，握手与业务调用不持锁。
