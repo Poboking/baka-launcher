@@ -121,22 +121,19 @@ fn installed_conflict(
     None
 }
 
-/// 把索引条目的 `requires`/`conflicts` 写进已装内容包的 `pack.json` 快照。
+/// 把索引条目的 `requires`/`conflicts` 写进暂存里的内容包 `pack.json` 快照。
 ///
 /// 工坊解析以索引为准；内容链路的反向依赖守卫（卸载/停用）与 `scan_issues` 诊断
-/// 只读 `content/{id}/pack.json`，不物化就看不到工坊依赖边。原子写，不进 ownership。
+/// 只读 `content/{id}/pack.json`，不物化就看不到工坊依赖边。
+/// 必须在 `content::apply` 之前改写暂存清单，让依赖边随内容事务一起提交/回滚；
+/// 若先 apply 再补写已装 `pack.json`，补写失败会留下「包已装却没进工坊锁」的分叉。
 fn materialize_index_edges(
-    layout: &LauncherLayout,
-    instance_id: &str,
-    pack_id: &str,
+    manifest_path: &Path,
     index_entry: &IndexPackageDto,
 ) -> LauncherResult<()> {
-    let manifest_path = layout
-        .pack_dir(instance_id, pack_id)?
-        .join(paths::PACK_MANIFEST_FILE);
-    let mut manifest: content::PackManifestDto = store::read_json(&manifest_path, "内容包清单")?
+    let mut manifest: content::PackManifestDto = store::read_json(manifest_path, "内容包清单")?
         .ok_or_else(|| {
-            internal("已装内容包清单缺失").detail(manifest_path.display().to_string())
+            internal("暂存内容包清单缺失").detail(manifest_path.display().to_string())
         })?;
     manifest.requires = if index_entry.requires.is_empty() {
         None
@@ -157,7 +154,7 @@ fn materialize_index_edges(
     } else {
         Some(index_entry.conflicts.clone())
     };
-    store::write_json(&manifest_path, &manifest)?;
+    store::write_json(manifest_path, &manifest)?;
     Ok(())
 }
 
@@ -396,18 +393,22 @@ fn run_install(
                     )));
                 }
                 let plan = content::plan(&host, &instance_id, &archive.to_string_lossy(), None)?;
+                // 先物化索引依赖边到暂存 pack.json，再交给 content::apply 原子应用。
+                if let Some(index_entry) =
+                    super::search::find(&index.packages, &entry.id, Some(&entry.version))
+                {
+                    let staged_manifest = host
+                        .layout
+                        .staging_plan_dir(&instance_id, &plan.plan_id)?
+                        .join("unpacked")
+                        .join(paths::PACK_MANIFEST_FILE);
+                    materialize_index_edges(&staged_manifest, index_entry)?;
+                }
                 let applied = content::apply(&host, &plan.plan_id, None)?;
                 if applied.state != "succeeded" {
                     return Err(applied.error.unwrap_or_else(|| {
                         internal("内容包应用未完成").detail(format!("task={}", applied.id))
                     }));
-                }
-                // 工坊索引的依赖/冲突边物化进已装内容清单：内容链路的卸载/启停守卫
-                // 与诊断只认 content/{id}/pack.json，工坊包也必须有这份快照。
-                if let Some(index_entry) =
-                    super::search::find(&index.packages, &entry.id, Some(&entry.version))
-                {
-                    materialize_index_edges(&host.layout, &instance_id, &entry.id, index_entry)?;
                 }
                 Ok(InstalledPackReportDto {
                     id: entry.id.clone(),
