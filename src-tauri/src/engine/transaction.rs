@@ -132,12 +132,7 @@ fn read_journal(dir: &Path) -> LauncherResult<Option<Journal>> {
 }
 
 fn remove_path(path: &Path) -> std::io::Result<()> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-        Ok(_) => std::fs::remove_file(path),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
+    crate::platform::fs::remove_path_force(path)
 }
 
 fn save_root_paths(instance: &StoredInstance, live_root: &Path) -> Vec<PathBuf> {
@@ -545,8 +540,14 @@ fn restore_roots(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> Laun
             std::fs::rename(&live, &old)
                 .map_err(|err| io_failure("暂存当前游戏根", &live, &err))?;
         }
-        std::fs::rename(&snapshot, &live)
-            .map_err(|err| io_failure("换回事务快照", &snapshot, &err))?;
+        if let Err(err) = std::fs::rename(&snapshot, &live) {
+            // 把旧根换回原位，绝不把 live 根留在不存在的状态。
+            let old = old_root.join(name);
+            if !live.exists() && old.exists() {
+                let _ = std::fs::rename(&old, &live);
+            }
+            return Err(io_failure("换回事务快照", &snapshot, &err));
+        }
     }
 
     // 把存档放回原位；它不属于事务内容，恢复前后必须保持当前玩家状态。
@@ -560,7 +561,7 @@ fn restore_roots(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> Laun
             std::fs::create_dir_all(parent)
                 .map_err(|err| io_failure("创建存档回位目录", parent, &err))?;
         }
-        let _ = remove_path(&target);
+        remove_path(&target).map_err(|err| io_failure("清理存档原位目标", &target, &err))?;
         std::fs::rename(&hold, &target).map_err(|err| io_failure("存档回位", &target, &err))?;
     }
 
@@ -586,13 +587,14 @@ fn restore_touches(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> La
         for entry in &set.touches {
             let live = paths::resolve_relative(&live_root, &entry.path)?;
             if !entry.existed {
-                // 这次操作新建的文件：回滚就是把它们删掉。
-                let _ = remove_path(&live);
+                // 这次操作新建的文件：回滚就是把它们删掉（删不掉必须报错，不能假成功）。
+                remove_path(&live)
+                    .map_err(|err| io_failure("删除事务新建文件", &live, &err))?;
                 continue;
             }
             let snapshot = paths::resolve_relative(&snapshot_root, &entry.path)?;
             if !snapshot.exists() {
-                // 已经换回去过（快照被 rename 走了）：live 在就算幂等完成。
+                // 兼容老版本把快照 rename 走后的残留：live 在则视为已恢复。
                 if live.exists() {
                     continue;
                 }
@@ -604,9 +606,7 @@ fn restore_touches(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> La
                 std::fs::create_dir_all(parent)
                     .map_err(|err| io_failure("创建回滚目标目录", parent, &err))?;
             }
-            let _ = remove_path(&live);
-            std::fs::rename(&snapshot, &live)
-                .map_err(|err| io_failure("换回事务快照文件", &live, &err))?;
+            copy_snapshot_over(&snapshot, &live)?;
         }
     }
 
@@ -615,6 +615,29 @@ fn restore_touches(layout: &LauncherLayout, dir: &Path, journal: &Journal) -> La
         .map_err(|err| io_failure("读取事务实例清单", &manifest_backup, &err))?;
     store::atomic_write(&layout.manifest_file(&journal.instance_id)?, &bytes)?;
     Ok(())
+}
+
+/// 从快照复制一份替换 `live`（原子覆盖并自然断开硬链接），快照本身保留在原处：
+/// 恢复中途失败可安全重入，重复执行结果一致。
+fn copy_snapshot_over(snapshot: &Path, live: &Path) -> LauncherResult<()> {
+    let parent = live.parent().unwrap_or_else(|| Path::new("."));
+    let tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|err| io_failure("创建回滚临时文件", parent, &err))?;
+    std::fs::copy(snapshot, tmp.path())
+        .map_err(|err| io_failure("复制事务快照文件", snapshot, &err))?;
+    crate::platform::fs::clear_readonly(tmp.path())
+        .map_err(|err| io_failure("清除回滚临时文件只读属性", live, &err))?;
+    let live_v = crate::platform::fs::verbatim(live);
+    match tmp.persist(&live_v) {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            remove_path(&live_v).map_err(|io_err| io_failure("清理回滚目标文件", live, &io_err))?;
+            err.file
+                .persist(&live_v)
+                .map_err(|e| io_failure("换回事务快照文件", live, &e.error))?;
+            Ok(())
+        }
+    }
 }
 
 /// 启动时收口所有未提交事务：宁可回到操作前，也不留半套游戏根。
@@ -769,7 +792,9 @@ pub fn restore_last(layout: &LauncherLayout, instance_id: &str) -> LauncherResul
             store::load_instance(layout, instance_id)
         }
         Err(err) => {
-            journal.state = "committed".to_string();
+            // 与 rollback() 一致：可能已有部分根换回去了，保留 restoring 交由 recover_all 继续收口，
+            // 不能退回 committed 让玩家重试时卡在"前半段快照已缺失"。
+            journal.state = "restoring".to_string();
             journal.updated_at = iso_now();
             let _ = write_journal(&dir, &journal);
             Err(err.detail(format!("instance={instance_id} txn={}", journal.id)))
@@ -1162,5 +1187,53 @@ mod tests {
                 .as_deref(),
             Some("base-1")
         );
+    }
+
+    // 风险：定点恢复把快照 rename 消费掉，第一次恢复半途失败后第二次找不到快照，留下半换状态。
+    #[test]
+    fn scoped_restore_keeps_snapshot_and_is_repeatable() {
+        let app = TestDir::new("p4-txn-scoped-repeat");
+        let layout = LauncherLayout::new(app.path());
+        layout.ensure_root().unwrap();
+        let instance = instance(&layout, "inst-1");
+        let host = host(&app);
+        let txn = Transaction::begin_scoped(
+            &host,
+            &instance,
+            "content",
+            "test",
+            "overlay",
+            &["a.txt".to_string(), "new.txt".to_string()],
+        )
+        .unwrap()
+        .unwrap();
+        let overlay = layout.overlay_dir("inst-1").unwrap();
+        store::atomic_write(&overlay.join("a.txt"), b"changed").unwrap();
+        store::atomic_write(&overlay.join("new.txt"), b"new").unwrap();
+
+        restore_touches(&layout, &txn.dir, &txn.journal).unwrap();
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"base");
+        assert!(!overlay.join("new.txt").exists());
+        assert!(txn
+            .dir
+            .join(paths::TRANSACTION_SNAPSHOT_SUBDIR)
+            .join("overlay")
+            .join("a.txt")
+            .is_file());
+        restore_touches(&layout, &txn.dir, &txn.journal).unwrap();
+        assert_eq!(std::fs::read(overlay.join("a.txt")).unwrap(), b"base");
+    }
+
+    // 风险：快照/实例文件带只读属性时清理直接失败，残留旧文件导致回滚假成功。
+    #[test]
+    fn remove_path_clears_readonly_files() {
+        let app = TestDir::new("txn-remove-readonly");
+        let file = app.join("ro.txt");
+        std::fs::write(&file, b"ro").unwrap();
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&file, perms).unwrap();
+        remove_path(&file).unwrap();
+        assert!(!file.exists());
     }
 }

@@ -257,11 +257,10 @@ pub fn detach_top_level_files(
             if !origin.is_file() {
                 continue;
             }
-            // 先 unlink 再复制：绝不在链接上原地写。
-            crate::platform::fs::remove_path_force(&path)
-                .map_err(|err| io_failure("拆开 overlay 顶层文件", &path, &err))?;
-            std::fs::copy(&origin, &path)
-                .map_err(|err| io_failure("复制 overlay 顶层文件", &path, &err))?;
+            // 先在旁边备好独立副本再原子替换：绝不在链接上原地写，也不留无文件窗口。
+            if let Err(err) = copy_and_replace_file(&origin, &path) {
+                return Err(err);
+            }
             let _ = crate::platform::fs::clear_readonly(&path);
             detached += 1;
         }
@@ -330,17 +329,13 @@ pub fn detach_linked_files(
                     // 中途失败时原链接还在，存档不会凭空消失。
                     // persist 走裸 Win32，长 overlay 路径下需 verbatim 前缀，否则 os error 3。
                     let dir_v = crate::platform::fs::verbatim(&dir);
-                    let path_v = crate::platform::fs::verbatim(path);
                     let tmp = tempfile::NamedTempFile::new_in(&dir_v)
                         .map_err(|err| io_failure("创建拆链临时文件", &dir, &err))?;
                     std::fs::copy(path, tmp.path())
                         .map_err(|err| io_failure("复制 overlay 存档文件", path, &err))?;
                     crate::platform::fs::clear_readonly(tmp.path())
                         .map_err(|err| io_failure("清除拆链存档只读属性", path, &err))?;
-                    crate::platform::fs::remove_path_force(path)
-                        .map_err(|err| io_failure("拆开 overlay 存档文件", path, &err))?;
-                    tmp.persist(&path_v)
-                        .map_err(|err| io_failure("替换 overlay 存档文件", path, &err.error))?;
+                    persist_replace(tmp, path)?;
                     count.fetch_add(1, Ordering::Relaxed);
                     Ok(())
                 })
@@ -348,6 +343,34 @@ pub fn detach_linked_files(
         detached += count.load(Ordering::Relaxed);
     }
     Ok(detached)
+}
+
+fn persist_replace(tmp: tempfile::NamedTempFile, target: &Path) -> LauncherResult<()> {
+    let target_v = crate::platform::fs::verbatim(target);
+    match tmp.persist(&target_v) {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            // persist 原子覆盖失败（如只读目标）时原文件仍在：此时才 unlink 再替换。
+            crate::platform::fs::remove_path_force(&target_v)
+                .map_err(|io_err| io_failure("拆开链接文件", target, &io_err))?;
+            err.file
+                .persist(&target_v)
+                .map_err(|e| io_failure("替换链接文件", target, &e.error))?;
+            Ok(())
+        }
+    }
+}
+
+fn copy_and_replace_file(source: &Path, target: &Path) -> LauncherResult<()> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let dir_v = crate::platform::fs::verbatim(parent);
+    let tmp = tempfile::NamedTempFile::new_in(&dir_v)
+        .map_err(|err| io_failure("创建独立副本临时文件", parent, &err))?;
+    std::fs::copy(source, tmp.path())
+        .map_err(|err| io_failure("复制独立副本文件", target, &err))?;
+    crate::platform::fs::clear_readonly(tmp.path())
+        .map_err(|err| io_failure("清除独立副本只读属性", target, &err))?;
+    persist_replace(tmp, target)
 }
 
 /// 把源游戏目录里的存档根抄进 overlay（对应 `includeSaves`）。
