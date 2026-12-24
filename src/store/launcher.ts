@@ -203,12 +203,11 @@ const taskStore = createStore<TaskState>({ all: [], activeByInstance: {} });
 function indexTasks(list: TaskDto[]): TaskState {
   const activeByInstance: Record<string, TaskDto> = {};
   for (const task of list) {
-    if (
-      task.instanceId &&
-      (task.state === 'queued' || task.state === 'running') &&
-      !activeByInstance[task.instanceId]
-    ) {
-      activeByInstance[task.instanceId] = task;
+    if (task.instanceId && (task.state === 'queued' || task.state === 'running')) {
+      const prev = activeByInstance[task.instanceId];
+      if (!prev || task.createdAt > prev.createdAt) {
+        activeByInstance[task.instanceId] = task;
+      }
     }
   }
   return { all: list, activeByInstance };
@@ -226,9 +225,12 @@ export async function refreshTasks() {
 }
 
 export function upsertTask(task: TaskDto) {
-  const before = taskStore.get().all.find((item) => item.id === task.id);
-  const all = taskStore.get().all.filter((item) => item.id !== task.id);
-  all.unshift(task);
+  const prevList = taskStore.get().all;
+  const before = prevList.find((item) => item.id === task.id);
+  // 原位更新已有任务，不因为一条进度事件把旧任务顶到列表最前（保持 createdAt 排序）。
+  const all = prevList.some((item) => item.id === task.id)
+    ? prevList.map((item) => (item.id === task.id ? task : item))
+    : [task, ...prevList];
   taskStore.set(indexTasks(all.slice(0, 200)));
   // 落终态 → 一条结果回执。**在这里判重**，因为它同时被事件桥和命令返回调用：
   // 同一个任务会从两条路进来，按"上一次是不是已经终态"去重，一次操作只弹一条。
@@ -358,9 +360,9 @@ export async function refreshCatalog(force = false): Promise<void> {
 }
 
 let lastSeq = 0;
-/** 快照落地前，事件先排队——它们一定比快照新。 */
+/** 快照落地前，事件先带序号排队：水位已低于快照 seq 的事件重放会覆盖快照的新状态。 */
 let synced = false;
-const buffered: Array<() => void> = [];
+const buffered: Array<{ seq?: number; apply: () => void }> = [];
 
 function applySnapshot(snap: LauncherSnapshot) {
   applyLibrary(snap.instances);
@@ -381,10 +383,11 @@ export async function resync() {
 function acceptEvent(seq: unknown, apply: () => void) {
   if (typeof seq === 'number') {
     if (seq <= lastSeq) return;
-    lastSeq = seq;
+    // 未同步到快照前不推进 lastSeq：否则排队事件先推高了水位，快照返回后序号过滤失效。
+    if (synced) lastSeq = seq;
   }
   if (synced) apply();
-  else buffered.push(apply);
+  else buffered.push({ seq: typeof seq === 'number' ? seq : undefined, apply });
 }
 
 interface SeqPayload {
@@ -474,7 +477,13 @@ export async function bootstrap() {
   }
 
   synced = true;
-  for (const apply of buffered.splice(0)) apply();
+  for (const item of buffered.splice(0)) {
+    if (typeof item.seq === 'number') {
+      if (item.seq <= lastSeq) continue;
+      lastSeq = item.seq;
+    }
+    item.apply();
+  }
 
   // 窗口重新聚焦：一次 reconcile（窗口隐藏期间事件可能被合并）。
   window.addEventListener('focus', () => {

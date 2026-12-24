@@ -314,9 +314,11 @@ async function handleContent(request, env, url) {
   if (method !== "GET" && method !== "HEAD") {
     return contentJson({ error: "只支持 GET/PUT" }, 405);
   }
+  const isHead = request.method === "HEAD";
   let obj;
   try {
-    obj = await env.BUCKET.get(key);
+    // HEAD 用 head() 元数据查询，不为只读响应头拉取整对象 body。
+    obj = isHead ? await env.BUCKET.head(key) : await env.BUCKET.get(key);
   } catch (err) {
     return contentJson({ error: "存储暂时不可用" }, 503);
   }
@@ -344,7 +346,7 @@ async function handleContent(request, env, url) {
       headers["Cache-Control"] = "public, max-age=31536000, immutable";
     }
   }
-  return new Response(request.method === "HEAD" ? null : obj.body, { status: 200, headers });
+  return new Response(isHead ? null : obj.body, { status: 200, headers });
 }
 
 export const KOJO_FEEDBACK_SCHEMA = {
