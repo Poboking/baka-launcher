@@ -1046,8 +1046,11 @@ CREATE TABLE meta (
 | `POST /kojo/feedback/admin/reviews/:id/status` | Header 同上，`{status, note?}` | 审核通过/隐藏/恢复；置脏标记，下一次 Cron 刷新快照 |
 | `GET /updates/kojo/feedback.v1.json` | 无（既有 R2 直读） | 客户端读公开聚合快照；缺失/损坏时客户端退回本地缓存与本地状态 |
 
-- 目标存在性校验：启动器提交的 `targetKey` 必须属于当前公开目录/词表允许的资源或链接；服务端可缓存当前目录的 `targetKey` 集合（启动时/Cron 读 R2，或直接校验 `kojo:/patch:` 前缀 + `resourceId` 格式 + 词表类目，完整校验以快照构建时过滤兜底）。
+- 目标存在性校验：启动器提交的 `targetKey` 必须属于当前公开目录/词表允许的资源或链接；服务端缓存 R2 `kojo/kojo-catalog.v1.json` 的 targetKey 集合（isolate 内 10 分钟），写入时拒绝目录外 target；目录不可读时放行并由全局预算兜底；快照构建时再按目录与词表过滤一次（双保险）。
 - 限频：同一 `userKey` 标签写入建议 ≤30 次/分钟、评价提交 ≤5 次/天；标签/评价写入都经过 `rate_limits` 计数（每次 1 行写）；超限 429 + `Retry-After`。限频是防误触/脚本，不是强安全边界；恶意流量靠 Cloudflare WAF/Turnstile 或临时关闭写入口。
+- 全局写预算（2026-12-24）：`installId` 由客户端生成，换身份即可绕开 `userKey` 限频，故所有写请求额外过 `kojo_guard_windows` 的全局分钟（120）与全局日（5000）两层；超限分别 429 / 503。预算检查先读后判，超限路径不产生 D1 写；熔断后 isolate 内 30 秒直接短路。阈值可用 Worker 变量 `KOJO_WRITE_GLOBAL_PER_MINUTE` / `KOJO_WRITE_GLOBAL_PER_DAY` 覆盖。**不按 IP 计数**（见 22.6 隐私边界）。
+- 写入行数有界：标签写入只重算"当前有票"的计数行（`tag_id NOT IN (SELECT ... FROM tag_votes)`），不再按词表规模删除/重插；单次写 ≈ 1（限频）+N（票 ≤16）+K（有票标签）。
+- 定期清理（Cron，失败不阻断快照）：`tag_rate_windows` / `kojo_guard_windows` 保留 24 小时、`rate_limits` 保留 7 天；词表 `vocabVersion` 变化时按 `meta.tag_vocab_version` 只扫一次，删除 `tag_votes` / `tag_counts` 中已下线标签的残留。
 - 关闭开关：Worker 变量 `KOJO_FEEDBACK_ENABLED` 或 `meta` 里的 `enabled=false` 时写接口返回 503、快照可继续返回旧数据或 `enabled:false`，客户端只读本地/隐藏投稿入口；保留运维止血能力。
 - **部署风险**：`worker.js` 同时承载 Android 更新、错误上报、玩家统计与市场发布；新增路由必须补 `worker.test.mjs` 并在部署前跑全套既有测试。不得改动 `handleUpdates` 对 `player/`、`active/`、`market/` 的拒收逻辑，也不得改动 `/updates/` 的 Range/CORS 行为。
 

@@ -330,6 +330,9 @@ async function handleContent(request, env, url) {
   };
   if (key === KOJO_SNAPSHOT_KEY) {
     headers["Cache-Control"] = "no-store";
+  } else if (key.startsWith("kojo/")) {
+    // 词表/目录更新以天计；让客户端与中间缓存复用 5 分钟，省掉重复回源 R2。
+    headers["Cache-Control"] = "public, max-age=300";
   } else if (key.startsWith("catalog/")) {
     if (
       key === "catalog/latest.json" ||
@@ -346,35 +349,194 @@ async function handleContent(request, env, url) {
 
 export const KOJO_FEEDBACK_SCHEMA = {
   schemaVersion: 1,
-  vocabVersion: 1,
+  vocabVersion: 3,
   categories: [
     {
       id: "kojo", label: "口上",
       tags: [
-        { id: "pure_love", label: "纯爱", group: "tone", mode: "multi" },
-        { id: "ntr", label: "NTR", group: "tone", mode: "multi" },
-        { id: "harem", label: "后宫", group: "tone", mode: "multi" },
-        { id: "daily", label: "日常", group: "tone", mode: "multi" },
-        { id: "story", label: "剧情", group: "tone", mode: "multi" },
-        { id: "gameplay_expansion", label: "玩法扩展", group: "content", mode: "multi" },
-        { id: "other", label: "其他", group: "other", mode: "multi" },
+        { id: "pure_love", label: "纯爱", group: "核心题材", mode: "multi" },
+        { id: "ntr", label: "NTR", group: "核心题材", mode: "multi" },
+        { id: "harem", label: "后宫", group: "核心题材", mode: "multi" },
+        { id: "daily", label: "日常", group: "核心题材", mode: "multi" },
+        { id: "story", label: "剧情", group: "核心题材", mode: "multi" },
+        { id: "gameplay_expansion", label: "玩法扩展", group: "核心题材", mode: "multi" },
+        { id: "other", label: "其他", group: "核心题材", mode: "multi" },
+        { id: "k_yuri", label: "百合", group: "核心题材", mode: "multi" },
+        { id: "k_bl", label: "耽美", group: "核心题材", mode: "multi" },
+        { id: "k_reverse_harem", label: "逆后宫", group: "核心题材", mode: "multi" },
+        { id: "k_crossdress", label: "伪娘", group: "核心题材", mode: "multi" },
+        { id: "k_dress_up", label: "女装", group: "核心题材", mode: "multi" },
+        { id: "k_gender_bender", label: "性转", group: "核心题材", mode: "multi" },
+        { id: "k_immoral", label: "背德", group: "核心题材", mode: "multi" },
+        { id: "k_love_triangle", label: "三角关系", group: "核心题材", mode: "multi" },
+        { id: "k_romcom", label: "恋爱喜剧", group: "核心题材", mode: "multi" },
+        { id: "k_youth", label: "青春", group: "核心题材", mode: "multi" },
+        { id: "k_ensemble", label: "群像", group: "核心题材", mode: "multi" },
+        { id: "k_episodic", label: "单元剧", group: "核心题材", mode: "multi" },
+        { id: "k_comedy", label: "搞笑", group: "核心题材", mode: "multi" },
+        { id: "k_healing", label: "治愈", group: "核心题材", mode: "multi" },
+        { id: "k_depressing", label: "致郁", group: "核心题材", mode: "multi" },
+        { id: "k_tragedy", label: "悲剧", group: "核心题材", mode: "multi" },
+        { id: "k_sweet", label: "甜蜜", group: "核心题材", mode: "multi" },
+        { id: "k_dark", label: "黑暗", group: "核心题材", mode: "multi" },
+        { id: "k_wholesome", label: "温馨", group: "核心题材", mode: "multi" },
+        { id: "k_tsundere", label: "傲娇", group: "性格特质", mode: "multi" },
+        { id: "k_yandere", label: "病娇", group: "性格特质", mode: "multi" },
+        { id: "k_haraguro", label: "腹黑", group: "性格特质", mode: "multi" },
+        { id: "k_airhead", label: "天然呆", group: "性格特质", mode: "multi" },
+        { id: "k_kuudere", label: "三无", group: "性格特质", mode: "multi" },
+        { id: "k_genki", label: "元气", group: "性格特质", mode: "multi" },
+        { id: "k_gentle", label: "温柔", group: "性格特质", mode: "multi" },
+        { id: "k_strong", label: "强气", group: "性格特质", mode: "multi" },
+        { id: "k_shy", label: "害羞", group: "性格特质", mode: "multi" },
+        { id: "k_sharp_tongue", label: "毒舌", group: "性格特质", mode: "multi" },
+        { id: "k_lazy", label: "懒散", group: "性格特质", mode: "multi" },
+        { id: "k_cool", label: "高冷", group: "性格特质", mode: "multi" },
+        { id: "k_innocent", label: "纯情", group: "性格特质", mode: "multi" },
+        { id: "k_devoted", label: "专一", group: "性格特质", mode: "multi" },
+        { id: "k_little_devil", label: "小恶魔", group: "性格特质", mode: "multi" },
+        { id: "k_loyal", label: "忠犬", group: "性格特质", mode: "multi" },
+        { id: "k_infatuated", label: "痴情", group: "性格特质", mode: "multi" },
+        { id: "k_calm", label: "冷静", group: "性格特质", mode: "multi" },
+        { id: "k_hotblooded", label: "热血", group: "性格特质", mode: "multi" },
+        { id: "k_pessimistic", label: "悲观", group: "性格特质", mode: "multi" },
+        { id: "k_optimistic", label: "乐观", group: "性格特质", mode: "multi" },
+        { id: "k_new_game_plus", label: "多周目", group: "玩法与系统", mode: "multi" },
+        { id: "k_multi_ending", label: "多结局", group: "玩法与系统", mode: "multi" },
+        { id: "k_route_branch", label: "路线分支", group: "玩法与系统", mode: "multi" },
+        { id: "k_affection", label: "好感度", group: "玩法与系统", mode: "multi" },
+        { id: "k_dialogue_choice", label: "对话选项", group: "玩法与系统", mode: "multi" },
+        { id: "k_raising", label: "养成", group: "玩法与系统", mode: "multi" },
+        { id: "k_sim_management", label: "模拟经营", group: "玩法与系统", mode: "multi" },
+        { id: "k_strategy", label: "策略", group: "玩法与系统", mode: "multi" },
+        { id: "k_exploration", label: "探索", group: "玩法与系统", mode: "multi" },
+        { id: "k_puzzle", label: "解谜", group: "玩法与系统", mode: "multi" },
+        { id: "k_collection", label: "收集", group: "玩法与系统", mode: "multi" },
+        { id: "k_time_management", label: "时间管理", group: "玩法与系统", mode: "multi" },
+        { id: "k_resource_management", label: "资源管理", group: "玩法与系统", mode: "multi" },
+        { id: "k_random_event", label: "随机事件", group: "玩法与系统", mode: "multi" },
+        { id: "k_part_time", label: "打工", group: "玩法与系统", mode: "multi" },
+        { id: "k_dress_system", label: "换装", group: "玩法与系统", mode: "multi" },
+        { id: "k_sprite_variation", label: "立绘差分", group: "玩法与系统", mode: "multi" },
+        { id: "k_live2d", label: "动态立绘", group: "玩法与系统", mode: "multi" },
+        { id: "k_full_voice", label: "全语音", group: "玩法与系统", mode: "multi" },
+        { id: "k_voice", label: "配音", group: "玩法与系统", mode: "multi" },
+        { id: "k_dynamic_cg", label: "动态CG", group: "玩法与系统", mode: "multi" },
+        { id: "k_recollection", label: "回想模式", group: "玩法与系统", mode: "multi" },
+        { id: "k_achievement", label: "成就系统", group: "玩法与系统", mode: "multi" },
+        { id: "k_free_route", label: "自由攻略", group: "玩法与系统", mode: "multi" },
+        { id: "k_sandbox", label: "沙盒", group: "玩法与系统", mode: "multi" },
+        { id: "k_roguelike", label: "肉鸽", group: "玩法与系统", mode: "multi" },
+        { id: "k_turn_based", label: "回合制", group: "玩法与系统", mode: "multi" },
+        { id: "k_real_time", label: "即时战斗", group: "玩法与系统", mode: "multi" },
+        { id: "k_love_sim", label: "恋爱模拟", group: "玩法与系统", mode: "multi" },
+        { id: "k_slg", label: "SLG", group: "玩法与系统", mode: "multi" },
+        { id: "k_rpg", label: "RPG", group: "玩法与系统", mode: "multi" },
+        { id: "k_adv", label: "ADV", group: "玩法与系统", mode: "multi" },
+        { id: "k_dungeon", label: "迷宫探索", group: "玩法与系统", mode: "multi" },
+        { id: "k_short", label: "短篇", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_medium", label: "中篇", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_long", label: "长篇", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_slow_burn", label: "慢热", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_fast_paced", label: "快节奏", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_single_line", label: "单线", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_multi_line", label: "多线", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_completed", label: "完结", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_all_ages", label: "全年龄", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_adult", label: "成人向", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_story_heavy", label: "重剧情", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_gameplay_heavy", label: "重玩法", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_light_story", label: "轻剧情", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_heavy_lore", label: "重设定", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_open_ending", label: "开放结局", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_true_ending", label: "真结局", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_hidden_ending", label: "隐藏结局", group: "节奏与篇幅", mode: "multi" },
+        { id: "k_heartwarming", label: "暖心", group: "氛围与演出", mode: "multi" },
+        { id: "k_heartache", label: "虐心", group: "氛围与演出", mode: "multi" },
+        { id: "k_heavy", label: "沉重", group: "氛围与演出", mode: "multi" },
+        { id: "k_wacky", label: "无厘头", group: "氛围与演出", mode: "multi" },
+        { id: "k_tearjerker", label: "催泪", group: "氛围与演出", mode: "multi" },
+        { id: "k_oppressive", label: "压抑", group: "氛围与演出", mode: "multi" },
+        { id: "k_relaxed", label: "轻松", group: "氛围与演出", mode: "multi" },
+        { id: "k_plot_twist", label: "反转", group: "氛围与演出", mode: "multi" },
+        { id: "k_foreshadowing", label: "伏笔", group: "氛围与演出", mode: "multi" },
+        { id: "k_romantic", label: "恋爱氛围", group: "氛围与演出", mode: "multi" },
+        { id: "k_immersive", label: "沉浸感", group: "氛围与演出", mode: "multi" },
+        { id: "k_atmospheric", label: "氛围感", group: "氛围与演出", mode: "multi" },
+        { id: "k_good_art", label: "立绘精美", group: "质量与体验", mode: "multi" },
+        { id: "k_rich_cg", label: "CG丰富", group: "质量与体验", mode: "multi" },
+        { id: "k_good_music", label: "音乐出色", group: "质量与体验", mode: "multi" },
+        { id: "k_good_writing", label: "剧本优秀", group: "质量与体验", mode: "multi" },
+        { id: "k_good_translation", label: "汉化完整", group: "质量与体验", mode: "multi" },
+        { id: "k_rich_voice", label: "语音丰富", group: "质量与体验", mode: "multi" },
+        { id: "k_smooth_ui", label: "界面流畅", group: "质量与体验", mode: "multi" },
+        { id: "k_optimized", label: "优化良好", group: "质量与体验", mode: "multi" },
+        { id: "k_content_rich", label: "内容量大", group: "质量与体验", mode: "multi" },
+        { id: "k_frequent_update", label: "更新频繁", group: "质量与体验", mode: "multi" },
+        { id: "k_dedicated_author", label: "作者用心", group: "质量与体验", mode: "multi" },
+        { id: "k_stable_release", label: "完结稳定", group: "质量与体验", mode: "multi" },
       ],
     },
     {
       id: "patch", label: "补丁",
       tags: [
-        { id: "recommend", label: "推荐", group: "verdict", mode: "multi" },
-        { id: "easy_to_use", label: "好用", group: "quality", mode: "multi" },
-        { id: "stable", label: "稳定", group: "stability", mode: "single" },
-        { id: "buggy", label: "BUG多", group: "stability", mode: "single" },
-        { id: "compatible", label: "兼容性好", group: "quality", mode: "multi" },
+        { id: "patch_content", label: "内容扩展", group: "补丁类型", mode: "multi" },
+        { id: "patch_story_add", label: "剧情增补", group: "补丁类型", mode: "multi" },
+        { id: "patch_char_add", label: "角色追加", group: "补丁类型", mode: "multi" },
+        { id: "patch_cg_add", label: "新CG", group: "补丁类型", mode: "multi" },
+        { id: "patch_voice_add", label: "新语音", group: "补丁类型", mode: "multi" },
+        { id: "patch_gameplay", label: "玩法扩展", group: "补丁类型", mode: "multi" },
+        { id: "patch_balance", label: "平衡调整", group: "补丁类型", mode: "multi" },
+        { id: "patch_numbers", label: "数值修改", group: "补丁类型", mode: "multi" },
+        { id: "patch_difficulty", label: "难度调整", group: "补丁类型", mode: "multi" },
+        { id: "patch_bugfix", label: "修复BUG", group: "补丁类型", mode: "multi" },
+        { id: "patch_perf", label: "性能优化", group: "补丁类型", mode: "multi" },
+        { id: "patch_compat_fix", label: "兼容修复", group: "补丁类型", mode: "multi" },
+        { id: "patch_translation", label: "汉化补丁", group: "补丁类型", mode: "multi" },
+        { id: "patch_translation_fix", label: "翻译修正", group: "补丁类型", mode: "multi" },
+        { id: "patch_font_fix", label: "字体修复", group: "补丁类型", mode: "multi" },
+        { id: "patch_runtime", label: "运行库", group: "补丁类型", mode: "multi" },
+        { id: "patch_ui", label: "界面优化", group: "补丁类型", mode: "multi" },
+        { id: "patch_sprite_replace", label: "立绘替换", group: "补丁类型", mode: "multi" },
+        { id: "patch_music_replace", label: "音乐替换", group: "补丁类型", mode: "multi" },
+        { id: "patch_cheat", label: "作弊功能", group: "补丁类型", mode: "multi" },
+        { id: "patch_save_edit", label: "存档修改", group: "补丁类型", mode: "multi" },
+        { id: "patch_unlock", label: "解锁内容", group: "补丁类型", mode: "multi" },
+        { id: "recommend", label: "推荐", group: "质量与兼容", mode: "multi" },
+        { id: "easy_to_use", label: "好用", group: "质量与兼容", mode: "multi" },
+        { id: "stable", label: "稳定", group: "稳定性", mode: "single" },
+        { id: "buggy", label: "BUG多", group: "稳定性", mode: "single" },
+        { id: "compatible", label: "兼容性好", group: "质量与兼容", mode: "multi" },
+        { id: "patch_easy_install", label: "安装简单", group: "质量与兼容", mode: "multi" },
+        { id: "patch_hard_install", label: "安装复杂", group: "质量与兼容", mode: "multi" },
+        { id: "patch_clear_docs", label: "说明清晰", group: "质量与兼容", mode: "multi" },
+        { id: "patch_updated", label: "更新及时", group: "质量与兼容", mode: "multi" },
+        { id: "patch_for_snake", label: "适配蛇版", group: "适配范围", mode: "multi" },
+        { id: "patch_for_original", label: "适配原版", group: "适配范围", mode: "multi" },
+        { id: "patch_for_both", label: "蛇版原版通用", group: "适配范围", mode: "multi" },
+        { id: "patch_save_compatible", label: "存档兼容", group: "质量与兼容", mode: "multi" },
+        { id: "patch_new_game_required", label: "需要新开档", group: "质量与兼容", mode: "multi" },
+        { id: "patch_uninstallable", label: "可卸载", group: "质量与兼容", mode: "multi" },
+        { id: "patch_low_usage", label: "资源占用低", group: "质量与兼容", mode: "multi" },
+        { id: "patch_faster_load", label: "加载更快", group: "质量与兼容", mode: "multi" },
+        { id: "patch_good_translation", label: "翻译质量高", group: "质量与兼容", mode: "multi" },
+        { id: "patch_stiff_translation", label: "翻译生硬", group: "质量与兼容", mode: "multi" },
+        { id: "patch_manual_setup", label: "需要手动配置", group: "质量与兼容", mode: "multi" },
+        { id: "patch_highly_recommend", label: "强烈推荐", group: "体验反馈", mode: "multi" },
+        { id: "patch_worth_try", label: "值得一试", group: "体验反馈", mode: "multi" },
+        { id: "patch_spoiler", label: "含剧透", group: "体验反馈", mode: "multi" },
+        { id: "patch_breaks_balance", label: "破坏平衡", group: "体验反馈", mode: "multi" },
+        { id: "patch_alters_original", label: "改动原版", group: "体验反馈", mode: "multi" },
+        { id: "patch_big_change", label: "改动较大", group: "体验反馈", mode: "multi" },
+        { id: "patch_conservative", label: "改动克制", group: "体验反馈", mode: "multi" },
+        { id: "patch_install_failed", label: "安装失败", group: "体验反馈", mode: "multi" },
       ],
     },
     {
       id: "link", label: "链接",
       tags: [
-        { id: "valid", label: "有效", group: "state", mode: "single" },
-        { id: "dead", label: "已失效", group: "state", mode: "single" },
+        { id: "valid", label: "有效", group: "链接状态", mode: "single" },
+        { id: "dead", label: "已失效", group: "链接状态", mode: "single" },
       ],
     },
   ],
@@ -384,7 +546,7 @@ export const KOJO_FEEDBACK_SCHEMA = {
     { id: "link", category: "link", prefix: "link:" },
   ],
 };
-const KOJO_FEEDBACK_VOCAB_VERSION = 1;
+const KOJO_FEEDBACK_VOCAB_VERSION = KOJO_FEEDBACK_SCHEMA.vocabVersion;
 const KOJO_FEEDBACK_SCHEMA_VERSION = 1;
 const KOJO_MAX_BODY_BYTES = 4 * 1024;
 const KOJO_MAX_TAGS = 16;
@@ -399,6 +561,22 @@ const KOJO_MAX_SNAPSHOT_BYTES = 512 * 1024;
 const KOJO_INSTALL_ID_RE = /^[0-9a-f]{64}$/;
 const KOJO_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const KOJO_TID_RE = /^[0-9]{1,20}$/;
+// 目录白名单：只允许公开目录里真实存在的 targetKey 落库，凭空 target 会把 tag_votes/tag_counts 撑爆。
+// R2 目录在 isolate 内缓存 10 分钟；读不到目录时放行（不因存储抖动阻断投稿），由下面的全局预算兜底。
+const KOJO_CATALOG_KEY = "kojo/kojo-catalog.v1.json";
+const KOJO_TARGET_CACHE_MS = 10 * 60 * 1000;
+const KOJO_CATALOG_MAX_BYTES = 4 * 1024 * 1024;
+// 全局写预算：匿名 installId 由客户端随意生成，per-user 限流挡不住换身份刷写；
+// 全局分钟/日两层把总成本封顶（D1 免费额度按行写计费）。IP 级防护按 DESIGN.md 交给 Cloudflare 边缘，不落 D1。
+const KOJO_WRITE_GLOBAL_PER_MINUTE = 120;
+const KOJO_WRITE_GLOBAL_PER_DAY = 5000;
+const KOJO_GUARD_COOLDOWN_MS = 30 * 1000;
+const KOJO_WRITE_FLAG_TTL_MS = 5 * 1000;
+
+// isolate 级缓存与熔断位：只省热路径的 D1/R2 往返，不落盘。
+let kojoTargetCache = { at: 0, keys: null };
+let kojoGuardBlockedUntil = 0;
+let kojoWriteFlag = { at: 0, enabled: true };
 
 const KOJO_CATEGORY_BY_ID = new Map(KOJO_FEEDBACK_SCHEMA.categories.map((c) => [c.id, c]));
 export const KOJO_TAG_INDEX = new Map();
@@ -521,12 +699,148 @@ async function kojoUserKey(salt, installId) {
   return `u${toHex(sig)}`;
 }
 
+function kojoNumberLimit(env, name, fallback) {
+  const value = Number(env && env[name]);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
+/**
+ * 目录 targetKey 白名单（R2 `kojo/kojo-catalog.v1.json`，isolate 缓存 10 分钟）。
+ * 返回 null 表示目录不可读：调用方放行并依赖全局预算，不把存储抖动变成"投稿全挂"。
+ */
+async function kojoCatalogTargets(env) {
+  const now = Date.now();
+  // 旧缓存只对同一个桶有效：换绑定的环境不能读到别人的目录。
+  const stale = kojoTargetCache.bucket === env.BUCKET ? kojoTargetCache.keys : null;
+  if (stale && now - kojoTargetCache.at < KOJO_TARGET_CACHE_MS) return stale;
+  try {
+    const obj = await env.BUCKET.get(KOJO_CATALOG_KEY);
+    if (!obj) return stale;
+    if (Number(obj.size) > KOJO_CATALOG_MAX_BYTES) return stale;
+    const parsed = JSON.parse(await obj.text());
+    const keys = new Set();
+    for (const res of Array.isArray(parsed.resources) ? parsed.resources : []) {
+      if (typeof res.id !== "string" || !parseKojoTarget(res.id)) continue;
+      if (parseKojoTarget(res.id).kind !== "resource") continue;
+      keys.add(res.id);
+      for (const link of Array.isArray(res.links) ? res.links : []) {
+        if (typeof link.linkId === "string" && /^l[0-9a-f]{12}$/.test(link.linkId)) {
+          keys.add(`link:${res.id}:${link.linkId}`);
+        }
+      }
+    }
+    if (keys.size === 0) return stale;
+    kojoTargetCache = { at: now, bucket: env.BUCKET, keys };
+    return keys;
+  } catch (_) {
+    return stale;
+  }
+}
+
+async function kojoTargetKnown(env, targetKey) {
+  const keys = await kojoCatalogTargets(env);
+  return keys ? keys.has(targetKey) : true;
+}
+
+function kojoWindowMinute(now = new Date()) {
+  return `m:${now.toISOString().slice(0, 16)}`;
+}
+
+function kojoWindowDay(now = new Date()) {
+  return `d:${now.toISOString().slice(0, 10)}`;
+}
+
+function kojoGuardRetryAfter(windowKey) {
+  const now = Date.now();
+  if (windowKey.startsWith("d:")) {
+    const today = new Date(now);
+    const midnight = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1);
+    return Math.max(1, Math.ceil((midnight - now) / 1000));
+  }
+  return Math.max(1, 60 - new Date(now).getUTCSeconds());
+}
+
+/** 读-判-写：超限路径不产生 D1 写，攻击打不进写额度；并发下允许小幅超出（预算本身是软熔断）。 */
+async function kojoGuardAllows(db, bucketKey, windowKey, limit) {
+  const row = await db.prepare(
+    "SELECT count FROM kojo_guard_windows WHERE bucket_key = ? AND window_key = ?",
+  ).bind(bucketKey, windowKey).first();
+  if ((Number(row && row.count) || 0) >= limit) return false;
+  await db.prepare(
+    `INSERT INTO kojo_guard_windows(bucket_key, window_key, count, updated_at) VALUES(?,?,1,?)
+     ON CONFLICT(bucket_key, window_key) DO UPDATE SET
+       count = kojo_guard_windows.count + 1, updated_at = excluded.updated_at`,
+  ).bind(bucketKey, windowKey, Date.now()).run();
+  return true;
+}
+
+/** 写预算：全局分钟 → 全局日。任一超限即拒，并给出对应重试时刻。
+ * 只按全局维度计数（DESIGN.md §22.4：不把 IP 写进 D1，IP 级防护交给 Cloudflare 边缘/WAF）；
+ * 匿名 installId 可被随意生成，per-user 限流挡不住换身份刷写，全局两层是成本兜底。
+ * 日预算超限回 503：此时不是"太快"，而是当天 D1 写额度接近见底，继续放行只会把库写坏。
+ */
+async function kojoWriteBudget(request, db, env) {
+  const now = Date.now();
+  const cooldown = Number(env && env.KOJO_GUARD_COOLDOWN_MS);
+  const blockedFor = Number.isFinite(cooldown) && cooldown >= 0 ? cooldown : KOJO_GUARD_COOLDOWN_MS;
+  if (now < kojoGuardBlockedUntil) {
+    return {
+      code: "rate_limited",
+      status: 429,
+      retryAfter: Math.max(1, Math.ceil((kojoGuardBlockedUntil - now) / 1000)),
+    };
+  }
+  const minute = kojoWindowMinute();
+  const day = kojoWindowDay();
+  const globalMinute = kojoNumberLimit(env, "KOJO_WRITE_GLOBAL_PER_MINUTE", KOJO_WRITE_GLOBAL_PER_MINUTE);
+  if (!(await kojoGuardAllows(db, "all", minute, globalMinute))) {
+    kojoGuardBlockedUntil = now + blockedFor;
+    return { code: "rate_limited", status: 429, retryAfter: kojoGuardRetryAfter(minute) };
+  }
+  const globalDay = kojoNumberLimit(env, "KOJO_WRITE_GLOBAL_PER_DAY", KOJO_WRITE_GLOBAL_PER_DAY);
+  if (!(await kojoGuardAllows(db, "all", day, globalDay))) {
+    kojoGuardBlockedUntil = now + blockedFor;
+    return { code: "feedback_unavailable", status: 503, retryAfter: kojoGuardRetryAfter(day) };
+  }
+  return null;
+}
+
 async function readKojoJson(request) {
   const contentType = request.headers.get("content-type") || "";
   if (!contentType.includes("application/json")) return { error: "bad_content_type" };
   const declared = Number(request.headers.get("content-length") || 0);
   if (declared > KOJO_MAX_BODY_BYTES) return { error: "body_too_large" };
-  const raw = await request.text();
+  // 没有 content-length（chunked）时不能 request.text() 一把读完：大包会先占满内存再被判超限。
+  // 这里按块限长读，超限立刻断开并回 413。
+  let raw;
+  if (!request.body) {
+    raw = "";
+  } else {
+    const reader = request.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > KOJO_MAX_BODY_BYTES) {
+        try {
+          await reader.cancel();
+        } catch (_) {
+          // 取消失败也不影响本次判定。
+        }
+        return { error: "body_too_large" };
+      }
+      chunks.push(value);
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    raw = new TextDecoder().decode(merged);
+  }
   if (new TextEncoder().encode(raw).length > KOJO_MAX_BODY_BYTES) return { error: "body_too_large" };
   let parsed;
   try {
@@ -538,16 +852,21 @@ async function readKojoJson(request) {
   return { value: parsed };
 }
 
-/** 开关：Worker 变量 KOJO_FEEDBACK_ENABLED=false 或 meta.enabled=false 时关闭公开写入口。 */
+/** 开关：Worker 变量 KOJO_FEEDBACK_ENABLED=false 或 meta.enabled=false 时关闭公开写入口。
+ *  开启态缓存 5s（每写省一次 D1 读）；关闭态不缓存。紧急止血优先用 Worker 变量（即时）。 */
 async function kojoWritesEnabled(env, db) {
   if (env.KOJO_FEEDBACK_ENABLED === "false") return false;
+  const now = Date.now();
+  if (kojoWriteFlag.enabled && now - kojoWriteFlag.at < KOJO_WRITE_FLAG_TTL_MS) return true;
+  let enabled = true;
   try {
     const row = await db.prepare("SELECT value FROM meta WHERE key = ?").bind("enabled").first();
-    if (row && row.value === "false") return false;
+    if (row && row.value === "false") enabled = false;
   } catch (_) {
     // meta 表尚未迁移时不阻断：后续写操作会因缺表如实失败。
   }
-  return true;
+  kojoWriteFlag = enabled ? { at: now, enabled: true } : { at: 0, enabled: false };
+  return enabled;
 }
 
 /**
@@ -664,6 +983,8 @@ function kojoAdminAuthorized(request, env) {
 async function handleKojoTags(request, env, db, userKey, body) {
   const checked = validateKojoTagIds(body.targetKey, body.tagIds);
   if (checked.error) return kojoJson(checked.error, 400);
+  // 目录里没有的 target 不落库：否则任意数字 id 都能堆 tag_votes / tag_counts。
+  if (!(await kojoTargetKnown(env, body.targetKey))) return kojoJson("target_invalid", 400);
   const rate = await checkKojoTagRate(db, userKey);
   if (rate.limited) {
     return kojoJson("rate_limited", 429, { retryAfter: rate.retryAfter });
@@ -672,9 +993,9 @@ async function handleKojoTags(request, env, db, userKey, body) {
   const now = Date.now();
   // 单 batch 事务（D1 batch 原子提交）：
   // 1) 清空该用户在本 target 的旧票；2) 写入整组新票（INSERT OR IGNORE 幂等）；
-  // 3) 以 tag_votes 为唯一真相，先删该 target 全部计数，再按票 GROUP BY 重算。
-  // 这样并发请求交错时不会出现双增/双减、计数为负或票与计数漂移；
-  // 其他用户的票在重算 SELECT 中保留，零票标签的计数行被 DELETE 自然清除。
+  // 3) 以 tag_votes 为唯一真相重算计数——只写"当前有票"的标签行，零票行删除。
+  // 旧实现 `DELETE FROM tag_counts WHERE target_key = ?` 会按词表规模放大行写（171 行/次），
+  // 这里把范围收紧到有票标签，行写只跟真实被选标签数走；并发请求也仍以票为准，不会双增双减。
   const batch = [
     db.prepare("DELETE FROM tag_votes WHERE user_key = ? AND target_key = ?")
       .bind(userKey, body.targetKey),
@@ -684,10 +1005,14 @@ async function handleKojoTags(request, env, db, userKey, body) {
       "INSERT OR IGNORE INTO tag_votes(user_key, target_key, tag_id, updated_at) VALUES(?,?,?,?)",
     ).bind(userKey, body.targetKey, id, now));
   }
-  batch.push(db.prepare("DELETE FROM tag_counts WHERE target_key = ?").bind(body.targetKey));
+  batch.push(db.prepare(
+    `DELETE FROM tag_counts WHERE target_key = ?
+       AND tag_id NOT IN (SELECT tag_id FROM tag_votes WHERE target_key = ?)`,
+  ).bind(body.targetKey, body.targetKey));
   batch.push(db.prepare(
     `INSERT INTO tag_counts(target_key, tag_id, n)
-     SELECT target_key, tag_id, COUNT(*) FROM tag_votes WHERE target_key = ? GROUP BY target_key, tag_id`,
+     SELECT target_key, tag_id, COUNT(*) FROM tag_votes WHERE target_key = ? GROUP BY target_key, tag_id
+     ON CONFLICT(target_key, tag_id) DO UPDATE SET n = excluded.n`,
   ).bind(body.targetKey));
   await db.batch(batch);
   return kojoJson("ok", 200, { ok: true, targetKey: body.targetKey, tagIds });
@@ -695,6 +1020,7 @@ async function handleKojoTags(request, env, db, userKey, body) {
 
 async function handleKojoReviewCreate(request, env, db, userKey, body) {
   if (!parseKojoTarget(body.targetKey)) return kojoJson("target_invalid", 400);
+  if (!(await kojoTargetKnown(env, body.targetKey))) return kojoJson("target_invalid", 400);
   if (!KOJO_UUID_RE.test(body.id || "")) return kojoJson("review_id_invalid", 400);
   if (typeof body.clientEventId !== "string" || !body.clientEventId.trim() || body.clientEventId.length > 128) {
     return kojoJson("client_event_invalid", 400);
@@ -915,6 +1241,22 @@ async function handleKojoFeedback(request, env, url) {
   }
   const userKey = await kojoUserKey(env.KOJO_ID_SALT, body.installId);
 
+  // 预算放在身份解析之后、业务之前：换 installId 绕不过全局/单 IP 两层。
+  // 先确认是已知写路由再扣预算，随机路径不能白吃全局写额度。
+  const knownWriteRoute =
+    (path === "/kojo/feedback/tags" && request.method === "PUT") ||
+    (path === "/kojo/feedback/reviews" && request.method === "POST") ||
+    (request.method === "POST" && /^\/kojo\/feedback\/reviews\/[^/]+\/(edit|delete|report)$/.test(path));
+  if (!knownWriteRoute) return kojoJson("not_found", 404);
+  // 目录外 target 在扣预算前就拒：否则伪造 target 的请求能白吃全局写额度（预算 DoS）。
+  // 目录命中走 isolate 缓存，不产生 R2 往返。
+  if (path === "/kojo/feedback/tags" || path === "/kojo/feedback/reviews") {
+    const targetKey = typeof body.targetKey === "string" ? body.targetKey : "";
+    if (!(await kojoTargetKnown(env, targetKey))) return kojoJson("target_invalid", 400);
+  }
+  const budget = await kojoWriteBudget(request, db, env);
+  if (budget) return kojoJson(budget.code, budget.status, { retryAfter: budget.retryAfter });
+
   try {
     if (path === "/kojo/feedback/tags" && request.method === "PUT") {
       return await handleKojoTags(request, env, db, userKey, body);
@@ -940,6 +1282,52 @@ async function handleKojoFeedback(request, env, url) {
     kojoLog("write_failed", 500);
     return kojoJson("feedback_unavailable", 500);
   }
+}
+
+/**
+ * 窗口表清理：tag_rate_windows 是"每身份每分钟一行"，不清理会单调增长；
+ * rate_limits 是日窗口单行/身份，保留一周足够（更旧的窗口再也不会被命中）。
+ */
+async function pruneKojoWindows(db) {
+  const now = Date.now();
+  const dayAgo = now - 24 * 3600 * 1000;
+  const weekAgo = now - 7 * 24 * 3600 * 1000;
+  await db.batch([
+    db.prepare("DELETE FROM tag_rate_windows WHERE updated_at < ?").bind(dayAgo),
+    db.prepare("DELETE FROM kojo_guard_windows WHERE updated_at < ?").bind(dayAgo),
+    db.prepare("DELETE FROM rate_limits WHERE last_action_at < ?").bind(weekAgo),
+  ]);
+}
+
+/**
+ * 词表下线清理：词表版本变化时才扫一次（平时零成本），删掉 tag_votes / tag_counts 里
+ * 已不在词表的 tag_id。删除词条后服务端不再认识这些 id，历史票如果留着只会白占快照体积。
+ */
+async function pruneKojoStaleTags(db) {
+  const version = String(KOJO_FEEDBACK_VOCAB_VERSION);
+  const row = await db.prepare("SELECT value FROM meta WHERE key = ?").bind("tag_vocab_version").first();
+  if (row && row.value === version) return { pruned: false };
+  let deleted = 0;
+  // 先读出现存 tag_id 再按 IN 分批删：NOT IN 分批会互相误删（前一批认为"其余"都要删）。
+  for (const table of ["tag_votes", "tag_counts"]) {
+    const rows = await db.prepare(`SELECT DISTINCT tag_id FROM ${table}`).all();
+    const stale = (rows.results || [])
+      .map((item) => item.tag_id)
+      .filter((id) => typeof id === "string" && !KOJO_TAG_INDEX.has(id));
+    // D1 单语句绑定参数上限 100：按 90 个一批。
+    for (let i = 0; i < stale.length; i += 90) {
+      const chunk = stale.slice(i, i + 90);
+      const placeholders = chunk.map(() => "?").join(",");
+      const result = await db.prepare(
+        `DELETE FROM ${table} WHERE tag_id IN (${placeholders})`,
+      ).bind(...chunk).run();
+      deleted += Number(result && result.meta && result.meta.changes) || 0;
+    }
+  }
+  await db.prepare(
+    "INSERT INTO meta(key, value) VALUES('tag_vocab_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+  ).bind(version).run();
+  return { pruned: true, deleted };
 }
 
 /**
@@ -973,19 +1361,32 @@ async function buildKojoFeedbackSnapshot(env) {
      ) WHERE rn <= 5`,
   ).all();
 
+  // 发布前过滤：下线/未知 tag 与目录外 target 一律不进快照。
+  // 前者防删词表后旧计数白占 512KB 预算，后者防伪造 target 把快照撑爆（构建失败=全员停更）。
+  // 目录读不到时宁可本轮不发布：保留上一份干净快照，好过把未校验的 target 播出去。
+  const catalog = await kojoCatalogTargets(env);
+  if (!catalog) {
+    console.warn("[kojo-feedback] catalog unavailable; snapshot skipped to keep last verified copy");
+    return { ok: false, reason: "catalog_unavailable" };
+  }
+  const keepTarget = (key) => catalog.has(key);
   const targets = {};
   const ensureTarget = (key) => {
     if (!targets[key]) targets[key] = { tags: [], reviewTotal: 0, reviews: [] };
     return targets[key];
   };
   for (const row of tagRows.results || []) {
+    if (!KOJO_TAG_INDEX.has(row.tag_id)) continue;
+    if (!keepTarget(row.target_key)) continue;
     ensureTarget(row.target_key).tags.push({ id: row.tag_id, n: Number(row.n) || 0 });
   }
   for (const row of totalRows.results || []) {
+    if (!keepTarget(row.target_key)) continue;
     ensureTarget(row.target_key).reviewTotal = Number(row.n) || 0;
   }
   const reviewsByTarget = new Map();
   for (const row of reviewRows.results || []) {
+    if (!keepTarget(row.target_key)) continue;
     if (!reviewsByTarget.has(row.target_key)) reviewsByTarget.set(row.target_key, []);
     const list = reviewsByTarget.get(row.target_key);
     if (list.length < 5) {
@@ -1046,6 +1447,20 @@ export default {
   // Cron Trigger（wrangler.toml [triggers] crons = ["*/15 * * * *"]）：
   // 聚合 D1 标签计数与 published 评价到 R2 kojo/feedback.v1.json；失败保留旧对象。
   async scheduled(event, env, ctx) {
+    // 清理先行：窗口表/下线标签的残留不阻断快照构建，失败只记日志。
+    if (env.KOJO_DB) {
+      try {
+        const pruned = await pruneKojoStaleTags(env.KOJO_DB);
+        if (pruned.pruned) console.log(`[kojo-feedback] vocab pruned: ${pruned.deleted || 0} rows`);
+      } catch (err) {
+        console.error(`[kojo-feedback] vocab prune failed: ${err && err.message ? err.message : "unknown"}`);
+      }
+      try {
+        await pruneKojoWindows(env.KOJO_DB);
+      } catch (err) {
+        console.error(`[kojo-feedback] window prune failed: ${err && err.message ? err.message : "unknown"}`);
+      }
+    }
     try {
       const result = await buildKojoFeedbackSnapshot(env);
       if (result.ok) {

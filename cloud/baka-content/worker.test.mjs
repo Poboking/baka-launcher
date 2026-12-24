@@ -5,14 +5,20 @@
  * 覆盖：/updates/catalog/* 与 /updates/kojo/* 白名单/缓存头、口上标签与评价真实 SQLite D1、
  * 管理面鉴权与审核、Cron 快照写入 BUCKET 且只含 published。
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
-import worker, { normalizeKojoReviewBody } from "./worker.js";
+import worker, { normalizeKojoReviewBody, KOJO_FEEDBACK_SCHEMA } from "./worker.js";
 
 const SALT = "test-kojo-salt-0123456789abcdef";
 const ADMIN = "test-admin-token-never-printed";
 const INSTALL = "a".repeat(64);
-const MIGRATION = readFileSync(new URL("./migrations/0001_kojo_feedback.sql", import.meta.url), "utf8");
+// 迁移按文件名顺序全量执行：新增预算表/索引只加文件，不再改这里。
+const MIGRATIONS_DIR = new URL("./migrations/", import.meta.url);
+const MIGRATION = readdirSync(MIGRATIONS_DIR)
+  .filter((name) => name.endsWith(".sql"))
+  .sort()
+  .map((name) => readFileSync(new URL(name, MIGRATIONS_DIR), "utf8"))
+  .join("\n");
 
 let checks = 0;
 let last = "";
@@ -55,8 +61,21 @@ function makeD1() {
   };
 }
 
-function makeR2(initial = {}) {
+// 默认目录：快照构建现在要求目录可读（读不到宁可停更一轮，也不发布未校验 target）。
+const DEFAULT_CATALOG = JSON.stringify({
+  schemaVersion: 1,
+  resources: [
+    { id: "kojo:9876351692", links: [{ linkId: "l0123456789ab" }] },
+    { id: "kojo:1", links: [] },
+    { id: "patch:55550000", links: [] },
+  ],
+});
+
+function makeR2(initial = {}, { withCatalog = true } = {}) {
   const store = new Map();
+  if (withCatalog && !("kojo/kojo-catalog.v1.json" in initial)) {
+    initial = { ...initial, "kojo/kojo-catalog.v1.json": DEFAULT_CATALOG };
+  }
   for (const [k, v] of Object.entries(initial)) {
     const body = typeof v === "string" ? v : JSON.stringify(v);
     store.set(k, { body, size: new TextEncoder().encode(body).length, httpMetadata: null });
@@ -188,6 +207,7 @@ const bucket = makeR2({
   "catalog/v1/manifest.json": '{"schemaVersion":1}',
   "catalog/v1/snapshots/a.json": '{"schemaVersion":1}',
   "kojo/feedback.v1.json": '{"schemaVersion":1}',
+  "kojo/feedback-schema.v1.json": '{"vocabVersion":3}',
   "site/rollup.json": '{"days":{}}',
   "market/pending/x.json": "{}",
   "player/abc": "2026-12-18",
@@ -205,6 +225,9 @@ expect(snap.status === 200 &&
   snap.headers.get("cache-control") === "public, max-age=31536000, immutable", "不可变快照长缓存");
 const kojoSnap = await call(env0, "GET", "/updates/kojo/feedback.v1.json");
 expect(kojoSnap.status === 200 && kojoSnap.headers.get("cache-control") === "no-store", "口上快照 no-store");
+const kojoSchema = await call(env0, "GET", "/updates/kojo/feedback-schema.v1.json");
+expect(kojoSchema.status === 200 && kojoSchema.headers.get("cache-control") === "public, max-age=300",
+  "口上词表短缓存（省重复回源）");
 const head = await call(env0, "HEAD", "/updates/catalog/latest.json");
 expect(head.status === 200 && head.text === "" && head.headers.get("content-length") === "19", "HEAD 无 body 带长度");
 for (const p of ["/updates/site/rollup.json", "/updates/market/pending/x.json", "/updates/player/abc", "/updates/other.json"]) {
@@ -411,7 +434,8 @@ expect(target.reviewTotal === 1 && target.reviews.length === 1 && target.reviews
   target.reviews[0].body === "很纯爱，文本稳定。" && target.reviews[0].createdAt > 0, "审核通过后快照含最新 published 评价");
 expect(target.tags.some((x) => x.id === "pure_love" && x.n === 1), "快照标签计数正确");
 expect(snapObj.httpMetadata?.contentType === "application/json; charset=utf-8", "快照 contentType 正确");
-expect(snapPub.enabled === true && snapPub.schemaVersion === 1 && snapPub.vocabVersion === 1, "快照元字段齐全");
+expect(snapPub.enabled === true && snapPub.schemaVersion === 1 &&
+  snapPub.vocabVersion === KOJO_FEEDBACK_SCHEMA.vocabVersion, "快照元字段齐全且词表版本同源");
 const emptyEnv = makeEnv(makeD1(), makeR2());
 await worker.scheduled({}, emptyEnv, {});
 expect(JSON.parse(emptyEnv.BUCKET.store.get("kojo/feedback.v1.json").body).targets &&
@@ -431,5 +455,103 @@ const notFound = await call(env, "GET", "/unknown");
 expect(notFound.status === 404, "未知路径 404");
 const optKojo = await call(env, "OPTIONS", "/kojo/feedback/tags");
 expect(optKojo.status === 204, "口上 CORS 预检 204");
+
+// ---- 云资源防护：目录白名单 / 写入预算 / 过期清理 ----
+const CATALOG = JSON.stringify({
+  schemaVersion: 1,
+  resources: [
+    { id: "kojo:9876351692", links: [{ linkId: "l0123456789ab" }] },
+    { id: "patch:55550000", links: [] },
+  ],
+});
+const tagCall = (target, tagIds, targetEnv = env) => call(targetEnv, "PUT", "/kojo/feedback/tags", {
+  schemaVersion: 1, installId: INSTALL, targetKey: target, tagIds,
+}, {});
+
+const wlEnv = makeEnv(makeD1(), makeR2({ "kojo/kojo-catalog.v1.json": CATALOG }));
+const wlOk = await tagCall("kojo:9876351692", ["pure_love"], wlEnv);
+expect(wlOk.status === 200, "目录内资源 target 放行");
+const wlLink = await tagCall("link:kojo:9876351692:l0123456789ab", ["valid"], wlEnv);
+expect(wlLink.status === 200, "目录内链接 target 放行");
+const wlOff = await tagCall("kojo:1111111111", ["pure_love"], wlEnv);
+expect(wlOff.status === 400 && wlOff.json.code === "target_invalid", "目录外 target 拒绝落库");
+const wlOffLink = await tagCall("link:kojo:9876351692:lffffffffffff", ["valid"], wlEnv);
+expect(wlOffLink.status === 400 && wlOffLink.json.code === "target_invalid", "目录外链接 target 拒绝");
+
+const minEnv = makeEnv(makeD1(), makeR2(), { KOJO_WRITE_GLOBAL_PER_MINUTE: "2", KOJO_GUARD_COOLDOWN_MS: "0" });
+expect((await tagCall("kojo:1", ["pure_love"], minEnv)).status === 200, "分钟预算内第 1 次放行");
+expect((await tagCall("kojo:1", ["pure_love"], minEnv)).status === 200, "分钟预算内第 2 次放行");
+const minLimited = await tagCall("kojo:1", ["pure_love"], minEnv);
+expect(minLimited.status === 429 && minLimited.json.code === "rate_limited" &&
+  Number(minLimited.headers.get("retry-after")) >= 1, "全局分钟预算超限 429 + Retry-After");
+
+const dayEnv = makeEnv(makeD1(), makeR2(), { KOJO_WRITE_GLOBAL_PER_DAY: "1", KOJO_GUARD_COOLDOWN_MS: "0" });
+expect((await tagCall("kojo:1", ["pure_love"], dayEnv)).status === 200, "日预算内第 1 次放行");
+const dayLimited = await tagCall("kojo:1", ["pure_love"], dayEnv);
+expect(dayLimited.status === 503 && dayLimited.json.code === "feedback_unavailable", "全局日预算超限 503");
+const unknownRoute = await call(dayEnv, "POST", "/kojo/feedback/unknown", {
+  schemaVersion: 1, installId: INSTALL,
+}, {});
+expect(unknownRoute.status === 404, "未知写路由 404，不白吃全局写预算");
+const offBeforeBudget = await tagCall("kojo:9999999999", ["pure_love"], dayEnv);
+expect(offBeforeBudget.status === 400 && offBeforeBudget.json.code === "target_invalid",
+  "目录外 target 在扣预算前拒绝（伪造 target 不能吃全局额度）");
+
+const guardDb = makeD1();
+guardDb._db.exec("INSERT INTO tag_counts(target_key, tag_id, n) VALUES('kojo:9876351692','pure_love',2)");
+guardDb._db.exec("INSERT INTO tag_counts(target_key, tag_id, n) VALUES('kojo:9876351692','k_miko',9)");
+guardDb._db.exec("INSERT INTO tag_counts(target_key, tag_id, n) VALUES('kojo:9999999999','pure_love',5)");
+guardDb._db.exec("INSERT INTO tag_votes(user_key, target_key, tag_id, updated_at) VALUES('uold','kojo:9876351692','k_miko',1)");
+guardDb._db.exec("INSERT INTO tag_rate_windows(user_key, window_minute, count, updated_at) VALUES('uold','m:2000-01-01T00:00',3,1)");
+guardDb._db.exec("INSERT INTO kojo_guard_windows(bucket_key, window_key, count, updated_at) VALUES('all','m:2000-01-01T00:00',3,1)");
+const guardBucket = makeR2({ "kojo/kojo-catalog.v1.json": CATALOG });
+await worker.scheduled({}, makeEnv(guardDb, guardBucket), {});
+const guardSnap = JSON.parse(guardBucket.store.get("kojo/feedback.v1.json").body);
+expect(!guardSnap.targets["kojo:9999999999"], "目录外 target 不进快照");
+expect(!(guardSnap.targets["kojo:9876351692"]?.tags || []).some((t) => t.id === "k_miko"), "下线标签不进快照");
+expect(guardDb._db.prepare("SELECT COUNT(*) AS n FROM tag_votes WHERE tag_id='k_miko'").get().n === 0,
+  "下线标签的票按词表版本清理");
+expect(guardDb._db.prepare("SELECT COUNT(*) AS n FROM tag_rate_windows WHERE user_key='uold'").get().n === 0,
+  "过期分钟窗口被清理");
+expect(guardDb._db.prepare("SELECT COUNT(*) AS n FROM kojo_guard_windows WHERE bucket_key='all'").get().n === 0,
+  "过期预算窗口被清理");
+const guardMeta = guardDb._db.prepare("SELECT value FROM meta WHERE key='tag_vocab_version'").get();
+expect(guardMeta && guardMeta.value === String(KOJO_FEEDBACK_SCHEMA.vocabVersion), "清理后记录词表版本，避免每次全表扫");
+
+// 风险：服务端内嵌词表与启动器种子漂移（曾出现服务端只有 14 条、客户端 202 条），
+// 客户端提交的合法标签会被服务端 400 tag_unknown 静默拒绝。两者必须逐字段一致。
+const desktopSchema = JSON.parse(
+  readFileSync(new URL("../../src-tauri/data/feedback-schema.v1.json", import.meta.url), "utf8"),
+);
+const vocabShape = (schema) => JSON.stringify(
+  schema.categories.map((c) => [c.id, c.label, c.tags.map((t) => [t.id, t.label, t.group, t.mode, !!t.retired])]),
+);
+expect(vocabShape(KOJO_FEEDBACK_SCHEMA) === vocabShape(desktopSchema), "服务端词表与启动器种子逐字段一致");
+expect(KOJO_FEEDBACK_SCHEMA.vocabVersion === desktopSchema.vocabVersion, "词表版本两端一致");
+
+const noCatalogEnv = makeEnv(makeD1(), makeR2({}, { withCatalog: false }));
+const noCatalogRes = await worker.scheduled({}, noCatalogEnv, {});
+expect(noCatalogRes === undefined && !noCatalogEnv.BUCKET.store.get("kojo/feedback.v1.json"),
+  "目录不可读时快照停更一轮，不发布未校验 target");
+
+// 无 content-length 的 chunked 大包：必须在读流时中止，不能先 request.text() 占满内存。
+const oversized = JSON.stringify({
+  schemaVersion: 1, installId: INSTALL, targetKey: "kojo:9876351692", tagIds: ["pure_love"],
+  pad: "x".repeat(5000),
+});
+const oversizedReq = new Request("https://content.example/kojo/feedback/tags", {
+  method: "PUT",
+  headers: { "content-type": "application/json" },
+  body: new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(oversized));
+      controller.close();
+    },
+  }),
+  duplex: "half",
+});
+const oversizedRes = await worker.fetch(oversizedReq, env);
+expect(oversizedRes.status === 413 && oversizedRes.headers.get("content-type").includes("application/json"),
+  "chunked 超限请求 413，且不落库");
 
 console.log(`baka-content.test ok (${checks} checks)`);
