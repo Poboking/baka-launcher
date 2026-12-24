@@ -327,7 +327,7 @@ fn runtime_manifest_valid(data_root: &Path, version: &str, dir: &Path) -> bool {
 pub fn state(data_root: &Path) -> AssetsState {
     let root = assets_root(data_root);
     let active = resolve_active(data_root);
-    state_from_active(&root, active)
+    state_from_active(data_root, &root, active)
 }
 
 /// 与 [`state`] 相同，但 `source`/`activeVersion` 走原生版本线闸门：
@@ -335,16 +335,20 @@ pub fn state(data_root: &Path) -> AssetsState {
 pub fn state_for_version(data_root: &Path, native_version: &str) -> AssetsState {
     let root = assets_root(data_root);
     let active = resolve_active_for_version(data_root, native_version);
-    state_from_active(&root, active)
+    state_from_active(data_root, &root, active)
 }
 
-fn state_from_active(root: &Path, active: ActiveAssets) -> AssetsState {
+fn state_from_active(data_root: &Path, root: &Path, active: ActiveAssets) -> AssetsState {
     let pointer = read_pointer(root);
     let current_version = pointer.as_ref().and_then(|p| p.current.clone());
     let previous_version = pointer.as_ref().and_then(|p| p.previous.clone());
-    let rollback_available = previous_version
-        .as_ref()
-        .is_some_and(|v| paths::valid_component(v) && version_dir(root, v).is_dir());
+    let rollback_available = previous_version.as_ref().is_some_and(|v| {
+        if !paths::valid_component(v) {
+            return false;
+        }
+        let dir = version_dir(root, v);
+        dir.join(ENTRY_FILE).is_file() && runtime_manifest_valid(data_root, v, &dir)
+    });
 
     AssetsState {
         source: active.source.to_string(),
@@ -493,7 +497,11 @@ fn install_package_inner(
     if let Some(missing) = declared.keys().next() {
         return Err(invalid("资源包缺少清单里的文件").detail(missing.clone()));
     }
-    if !manifest.files.iter().any(|f| f.path == ENTRY_FILE) {
+    if !manifest.files.iter().any(|f| {
+        paths::normalize_relative(&f.path)
+            .map(|p| p == ENTRY_FILE)
+            .unwrap_or(false)
+    }) {
         return Err(invalid("资源包缺少入口文件 index.html"));
     }
 
@@ -551,7 +559,9 @@ fn install_package_inner(
 
     // 指针最后切换：旧 current 合法且目录还在 → 记为 previous 供回滚。
     let previous = read_pointer(&root).and_then(|p| p.current).filter(|v| {
-        paths::valid_component(v) && version_dir(&root, v).is_dir() && v != &manifest.version
+        paths::valid_component(v)
+            && v != &manifest.version
+            && runtime_manifest_valid(data_root, v, &version_dir(&root, v))
     });
     let pointer = AssetsPointer {
         schema_version: SCHEMA_VERSION,
@@ -577,7 +587,10 @@ pub fn rollback(data_root: &Path) -> LauncherResult<AssetsState> {
         .ok_or_else(|| LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "没有可回滚的资源版本"))?;
     let previous = pointer
         .previous
-        .filter(|v| paths::valid_component(v) && version_dir(&root, v).is_dir())
+        .filter(|v| {
+            paths::valid_component(v)
+                && runtime_manifest_valid(data_root, v, &version_dir(&root, v))
+        })
         .ok_or_else(|| LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "没有可回滚的资源版本"))?;
     let old_current = pointer
         .current
@@ -1230,5 +1243,34 @@ mod tests {
         }
         assert!(mutated, "源包内没有可篡改的树内文件");
         dst_zip.finish().unwrap();
+    }
+
+    // 风险：上一版本目录被损坏或签名失效时，回滚把 current 指向坏目录并谎报可回滚。
+    #[test]
+    fn rollback_rejects_tampered_previous_version_dir() {
+        let root = tempfile::tempdir().unwrap();
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let pub_hex = hex::encode(key.verifying_key().to_bytes());
+        write_trust_doc(root.path(), &pub_hex);
+        let trusted = TrustedKey::from_hex("test", &pub_hex).unwrap();
+
+        for (ver, name) in [("1.0.0", "a-1.0.0.zip"), ("1.1.0", "a-1.1.0.zip")] {
+            let zip_path = root.path().join(name);
+            build_signed_zip(
+                &zip_path,
+                ver,
+                &key,
+                &[("index.html", b"<html>ok</html>")],
+                &[],
+            );
+            install_package(root.path(), &zip_path, std::slice::from_ref(&trusted)).unwrap();
+        }
+        assert!(state(root.path()).rollback_available);
+        let dir1 = version_dir(&assets_root(root.path()), "1.0.0");
+        std::fs::write(dir1.join(MANIFEST_FILE), b"{ bad manifest").unwrap();
+
+        assert!(!state(root.path()).rollback_available, "损坏版本不得报可回滚");
+        assert!(rollback(root.path()).is_err(), "损坏版本不得执行回滚");
+        assert_eq!(state(root.path()).current_version.as_deref(), Some("1.1.0"));
     }
 }
