@@ -156,13 +156,32 @@ const GITHUB_GAMES: &[GitHubGame] = &[
         name: "eratohoЯeverse 韩文版",
         id: None,
     },
+    GitHubGame {
+        repo: "fffdsa/eratohok-personal-mod",
+        branch: "main",
+        name: "eratohok 个人魔改版",
+        id: None,
+    },
+    GitHubGame {
+        repo: "1204851570/era",
+        branch: "master",
+        name: "eraTW TW Plus",
+        // 仓名只有 `era`，默认 id 会变成 `gh-era`，看不出是什么游戏。
+        id: Some("gh-eratw-tw-plus"),
+    },
+    GitHubGame {
+        repo: "SecretU4/eraLAO",
+        branch: "master",
+        name: "eraLAO",
+        id: None,
+    },
 ];
 
 /// Era Games Wiki（英文圈）的自动构建表：`zips/*.zip` 直链，覆盖中文目录没有的一批游戏。
 const EN_WIKI_PAGE: &str = "https://wiki.eragames.rip/index.php/Main_Page";
 const EN_WIKI_ZIPS: &str = "https://wiki.eragames.rip/zips/";
 
-/// 英文 wiki 上只收中文目录缺的 11 个游戏；同名的英化构建（eraTW / eraMegaten /
+/// 英文 wiki 上只收中文目录缺的 12 个游戏；同名的英化构建（eraTW / eraMegaten /
 /// eraAkumaMaid / eratohoK 等）中文目录里已有更贴近玩家的版本，不再收第二张同名卡片。
 /// 表值 = 展示名；`-eng-dev` / `-eng-release` / `-master` 后缀决定 `version`。
 const EN_WIKI_GAMES: &[(&str, &str)] = &[
@@ -177,6 +196,7 @@ const EN_WIKI_GAMES: &[(&str, &str)] = &[
     ("eraPaS", "eraPaS"),
     ("eraVIPRPG", "eraVIPRPG"),
     ("eraImasPOFA", "eraImasPOFA"),
+    ("eratohoLiG", "eratohoLiG"),
 ];
 
 /// wiki 自动构建的后缀 → 变体名。只在这个方向查，认不出的后缀不猜。
