@@ -664,7 +664,7 @@
     "LAUNCHER_NETDISK_PARSE_FAILED": "クラウドストレージのリンクを解析できませんでした。",
     "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE": "クラウドストレージログインヘルパーが利用できません。設定からインストールしてください。",
     "LAUNCHER_NETDISK_SIDECAR_VERSION": "クラウドストレージログインヘルパーのバージョンが一致しません。ヘルパーを更新してください。",
-    "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED": "クラウドストレージがこのファイルのダウンロードを拒否しました。アカウントまたはリンクを変更するか、「開く」をクリックしてソースを表示してください。",
+    "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED": "クラウドストレージがこのファイルのダウンロードを拒否しました。別のリンクを試すか時間をおいて再試行するか、「開く」をクリックしてソースを表示してください。",
     "LAUNCHER_SOURCE_HELPER_UNAVAILABLE": "ダウンロードヘルパーが利用できません。設定からインストールしてください。",
     "LAUNCHER_SOURCE_HELPER_VERSION": "ダウンロードヘルパーのバージョンが一致しません。ヘルパーを更新してください。",
     "LAUNCHER_SOURCE_LINK_INVALID": "ダウンロードソースは使用できません。リンクを変更するか、「開く」をクリックしてソースを表示してください。",

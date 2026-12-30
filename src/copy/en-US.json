@@ -664,7 +664,7 @@
     "LAUNCHER_NETDISK_PARSE_FAILED": "Could not resolve the cloud drive link.",
     "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE": "The cloud drive sign-in helper is unavailable. Install it in Settings.",
     "LAUNCHER_NETDISK_SIDECAR_VERSION": "The cloud drive sign-in helper version does not match. Update the helper.",
-    "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED": "The cloud drive refused this download. Switch accounts or links, or click \"Open\" to view the source.",
+    "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED": "The cloud drive refused this file. Try another link or retry later, or click \"Open\" to view the source.",
     "LAUNCHER_SOURCE_HELPER_UNAVAILABLE": "The download helper is unavailable. Install it in Settings.",
     "LAUNCHER_SOURCE_HELPER_VERSION": "The download helper version does not match. Update the helper.",
     "LAUNCHER_SOURCE_LINK_INVALID": "The download source cannot be used, please change the link or click \"Open\" to view the source.",

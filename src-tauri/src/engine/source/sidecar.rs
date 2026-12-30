@@ -524,7 +524,7 @@ impl SidecarClient {
             .map(str::to_string)
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| self.stderr_snapshot());
-        let mut dto = LauncherErrorDto::new(mapped, text).detail(detail);
+        let mut dto = LauncherErrorDto::new(mapped, helper_message(mapped, text)).detail(detail);
         if !raw_code.is_empty() {
             dto.detail = Some(format!(
                 "{}（helperCode={raw_code}）",
@@ -548,6 +548,16 @@ impl SidecarClient {
     fn stderr_snapshot(&self) -> String {
         let guard = self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
         guard.iter().cloned().collect::<Vec<_>>().join(" | ")
+    }
+}
+
+/// 助手的网盘拦截文案把账号风控与分享文件黑名单混在一起，旧包还写着「更换账号」；
+/// 后者换账号也没用，宿主统一改成对两种原因都成立的恢复指引，原始 errno 留在 detail。
+fn helper_message(mapped: ErrorCode, raw: String) -> String {
+    if mapped == ErrorCode::NetdiskDownloadBlocked {
+        "网盘拒绝了此次下载，请改用其他链接或稍后重试".to_string()
+    } else {
+        raw
     }
 }
 
@@ -590,6 +600,21 @@ mod tests {
         assert_eq!(
             map_helper_code("NETDISK_AUTH_REQUIRED"),
             ErrorCode::NetdiskAuthRequired
+        );
+        assert_eq!(
+            map_helper_code("NETDISK_DOWNLOAD_BLOCKED"),
+            ErrorCode::NetdiskDownloadBlocked
+        );
+        assert_eq!(
+            helper_message(
+                ErrorCode::NetdiskDownloadBlocked,
+                "网盘账号下载受限，请稍后重试或更换账号".to_string()
+            ),
+            "网盘拒绝了此次下载，请改用其他链接或稍后重试"
+        );
+        assert_eq!(
+            helper_message(ErrorCode::SourceNetwork, "原始原因".to_string()),
+            "原始原因"
         );
         assert_eq!(map_helper_code("bogus-code"), ErrorCode::Internal);
     }

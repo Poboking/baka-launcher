@@ -49,12 +49,19 @@ type FilterKey = 'all' | 'kojo' | 'patch';
 type SortKey = 'default' | 'name' | 'links' | 'updated';
 type LayoutKey = 'list' | 'grid';
 
-/** 资源第一条可自动下载的链接序号；失效与不支持的链接跳过，全不可用时返回 null。 */
+/** 所有可自动下载的链接序号（按列表顺序；失效与不支持跳过）。
+ * 多条链接是同一资源的替代来源：安装时整组交给后端按序回退，单条被网盘拦截还能自动换下一条。 */
+function autoIndices(resource: KoujouResource): number[] {
+  const indices: number[] = [];
+  resource.links.forEach((link, index) => {
+    if (!linkDead(link) && linkSupport(link) !== 'unsupported') indices.push(index);
+  });
+  return indices;
+}
+
+/** 资源第一条可自动下载的链接序号；全部不可用时返回 null。 */
 function firstAutoIndex(resource: KoujouResource): number | null {
-  const index = resource.links.findIndex(
-    (link) => !linkDead(link) && linkSupport(link) !== 'unsupported',
-  );
-  return index >= 0 ? index : null;
+  return autoIndices(resource)[0] ?? null;
 }
 
 /** 资源全部链接都已确认失效；只在全部失效时在卡片/详情头标一次。 */
@@ -1576,9 +1583,9 @@ function ResourceDetail({
         `${link.kind}|${link.provider}|${link.url}|${link.fileId ?? ''}|${linkDead(link) ? 'dead' : ''}`,
     )
     .join('\u0000');
-  // 切换资源，或同一资源的目录刷新重排了链接，都清空旧序号选择，避免选到另一条链接。
+  // 默认勾选全部可用链接：多条链接是替代来源，按列表顺序依次回退，避免只试第一条就失败。
   useEffect(() => {
-    setSelected([]);
+    setSelected(autoIndices(item).slice(0, BATCH_SIZE));
   }, [item.id, linksKey]);
   const activeTask = task !== null && (task.state === 'queued' || task.state === 'running');
   const manual = koujouManualState(task);
@@ -1614,10 +1621,9 @@ function ResourceDetail({
   const gameType = gameTypeLabel(item.gameType);
   const characters = resourceCharacters(item);
   const character = characterMeta(item);
-  const autoManualIndex = firstAutoIndex(item);
   const allDead = allLinksDead(item);
   const manualIndices =
-    selectedSorted.length > 0 ? selectedSorted : autoManualIndex === null ? [] : [autoManualIndex];
+    selectedSorted.length > 0 ? selectedSorted : autoIndices(item).slice(0, BATCH_SIZE);
   const passwordKey = `pwd:${item.id}`;
   const hasInfo =
     Boolean(item.version || gameType || item.gameVersion || item.updatedAt || item.unpackPassword) ||
@@ -2369,12 +2375,12 @@ function KoujouPanel({
     [instanceId],
   );
 
-  /** 卡片主按钮：默认第一条可自动下载链接；全部不支持时按钮已禁用。 */
+  /** 卡片主按钮：把全部可自动下载的链接按序交给后端，第一条不通/被拦截时自动回退下一条。 */
   const installCard = useCallback(
     (resource: KoujouResource) => {
-      const index = firstAutoIndex(resource);
-      if (index === null) return;
-      void installKoujou(resource, [index]);
+      const indices = autoIndices(resource);
+      if (indices.length === 0) return;
+      void installKoujou(resource, indices);
     },
     [installKoujou],
   );

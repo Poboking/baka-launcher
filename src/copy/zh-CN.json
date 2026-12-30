@@ -664,7 +664,7 @@
     "LAUNCHER_NETDISK_PARSE_FAILED": "无法解析网盘链接。",
     "LAUNCHER_NETDISK_SIDECAR_UNAVAILABLE": "网盘登录组件不可用，请前往设置安装。",
     "LAUNCHER_NETDISK_SIDECAR_VERSION": "网盘登录组件版本不匹配，请更新组件。",
-    "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED": "网盘拒绝下载此文件，请更换账号或链接，或点击“打开”前往来源查看。",
+    "LAUNCHER_NETDISK_DOWNLOAD_BLOCKED": "网盘拒绝下载此文件，请改用其他链接或稍后重试，或点击“打开”查看来源。",
     "LAUNCHER_SOURCE_HELPER_UNAVAILABLE": "下载助手不可用，请前往设置安装。",
     "LAUNCHER_SOURCE_HELPER_VERSION": "下载助手版本不匹配，请更新助手。",
     "LAUNCHER_SOURCE_LINK_INVALID": "下载来源无法使用，请更换链接或点击“打开”前往来源查看。",

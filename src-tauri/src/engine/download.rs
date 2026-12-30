@@ -1026,7 +1026,7 @@ fn classify_json_payload(url: &str, value: &serde_json::Value, raw: &str) -> Lau
     if errno == Some(9013) || lower.contains("black uid") || msg.contains("黑名单") {
         return LauncherErrorDto::new(ErrorCode::NetdiskDownloadBlocked, "网盘拒绝下载此文件")
             .detail(format!(
-                "{detail}；当前登录的网盘账号可能被限制，可更换账号后重试"
+                "{detail}；该分享文件被网盘拦截，请改用其他链接"
             ));
     }
     if lower.contains("rate limit")
