@@ -652,26 +652,40 @@ fn run_install(
                             "正在下载安装包",
                         );
                     };
-                    let result = match budget {
-                        Some(budget) => tauri::async_runtime::block_on(
-                            download::download_with_rate_limit_budget(
-                                &client,
-                                &candidate_url,
-                                &archive,
-                                part.sha1.as_deref(),
-                                &cancel,
-                                &progress,
-                                budget,
-                            ),
-                        ),
-                        None => tauri::async_runtime::block_on(download::download(
+                    // 后面还有跨 host 兜底候选时，当前候选只给一次机会：直连被阻断/限流后立刻
+                    // 换静态镜像，不让玩家陪不通的主地址跑完六轮退避和限流等待。
+                    let more_candidates = has_fallback && attempt_index < attempts.len();
+                    let result = if more_candidates {
+                        tauri::async_runtime::block_on(download::download_fast_fallback(
                             &client,
                             &candidate_url,
                             &archive,
                             part.sha1.as_deref(),
                             &cancel,
                             &progress,
-                        )),
+                        ))
+                    } else {
+                        match budget {
+                            Some(budget) => tauri::async_runtime::block_on(
+                                download::download_with_rate_limit_budget(
+                                    &client,
+                                    &candidate_url,
+                                    &archive,
+                                    part.sha1.as_deref(),
+                                    &cancel,
+                                    &progress,
+                                    budget,
+                                ),
+                            ),
+                            None => tauri::async_runtime::block_on(download::download(
+                                &client,
+                                &candidate_url,
+                                &archive,
+                                part.sha1.as_deref(),
+                                &cancel,
+                                &progress,
+                            )),
+                        }
                     };
                     match result {
                         Ok(_) => {

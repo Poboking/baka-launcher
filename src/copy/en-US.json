@@ -172,7 +172,8 @@
     "copyCode": "Copy extraction code",
     "openLink": "Open link",
     "copied": "Copied",
-    "copyFailed": "Copy failed"
+    "copyFailed": "Copy failed",
+    "mirror": "Backup link"
   },
   "actions": {
     "addGame": "Add game",
@@ -669,7 +670,7 @@
     "LAUNCHER_SOURCE_LINK_INVALID": "The download source cannot be used, please change the link or click \"Open\" to view the source.",
     "LAUNCHER_SOURCE_QUOTA_EXCEEDED": "The cloud drive download quota has been used up. Try again later.",
     "LAUNCHER_PATCH_MANUAL_REQUIRED": "This patch cannot be safely installed automatically, please install it manually.",
-    "LAUNCHER_SOURCE_NETWORK": "Network connection failed, please try again later.",
+    "LAUNCHER_SOURCE_NETWORK": "Network connection failed. Check your network or enable a proxy and try again.",
     "LAUNCHER_INTERNAL": "An internal error occurred in the launcher and the operation could not be completed.",
     "update.blocked_running": "The game is still running, please close the game before updating."
   }

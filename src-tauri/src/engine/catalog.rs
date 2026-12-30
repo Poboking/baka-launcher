@@ -1281,6 +1281,17 @@ const SNAKE_LOCK_FILE: &str = "resources.lock";
 /// 静态分发包镜像前缀（Cloudflare R2 `baka-content` 的 `packages/`，经内容 Worker 提供 Range）。
 /// 文件名必须带锁定 commit：同 commit 内容不可变，可永久缓存。
 const SNAKE_STATIC_PACKAGES_BASE: &str = "https://eratw-android.asia/updates/packages/";
+/// 已发布到静态镜像的代码归档：`(code commit, zip SHA-1)`，只做兜底。
+/// GitGud 直连在部分网络下会被拦截或限流，代码包没有跨 host 备用源时整条安装会卡在 0 B；
+/// 静态包与 GitGud 归档是同一份 zip 字节，sha1 对两个候选地址都成立。
+const SNAKE_STATIC_CODE: &[(&str, &str)] = &[
+    // 当前 main HEAD（2026-11-17，99,534,159 B 归档）。
+    (
+        "5ff5a7758e0032d21b233f9f290fbe9695bf4b3b",
+        "79bee0182330a20f6dc2174b5e0adf39a3881660",
+    ),
+];
+
 /// 已发布到静态镜像的全量素材归档：`(resources.lock commit, zip SHA-1)`，只做兜底。
 /// 静态包与 GitGud 归档是**同一份 zip 字节**，所以 sha1 对两个候选地址都成立。
 /// 上游更新 `resources.lock` 后，新 commit 不在表里 → 清单退回纯 GitGud 地址（下载器已单连接+
@@ -1298,6 +1309,19 @@ const SNAKE_STATIC_FULL_ASSETS: &[(&str, &str)] = &[
         "7e144632342acb989f2f3a8a1bea16dd0c1ad39f",
     ),
 ];
+
+/// 锁定的代码 commit 若已发布静态包，返回 `(静态包地址, SHA-1)`。
+fn snake_static_code(commit: &str) -> Option<(String, String)> {
+    SNAKE_STATIC_CODE
+        .iter()
+        .find(|(pinned, _)| pinned.eq_ignore_ascii_case(commit))
+        .map(|(pinned, sha1)| {
+            (
+                format!("{SNAKE_STATIC_PACKAGES_BASE}eratw-sub-modding-{pinned}.zip"),
+                (*sha1).to_string(),
+            )
+        })
+}
 
 /// 锁定的全量素材 commit 若已发布静态包，返回 `(静态包地址, SHA-1)`。
 fn snake_static_full_assets(commit: &str) -> Option<(String, String)> {
@@ -1346,6 +1370,15 @@ fn snake_variant(
         }
         None => SNAKE_CODE.to_string(),
     };
+    // 代码包同样带上静态兜底：GitGud 直连不通时直接切到同字节镜像。
+    let (code_sha1, code_mirrors) = match heads
+        .code
+        .as_ref()
+        .and_then(|head| snake_static_code(&head.sha))
+    {
+        Some((static_url, sha1)) => (Some(sha1), vec![static_url]),
+        None => (None, Vec::new()),
+    };
     CatalogEntryDto {
         id: id.to_string(),
         name: SNAKE_NAME.to_string(),
@@ -1365,10 +1398,10 @@ fn snake_variant(
         parts: vec![
             CatalogPartDto {
                 url: code_url,
-                sha1: None,
+                sha1: code_sha1,
                 into: None,
                 label: Some("代码".to_string()),
-                mirrors: Vec::new(),
+                mirrors: code_mirrors,
             },
             CatalogPartDto {
                 url,
@@ -1777,12 +1810,25 @@ fn pin_dev(
             .detail(format!("repo={} sha={}", dev.repo, head.sha))
     })?;
 
+    let (code_sha1, code_mirrors) = if dev.provider == "gitlab" && dev.repo == SNAKE_CODE_PROJECT {
+        match snake_static_code(&head.sha) {
+            Some((static_url, sha1)) => (Some(sha1), vec![static_url]),
+            None => (None, Vec::new()),
+        }
+    } else {
+        (None, Vec::new())
+    };
+
     let mut resolved = entry.clone();
     match resolved.parts.iter_mut().find(|part| part.into.is_none()) {
-        Some(part) => part.url = code_url.clone(),
+        Some(part) => {
+            part.url = code_url.clone();
+            part.sha1 = code_sha1.clone();
+            part.mirrors = code_mirrors.clone();
+        }
         None => {
             resolved.download_url = Some(code_url.clone());
-            resolved.sha1 = None;
+            resolved.sha1 = code_sha1;
         }
     }
     if let Some(assets_url) = assets_url {
@@ -1791,8 +1837,14 @@ fn pin_dev(
             .iter_mut()
             .find(|part| part.into.as_deref() == Some("resources"))
         {
+            // 换到新锁的素材 commit 后，旧快照的 sha1 与静态镜像都不能留在新地址上。
+            let (asset_sha1, asset_mirrors) = sha_in_url(&assets_url)
+                .and_then(|commit| snake_static_full_assets(&commit))
+                .map(|(static_url, sha1)| (Some(sha1), vec![static_url]))
+                .unwrap_or((None, Vec::new()));
             part.url = assets_url;
-            part.sha1 = None;
+            part.sha1 = asset_sha1;
+            part.mirrors = asset_mirrors;
         }
     }
     resolved.dev = Some(DevChannelDto {
@@ -3556,6 +3608,74 @@ mod tests {
         assert!(unpublished_full.parts[1].url.contains("gitgud.io"));
         assert!(unpublished_full.parts[1].sha1.is_none());
         assert!(unpublished_full.parts[1].mirrors.is_empty());
+    }
+
+    // 风险：代码包只挂 GitGud 直链，受限网络下整条安装 0 B 失败；
+    // 或 dev 换提交后旧静态镜像/sha1 残留，拿旧字节配新地址导致校验必失败。
+    #[test]
+    fn snake_code_uses_static_package_as_fallback_mirror() {
+        let (commit, sha1) = SNAKE_STATIC_CODE[0];
+        let static_url = format!("{SNAKE_STATIC_PACKAGES_BASE}eratw-sub-modding-{commit}.zip");
+        let entries = snake_entries(&SnakeHeads {
+            code: Some(SnakeHead {
+                sha: commit.to_string(),
+                day: "2026-11-17".to_string(),
+            }),
+            ..SnakeHeads::default()
+        });
+        for entry in &entries {
+            let part = &entry.parts[0];
+            assert!(part.url.contains(commit), "主地址仍是 GitGud 钉 commit 归档");
+            assert_eq!(part.sha1.as_deref(), Some(sha1), "静态代码包与主地址同字节");
+            assert_eq!(
+                part.mirrors,
+                vec![static_url.clone()],
+                "静态包只能放 mirrors 当兜底"
+            );
+            assert!(part.into.is_none());
+        }
+        let unpublished = snake_entries(&SnakeHeads {
+            code: Some(SnakeHead {
+                sha: "b".repeat(40),
+                day: String::new(),
+            }),
+            ..SnakeHeads::default()
+        });
+        assert!(unpublished[0].parts[0].sha1.is_none());
+        assert!(unpublished[0].parts[0].mirrors.is_empty());
+
+        let full = entries.iter().find(|e| e.id == "eratw-snake-full").unwrap();
+        let dev = DevChannelDto {
+            provider: "gitlab".to_string(),
+            repo: SNAKE_CODE_PROJECT.to_string(),
+            branch: "dev".to_string(),
+            head_sha: None,
+            head_day: None,
+        };
+        let pinned = pin_dev(
+            full,
+            &dev,
+            SnakeHead {
+                sha: commit.to_string(),
+                day: "2026-11-17".to_string(),
+            },
+            None,
+        )
+        .unwrap();
+        assert_eq!(pinned.parts[0].sha1.as_deref(), Some(sha1));
+        assert_eq!(pinned.parts[0].mirrors, vec![static_url]);
+        let moved = pin_dev(
+            full,
+            &dev,
+            SnakeHead {
+                sha: "c".repeat(40),
+                day: "2026-12-30".to_string(),
+            },
+            None,
+        )
+        .unwrap();
+        assert!(moved.parts[0].sha1.is_none(), "换提交后旧 sha1 不能留");
+        assert!(moved.parts[0].mirrors.is_empty(), "换提交后旧静态镜像不能留");
     }
 
     // 风险：锁解析太松（接受任意域名/短 sha）会把玩家导向非预期归档；

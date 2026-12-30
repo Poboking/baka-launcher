@@ -172,7 +172,8 @@
     "copyCode": "抽出コードをコピー",
     "openLink": "リンクを開く",
     "copied": "コピーしました",
-    "copyFailed": "コピーに失敗しました"
+    "copyFailed": "コピーに失敗しました",
+    "mirror": "予備リンク"
   },
   "actions": {
     "addGame": "ゲームを追加",
@@ -669,7 +670,7 @@
     "LAUNCHER_SOURCE_LINK_INVALID": "ダウンロードソースは使用できません。リンクを変更するか、「開く」をクリックしてソースを表示してください。",
     "LAUNCHER_SOURCE_QUOTA_EXCEEDED": "クラウドストレージのダウンロード上限に達しました。後でもう一度お試しください。",
     "LAUNCHER_PATCH_MANUAL_REQUIRED": "このパッチは自動的に安全にインストールできません。手動でインストールしてください。",
-    "LAUNCHER_SOURCE_NETWORK": "ネットワーク接続に失敗しました。後でもう一度試してください。",
+    "LAUNCHER_SOURCE_NETWORK": "ネットワーク接続に失敗しました。ネットワークを確認するか、プロキシを有効にして再試行してください。",
     "LAUNCHER_INTERNAL": "ランチャーで内部エラーが発生したため、操作を完了できませんでした。",
     "update.blocked_running": "ゲームはまだ実行中です。更新する前にゲームを終了してください。"
   }

@@ -235,6 +235,8 @@ export interface CatalogPart {
   /** 解到游戏根的哪个子目录；`null` = 游戏根（代码包）。 */
   into: string | null;
   label: string | null;
+  /** 同字节备用地址：主地址不通时安装器会自动尝试，手动下载也一并给出。 */
+  mirrors?: string[];
 }
 
 export interface CatalogSource {

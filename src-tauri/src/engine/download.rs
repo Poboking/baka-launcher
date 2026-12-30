@@ -315,7 +315,12 @@ fn status_error(url: &str, status: reqwest::StatusCode) -> LauncherErrorDto {
         )
         .with_retryable(true)
     } else {
-        internal("下载失败")
+        // 非 404/410/429 的状态（403 被网关拦截、5xx 上游故障…）是下载源不可达，
+        // 不是启动器内部错误；玩家看到网络失败指引而不是「操作未能完成」。
+        crate::core::error::LauncherErrorDto::new(
+            crate::core::error::ErrorCode::SourceNetwork,
+            "下载失败",
+        )
     };
     dto.detail(format!("{url} 返回 HTTP {status}"))
 }
@@ -1274,6 +1279,7 @@ pub async fn download(
         progress,
         MAX_SEGMENTS,
         RATE_LIMIT_WAIT_BUDGET,
+        MAX_ATTEMPTS,
     )
     .await
 }
@@ -1302,6 +1308,32 @@ pub async fn download_with_rate_limit_budget(
         progress,
         MAX_SEGMENTS,
         rate_limit_budget,
+        MAX_ATTEMPTS,
+    )
+    .await
+}
+
+/// 有跨 host 兜底镜像时的主地址预算：限流不等待、弱网只试一次，单次失败立刻改试镜像。
+/// 否则直连被阻断时玩家要先陪主地址跑完六轮退避（每轮还可能卡在建连超时上）才轮得到镜像。
+pub async fn download_fast_fallback(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(u64, u64) + Send + Sync),
+) -> LauncherResult<DownloadReport> {
+    download_inner(
+        client,
+        url,
+        &[],
+        dest,
+        expected_sha1,
+        cancel,
+        progress,
+        MAX_SEGMENTS,
+        std::time::Duration::ZERO,
+        1,
     )
     .await
 }
@@ -1329,6 +1361,7 @@ pub async fn download_with_segments(
         progress,
         max_segments.clamp(1, MAX_TUNED_SEGMENTS),
         RATE_LIMIT_WAIT_BUDGET,
+        MAX_ATTEMPTS,
     )
     .await
 }
@@ -1355,6 +1388,7 @@ pub async fn download_with_headers(
         progress,
         MAX_SEGMENTS,
         RATE_LIMIT_WAIT_BUDGET,
+        MAX_ATTEMPTS,
     )
     .await
 }
@@ -1370,6 +1404,7 @@ async fn download_inner(
     progress: &(dyn Fn(u64, u64) + Send + Sync),
     max_segments: usize,
     rate_limit_budget: std::time::Duration,
+    max_attempts: u32,
 ) -> LauncherResult<DownloadReport> {
     if dest.exists() {
         return Err(internal("目标文件已存在").detail(dest.display().to_string()));
@@ -1417,6 +1452,7 @@ async fn download_inner(
             progress,
             max_segments,
             rate_limit_budget,
+            max_attempts,
         )
         .await
         {
@@ -1477,7 +1513,9 @@ async fn download_candidate(
     progress: &(dyn Fn(u64, u64) + Send + Sync),
     max_segments: usize,
     rate_limit_budget: std::time::Duration,
+    max_attempts: u32,
 ) -> LauncherResult<DownloadReport> {
+    let max_attempts = max_attempts.max(1);
     let plan_segments = segment_limit_for_url(url, max_segments);
     let mut active_limit = plan_segments.max(1);
     let mut weak_attempts = 1u32;
@@ -1523,7 +1561,7 @@ async fn download_candidate(
                     // 预算按「已等 + 这一次要等」算，单次等待也不会把总时长顶出预算。
                     rate_waited.saturating_add(delay) <= rate_limit_budget
                 } else {
-                    weak_attempts < MAX_ATTEMPTS
+                    weak_attempts < max_attempts
                 };
                 if !can_retry {
                     return Err(failure.error);
@@ -3920,6 +3958,67 @@ mod tests {
         for index in 0..MAX_TUNED_SEGMENTS {
             assert!(!segment_path(&part, index).exists());
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 风险：403/5xx 等上游失败被归成「启动器内部错误」，玩家只看到操作未能完成，
+    // 不知道这是网络/代理问题；只有 404/410 才是来源失效、429 才是限流。
+    #[test]
+    fn upstream_http_failure_is_network_not_internal() {
+        for status in [
+            reqwest::StatusCode::FORBIDDEN,
+            reqwest::StatusCode::BAD_GATEWAY,
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            let err = status_error("https://gitgud.io/x.zip", status);
+            assert_eq!(err.code, ErrorCode::SourceNetwork.as_str(), "{status}");
+        }
+        assert_eq!(
+            status_error("https://gitgud.io/x.zip", reqwest::StatusCode::GONE).code,
+            ErrorCode::SourceGone.as_str()
+        );
+        assert_eq!(
+            status_error(
+                "https://gitgud.io/x.zip",
+                reqwest::StatusCode::TOO_MANY_REQUESTS
+            )
+            .code,
+            ErrorCode::SourceRateLimited.as_str()
+        );
+    }
+
+    // 风险：有跨 host 兜底候选时主地址还跑满六轮弱网退避，直连被阻断的玩家要干等
+    // 多轮连接超时才能轮到镜像；快速兜底预算下一次失败就必须结束当前候选。
+    #[tokio::test]
+    async fn fast_fallback_stops_after_single_transient_failure() {
+        let dir = temp_dir("fast-fallback");
+        let dest = dir.join("eraTW.zip");
+        let body = body();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_rx = scripted(listener, body, vec![Reply::Status(503)]);
+
+        let err = match download_fast_fallback(
+            &client(),
+            &format!("http://{addr}/eraTW.zip"),
+            &dest,
+            None,
+            &AtomicBool::new(false),
+            &|_, _| {},
+        )
+        .await
+        {
+            Ok(_) => panic!("503 应失败并交给下一个候选"),
+            Err(err) => err,
+        };
+
+        assert_eq!(err.code, ErrorCode::SourceNetwork.as_str());
+        assert_eq!(
+            seen_rx.try_iter().count(),
+            1,
+            "有兜底候选时主地址不得退避重试"
+        );
+        assert!(!dest.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

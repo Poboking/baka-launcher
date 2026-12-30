@@ -57,6 +57,18 @@ export function manualLinksFromEntry(entry: CatalogEntry, entryDead: boolean): M
         dead,
         deadReason,
       });
+      for (const [mirrorIndex, mirror] of (part.mirrors ?? []).entries()) {
+        out.push({
+          key: `${entry.id}:part:${index}:mirror:${mirrorIndex}`,
+          provider: providers().http,
+          kind: 'http',
+          url: mirror,
+          codes: [],
+          label: copy.manualDownload.mirror,
+          dead,
+          deadReason,
+        });
+      }
     }
     return out;
   }
