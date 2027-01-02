@@ -10,7 +10,7 @@ import { useEffect, useRef } from 'react';
 import Modal from './Modal';
 import { copy, f, errorHeadline, errorDetail } from '../copy';
 import { sources } from '../api/client';
-import { useHelperDownloads, downloadHelper, refreshHelperDownloads } from '../lib/helperDownload';
+import { useHelperDownloads, downloadHelper, refreshHelperDownloads, cancelHelperDownload } from '../lib/helperDownload';
 import {
   useHelperGate,
   cancelHelperGate,
@@ -147,11 +147,16 @@ export default function HelperRequiredDialog() {
       </div>
 
       <div className="ask-actions">
-        {!working && (
-          <button type="button" className="button compact ghost" onClick={cancelHelperGate}>
-            {copy.helperGate.cancel}
-          </button>
-        )}
+        <button
+          type="button"
+          className="button compact ghost"
+          onClick={() => {
+            if (working && gate.helperId) void cancelHelperDownload(gate.helperId);
+            cancelHelperGate();
+          }}
+        >
+          {copy.helperGate.cancel}
+        </button>
         <button
           type="button"
           className="button compact primary"

@@ -13,6 +13,7 @@ import { useProgressChase } from '../effects/chase';
 import { useNow } from '../lib/clock';
 import { formatDate, formatElapsed } from '../lib/format';
 import {
+  cancelHelperDownload,
   downloadHelper,
   refreshHelperDownloads,
   useHelperDownloads,
@@ -70,10 +71,12 @@ function HelperTaskRow({
   item,
   busy,
   onRetry,
+  onCancel,
 }: {
   item: HelperDownload;
   busy: boolean;
   onRetry: () => void;
+  onCancel: () => void;
 }) {
   const downloading = item.state === 'downloading';
   const percent = downloading ? helperPercent(item) : null;
@@ -107,13 +110,17 @@ function HelperTaskRow({
           </details>
         )}
       </div>
-      {!downloading && (
-        <div className="row-actions">
+      <div className="row-actions">
+        {downloading ? (
+          <button className="button tiny" onClick={onCancel} disabled={busy}>
+            {copy.actions.cancel}
+          </button>
+        ) : (
           <button className="button tiny" onClick={onRetry} disabled={busy}>
             {busy ? copy.tasks.retrying : copy.actions.retry}
           </button>
-        </div>
-      )}
+        )}
+      </div>
     </li>
   );
 }
@@ -153,6 +160,18 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
     try {
       await downloadHelper(helperId);
       if (filter === 'finished') setFilter('active');
+    } catch (raw) {
+      reportFrom(raw);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const cancelHelper = async (helperId: string) => {
+    const key = `helper:${helperId}`;
+    setBusy(key);
+    try {
+      await cancelHelperDownload(helperId);
     } catch (raw) {
       reportFrom(raw);
     } finally {
@@ -351,6 +370,7 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
               item={item}
               busy={busy === `helper:${item.id}`}
               onRetry={() => void retryHelper(item.id)}
+              onCancel={() => void cancelHelper(item.id)}
             />
           ))}
           {shown.map((task) => {
