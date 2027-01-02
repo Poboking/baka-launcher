@@ -57,18 +57,24 @@ pub fn enqueue_install(
 
     let host_worker = host.clone();
     let task_id = task.id.clone();
+    let guard_host = host.clone();
+    let guard_task = task.clone();
     // 安装是下载 + 解压 + 物化一条龙：走 Install 闸（上限 1），不与第二份安装抢磁盘。
-    match sched::submit(Lane::Install, Priority::UserVisible, move || {
-        run_install(
-            host_worker,
-            task_id,
-            entry,
-            request,
-            profile,
-            cancel,
-            channel,
-        )
-    }) {
+    match sched::submit(
+        Lane::Install,
+        Priority::UserVisible,
+        guard_worker(guard_host, guard_task, move || {
+            run_install(
+                host_worker,
+                task_id,
+                entry,
+                request,
+                profile,
+                cancel,
+                channel,
+            )
+        }),
+    ) {
         Ok(()) => task,
         Err(err) => fail(host, task, err),
     }

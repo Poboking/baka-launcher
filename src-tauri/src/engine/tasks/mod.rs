@@ -661,4 +661,35 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), 32, "并发记录不得丢条目或写重复（上限 {HISTORY_KEEP} 内）");
     }
+
+    // 风险：worker 线程 panic 后任务永远停在 running，既不能重试也不能被同条目去重释放。
+    #[test]
+    fn worker_panic_finalizes_task_as_retryable_failure() {
+        let app = TestDir::new("tasks-panic-guard");
+        let data = app.join("data");
+        std::fs::create_dir_all(&data).expect("建数据根");
+        crate::games::register_drivers();
+        let host = LauncherHost::new(
+            &data,
+            Arc::new(|_: &str, _: serde_json::Value| {}),
+            crate::games::registry(),
+            crate::platform::job::containment(),
+        );
+        let (dto, _cancel) = enqueue(&host, None, "install");
+        guard_worker(host.clone(), dto.clone(), || panic!("boom"))();
+        let task = host
+            .tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&dto.id)
+            .expect("任务仍在表中")
+            .dto
+            .clone();
+        assert_eq!(task.state, "failed");
+        assert!(task.ended_at.is_some());
+        let err = task.error.expect("必须带错误");
+        assert!(err.message.contains("异常终止"), "{err:?}");
+        assert!(err.detail.unwrap_or_default().contains("boom"));
+        assert!(err.retryable, "异常终止必须允许重试");
+    }
 }

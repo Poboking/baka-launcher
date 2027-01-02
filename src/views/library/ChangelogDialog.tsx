@@ -5,6 +5,7 @@ import type { Changelog, ChangelogItem } from '../../api/types';
 import Modal from '../../components/Modal';
 import { copy, errorHeadline, f } from '../../copy';
 import { openExternal } from '../../lib/openExternal';
+import { toLauncherError } from '../../lib/errors';
 
 /** 分组顺序：新内容在前，修复次之，其余垫底。空组不渲染。 */
 const KIND_ORDER: ChangelogItem['kind'][] = ['feature', 'fix', 'polish', 'other'];
@@ -86,7 +87,7 @@ export default function ChangelogDialog({
       } catch (raw) {
         if (seq !== loadSeq.current) return;
         // 面板里自己报一句就够：这是可选入口，不该把全局错误面也拉出来。
-        setFailure(errorHeadline(raw as { code?: string; message?: string }));
+        setFailure(errorHeadline(toLauncherError(raw)));
       } finally {
         if (seq === loadSeq.current) setLoading(false);
       }

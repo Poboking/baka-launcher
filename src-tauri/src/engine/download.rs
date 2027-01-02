@@ -2170,10 +2170,12 @@ async fn attempt_download(
         if !actual.eq_ignore_ascii_case(expected) {
             let bad = quarantine(&part);
             return Err(AttemptFailure::fatal(
-                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包校验失败").detail(format!(
-                    "SHA-1 不符，已隔离到 {}（期望 {expected}，实际 {actual}）",
-                    bad.display()
-                )),
+                LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包校验失败")
+                    .with_retryable(true)
+                    .detail(format!(
+                        "SHA-1 不符，已隔离到 {}（期望 {expected}，实际 {actual}）",
+                        bad.display()
+                    )),
             ));
         }
     }

@@ -16,6 +16,7 @@ import { openExternal } from '../lib/openExternal';
 import { setMotion, useMotionPrefs, type MotionKey } from '../lib/motion';
 import { useRepoStar } from '../lib/star';
 import { updateSupported } from '../lib/updater';
+import { toLauncherError } from '../lib/errors';
 import { reportFrom } from '../store/launcher';
 
 /** 项目仓库。地址是玩家可见的链接目标，与文案表里的 `repoPath` 必须一致。 */
@@ -26,15 +27,8 @@ const AUTHOR = 'https://github.com/Poboking';
 const GROUP = 'https://qm.qq.com/q/O0K9qn4k8K';
 
 /** IPC reject 可能是 DTO 对象，也可能是字符串；统一成错误面接受的形状。 */
-function normalizePackError(raw: unknown): {
-  code?: string;
-  message?: string;
-  detail?: string | null;
-} {
-  if (raw && typeof raw === 'object') {
-    return raw as { code?: string; message?: string; detail?: string | null };
-  }
-  return { message: String(raw) };
+function normalizePackError(raw: unknown) {
+  return toLauncherError(raw);
 }
 
 const MOTION_ROWS: { key: MotionKey; label: keyof typeof copy.settings }[] = [

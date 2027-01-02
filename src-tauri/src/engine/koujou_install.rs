@@ -2162,10 +2162,12 @@ fn enqueue_koujou_install_with_mode(
     let task_id = task.id.clone();
     let instance_worker = instance_id.to_string();
     let resource_worker = resource.clone();
+    let guard_host = host.clone();
+    let guard_task = task.clone();
     match sched::submit(
         sched::Lane::Install,
         sched::Priority::UserVisible,
-        move || {
+        crate::engine::tasks::guard_worker(guard_host, guard_task, move || {
             run_koujou_install(
                 host_worker,
                 task_id,
@@ -2175,7 +2177,7 @@ fn enqueue_koujou_install_with_mode(
                 cancel,
                 manual,
             )
-        },
+        }),
     ) {
         Ok(()) => Ok(task),
         Err(err) => Ok(tasks::fail(host, task, err)),

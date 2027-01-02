@@ -1,11 +1,12 @@
 //! 任务执行共用的小工具：文件枚举、进度合并、并发闸、失败回滚。
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-use crate::core::error::{ErrorCode, LauncherErrorDto, LauncherResult};
+use crate::core::error::{internal, ErrorCode, LauncherErrorDto, LauncherResult};
 use crate::engine::{iso_now, LauncherHost};
 
 use super::*;
@@ -88,12 +89,77 @@ where
     sched::submit(Lane::Io, Priority::UserVisible, work)
 }
 
+/// 给后台任务执行体套一层 panic 兜底：线程里未捕获的 panic 不能把任务永远留在 `running`。
+pub(crate) fn guard_worker<F>(
+    host: Arc<LauncherHost>,
+    fallback: TaskDto,
+    work: F,
+) -> impl FnOnce() + Send + 'static
+where
+    F: FnOnce() + Send + 'static,
+{
+    move || {
+        if let Err(payload) = catch_unwind(AssertUnwindSafe(work)) {
+            fail_after_panic(&host, fallback, payload.as_ref());
+        }
+    }
+}
+
+fn panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "未知错误".to_string()
+    }
+}
+
+/// panic 后把任务落成终态；已经结束的任务（例如成功落盘后才在析构里 panic）不覆盖。
+fn fail_after_panic(host: &LauncherHost, fallback: TaskDto, payload: &(dyn std::any::Any + Send)) {
+    let panic = panic_text(payload);
+    eprintln!(
+        "[launcher] 后台任务异常终止 task={} kind={}：{panic}",
+        fallback.id, fallback.kind
+    );
+    let (mut dto, cancel) = {
+        let tasks = host.tasks.lock().unwrap_or_else(|e| e.into_inner());
+        match tasks.get(&fallback.id) {
+            Some(slot) => {
+                if matches!(
+                    slot.dto.state.as_str(),
+                    "succeeded" | "failed" | "cancelled"
+                ) {
+                    return;
+                }
+                (slot.dto.clone(), slot.cancel.clone())
+            }
+            None => (fallback.clone(), Arc::new(AtomicBool::new(false))),
+        }
+    };
+    dto.ended_at = Some(iso_now());
+    dto.result = None;
+    if cancel.load(Ordering::SeqCst) {
+        dto.state = "cancelled".to_string();
+        dto.error = Some(cancelled());
+    } else {
+        dto.state = "failed".to_string();
+        dto.error = Some(
+            internal("后台任务异常终止")
+                .detail(format!("{}：{panic}", fallback.kind))
+                .with_retryable(true),
+        );
+    }
+    store_task(host, dto);
+}
+
 /// 受理或明确拒绝：拒绝时任务落 `failed` 终态，不留在 `queued` 里假装还在排队。
 pub(crate) fn launch<F>(host: &Arc<LauncherHost>, task: TaskDto, work: F) -> TaskDto
 where
     F: FnOnce() + Send + 'static,
 {
-    match spawn_task(work) {
+    let guarded = guard_worker(Arc::clone(host), task.clone(), work);
+    match spawn_task(guarded) {
         Ok(()) => task,
         Err(err) => fail(host, task, err),
     }

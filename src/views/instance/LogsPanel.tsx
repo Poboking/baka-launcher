@@ -10,6 +10,7 @@ import type { GameLog, LogPage, LogSession } from '../../api/types';
 import Loading from '../../components/Loading';
 import { copy, errorDetail, errorHeadline, f } from '../../copy';
 import { formatBytes, formatDate, formatExitCode } from '../../lib/format';
+import { toLauncherError } from '../../lib/errors';
 import { notify, reportFrom } from '../../store/launcher';
 
 /** 实时日志在内存里最多留这么多，再多就丢头部（快照还能重新读）。 */
@@ -109,7 +110,7 @@ export default function LogsPanel({
       } catch (raw) {
         if (!cancelled) {
           // 原处错误卡 + 折叠技术详情；不再弹全局通知，避免同一件事报两遍。
-          setPageError(raw as { code?: string; message?: string; detail?: string | null });
+          setPageError(toLauncherError(raw));
         }
       }
     })();

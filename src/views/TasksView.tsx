@@ -459,9 +459,11 @@ export default function TasksView({ onGoLibrary }: { onGoLibrary: () => void }) 
                   )}
                   {/* 只有失败/取消且带意图的任务能重来，且同一个条目已经在排队时不再给按钮：
                       再点一次只会多下载一遍，玩家等的是那一条，不是两条。
+                      宿主明确标了 retryable=false（死链、需手动安装等）时不给重试按钮。
                       手动安装就绪时自动安装已无法安全继续，重试只会再失败一次。 */}
                   {!running &&
-                    (task.state === 'failed' || task.state === 'cancelled') &&
+                    (task.state === 'cancelled' ||
+                      (task.state === 'failed' && task.error?.retryable !== false)) &&
                     !manual.required &&
                     (task.intent || task.koujouIntent) &&
                     !pending.has(task.intent?.entryId ?? task.koujouIntent?.resourceId ?? '') && (

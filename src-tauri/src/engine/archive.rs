@@ -824,22 +824,72 @@ pub(crate) fn declared_entries_problem(
 /// 两遍走：**再全量核中央目录**（路径 / 类型 / 条目数 / 声明总字节）——任一违例就在写第一个
 /// 字节之前放弃；**再边读边核**累计真实字节（声明值可以撒谎，真字节不能）。
 /// 任何失败 ⇒ 删掉已解出的全部内容并返回明确错误（不留半成品）。
+/// 解包失败的两类原因：容器本身不合法（结构/限额/路径），或落盘 IO 失败。
+/// 分开带出 `io::Error`，上层才能把磁盘满/占用/权限错误映射成可执行提示，而不是一律报「压缩包损坏」。
+#[derive(Debug)]
+pub(crate) enum ExtractFailure {
+    Invalid(String),
+    Io {
+        action: &'static str,
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
+}
+
+impl From<String> for ExtractFailure {
+    fn from(value: String) -> Self {
+        Self::Invalid(value)
+    }
+}
+
+impl std::fmt::Display for ExtractFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid(detail) => f.write_str(detail),
+            Self::Io {
+                action,
+                path,
+                source,
+            } => write!(f, "{action}失败 {}: {source}", path.display()),
+        }
+    }
+}
+
+impl ExtractFailure {
+    pub(crate) fn into_launcher_error(
+        self,
+        invalid: impl FnOnce(String) -> crate::core::error::LauncherErrorDto,
+    ) -> crate::core::error::LauncherErrorDto {
+        match self {
+            Self::Invalid(detail) => invalid(detail),
+            Self::Io {
+                action,
+                path,
+                source,
+            } => crate::core::error::io_failure(action, &path, &source),
+        }
+    }
+}
+
 pub(crate) fn extract_staging(
     staging_dir: &Path,
     staging_name: &str,
     target_name: &str,
     limits: &StagingLimits,
-) -> Result<MarketExtractResultDto, String> {
+) -> Result<MarketExtractResultDto, ExtractFailure> {
     if let Some(problem) = container_name_problem(staging_name) {
-        return Err(format!("market_extract: {problem}"));
+        return Err(format!("market_extract: {problem}").into());
     }
     if let Some(problem) = staging_component_problem(target_name) {
-        return Err(format!("market_extract: {problem}"));
+        return Err(format!("market_extract: {problem}").into());
     }
     let archive_path = staging_dir.join(staging_name);
     let target = staging_dir.join(target_name);
-    let mut file = std::fs::File::open(&archive_path)
-        .map_err(|e| format!("打开容器失败 {}: {e}", archive_path.display()))?;
+    let mut file = std::fs::File::open(&archive_path).map_err(|source| ExtractFailure::Io {
+        action: "打开容器",
+        path: archive_path.clone(),
+        source,
+    })?;
     // F7 预检（见上段口径）：条目数先从 EOCD 头读出来夹上界，**解析一个条目都不做**就拒。
     // 它必须先于入参天花板闸：调用方若把限额放到硬顶（200k），这里的"声明 > 上界"才是
     // 第一判据（上游 F7 的两条端到端用例钉的就是这个顺序）。
@@ -850,11 +900,12 @@ pub(crate) fn extract_staging(
         return Err(format!(
             "market_extract: {problem}（容器 {}）",
             archive_path.display()
-        ));
+        )
+        .into());
     }
     // 天花板闸在动盘与打开容器之前：入参宽于共享表 = 直接拒（不是"按入参加宽"）
     if let Some(problem) = limits_ceiling_problem(limits) {
-        return Err(format!("market_extract: {problem}"));
+        return Err(format!("market_extract: {problem}").into());
     }
     // **第一道闸走中央目录原语**（自己解析 EOCD / 中央目录 / 本地头互指），
     // 且必须在 `zip` 读器之前：读器按名字建索引会**静默去重**同名条目、
@@ -885,13 +936,14 @@ fn extract_into<R: Read + std::io::Seek>(
     target: &Path,
     limits: &StagingLimits,
     archive_path: &Path,
-) -> Result<MarketExtractResultDto, String> {
+) -> Result<MarketExtractResultDto, ExtractFailure> {
     if archive.len() > limits.max_entries {
         return Err(format!(
             "entries-limit：条目数 {} 超过上限 {}",
             archive.len(),
             limits.max_entries
-        ));
+        )
+        .into());
     }
     // 第一遍：只读中央目录，全部闸过了才动磁盘。
     let mut declared_total: u64 = 0;
@@ -906,30 +958,37 @@ fn extract_into<R: Read + std::io::Seek>(
             return Err(format!(
                 "{code}：条目路径非法 {name:?}（容器 {}）",
                 archive_path.display()
-            ));
+            )
+            .into());
         }
         if let Some(code) = entry_type_problem(entry.is_symlink(), entry.unix_mode()) {
             return Err(format!(
                 "{code}：条目不是普通文件 {name:?}（容器 {}）",
                 archive_path.display()
-            ));
+            )
+            .into());
         }
         // 去重键大小写折叠（与写允许域 `lowered_components` 同款 `to_lowercase` 口径）：
         // Windows 文件系统大小写不敏感，`A.erb` 与 `a.erb` 落盘互覆，清单还虚报条目数；
         // 折叠后在写第一个字节之前按重复拒绝 ⇒ `entries` 报的恒是真落盘的条目。
         if !seen.insert(name.to_lowercase()) {
-            return Err(format!("entry-duplicate：条目路径重复 {name:?}"));
+            return Err(format!("entry-duplicate：条目路径重复 {name:?}").into());
         }
         declared_total = declared_total.saturating_add(entry.size());
         if declared_total > limits.max_unpacked_bytes {
             return Err(format!(
                 "bytes-limit：声明解压总字节 {declared_total} 超过上限 {}",
                 limits.max_unpacked_bytes
-            ));
+            )
+            .into());
         }
     }
 
-    std::fs::create_dir_all(target).map_err(|e| format!("mkdir {}: {e}", target.display()))?;
+    std::fs::create_dir_all(target).map_err(|source| ExtractFailure::Io {
+        action: "创建解压目录",
+        path: target.to_path_buf(),
+        source,
+    })?;
     // 第二遍：边读边核真字节（zip  crate 在读到条目末尾时自带 CRC32 校验）。
     let mut entries: Vec<ExtractedEntryDto> = Vec::with_capacity(archive.len());
     let mut written_total: u64 = 0;
@@ -941,11 +1000,17 @@ fn extract_into<R: Read + std::io::Seek>(
         let name = entry.name().to_string();
         let path = target.join(&name); // `name` 已过路径闸：相对、无反斜杠、无 `..`
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("mkdir {}: {e}", parent.display()))?;
+            std::fs::create_dir_all(parent).map_err(|source| ExtractFailure::Io {
+                action: "创建解压目录",
+                path: parent.to_path_buf(),
+                source,
+            })?;
         }
-        let mut out =
-            std::fs::File::create(&path).map_err(|e| format!("create {}: {e}", path.display()))?;
+        let mut out = std::fs::File::create(&path).map_err(|source| ExtractFailure::Io {
+            action: "创建解压文件",
+            path: path.clone(),
+            source,
+        })?;
         let budget = limits.max_unpacked_bytes - written_total;
         let mut limited = (&mut entry).take(budget + 1);
         let mut written: u64 = 0;
@@ -957,14 +1022,19 @@ fn extract_into<R: Read + std::io::Seek>(
                 break;
             }
             out.write_all(&buffer[..read])
-                .map_err(|e| format!("写 {} 失败: {e}", path.display()))?;
+                .map_err(|source| ExtractFailure::Io {
+                    action: "写入解压文件",
+                    path: path.clone(),
+                    source,
+                })?;
             written += read as u64;
         }
         if written > budget {
             return Err(format!(
                 "bytes-limit：解压真实累计字节超过上限 {}",
                 limits.max_unpacked_bytes
-            ));
+            )
+            .into());
         }
         written_total += written;
         entries.push(ExtractedEntryDto {

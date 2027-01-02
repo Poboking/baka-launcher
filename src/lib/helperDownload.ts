@@ -13,6 +13,7 @@ import { useSyncExternalStore } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { sources } from '../api/client';
 import type { HelperDownload } from '../api/types';
+import { toLauncherError } from './errors';
 
 export interface HelperDownloadSnapshot {
   /** 下载框是否可见；关闭只隐藏，不中断宿主下载。 */
@@ -161,14 +162,14 @@ async function startDownloads(helperId?: string): Promise<void> {
     if (lastEventAt <= startedAt && items.length > 0) {
       setSnapshot({ items: mergeHostSnapshot(snapshot.items, items) });
     }
-  } catch {
-    // 启动失败：未完成的标成 failed，让对话框给出重试面，而不是永远停在等待下载。
-    // 定向下载只把目标助手标失败，别误伤其它助手的 idle/done 状态；快照里还没有目标时也要补一条。
+  } catch (raw) {
+    // 启动失败：未完成的标成 failed 并保留真实错误，对话框给出原因与重试面，而不是停在等待下载。
+    const failure = toLauncherError(raw);
     const hasTarget = helperId ? snapshot.items.some((item) => item.id === helperId) : true;
     let items = snapshot.items.map((item) => {
       if (item.state === 'done') return item;
       if (helperId && item.id !== helperId) return item;
-      return { ...item, state: 'failed' as const, error: item.error ?? null };
+      return { ...item, state: 'failed' as const, error: failure };
     });
     if (!hasTarget && helperId) {
       items = [
@@ -178,7 +179,7 @@ async function startDownloads(helperId?: string): Promise<void> {
           state: 'failed' as const,
           done: 0,
           total: 0,
-          error: { code: 'LAUNCHER_SOURCE_HELPER_UNAVAILABLE' },
+          error: failure,
         },
       ];
     }
@@ -189,7 +190,7 @@ async function startDownloads(helperId?: string): Promise<void> {
         state: 'failed' as const,
         done: 0,
         total: 0,
-        error: null,
+        error: failure,
       }));
     }
     setSnapshot({ items });

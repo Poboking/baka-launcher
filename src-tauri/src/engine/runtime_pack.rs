@@ -982,14 +982,28 @@ fn inject_bundled(
         Ok(()) => return Ok(ENGINE_EXE.to_string()),
         Err(err) => err,
     };
-    Err(LauncherErrorDto::new(
-        ErrorCode::RuntimeMissing,
-        "准备游戏程序失败，检查网络后重试",
-    )
-    .detail(format!(
-        "{}；内置兜底失败：{}",
-        first_error.message, last_error.message
-    )))
+    let detail = match last_error.detail.as_deref() {
+        Some(extra) => format!(
+            "{}；内置兜底失败：{}（{extra}）",
+            first_error.message, last_error.message
+        ),
+        None => format!(
+            "{}；内置兜底失败：{}",
+            first_error.message, last_error.message
+        ),
+    };
+    // 最后一次落盘失败若是磁盘/权限等 IO 问题，保留可执行原因，别笼统报成「缺运行环境」。
+    let (code, message) = if last_error.code == ErrorCode::Internal.as_str() {
+        (ErrorCode::Internal, last_error.message)
+    } else {
+        (
+            ErrorCode::RuntimeMissing,
+            format!("准备游戏程序失败：{}", last_error.message),
+        )
+    };
+    Err(LauncherErrorDto::new(code, message)
+        .detail(detail)
+        .with_retryable(true))
 }
 
 fn write_bundled_engine_direct(root: &Path) -> LauncherResult<()> {

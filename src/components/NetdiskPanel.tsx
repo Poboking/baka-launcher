@@ -15,6 +15,7 @@ import type {
 import { copy, errorDetail, errorHeadline, f } from '../copy';
 import { useProgressChase } from '../effects/chase';
 import { formatBytes } from '../lib/format';
+import { toLauncherError } from '../lib/errors';
 import {
   cancelHelperDownload,
   downloadHelper,
@@ -47,10 +48,7 @@ function normalizeError(raw: unknown): {
   message?: string;
   detail?: string | null;
 } {
-  if (raw && typeof raw === 'object') {
-    return raw as { code?: string; message?: string; detail?: string | null };
-  }
-  return { message: String(raw) };
+  return toLauncherError(raw);
 }
 
 function providerLabel(id: string): string {

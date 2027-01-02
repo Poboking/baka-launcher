@@ -1472,7 +1472,10 @@ export function KoujouTaskStatus({
             {compact ? copy.openManualDirShort : copy.openManualDir}
           </button>
         )}
-        {((task.state === 'failed' && !manual.required) || task.state === 'cancelled') && (
+        {((task.state === 'failed' &&
+          !manual.required &&
+          task.error?.retryable !== false) ||
+          task.state === 'cancelled') && (
           <button
             type="button"
             className="button compact primary"

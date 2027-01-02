@@ -712,8 +712,11 @@ export default function InstallDialog({ onClose }: { onClose: () => void }) {
 
   const active = task !== null && (task.state === 'queued' || task.state === 'running');
   const failed = task?.state === 'failed' || task?.state === 'cancelled';
-  // 上游已删包（404/410）重试不会成功：重试按钮必须消失，避免玩家无限撞同一面墙。
-  const deadFailure = task?.state === 'failed' && task.error?.code === 'LAUNCHER_SOURCE_GONE';
+  // 上游已删包（404/410）或宿主明确标了不可重试（如需解压密码、需手动安装等）：重试按钮必须消失，
+  // 避免玩家无限撞同一面墙。
+  const deadFailure =
+    task?.state === 'failed' &&
+    (task.error?.code === 'LAUNCHER_SOURCE_GONE' || task.error?.retryable === false);
   const originLabel = !page
     ? ''
     : page.origin === 'bundled'

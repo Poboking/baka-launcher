@@ -778,7 +778,7 @@ fn run_download(layout: LauncherLayout, emit: EmitFn, id: String, cancel: Arc<At
             ..HelperDownloadDto::new(&id, "failed")
         },
         Err(_) => HelperDownloadDto {
-            error: Some(internal("助手下载异常终止")),
+            error: Some(internal("助手下载异常终止").with_retryable(true)),
             ..HelperDownloadDto::new(&id, "failed")
         },
     };

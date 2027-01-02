@@ -27,18 +27,13 @@ import type {
 } from '../api/types';
 import { copy, f, kindText } from '../copy';
 import { markStartup } from '../lib/startup-perf';
+import { toLauncherError } from '../lib/errors';
 import { notify } from './notice';
 
 export { notify } from './notice';
 
 function toError(raw: unknown): LauncherError {
-  if (typeof raw === 'object' && raw !== null) {
-    const value = raw as LauncherError;
-    return { code: value.code, message: value.message, detail: value.detail };
-  }
-  // Tauri 对 serde 反序列化失败、命令不存在等 IPC 层异常只给字符串，没有稳定 code。
-  // 主行必须回落文案表（LAUNCHER_INTERNAL），原始串只进折叠技术详情，不能直接铺到玩家面前。
-  return { code: 'LAUNCHER_INTERNAL', detail: String(raw) };
+  return toLauncherError(raw);
 }
 
 function createStore<T>(initial: T) {

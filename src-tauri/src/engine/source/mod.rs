@@ -382,6 +382,7 @@ pub fn fetch_source(
                     let _ = std::fs::remove_file(dest);
                     return Err(
                         LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "安装包校验失败")
+                            .with_retryable(true)
                             .detail(format!("SHA-1 不符（期望 {expected}，实际 {actual}）")),
                     );
                 }

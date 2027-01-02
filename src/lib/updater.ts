@@ -17,6 +17,7 @@
 import { useSyncExternalStore } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { toLauncherError } from './errors';
 
 /** 与 `src-tauri/src/core/error.rs` 的 `LauncherErrorDto` 同形。 */
 export interface UpdateError {
@@ -61,15 +62,7 @@ export function updateSupported(): boolean {
 
 /** 宿主抛的是 `LauncherErrorDto`，字符串也能兜成同一形状。 */
 export function normalizeUpdateError(raw: unknown): UpdateError {
-  if (typeof raw === 'object' && raw !== null) {
-    const value = raw as UpdateError;
-    return {
-      code: value.code,
-      message: value.message,
-      detail: value.detail ?? null,
-    };
-  }
-  return { code: undefined, message: String(raw), detail: null };
+  return toLauncherError(raw);
 }
 
 function readSeenVersion(): string | null {

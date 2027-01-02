@@ -250,23 +250,26 @@ fn default_staging_limits() -> LauncherResult<StagingLimits> {
     })
 }
 
-fn archive_error(detail: String) -> LauncherErrorDto {
-    let lower = detail.to_lowercase();
-    if lower.contains("entries-limit")
-        || lower.contains("bytes-limit")
-        || lower.contains("path-depth")
-    {
-        return LauncherErrorDto::new(ErrorCode::ArchiveLimit, "导入包超出解包限额，已中止")
-            .detail(detail);
-    }
-    if lower.contains("path-dotdot")
-        || lower.contains("path-absolute")
-        || lower.contains("path-drive")
-    {
-        return LauncherErrorDto::new(ErrorCode::PathEscape, "导入包内的路径越出了存档根，已拒绝")
-            .detail(detail);
-    }
-    LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "导入包不是可安全解开的 ZIP").detail(detail)
+fn archive_error(err: archive::ExtractFailure) -> LauncherErrorDto {
+    err.into_launcher_error(|detail| {
+        let lower = detail.to_lowercase();
+        if lower.contains("entries-limit")
+            || lower.contains("bytes-limit")
+            || lower.contains("path-depth")
+        {
+            return LauncherErrorDto::new(ErrorCode::ArchiveLimit, "导入包超出解包限额，已中止")
+                .detail(detail);
+        }
+        if lower.contains("path-dotdot")
+            || lower.contains("path-absolute")
+            || lower.contains("path-drive")
+        {
+            return LauncherErrorDto::new(ErrorCode::PathEscape, "导入包内的路径越出了存档根，已拒绝")
+                .detail(detail);
+        }
+        LauncherErrorDto::new(ErrorCode::ArchiveInvalid, "导入包不是可安全解开的 ZIP")
+            .detail(detail)
+    })
 }
 
 fn backup_meta_path(

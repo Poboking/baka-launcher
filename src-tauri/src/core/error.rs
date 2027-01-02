@@ -150,8 +150,11 @@ impl ErrorCode {
                 | Self::NetdiskAuthRequired
                 | Self::NetdiskRateLimited
                 | Self::NetdiskSidecarUnavailable
+                | Self::NetdiskSidecarVersion
+                | Self::NetdiskDownloadBlocked
                 | Self::SourceRateLimited
                 | Self::SourceHelperUnavailable
+                | Self::SourceHelperVersion
                 | Self::SourceQuotaExceeded
                 | Self::SourceNetwork
         )
@@ -247,17 +250,38 @@ pub fn internal(message: impl Into<String>) -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::Internal, message)
 }
 
+/// 常见磁盘/文件系统错误的可执行提示与可重试判定。
+///
+/// 契约里没有独立的 IO 错误码，仍落 `LAUNCHER_INTERNAL`，但把 OS 错误号归成明确中文原因，
+/// 前端按 message 关键字映射玩家文案；无法识别的错误保留 `{what}失败`，仍允许重试。
+fn io_reason(code: Option<i32>) -> Option<(&'static str, bool)> {
+    // Windows 错误号与 Linux errno 在少量值上重叠，但以下分组各自语义一致：
+    // 2/3 = 找不到文件/路径；5 = Windows 拒绝访问，13 = Linux EACCES；32/33 = 占用/锁定；
+    // 19/30 = 写保护/只读；21 = 驱动器未就绪；28/39/112 = 磁盘满；
+    // 123 = 文件名无效；206/36 = 路径过长；17 = 跨磁盘 rename。
+    match code {
+        Some(28 | 39 | 112) => Some(("磁盘空间不足", true)),
+        Some(32 | 33) => Some(("文件被其他程序占用", true)),
+        Some(5 | 13) => Some(("没有访问权限", true)),
+        Some(2 | 3) => Some(("找不到文件或目录", true)),
+        Some(19 | 30) => Some(("磁盘为只读", true)),
+        Some(21) => Some(("磁盘不可用", true)),
+        Some(206 | 36) => Some(("文件路径过长", false)),
+        Some(123) => Some(("文件名或路径无效", false)),
+        Some(17) => Some(("源目录与目标目录不在同一磁盘", false)),
+        _ => None,
+    }
+}
+
 /// 写盘 / 读盘失败的统一包装：人话在前面，OS 串进 `detail`。
 pub fn io_failure(what: &str, path: &std::path::Path, err: &std::io::Error) -> LauncherErrorDto {
-    // 磁盘满在契约里没有独立错误码；把 OS 错误号识别成明确人话，前端据此给出可执行提示。
-    // Windows: 112 ERROR_DISK_FULL / 39 ERROR_HANDLE_DISK_FULL；Linux: 28 ENOSPC。
-    let disk_full = matches!(err.raw_os_error(), Some(28 | 39 | 112));
-    let message = if disk_full {
-        "磁盘空间不足，写入失败".to_string()
-    } else {
-        format!("{what}失败")
+    let (message, retryable) = match io_reason(err.raw_os_error()) {
+        Some((reason, retryable)) => (format!("{what}失败：{reason}"), retryable),
+        None => (format!("{what}失败"), true),
     };
-    LauncherErrorDto::new(ErrorCode::Internal, message).detail(format!("{}：{err}", path.display()))
+    LauncherErrorDto::new(ErrorCode::Internal, message)
+        .detail(format!("{}：{err}", path.display()))
+        .with_retryable(retryable)
 }
 
 /// 平台闸：非 Windows 一律 `LAUNCHER_PLATFORM_UNSUPPORTED`，不做 shell 兜底。
@@ -291,5 +315,52 @@ mod tests {
             &std::io::Error::from_raw_os_error(5),
         );
         assert!(!other.message.contains("磁盘空间不足"));
+    }
+
+    // 风险：占用/权限/路径过长等常见落盘错误都退化成「写入失败」，前端与玩家都无从处理。
+    #[test]
+    fn io_failure_classifies_common_os_errors() {
+        let cases = [
+            (32, "文件被其他程序占用", true),
+            (33, "文件被其他程序占用", true),
+            (5, "没有访问权限", true),
+            (13, "没有访问权限", true),
+            (2, "找不到文件或目录", true),
+            (19, "磁盘为只读", true),
+            (30, "磁盘为只读", true),
+            (21, "磁盘不可用", true),
+            (206, "文件路径过长", false),
+            (36, "文件路径过长", false),
+            (17, "不在同一磁盘", false),
+        ];
+        for (code, reason, retryable) in cases {
+            let err = io_failure(
+                "解压文件",
+                std::path::Path::new("X:\\baka"),
+                &std::io::Error::from_raw_os_error(code),
+            );
+            assert_eq!(err.code, ErrorCode::Internal.as_str());
+            assert!(err.message.contains(reason), "code={code} {err:?}");
+            assert_eq!(err.retryable, retryable, "code={code} {err:?}");
+        }
+        // 未知 IO 错误保留可重试，避免任务失败后玩家没有重试入口。
+        let unknown = io_failure(
+            "解压文件",
+            std::path::Path::new("X:\\baka"),
+            &std::io::Error::other("unexpected"),
+        );
+        assert_eq!(unknown.message, "解压文件失败");
+        assert!(unknown.retryable);
+    }
+
+    #[test]
+    fn retryable_covers_update_helper_and_blocked_download() {
+        for code in [
+            ErrorCode::SourceHelperVersion,
+            ErrorCode::NetdiskSidecarVersion,
+            ErrorCode::NetdiskDownloadBlocked,
+        ] {
+            assert!(code.retryable(), "{code:?} 应允许更新/稍后重试");
+        }
     }
 }

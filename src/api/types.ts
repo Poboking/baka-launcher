@@ -8,6 +8,7 @@ export interface LauncherError {
   code?: string;
   message?: string;
   detail?: string;
+  retryable?: boolean;
 }
 
 export interface StoredExecutable {

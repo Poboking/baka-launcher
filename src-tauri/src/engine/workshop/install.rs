@@ -282,11 +282,13 @@ pub(crate) fn enqueue_install(
     let task_id = task.id.clone();
     let source_clone = source.clone();
     let instance_clone = instance_id.to_string();
+    let guard_host = host.clone();
+    let guard_task = task.clone();
     // 安装走 Install 闸（上限 1）：下载 + 解包 + 物化不与第二份安装抢盘。
     match sched::submit(
         sched::Lane::Install,
         sched::Priority::UserVisible,
-        move || {
+        tasks::guard_worker(guard_host, guard_task, move || {
             run_install(
                 worker,
                 task_id,
@@ -296,7 +298,7 @@ pub(crate) fn enqueue_install(
                 resolved,
                 cancel,
             )
-        },
+        }),
     ) {
         Ok(()) => Ok(task),
         Err(err) => Ok(tasks::fail(host, task, err)),

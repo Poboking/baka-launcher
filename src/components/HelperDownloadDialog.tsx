@@ -35,9 +35,7 @@ function HelperRow({ item }: { item: HelperDownload }) {
   if (item.state === 'done') {
     status = copy.helperDownload.ready;
   } else if (item.state === 'failed') {
-    status = item.error?.code
-      ? errorHeadline(item.error)
-      : copy.helperDownload.failed;
+    status = item.error ? errorHeadline(item.error) : copy.helperDownload.failed;
   } else if (item.state === 'downloading') {
     status = percent === null
       ? copy.helperDownload.connecting

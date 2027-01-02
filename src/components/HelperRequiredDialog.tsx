@@ -151,7 +151,7 @@ export default function HelperRequiredDialog() {
           type="button"
           className="button compact ghost"
           onClick={() => {
-            if (working && gate.helperId) void cancelHelperDownload(gate.helperId);
+            if (working && gate.helperId) void cancelHelperDownload(gate.helperId).catch(() => {});
             cancelHelperGate();
           }}
         >
