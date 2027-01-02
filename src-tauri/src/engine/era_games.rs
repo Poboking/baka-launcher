@@ -391,7 +391,7 @@ fn netdisk_source_kind(kind: &str) -> Option<(&'static str, SourceKind)> {
     match kind {
         "http" => Some(("http", SourceKind::Http)),
         "mega" => Some(("mega", SourceKind::Mega)),
-        "lanzou" => Some(("lanzou", SourceKind::Netdisk)),
+        "lanzou" | "lanzou_pan" | "lanzouyun" => Some(("lanzou", SourceKind::Netdisk)),
         "baidu" => Some(("baidu", SourceKind::Netdisk)),
         "quark" => Some(("quark", SourceKind::Netdisk)),
         "uc" => Some(("uc", SourceKind::Netdisk)),
@@ -411,7 +411,13 @@ fn netdisk_source_kind(kind: &str) -> Option<(&'static str, SourceKind)> {
 
 fn catalog_source_from_link(index: usize, link: &KoujouLinkDto) -> Option<SourceRef> {
     let kind = link.kind.trim().to_ascii_lowercase();
-    let (provider, source_kind) = netdisk_source_kind(kind.as_str())?;
+    let (provider, source_kind) = match netdisk_source_kind(kind.as_str()) {
+        Some(mapped) => mapped,
+        None if crate::engine::source::lanzou::is_lanzou_url(&link.url) => {
+            ("lanzou", SourceKind::Netdisk)
+        }
+        None => return None,
+    };
     if !link.url.starts_with("https://") && !link.url.starts_with("http://") {
         return None;
     }

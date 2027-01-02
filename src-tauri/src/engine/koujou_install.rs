@@ -110,7 +110,7 @@ pub fn source_for_link(
         "pan115" | "115" | "115pan" | "115_pan" | "115cloud" => (SourceKind::Netdisk, "pan115"),
         "guangya" | "guangyapan" | "guangya_pan" => (SourceKind::Netdisk, "guangya"),
         "ilanzou" | "ilanzou_pan" | "lanzouy" | "lanzou_y" => (SourceKind::Netdisk, "ilanzou"),
-        "lanzou" | "lanzou_pan" => (SourceKind::Netdisk, "lanzou"),
+        "lanzou" | "lanzou_pan" | "lanzouyun" => (SourceKind::Netdisk, "lanzou"),
         "mega" => (SourceKind::Mega, "mega"),
         "http" | "direct" => (SourceKind::Http, "http"),
         "" => {
@@ -139,6 +139,8 @@ pub fn source_for_link(
                 (SourceKind::Mega, "mega")
             } else if provider_has("直链") || provider_has("http") || provider_has("direct") {
                 (SourceKind::Http, "http")
+            } else if crate::engine::source::lanzou::is_lanzou_url(&link.url) {
+                (SourceKind::Netdisk, "lanzou")
             } else {
                 return Err(LauncherErrorDto::new(
                     ErrorCode::NetdiskUnsupported,
@@ -151,14 +153,17 @@ pub fn source_for_link(
             }
         }
         _ => {
-            return Err(
-                LauncherErrorDto::new(ErrorCode::NetdiskUnsupported, "暂不支持这个网盘").detail(
-                    format!(
-                        "resourceId={resource_id} link={link_index} kind={} provider={}",
-                        link.kind, link.provider
-                    ),
-                ),
-            );
+            if crate::engine::source::lanzou::is_lanzou_url(&link.url) {
+                (SourceKind::Netdisk, "lanzou")
+            } else {
+                return Err(
+                    LauncherErrorDto::new(ErrorCode::NetdiskUnsupported, "暂不支持这个网盘")
+                        .detail(format!(
+                            "resourceId={resource_id} link={link_index} kind={} provider={}",
+                            link.kind, link.provider
+                        )),
+                );
+            }
         }
     };
     let passcode = link
@@ -2316,6 +2321,18 @@ mod tests {
             crate::engine::source::required_helper_for(&mapped_direct).unwrap(),
             None
         );
+        // 目录 kind 缺失/滞后（如新蓝奏域名族）时按 URL 域名兜底，不能当成未知网盘只读打开。
+        for kind in ["", "external"] {
+            let lanzou_url: KoujouLinkDto = serde_json::from_value(json!({
+                "provider": "外部链接",
+                "kind": kind,
+                "url": "https://www.lanzn.com/iabc123?pwd=ab12"
+            }))
+            .unwrap();
+            let mapped_lanzou = source_for_link(&resource.id, 0, &lanzou_url).unwrap();
+            assert_eq!(mapped_lanzou.kind, SourceKind::Netdisk);
+            assert_eq!(mapped_lanzou.provider, "lanzou");
+        }
     }
 
     // 风险：选择序号越界/重复/为空时把错链接交给下载器，或在同一任务里重复尝试同一条。

@@ -3,7 +3,7 @@ import type { KoujouLink } from '../../api/types';
 /** 链接自动下载形态：direct=免助手（直链/蓝奏）；helper=需助手（含内置 MEGA）；unsupported=只读打开。 */
 export type LinkSupport = 'direct' | 'helper' | 'unsupported';
 
-const DIRECT_KINDS = new Set(['http', 'direct', 'lanzou', 'lanzou_pan']);
+const DIRECT_KINDS = new Set(['http', 'direct', 'lanzou', 'lanzou_pan', 'lanzouyun']);
 const HELPER_KINDS = new Set([
   'baidu',
   'baidu_pan',
@@ -47,8 +47,8 @@ export function linkSupport(link: KoujouLink): LinkSupport {
   if (kind) {
     if (DIRECT_KINDS.has(kind)) return 'direct';
     if (HELPER_KINDS.has(kind)) return 'helper';
-    // 与后端 source_for_link 对齐：未知 kind 一律降级为只读打开，不误走下载。
-    return 'unsupported';
+    // 与后端 source_for_link 对齐：已知 kind 优先；未知/缺失时按蓝奏域名族兜底。
+    return isLanzouShareUrl(link.url) ? 'direct' : 'unsupported';
   }
   const provider = (link.provider ?? '').trim().toLowerCase();
   if (
@@ -72,7 +72,31 @@ export function linkSupport(link: KoujouLink): LinkSupport {
   if (provider.includes('直链') || provider.includes('http') || provider.includes('direct')) {
     return 'direct';
   }
-  return 'unsupported';
+  return isLanzouShareUrl(link.url) ? 'direct' : 'unsupported';
+}
+
+function isLanzouShareUrl(url: string | undefined): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const labels = parsed.hostname.toLowerCase().replace(/\.$/, '').split('.');
+    if (labels.length < 2 || labels.some((label) => !label)) return false;
+    const tld = labels[labels.length - 1];
+    const parent = labels[labels.length - 2];
+    if (!['com', 'net', 'org', 'cn'].includes(tld)) return false;
+    return (
+      parent === 'woozooo' ||
+      parent === 'lanzn' ||
+      parent === 'lansou' ||
+      parent === 'lansox' ||
+      parent === 'lanzox' ||
+      parent === 'lanzou' ||
+      /^lanzou[a-z]$/.test(parent)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function helperIdForLink(link: KoujouLink): 'yunx' | 'mega' | null {

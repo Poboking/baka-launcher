@@ -93,6 +93,17 @@ pub fn is_lanzou_host(host: &str) -> bool {
     matches!(tld, "com" | "net" | "org" | "cn") && is_lanzou_label
 }
 
+/// 目录链接的 URL 兜底识别：kind 缺失/未知时，按域名族识别蓝奏分享。
+pub fn is_lanzou_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url.trim()) else {
+        return false;
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return false;
+    }
+    parsed.host_str().is_some_and(is_lanzou_host)
+}
+
 /// 从 `html` 里找带 `needle` 的引号内 URL，并补成绝对地址。
 fn quoted_url_containing(html: &str, needle: &str, origin: &str, scheme: &str) -> Option<String> {
     let mut from = 0;
@@ -1288,6 +1299,10 @@ mod tests {
         assert!(is_lanzou_host("sub.lanzn.cn"));
         assert!(!is_lanzou_host("lanzou.evil.cn"));
         assert!(!is_lanzou_host("lanzn.com.evil.net"));
+        assert!(is_lanzou_url("https://www.lanzn.com/iabc123"));
+        assert!(is_lanzou_url("http://pan.lanzou.cn/iabc123?pwd=ab12"));
+        assert!(!is_lanzou_url("https://evil.example/lanzn.com/iabc123"));
+        assert!(!is_lanzou_url("ftp://www.lanzn.com/iabc123"));
     }
 
     // 风险：新版页面把 sign/websignkey/signs 放进 data 对象且不再写死 AJAX 地址，旧解析器会报缺少签名。
