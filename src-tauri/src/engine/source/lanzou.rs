@@ -28,6 +28,10 @@ pub struct ParsedShare {
     pub file_id: String,
     pub sign: String,
     pub requires_passcode: bool,
+    /// 无密码协议字段（新版分享页）：`ajaxdata` / `signs` / `websignkey` / `websign`。
+    pub signs: Option<String>,
+    pub websignkey: Option<String>,
+    pub websign: Option<String>,
 }
 
 fn fail(code: ErrorCode, message: &str, detail: impl Into<String>) -> LauncherErrorDto {
@@ -61,8 +65,9 @@ fn cancelled() -> LauncherErrorDto {
     LauncherErrorDto::new(ErrorCode::TaskCancelled, "操作已取消")
 }
 
-/// 是否蓝奏系主机：`lanzou*.com`（单字母分流域名）/ `lanzou.com` / `woozooo.com`
-/// 及其子域。`ilanzou.com`（优享）不在白名单里，按不支持处理。
+/// 是否蓝奏系主机：`lanzou*` / `lan[zs]o[ux]` / `lanzn` 的 `com/net/org/cn` 域及其子域，
+/// 外加 `woozooo.com`（AJAX 接口域）。域名族与下载器 `LanzouConstants.HOST_REGEX` 对齐。
+/// `ilanzou.*`（优享）不在白名单里，按不支持处理。
 pub fn is_lanzou_host(host: &str) -> bool {
     let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if lower.is_empty() {
@@ -72,17 +77,20 @@ pub fn is_lanzou_host(host: &str) -> bool {
     if labels.len() < 2 || labels.iter().any(|label| label.is_empty()) {
         return false;
     }
-    // 只认蓝奏自有域名的直接子域：`*.lanzou*.com` / `*.woozooo.com` / 裸域。
-    // 不能按"任意标签命中"判断，否则 `lanzou.evil.com`、`evil.lanzou.attacker.com`
-    // 都会被当成蓝奏，进而变成任意站点/内网代理。
+    // 只认蓝奏自有域名的直接子域（`<prefix>.lanzou*.com` 等）。不能按任意标签命中判断，
+    // 否则 `lanzou.evil.com`、`evil.lanzou.attacker.com` 都会变成任意站点/内网代理。
     let tld = labels[labels.len() - 1];
     let parent = labels[labels.len() - 2];
-    let is_lanzou_label = parent == "lanzou"
-        || parent == "woozooo"
-        || (parent.starts_with("lanzou")
-            && parent.len() == 7
+    let is_lanzou_label = parent == "woozooo"
+        || parent == "lanzn"
+        || parent == "lansou"
+        || parent == "lansox"
+        || parent == "lanzox"
+        || parent == "lanzou"
+        || (parent.len() == 7
+            && parent.starts_with("lanzou")
             && parent.as_bytes()[6].is_ascii_alphabetic());
-    tld == "com" && is_lanzou_label
+    matches!(tld, "com" | "net" | "org" | "cn") && is_lanzou_label
 }
 
 /// 从 `html` 里找带 `needle` 的引号内 URL，并补成绝对地址。
@@ -128,7 +136,8 @@ fn quoted_url_containing(html: &str, needle: &str, origin: &str, scheme: &str) -
     None
 }
 
-/// 在 JS 文本里找 `name = 'value'` / `name: 'value'` 的字符串字面量，取最后一个非空值。
+/// 在 JS 文本里找 `name = 'value'` / `name: 'value'` / `'name': 'value'` 的字符串字面量，
+/// 取最后一个非空值（新版页面会先声明空占位再赋真值）。
 fn js_string_assignment(html: &str, name: &str) -> Option<String> {
     let bytes = html.as_bytes();
     let mut found: Option<String> = None;
@@ -148,6 +157,13 @@ fn js_string_assignment(html: &str, name: &str) -> Option<String> {
         let mut cursor = after_name;
         while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
             cursor += 1;
+        }
+        // 对象字面量的引号键：`'sign': '...'` / `"sign": "..."`。
+        if cursor < bytes.len() && (bytes[cursor] == b'\'' || bytes[cursor] == b'"') {
+            cursor += 1;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
         }
         if cursor >= bytes.len() || (bytes[cursor] != b'=' && bytes[cursor] != b':') {
             from = after_name;
@@ -188,6 +204,264 @@ fn query_param(url: &str, key: &str) -> Option<String> {
         .map(|(_, value)| value.into_owned())
 }
 
+fn attr_value(tag: &str, attr: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let attr_lower = attr.to_ascii_lowercase();
+    let mut search = 0;
+    while let Some(pos) = lower[search..].find(&attr_lower) {
+        let at = search + pos;
+        let prev_ok = at == 0
+            || matches!(
+                lower.as_bytes()[at - 1],
+                b' ' | b'\t' | b'\n' | b'\r' | b'<'
+            );
+        let after = at + attr_lower.len();
+        let mut cursor = after;
+        while cursor < lower.len() && lower.as_bytes()[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if prev_ok && cursor < lower.len() && lower.as_bytes()[cursor] == b'=' {
+            cursor += 1;
+            while cursor < lower.len() && lower.as_bytes()[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if cursor < lower.len() && (lower.as_bytes()[cursor] == b'\'' || lower.as_bytes()[cursor] == b'"') {
+                let quote = lower.as_bytes()[cursor];
+                let start = cursor + 1;
+                if let Some(rel_end) = tag.as_bytes()[start..].iter().position(|b| *b == quote) {
+                    return Some(tag[start..start + rel_end].to_string());
+                }
+            }
+        }
+        search = after;
+    }
+    None
+}
+
+/// `<input name="name" value="...">` 里的值（属性顺序不定）。
+fn input_value(html: &str, name: &str) -> Option<String> {
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("<input") {
+        let start = from + pos;
+        let Some(rel_end) = html[start..].find('>') else {
+            break;
+        };
+        let end = start + rel_end + 1;
+        let tag = &html[start..end];
+        if attr_value(tag, "name").is_some_and(|value| value.eq_ignore_ascii_case(name)) {
+            if let Some(value) = attr_value(tag, "value") {
+                if !value.trim().is_empty() {
+                    return Some(value.trim().to_string());
+                }
+            }
+        }
+        from = end;
+    }
+    None
+}
+
+/// 新版模板不再把 `ajax*.php?file=` 写进引号 URL，也会把文件 id 放在 input 里。
+fn extract_file_id(html: &str) -> Option<String> {
+    for needle in [
+        "ajaxfile.php?file=",
+        "ajaxfiles.php?file=",
+        "ajaxm.php?file=",
+        "file=",
+    ] {
+        let mut from = 0;
+        while let Some(pos) = html[from..].find(needle) {
+            let start = from + pos + needle.len();
+            let digits: String = html[start..]
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect();
+            if !digits.is_empty() {
+                return Some(digits);
+            }
+            from = start;
+        }
+    }
+    input_value(html, "file")
+}
+
+/// 下载页里的同源 iframe：新版蓝奏会把真正的下载参数放在 iframe 里；跨域 iframe 一律拒绝。
+fn iframe_url(html: &str, page_url: &str, page_host: &str) -> LauncherResult<Option<String>> {
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("<iframe") {
+        let start = from + pos;
+        let end = html[start..]
+            .find('>')
+            .map(|rel| start + rel + 1)
+            .unwrap_or(html.len());
+        let tag = &html[start..end.min(html.len())];
+        if let Some(src) = attr_value(tag, "src") {
+            let src = src.trim();
+            if !src.is_empty() {
+                let base = reqwest::Url::parse(page_url).map_err(|_| {
+                    fail(
+                        ErrorCode::SourceLinkInvalid,
+                        "来源链接无效",
+                        redacted_url(page_url),
+                    )
+                })?;
+                let joined = base.join(src).map_err(|_| {
+                    fail(
+                        ErrorCode::NetdiskParseFailed,
+                        "网盘链接解析失败",
+                        "蓝奏 iframe 地址无效",
+                    )
+                })?;
+                if joined.scheme() != "http" && joined.scheme() != "https" {
+                    return Err(fail(
+                        ErrorCode::NetdiskParseFailed,
+                        "网盘链接解析失败",
+                        "蓝奏 iframe 协议无效",
+                    ));
+                }
+                let host = joined.host_str().unwrap_or_default().to_ascii_lowercase();
+                if host != page_host.to_ascii_lowercase() || !is_lanzou_host(&host) {
+                    return Err(fail(
+                        ErrorCode::NetdiskParseFailed,
+                        "蓝奏下载页面地址异常",
+                        redacted_url(page_url),
+                    ));
+                }
+                return Ok(Some(joined.to_string()));
+            }
+        }
+        from = start + "<iframe".len();
+    }
+    Ok(None)
+}
+
+fn matching_brace(html: &str, start: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut i = start;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'\'' || b == b'"' {
+            quote = Some(b);
+        } else if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 新版分享页把下载参数放在 `{ action: 'downprocess', sign: ..., websignkey: ... }` 对象里。
+fn last_downprocess_object(html: &str) -> Option<&str> {
+    let mut found: Option<&str> = None;
+    let mut from = 0;
+    while let Some(pos) = html[from..].find("downprocess") {
+        let at = from + pos;
+        if let Some(start) = html[..at].rfind('{') {
+            if let Some(end) = matching_brace(html, start) {
+                let object = &html[start..=end];
+                let is_down = js_string_assignment(object, "action")
+                    .is_some_and(|action| action == "downprocess");
+                let has_sign = js_string_assignment(object, "sign").is_some_and(|sign| !sign.is_empty());
+                if is_down && has_sign {
+                    found = Some(object);
+                }
+            }
+        }
+        from = at + "downprocess".len();
+    }
+    found
+}
+
+const ACW_POS: [usize; 40] = [
+    15, 35, 29, 24, 33, 16, 1, 38, 10, 9, 19, 31, 40, 27, 22, 23, 25, 13, 6, 11, 39, 18,
+    20, 8, 14, 21, 32, 26, 2, 30, 7, 4, 17, 5, 3, 28, 34, 37, 12, 36,
+];
+const ACW_MASK: &str = "3000176000856006061501533003690027800375";
+
+/// 蓝奏 / 阿里系 WAF 的 `acw_sc__v2`：arg1 按固定位置表重排后与掩码逐字节异或。
+fn acw_sc_v2(arg1: &str) -> Option<String> {
+    let chars: Vec<char> = arg1.chars().collect();
+    if chars.len() != 40 || !chars.iter().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    let perm: String = ACW_POS.iter().map(|&pos| chars[pos - 1]).collect();
+    let mut out = String::with_capacity(40);
+    for i in (0..40).step_by(2) {
+        let a = u8::from_str_radix(&perm[i..i + 2], 16).ok()?;
+        let b = u8::from_str_radix(&ACW_MASK[i..i + 2], 16).ok()?;
+        out.push_str(&format!("{:02x}", a ^ b));
+    }
+    Some(out)
+}
+
+fn challenge_cookie(source: &str) -> Option<String> {
+    let lower = source.to_ascii_lowercase();
+    let bytes = source.as_bytes();
+    let mut from = 0;
+    while let Some(pos) = lower[from..].find("arg1") {
+        let at = from + pos;
+        let prev_ok = at == 0
+            || !(bytes[at - 1].is_ascii_alphanumeric()
+                || bytes[at - 1] == b'_'
+                || bytes[at - 1] == b'$');
+        if !prev_ok {
+            from = at + 4;
+            continue;
+        }
+        let mut cursor = at + 4;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+            cursor += 1;
+        }
+        if cursor < bytes.len() && bytes[cursor] == b'=' {
+            cursor += 1;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
+                cursor += 1;
+            }
+            if cursor < bytes.len() && (bytes[cursor] == b'\'' || bytes[cursor] == b'"') {
+                let quote = bytes[cursor];
+                let start = cursor + 1;
+                if start + 40 <= bytes.len()
+                    && bytes[start..start + 40]
+                        .iter()
+                        .all(|b| b.is_ascii_hexdigit())
+                    && bytes[start + 40] == quote
+                {
+                    if let Some(cookie) = acw_sc_v2(&source[start..start + 40]) {
+                        return Some(cookie);
+                    }
+                }
+            }
+        }
+        from = at + 4;
+    }
+    None
+}
+
+fn store_cookie(jar: &mut Vec<String>, pair: &str) {
+    let name = pair.split('=').next().unwrap_or("").trim();
+    if name.is_empty() {
+        return;
+    }
+    jar.retain(|item| item.split('=').next().map(str::trim) != Some(name));
+    jar.push(pair.to_string());
+}
+
 /// 解析分享页 HTML。`page_url` 必须已确认是蓝奏域名。
 pub fn parse_share_page(html: &str, page_url: &str) -> LauncherResult<ParsedShare> {
     let parsed_url = reqwest::Url::parse(page_url).map_err(|_| {
@@ -208,6 +482,26 @@ pub fn parse_share_page(html: &str, page_url: &str) -> LauncherResult<ParsedShar
     let scheme = parsed_url.scheme().to_string();
     let origin = format!("{scheme}://{host}");
 
+    let requires_passcode = html.contains("id=\"pwd\"")
+        || html.contains("id='pwd'")
+        || html.contains("class=\"passwdinput\"")
+        || html.contains("passwddiv")
+        || html.contains("请输入密码")
+        || html.contains("id=\"pwbox\"")
+        || html.contains("id='pwbox'")
+        || html.contains("input_password")
+        || html.contains("密码不正确")
+        // 新版模板用 `function down_p(` 标记「这个分享要提取码」。
+        || html.contains("function down_p(");
+
+    let file_id = extract_file_id(html).ok_or_else(|| {
+        fail(
+            ErrorCode::NetdiskParseFailed,
+            "网盘链接解析失败",
+            format!("{} 缺少文件 id", redacted_url(page_url)),
+        )
+    })?;
+
     let ajax_url = [
         "ajaxfile.php?file=",
         "ajaxfiles.php?file=",
@@ -215,13 +509,14 @@ pub fn parse_share_page(html: &str, page_url: &str) -> LauncherResult<ParsedShar
     ]
     .iter()
     .find_map(|needle| quoted_url_containing(html, needle, &origin, &scheme))
-    .ok_or_else(|| {
-        fail(
-            ErrorCode::NetdiskParseFailed,
-            "网盘链接解析失败",
-            format!("{} 页面缺少下载接口", redacted_url(page_url)),
-        )
-    })?;
+    .unwrap_or_else(|| {
+        let endpoint = if requires_passcode {
+            "ajaxfile.php"
+        } else {
+            "ajaxm.php"
+        };
+        format!("{origin}/{endpoint}?file={file_id}")
+    });
     let ajax_host = reqwest::Url::parse(&ajax_url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_string))
@@ -233,16 +528,15 @@ pub fn parse_share_page(html: &str, page_url: &str) -> LauncherResult<ParsedShar
             format!("接口域名不可信：{ajax_host}"),
         ));
     }
-    let file_id = query_param(&ajax_url, "file").ok_or_else(|| {
-        fail(
-            ErrorCode::NetdiskParseFailed,
-            "网盘链接解析失败",
-            format!("{} 缺少文件 id", redacted_url(page_url)),
-        )
-    })?;
-    let sign = ["isngis", "wp_sign", "sign"]
-        .iter()
-        .find_map(|name| js_string_assignment(html, name))
+    let file_id = query_param(&ajax_url, "file").unwrap_or(file_id);
+
+    let down_object = last_downprocess_object(html);
+    let sign = down_object
+        .and_then(|object| js_string_assignment(object, "sign"))
+        .or_else(|| js_string_assignment(html, "wp_sign"))
+        .or_else(|| js_string_assignment(html, "sign"))
+        .or_else(|| js_string_assignment(html, "isngis"))
+        .or_else(|| input_value(html, "sign"))
         .ok_or_else(|| {
             fail(
                 ErrorCode::NetdiskParseFailed,
@@ -251,16 +545,30 @@ pub fn parse_share_page(html: &str, page_url: &str) -> LauncherResult<ParsedShar
             )
         })?;
 
-    let requires_passcode = html.contains("id=\"pwd\"")
-        || html.contains("id='pwd'")
-        || html.contains("class=\"passwdinput\"")
-        || html.contains("passwddiv");
+    let ajaxdata = js_string_assignment(html, "ajaxdata");
+    let signs = ajaxdata.clone().or_else(|| {
+        down_object
+            .and_then(|object| js_string_assignment(object, "signs"))
+            .filter(|value| !value.is_empty())
+    });
+    let websignkey = down_object
+        .and_then(|object| js_string_assignment(object, "websignkey"))
+        .filter(|value| !value.is_empty())
+        .or_else(|| ajaxdata.clone().filter(|value| !value.is_empty()))
+        .or_else(|| js_string_assignment(html, "websignkey"))
+        .or_else(|| input_value(html, "websignkey"));
+    let websign = down_object
+        .and_then(|object| js_string_assignment(object, "websign"))
+        .or_else(|| js_string_assignment(html, "websign"));
 
     Ok(ParsedShare {
         ajax_url,
         file_id,
         sign,
         requires_passcode,
+        signs,
+        websignkey,
+        websign,
     })
 }
 
@@ -407,12 +715,260 @@ fn cookie_pairs(headers: &reqwest::header::HeaderMap, jar: &mut Vec<String>) {
     for value in headers.get_all(reqwest::header::SET_COOKIE) {
         if let Ok(text) = value.to_str() {
             if let Some(pair) = text.split(';').next().map(str::trim) {
-                if !pair.is_empty() && !jar.iter().any(|item| item == pair) {
-                    jar.push(pair.to_string());
+                if !pair.is_empty() {
+                    store_cookie(jar, pair);
                 }
             }
         }
     }
+}
+
+fn network_error(err: reqwest::Error) -> LauncherErrorDto {
+    fail(ErrorCode::SourceNetwork, "网络连接失败", err.to_string())
+}
+
+fn invalid_link(url: &str) -> LauncherErrorDto {
+    fail(
+        ErrorCode::SourceLinkInvalid,
+        "来源链接无效",
+        redacted_url(url),
+    )
+}
+
+/// 拉取蓝奏页面：只允许在蓝奏域名族内跳转，并处理 `acw_sc__v2` 人机校验页。
+async fn fetch_lanzou_page(
+    client: &reqwest::Client,
+    start_url: &str,
+    initial_referer: &str,
+    jar: &mut Vec<String>,
+    cancel: &AtomicBool,
+) -> LauncherResult<(String, String)> {
+    let mut current = start_url.to_string();
+    let mut referer = initial_referer.to_string();
+    let mut redirects = 0usize;
+    let mut challenged = std::collections::HashSet::new();
+
+    for _ in 0..12 {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(cancelled());
+        }
+        let parsed = reqwest::Url::parse(&current).map_err(|_| invalid_link(&current))?;
+        if parsed.scheme() != "http" && parsed.scheme() != "https" {
+            return Err(invalid_link(&current));
+        }
+        let host = parsed.host_str().unwrap_or_default().to_string();
+        if !is_lanzou_host(&host) {
+            return Err(fail(
+                ErrorCode::NetdiskParseFailed,
+                "蓝奏分享链接无效",
+                redacted_url(&current),
+            ));
+        }
+        let mut request = client
+            .get(&current)
+            .header(reqwest::header::USER_AGENT, UA)
+            .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+            .header(reqwest::header::REFERER, &referer);
+        if !jar.is_empty() {
+            request = request.header(reqwest::header::COOKIE, jar.join("; "));
+        }
+        let response = request.send().await.map_err(network_error)?;
+        cookie_pairs(response.headers(), jar);
+        let status = response.status();
+        if status.is_redirection() {
+            redirects += 1;
+            if redirects > MAX_REDIRECTS {
+                return Err(fail(
+                    ErrorCode::NetdiskParseFailed,
+                    "网盘链接解析失败",
+                    format!("{} 重定向次数过多", redacted_url(start_url)),
+                ));
+            }
+            let Some(location) = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+            else {
+                return Err(fail(
+                    ErrorCode::NetdiskParseFailed,
+                    "网盘链接解析失败",
+                    format!("{} 重定向缺少 Location", redacted_url(&current)),
+                ));
+            };
+            let next = parsed.join(location).map_err(|err| {
+                fail(
+                    ErrorCode::NetdiskParseFailed,
+                    "网盘链接解析失败",
+                    err.to_string(),
+                )
+            })?;
+            let next_host = next.host_str().unwrap_or_default().to_string();
+            if !is_lanzou_host(&next_host) {
+                return Err(fail(
+                    ErrorCode::NetdiskParseFailed,
+                    "蓝奏分享链接无效",
+                    redacted_url(next.as_str()),
+                ));
+            }
+            referer = current;
+            current = next.to_string();
+            continue;
+        }
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+            return Err(fail(
+                ErrorCode::NetdiskShareExpired,
+                "分享已失效或不存在",
+                redacted_url(&current),
+            ));
+        }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(fail(
+                ErrorCode::NetdiskRateLimited,
+                "请求过于频繁，请稍后再试",
+                redacted_url(&current),
+            ));
+        }
+        if !status.is_success() {
+            return Err(status_error(&current, status));
+        }
+        let body = read_limited(response, MAX_PAGE_BYTES).await?;
+        if let Some(cookie) = challenge_cookie(&body) {
+            if !challenged.insert(host) {
+                return Err(fail(
+                    ErrorCode::NetdiskParseFailed,
+                    "蓝奏需要进一步验证",
+                    format!("{} acw_sc__v2 校验未通过", redacted_url(&current)),
+                ));
+            }
+            store_cookie(jar, &format!("acw_sc__v2={cookie}"));
+            continue;
+        }
+        if body.contains("文件已取消") || body.contains("不存在") {
+            return Err(fail(
+                ErrorCode::NetdiskShareExpired,
+                "分享已失效或不存在",
+                redacted_url(&current),
+            ));
+        }
+        if body.contains("请求过于频繁") || body.contains("稍后再试") || body.contains("操作过于频繁") {
+            return Err(fail(
+                ErrorCode::NetdiskRateLimited,
+                "请求过于频繁，请稍后再试",
+                redacted_url(&current),
+            ));
+        }
+        return Ok((body, current));
+    }
+    Err(fail(
+        ErrorCode::NetdiskParseFailed,
+        "网盘链接解析失败",
+        format!("{} 跳转或校验次数过多", redacted_url(start_url)),
+    ))
+}
+
+/// 提交节点页的「验证并下载」表单，返回新的直链地址。
+async fn submit_verify(
+    client: &reqwest::Client,
+    node_url: &str,
+    html: &str,
+    jar: &mut Vec<String>,
+    cancel: &AtomicBool,
+) -> LauncherResult<Option<String>> {
+    let file = js_string_assignment(html, "file").or_else(|| input_value(html, "file"));
+    let sign = js_string_assignment(html, "sign").or_else(|| input_value(html, "sign"));
+    let (Some(file), Some(sign)) = (file, sign) else {
+        return Ok(None);
+    };
+    let parsed = reqwest::Url::parse(node_url).map_err(|_| invalid_link(node_url))?;
+    let host = parsed.host_str().unwrap_or_default().to_string();
+    if host.is_empty() {
+        return Ok(None);
+    }
+    let scheme = parsed.scheme().to_string();
+    let origin = format!("{scheme}://{host}");
+    let ajax_url = format!("{origin}/ajax.php");
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
+    // 节点页按钮两秒后才可提交。
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(cancelled());
+    }
+    let form = [
+        ("file", file),
+        ("el", "2".to_string()),
+        ("sign", sign),
+    ];
+    let mut request = client
+        .post(&ajax_url)
+        .header(reqwest::header::USER_AGENT, UA)
+        .header(reqwest::header::REFERER, node_url)
+        .header(reqwest::header::ORIGIN, &origin)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded; charset=UTF-8",
+        );
+    if !jar.is_empty() {
+        request = request.header(reqwest::header::COOKIE, jar.join("; "));
+    }
+    let response = request
+        .body(form_encode(&form))
+        .send()
+        .await
+        .map_err(|err| {
+            fail(
+                ErrorCode::SourceNetwork,
+                "蓝奏下载验证服务暂时不可用，请稍后重试",
+                err.to_string(),
+            )
+        })?;
+    if !response.status().is_success() {
+        return Err(fail(
+            ErrorCode::NetdiskParseFailed,
+            "蓝奏下载验证服务暂时不可用，请稍后重试",
+            redacted_url(node_url),
+        ));
+    }
+    cookie_pairs(response.headers(), jar);
+    let body = read_limited(response, MAX_JSON_BYTES).await?;
+    let value: Value = serde_json::from_str(&body).map_err(|err| {
+        fail(
+            ErrorCode::NetdiskParseFailed,
+            "网盘链接解析失败",
+            err.to_string(),
+        )
+    })?;
+    let zt = value.get("zt").and_then(Value::as_i64).unwrap_or(0);
+    let url = value.get("url").and_then(Value::as_str).unwrap_or("").trim();
+    if zt != 1 || url.is_empty() {
+        let message = if url.is_empty() {
+            "蓝奏需要进一步验证，请在分享页完成验证后重试".to_string()
+        } else {
+            url.to_string()
+        };
+        return Err(fail(
+            ErrorCode::NetdiskParseFailed,
+            "网盘链接解析失败",
+            message,
+        ));
+    }
+    if url == "?SignError" {
+        return Err(fail(
+            ErrorCode::NetdiskParseFailed,
+            "网盘链接解析失败",
+            "蓝奏下载验证已过期，请重新解析",
+        ));
+    }
+    let next = parsed.join(url).map_err(|err| {
+        fail(
+            ErrorCode::NetdiskParseFailed,
+            "网盘链接解析失败",
+            err.to_string(),
+        )
+    })?;
+    Ok(Some(next.to_string()))
 }
 
 /// 解析一条蓝奏来源：分享页 → 签名 → AJAX → 直链（跟随重定向拿到最终 CDN 地址）。
@@ -445,23 +1001,35 @@ pub async fn resolve(source: &SourceRef, cancel: &AtomicBool) -> LauncherResult<
     let client = session_client()?;
     let mut jar: Vec<String> = Vec::new();
 
-    if cancel.load(Ordering::SeqCst) {
-        return Err(cancelled());
+    let (mut html, mut final_url) = fetch_lanzou_page(
+        &client,
+        &page_url,
+        &format!("{origin}/"),
+        &mut jar,
+        cancel,
+    )
+    .await?;
+    let final_host = reqwest::Url::parse(&final_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_default();
+    if let Some(iframe) = iframe_url(&html, &final_url, &final_host)? {
+        let (iframe_html, iframe_final) =
+            fetch_lanzou_page(&client, &iframe, &final_url, &mut jar, cancel).await?;
+        html = iframe_html;
+        final_url = iframe_final;
     }
-    let response = client
-        .get(&page_url)
-        .header(reqwest::header::USER_AGENT, UA)
-        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
-        .header(reqwest::header::REFERER, format!("{origin}/"))
-        .send()
-        .await
-        .map_err(|err| fail(ErrorCode::SourceNetwork, "网络连接失败", err.to_string()))?;
-    if !response.status().is_success() {
-        return Err(status_error(&page_url, response.status()));
-    }
-    cookie_pairs(response.headers(), &mut jar);
-    let html = read_limited(response, MAX_PAGE_BYTES).await?;
-    let share = parse_share_page(&html, &page_url)?;
+    let share = parse_share_page(&html, &final_url)?;
+    let origin = reqwest::Url::parse(&final_url)
+        .ok()
+        .map(|url| {
+            format!(
+                "{}://{}",
+                url.scheme(),
+                url.host_str().unwrap_or_default()
+            )
+        })
+        .unwrap_or(origin);
 
     if share.requires_passcode && source.passcode.is_none() {
         return Err(fail(
@@ -473,15 +1041,24 @@ pub async fn resolve(source: &SourceRef, cancel: &AtomicBool) -> LauncherResult<
 
     let mut form: Vec<(&str, String)> = vec![
         ("action", "downprocess".to_string()),
-        ("sign", share.sign),
-        ("kd", "1".to_string()),
-        ("p", source.passcode.clone().unwrap_or_default()),
+        ("sign", share.sign.clone()),
     ];
-    // 兼容部分页面的额外签名字段（存在才带）。
-    for key in ["websignkey", "websign"] {
-        if let Some(value) = js_string_assignment(&html, key) {
-            form.push((key, value));
+    if share.requires_passcode {
+        form.push(("p", source.passcode.clone().unwrap_or_default()));
+        form.push(("kd", "1".to_string()));
+    } else if let Some(key) = share.websignkey.clone().filter(|value| !value.is_empty()) {
+        // 新版无密码协议：signs / websignkey / websign / ves。
+        if let Some(signs) = share.signs.clone().filter(|value| !value.is_empty()) {
+            form.push(("signs", signs));
         }
+        form.push(("websignkey", key));
+        form.push(("websign", share.websign.clone().unwrap_or_default()));
+        form.push(("kd", "1".to_string()));
+        form.push(("ves", "1".to_string()));
+    } else {
+        // 旧版无密码页面：保留空密码分支。
+        form.push(("kd", "1".to_string()));
+        form.push(("p", String::new()));
     }
 
     if cancel.load(Ordering::SeqCst) {
@@ -490,7 +1067,7 @@ pub async fn resolve(source: &SourceRef, cancel: &AtomicBool) -> LauncherResult<
     let mut post = client
         .post(&share.ajax_url)
         .header(reqwest::header::USER_AGENT, UA)
-        .header(reqwest::header::REFERER, &page_url)
+        .header(reqwest::header::REFERER, &final_url)
         .header(reqwest::header::ORIGIN, &origin)
         .header("X-Requested-With", "XMLHttpRequest");
     if !jar.is_empty() {
@@ -504,20 +1081,24 @@ pub async fn resolve(source: &SourceRef, cancel: &AtomicBool) -> LauncherResult<
         .body(form_encode(&form))
         .send()
         .await
-        .map_err(|err| fail(ErrorCode::SourceNetwork, "网络连接失败", err.to_string()))?;
+        .map_err(network_error)?;
     if !response.status().is_success() {
-        return Err(status_error(&page_url, response.status()));
+        return Err(status_error(&final_url, response.status()));
     }
     cookie_pairs(response.headers(), &mut jar);
     let body = read_limited(response, MAX_JSON_BYTES).await?;
-    let mut current = parse_ajax_response(&body, &page_url)?;
+    let mut current = parse_ajax_response(&body, &final_url)?;
 
-    // 跟随重定向（最多 6 跳），拿到最终 CDN 地址；下载器再拿它分段。
+    // 下载节点要求 down_ip=1 Cookie；探测重定向链并处理 acw_sc__v2 / 验证页。
+    store_cookie(&mut jar, "down_ip=1");
     let mut headers = vec![
         ("User-Agent".to_string(), UA.to_string()),
         ("Referer".to_string(), format!("{origin}/")),
     ];
-    for _ in 0..=MAX_REDIRECTS {
+    let mut redirects = 0usize;
+    let mut challenged = std::collections::HashSet::new();
+    let mut verified = std::collections::HashSet::new();
+    for _ in 0..16 {
         if cancel.load(Ordering::SeqCst) {
             return Err(cancelled());
         }
@@ -529,13 +1110,18 @@ pub async fn resolve(source: &SourceRef, cancel: &AtomicBool) -> LauncherResult<
         if !jar.is_empty() {
             request = request.header(reqwest::header::COOKIE, jar.join("; "));
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|err| fail(ErrorCode::SourceNetwork, "网络连接失败", err.to_string()))?;
+        let response = request.send().await.map_err(network_error)?;
         cookie_pairs(response.headers(), &mut jar);
         let status = response.status();
         if status.is_redirection() {
+            redirects += 1;
+            if redirects > MAX_REDIRECTS {
+                return Err(fail(
+                    ErrorCode::NetdiskParseFailed,
+                    "网盘链接解析失败",
+                    format!("{} 重定向次数过多", redacted_url(&page_url)),
+                ));
+            }
             let Some(location) = response
                 .headers()
                 .get(reqwest::header::LOCATION)
@@ -547,13 +1133,7 @@ pub async fn resolve(source: &SourceRef, cancel: &AtomicBool) -> LauncherResult<
                     format!("{} 重定向缺少 Location", redacted_url(&current)),
                 ));
             };
-            let base = reqwest::Url::parse(&current).map_err(|_| {
-                fail(
-                    ErrorCode::SourceLinkInvalid,
-                    "来源链接无效",
-                    redacted_url(&current),
-                )
-            })?;
+            let base = reqwest::Url::parse(&current).map_err(|_| invalid_link(&current))?;
             current = base
                 .join(location)
                 .map_err(|err| {
@@ -567,6 +1147,55 @@ pub async fn resolve(source: &SourceRef, cancel: &AtomicBool) -> LauncherResult<
             continue;
         }
         if status.is_success() || status == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            let content_type = response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if status.is_success() && content_type.contains("text/html") {
+                let node_host = reqwest::Url::parse(&current)
+                    .ok()
+                    .and_then(|url| url.host_str().map(str::to_string))
+                    .unwrap_or_default();
+                let body = read_limited(response, MAX_PAGE_BYTES).await?;
+                if let Some(cookie) = challenge_cookie(&body) {
+                    if !challenged.insert(node_host) {
+                        return Err(fail(
+                            ErrorCode::NetdiskParseFailed,
+                            "蓝奏需要进一步验证，请在分享页完成验证后重试",
+                            redacted_url(&current),
+                        ));
+                    }
+                    store_cookie(&mut jar, &format!("acw_sc__v2={cookie}"));
+                    continue;
+                }
+                if body.contains("验证并下载") {
+                    if !verified.insert(current.clone()) {
+                        return Err(fail(
+                            ErrorCode::NetdiskParseFailed,
+                            "蓝奏需要进一步验证，请在分享页完成验证后重试",
+                            redacted_url(&current),
+                        ));
+                    }
+                    if let Some(next) =
+                        submit_verify(&client, &current, &body, &mut jar, cancel).await?
+                    {
+                        current = next;
+                        continue;
+                    }
+                    return Err(fail(
+                        ErrorCode::NetdiskParseFailed,
+                        "蓝奏需要进一步验证，请在分享页完成验证后重试",
+                        redacted_url(&current),
+                    ));
+                }
+                return Err(fail(
+                    ErrorCode::NetdiskParseFailed,
+                    "蓝奏返回的是验证页面，未创建下载任务，请在分享页完成验证后重试",
+                    redacted_url(&current),
+                ));
+            }
             if !jar.is_empty() {
                 headers.push(("Cookie".to_string(), jar.join("; ")));
             }
@@ -582,7 +1211,7 @@ pub async fn resolve(source: &SourceRef, cancel: &AtomicBool) -> LauncherResult<
     Err(fail(
         ErrorCode::NetdiskParseFailed,
         "网盘链接解析失败",
-        format!("{} 重定向次数过多", redacted_url(&page_url)),
+        format!("{} 重定向或验证次数过多", redacted_url(&page_url)),
     ))
 }
 
@@ -649,6 +1278,95 @@ mod tests {
         assert!(is_lanzou_host("lanzou.com"));
         assert!(is_lanzou_host("wwi.lanzoup.com"));
         assert!(is_lanzou_host("www.woozooo.com"));
+        // 与下载器 LanzouConstants.HOST_REGEX 对齐的新域名族 / TLD。
+        assert!(is_lanzou_host("www.lanzn.com"));
+        assert!(is_lanzou_host("pan.lanzou.cn"));
+        assert!(is_lanzou_host("lanzou.org"));
+        assert!(is_lanzou_host("lansou.net"));
+        assert!(is_lanzou_host("lansox.com"));
+        assert!(is_lanzou_host("lanzox.com"));
+        assert!(is_lanzou_host("sub.lanzn.cn"));
+        assert!(!is_lanzou_host("lanzou.evil.cn"));
+        assert!(!is_lanzou_host("lanzn.com.evil.net"));
+    }
+
+    // 风险：新版页面把 sign/websignkey/signs 放进 data 对象且不再写死 AJAX 地址，旧解析器会报缺少签名。
+    #[test]
+    fn parses_modern_share_page_with_data_objects() {
+        let html = r#"
+<script>
+window.__CONFIG__ = {"file":"keep"};
+var data = [
+  { action: 'downprocess', sign: '' },
+  { action: 'downprocess', sign: 'SIGN_FROM_DATA', signs: 'AJAX_DATA', websignkey: 'WEB_KEY', websign: 'WEB_SIGN' }
+];
+var other = { action: 'list', sign: 'WRONG' };
+</script>
+<input type="hidden" name="file" value="99887766" />
+"#;
+        let share = parse_share_page(html, "https://www.lanzn.com/iabc123").expect("新版页面必须可解析");
+        assert_eq!(share.file_id, "99887766");
+        assert_eq!(share.sign, "SIGN_FROM_DATA");
+        assert!(!share.requires_passcode);
+        assert_eq!(share.signs.as_deref(), Some("AJAX_DATA"));
+        assert_eq!(share.websignkey.as_deref(), Some("WEB_KEY"));
+        assert_eq!(share.websign.as_deref(), Some("WEB_SIGN"));
+        assert_eq!(share.ajax_url, "https://www.lanzn.com/ajaxm.php?file=99887766");
+    }
+
+    // 风险：无密码模板的引号键与 ajaxdata 优先级没对齐下载器，提取码页/新模板会拿错 websignkey。
+    #[test]
+    fn parses_quoted_keys_and_ajaxdata() {
+        let html = r#"
+<script>
+var ajaxdata = 'AJAXDATA_FROM_VAR';
+var info = { 'action': 'downprocess', 'sign': 'QUOTED_SIGN', 'websignkey': 'KEY_IN_OBJ' };
+</script>
+<input name="file" value="123456" />
+"#;
+        let share = parse_share_page(html, "https://wwi.lanzoup.com/i123").expect("引号键必须可解析");
+        assert_eq!(share.sign, "QUOTED_SIGN");
+        assert_eq!(share.websignkey.as_deref(), Some("KEY_IN_OBJ"));
+        assert_eq!(share.signs.as_deref(), Some("AJAXDATA_FROM_VAR"));
+    }
+
+    // 风险：iframe 域名校验缺失会把解析器变成任意站点代理；同源 iframe 没跟进则新版页面拿不到参数。
+    #[test]
+    fn guards_iframe_hosts() {
+        let html = r#"<iframe src="/tmp_download.html?x=1"></iframe>"#;
+        let url = iframe_url(html, "https://wwaxl.lanzouc.com/iabc", "wwaxl.lanzouc.com")
+            .expect("同源 iframe 必须识别")
+            .expect("必须返回 iframe 地址");
+        assert_eq!(url, "https://wwaxl.lanzouc.com/tmp_download.html?x=1");
+        let err = iframe_url(
+            r#"<iframe src="https://evil.example/page"></iframe>"#,
+            "https://wwaxl.lanzouc.com/iabc",
+            "wwaxl.lanzouc.com",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "LAUNCHER_NETDISK_PARSE_FAILED");
+    }
+
+    // 风险：acw_sc__v2 重排/异或写错，下载节点会一直返回人机校验页，直链永远拿不到。
+    #[test]
+    fn computes_acw_challenge_cookie() {
+        let body = r#"<script>var arg1='0123456789ABCDEF0123456789abcdef01234567';</script>"#;
+        assert_eq!(
+            challenge_cookie(body).as_deref(),
+            Some("d2c7186598ab1a508a4f6064e4fa746323ab17c6")
+        );
+        assert_eq!(challenge_cookie("<html>no challenge</html>"), None);
+        assert_eq!(
+            challenge_cookie("var arg1='nothex';"),
+            None
+        );
+    }
+
+    #[test]
+    fn cookie_jar_replaces_same_name() {
+        let mut jar = vec!["down_ip=1".to_string(), "acw_sc__v2=old".to_string()];
+        store_cookie(&mut jar, "acw_sc__v2=new");
+        assert_eq!(jar, vec!["down_ip=1".to_string(), "acw_sc__v2=new".to_string()]);
     }
 
     // 风险：线上真实分享的解析链路（页面 → AJAX → 直链）失效，默认套件不联网，只能靠 ignored 冒烟。

@@ -747,6 +747,7 @@ pub struct ResolvedLink { pub url: String, pub headers: Vec<(String, String)>, p
 ### 20.3 Rust 免登录 provider
 
 - 首个落地蓝奏云：`engine/source/lanzou.rs`。实测链路（2026-12-15）：解析 → 直链 HEAD 200 / `Accept-Ranges: bytes` → Range 206 → 4 连接 7.57 MiB/s → 分段拼装与整文件 SHA-1 一致。
+- 蓝奏解析口径与下载器 `LanzouApi` 对齐（2027-01-03）：域名族 `lanzou*` / `lan[zs]o[ux]` / `lanzn` 与 `com/net/org/cn` 后缀；同源 iframe、`dataObjects`/`ajaxdata` 无密码协议、`acw_sc__v2` 校验与节点「验证并下载」；探测与直链请求带 `down_ip=1` Cookie。
 - 解析器只做 HTTP 请求 + 页面/JSON 解析；用现有 `reqwest` + `rustls` + `serde_json` + `scraper`，不新增依赖。
 - 失败即返回上述稳定 code + 一条玩家指引（重试 / 换源 / 打开原链接）；不伪装成功。
 - 免登录 provider 不保存任何凭据；遇到必须登录的网盘不偷偷降级到灰色路径，按 `NETDISK_AUTH_REQUIRED` 交给伴随进程或原链接。
